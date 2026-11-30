@@ -50,15 +50,18 @@ mod disk;
 mod names;
 #[cfg(test)]
 mod test_support;
+mod themes;
 
 use backgrounds::is_image_name;
 use disk::{is_plain_file, json_ids, read_capped, slugs, write_if_changed};
-use names::{is_css_value, is_font_family, is_hex_colour, is_theme_name, is_token_name, truncate};
+use names::{is_font_family, is_hex_colour, is_theme_name, truncate};
+use themes::ThemeFile;
 
 // Every item this module offered before it was split keeps its path here.
 pub(crate) use backgrounds::BackgroundImage;
 pub(crate) use csp::{content_security_policy, csp_hash};
 pub(crate) use names::{is_slug, is_widget_key};
+pub(crate) use themes::ThemeInfo;
 
 /// The reference written into the folder. An agent asked to "make the page
 /// do X" is pointed here first, the way `herdr-app` points its own at one.
@@ -519,19 +522,6 @@ pub(crate) struct ModInfo {
     /// Installed by alc itself (`SOURCE` is `alc (official)`), which is
     /// what earns the Official badge - never the id alone.
     pub official: bool,
-}
-
-/// One theme from `themes/`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ThemeInfo {
-    pub id: String,
-    pub name: String,
-    /// `light` or `dark`: which built-in palette the tokens are laid over.
-    pub mode: String,
-    pub tokens: BTreeMap<String, String>,
-    pub terminal: BTreeMap<String, String>,
-    pub error: Option<String>,
 }
 
 /// What `GET /api/web` answers.
@@ -996,59 +986,6 @@ impl WebDir {
             .collect()
     }
 
-    pub(crate) fn themes(&self) -> Vec<ThemeInfo> {
-        let dir = self.root.join("themes");
-        let mut themes = Vec::new();
-        let Ok(entries) = fs::read_dir(&dir) else {
-            return themes;
-        };
-        let mut names: Vec<String> = entries
-            .filter_map(|entry| entry.ok())
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter_map(|name| name.strip_suffix(".json").map(str::to_owned))
-            .filter(|id| is_slug(id))
-            .collect();
-        names.sort();
-        names.truncate(MAX_ENTRIES);
-        for id in names {
-            let mut theme = ThemeInfo {
-                name: id.clone(),
-                id: id.clone(),
-                mode: "dark".to_owned(),
-                tokens: BTreeMap::new(),
-                terminal: BTreeMap::new(),
-                error: None,
-            };
-            match read_capped(&dir.join(format!("{id}.json")), MAX_JSON) {
-                Ok(Some(text)) => match serde_json::from_str::<ThemeFile>(&text) {
-                    Ok(file) => {
-                        if let Some(name) = file.name.filter(|name| !name.trim().is_empty()) {
-                            theme.name = truncate(name.trim(), 60);
-                        }
-                        if file.mode.as_deref() == Some("light") {
-                            theme.mode = "light".to_owned();
-                        }
-                        theme.tokens = file
-                            .tokens
-                            .into_iter()
-                            .filter(|(key, value)| is_token_name(key) && is_css_value(value))
-                            .collect();
-                        theme.terminal = file
-                            .terminal
-                            .into_iter()
-                            .filter(|(key, value)| is_slug(key) && is_css_value(value))
-                            .collect();
-                    }
-                    Err(error) => theme.error = Some(format!("{id}.json: {error}")),
-                },
-                Ok(None) => continue,
-                Err(error) => theme.error = Some(error.to_string()),
-            }
-            themes.push(theme);
-        }
-        themes
-    }
-
     /// A short fingerprint of every file the page reads from the folder.
     pub(crate) fn revision(&self) -> String {
         let mut hasher = Sha256::new();
@@ -1416,15 +1353,6 @@ impl WebDir {
         }
     }
 
-    fn is_known_theme(&self, theme: &str) -> bool {
-        BUILT_IN_THEMES.contains(&theme)
-            || self
-                .root
-                .join("themes")
-                .join(format!("{theme}.json"))
-                .is_file()
-    }
-
     /// The official mods, layouts and themes alc ships, and the templates
     /// a new mod starts from.
     pub(crate) fn catalog(&self) -> Catalog {
@@ -1677,15 +1605,6 @@ struct Manifest {
     author: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct ThemeFile {
-    name: Option<String>,
-    mode: Option<String>,
-    tokens: BTreeMap<String, String>,
-    terminal: BTreeMap<String, String>,
-}
-
 /// What alc writes to `mods/<id>/SOURCE` for a mod it installs itself.
 const OFFICIAL_SOURCE: &str = "alc (official)";
 
@@ -1717,11 +1636,6 @@ fn settings_text(settings: &WebSettings) -> Result<String> {
     }
     Ok(text)
 }
-
-/// The themes the page has without a file.
-const BUILT_IN_THEMES: [&str; 8] = [
-    "system", "light", "dark", "midnight", "daylight", "fjord", "ember", "paper",
-];
 
 #[cfg(test)]
 mod tests {
@@ -1831,22 +1745,6 @@ mod tests {
             assert!(web.script_hashes().is_empty());
         }
         let _ = temp;
-    }
-
-    #[test]
-    fn themes_keep_only_safe_tokens() {
-        let (_temp, web) = dir();
-        write(
-            &web,
-            "themes/sea.json",
-            r##"{"name":"Sea","mode":"light","tokens":{"--bg":"#fff","--x":"red;}*{","bg":"#000",
-                "--img":"url(http://x)"},"terminal":{"background":"#001122","bad key":"#fff"}}"##,
-        );
-        let themes = web.themes();
-        assert_eq!(themes.len(), 1);
-        assert_eq!(themes[0].mode, "light");
-        assert_eq!(themes[0].tokens.len(), 1);
-        assert_eq!(themes[0].terminal.len(), 1);
     }
 
     #[test]
