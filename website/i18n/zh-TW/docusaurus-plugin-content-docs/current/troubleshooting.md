@@ -181,11 +181,12 @@ alc models --refresh
 
 **留在 Claude Code 設定裡的 GPT 模型。** 一個 session 最後落在哪個模型，就會被寫進
 `~/.claude/settings.json`，成為你之後新 session 的預設值，而之後直接跑的 `claude`
-前面並沒有轉接器。alc 會在轉接過的 session 結束時把那個欄位放回去，所以你現在還找
-得到的，是被直接砍掉的 session 留下的殘留，或是手動設進去的值。
+前面並沒有轉接器。alc 會在轉接過的 session 結束時把那個欄位放回去；session 被直接
+砍掉時，下一個 `alc` 指令會把你原本的值放回去。你現在還找得到的，是手動設進去的值、
+1.8.0 以前的 alc 留下的值，或是在另一個 `--config-dir` 底下跑的 session 留下的值。
 
 ```sh
-alc doctor            # names the file and the line when it finds one
+alc doctor            # repairs a killed session's leftover and says so; names any other
 alc --codex claude    # clears it on exit; alc passes the model itself
 ```
 

@@ -197,11 +197,13 @@ Two things cause this.
 **A GPT model left in Claude Code's settings.** The model a session settles on
 is saved to `~/.claude/settings.json` as your default for new sessions, and a
 plain `claude` afterwards has no adapter in front of it. alc puts that key back
-when a bridged session exits, so one you still find is a leftover from a
-session that was killed outright or a value set by hand.
+when a bridged session exits, and when one was killed outright, the next `alc`
+command puts back the value you had before it. One you still find is a value
+set by hand, one left by an alc older than 1.8.0, or one from a session that
+ran under a different `--config-dir`.
 
 ```sh
-alc doctor            # names the file and the line when it finds one
+alc doctor            # repairs a killed session's leftover and says so; names any other
 alc --codex claude    # clears it on exit; alc passes the model itself
 ```
 
