@@ -263,7 +263,7 @@ pub(super) fn short_source(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::web::CatalogKind;
+    use crate::remote::web::catalog::CatalogKind;
     use crate::remote::web::test_support::{dir, write};
 
     #[test]
