@@ -612,7 +612,48 @@ impl RateLimits {
             .is_some_and(|credits| credits.has_credits || credits.unlimited);
         reached && !rescued
     }
+
+    /// When the exhausted window frees up: the latest reset among the windows
+    /// at their limit, or among all of them when none says it is full.
+    pub(crate) fn reset_after(&self) -> Option<Duration> {
+        let windows = self.rate_limits.as_ref()?;
+        let present: Vec<RateLimitWindow> = [windows.primary, windows.secondary]
+            .into_iter()
+            .flatten()
+            .collect();
+        let full: Vec<&RateLimitWindow> = present
+            .iter()
+            .filter(|window| window.used_percent >= 100.0)
+            .collect();
+        let candidates = if full.is_empty() {
+            present.iter().collect()
+        } else {
+            full
+        };
+        candidates
+            .into_iter()
+            .map(|window| window.reset_after_seconds)
+            .filter(|seconds| *seconds > 0)
+            .max()
+            .map(Duration::from_secs)
+    }
+
+    /// This state as the 429 it amounts to, in the words every surface has
+    /// always used for it.
+    pub(crate) fn refusal(&self) -> BridgeError {
+        BridgeError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limit_error",
+            QUOTA_EXHAUSTED,
+        )
+        .with_retry_after(self.reset_after())
+    }
 }
+
+/// What a terminal `codex.rate_limits` frame is told as.
+pub(crate) const QUOTA_EXHAUSTED: &str = "the ChatGPT plan's Codex quota is exhausted and the account has no \
+     credits left; the window resets on its own, or `alc` can be pointed \
+     at another provider";
 
 // ---------------------------------------------------------------------------
 // SSE framing
@@ -794,7 +835,16 @@ fn decode_frame(frame: &SseFrame) -> Result<Decoded, BridgeError> {
 }
 
 /// A turn in progress, from whichever upstream the bridge serves.
-pub(crate) struct UpstreamStream(Source);
+///
+/// `peeked` holds frames already read off the wire but not yet handed to the
+/// surface: [`UpstreamStream::exhausted_quota`] reads the quota frames a
+/// Codex stream may open with before deciding whether the turn is servable
+/// at all. Empty on every path that never asks, which is every path without
+/// a fallback.
+pub(crate) struct UpstreamStream {
+    source: Source,
+    peeked: VecDeque<Option<Result<UpstreamFrame, BridgeError>>>,
+}
 
 /// Both boxed: each holds a live response and a decoder, and the enum would
 /// otherwise be as large as the larger of them on every surface's stack.
@@ -805,22 +855,74 @@ enum Source {
 
 impl UpstreamStream {
     fn new(response: reqwest::Response, observation: Option<RequestObservation>) -> Self {
-        Self(Source::Codex(Box::new(CodexStream::new(
+        Self::of(Source::Codex(Box::new(CodexStream::new(
             response,
             observation,
         ))))
     }
 
     pub(crate) fn api(stream: super::api::ApiStream) -> Self {
-        Self(Source::Api(Box::new(stream)))
+        Self::of(Source::Api(Box::new(stream)))
+    }
+
+    fn of(source: Source) -> Self {
+        Self {
+            source,
+            peeked: VecDeque::new(),
+        }
     }
 
     /// The next event, or `None` once the stream is spent. Both sources speak
     /// the same Responses events.
     pub(crate) async fn next(&mut self) -> Option<Result<UpstreamFrame, BridgeError>> {
-        match &mut self.0 {
+        if let Some(frame) = self.peeked.pop_front() {
+            return frame;
+        }
+        self.read().await
+    }
+
+    async fn read(&mut self) -> Option<Result<UpstreamFrame, BridgeError>> {
+        match &mut self.source {
             Source::Codex(stream) => stream.next().await,
             Source::Api(stream) => stream.next().await,
+        }
+    }
+
+    /// The quota refusal this stream opens with, if it opens with one.
+    ///
+    /// The WebSocket lane tells quota in-band, as a `codex.rate_limits` frame
+    /// ahead of `response.created`, and a 200 carrying an exhausted plan is a
+    /// 429 in all but status ([`RateLimits::is_terminal`]). Only the leading
+    /// quota and metadata frames are read, plus the one after them; every
+    /// frame read is kept and handed out again by [`Self::next`], so a stream
+    /// that turns out to be servable reaches the surface exactly as it
+    /// arrived. Nothing has been relayed to the client at this point, which
+    /// is what makes the refusal safe to act on.
+    pub(crate) async fn exhausted_quota(&mut self) -> Option<BridgeError> {
+        loop {
+            let frame = self.read().await;
+            let refusal = match &frame {
+                Some(Ok(UpstreamFrame {
+                    event: UpstreamEvent::RateLimits(limits),
+                    ..
+                })) if limits.is_terminal() => Some(limits.refusal()),
+                _ => None,
+            };
+            if refusal.is_some() {
+                return refusal;
+            }
+            let leading = matches!(
+                &frame,
+                Some(Ok(UpstreamFrame {
+                    event: UpstreamEvent::RateLimits(_) | UpstreamEvent::Metadata { .. },
+                    ..
+                }))
+            );
+            let spent = frame.is_none();
+            self.peeked.push_back(frame);
+            if !leading || spent {
+                return None;
+            }
         }
     }
 }
@@ -1001,16 +1103,6 @@ pub(crate) async fn post(
     streaming: bool,
     lane: Lane,
 ) -> Result<reqwest::Response, BridgeError> {
-    post_with_affinity(state, body, streaming, lane, None).await
-}
-
-async fn post_with_affinity(
-    state: &BridgeState,
-    body: Bytes,
-    streaming: bool,
-    lane: Lane,
-    affinity: Option<&RequestAffinity>,
-) -> Result<reqwest::Response, BridgeError> {
     let super::Upstream::Codex(auth) = &state.upstream else {
         return Err(BridgeError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1018,6 +1110,17 @@ async fn post_with_affinity(
             "a bridge on another upstream reached the Codex transport; this is an alc bug - please report it",
         ));
     };
+    post_with_affinity(state, auth, body, streaming, lane, None).await
+}
+
+async fn post_with_affinity(
+    state: &BridgeState,
+    auth: &super::auth::AuthManager,
+    body: Bytes,
+    streaming: bool,
+    lane: Lane,
+    affinity: Option<&RequestAffinity>,
+) -> Result<reqwest::Response, BridgeError> {
     let credentials = auth.credentials(&state.http).await?;
     let response = post_once(state, &credentials, body.clone(), streaming, lane, affinity).await?;
     if response.status() != StatusCode::UNAUTHORIZED {
@@ -1066,9 +1169,25 @@ pub(crate) async fn send_with_affinity(
     affinity: Option<&RequestAffinity>,
     observed: Option<RequestObservation>,
 ) -> Result<UpstreamStream, BridgeError> {
-    if let super::Upstream::Api(api) = &state.upstream {
-        return super::api::send(state, api, request, observed).await;
+    if let Some(failover) = &state.failover {
+        return super::failover::send(state, failover, request, affinity, observed).await;
     }
+    send_on(state, &state.upstream, request, affinity, observed).await
+}
+
+/// Sends a translated request to `upstream`, which is the bridge's own on
+/// every path but a failover's ([`super::failover`]).
+pub(crate) async fn send_on(
+    state: &BridgeState,
+    upstream: &super::Upstream,
+    request: UpstreamRequest,
+    affinity: Option<&RequestAffinity>,
+    observed: Option<RequestObservation>,
+) -> Result<UpstreamStream, BridgeError> {
+    let auth = match upstream {
+        super::Upstream::Api(api) => return super::api::send(state, api, request, observed).await,
+        super::Upstream::Codex(auth) => auth,
+    };
     let request = request.over_http();
     let body = serde_json::to_vec(&request).map_err(|error| {
         BridgeError::new(
@@ -1080,27 +1199,43 @@ pub(crate) async fn send_with_affinity(
             ),
         )
     })?;
-    let response =
-        match post_with_affinity(state, Bytes::from(body), true, Lane::Lite, affinity).await {
-            Ok(response) => response,
-            Err(error) => {
-                if let Some(observation) = &observed {
-                    observation.finish(if error.status == StatusCode::GATEWAY_TIMEOUT {
-                        Outcome::TimedOut
-                    } else {
-                        Outcome::Failed
-                    });
-                }
-                return Err(error);
+    let response = match post_with_affinity(
+        state,
+        auth,
+        Bytes::from(body),
+        true,
+        Lane::Lite,
+        affinity,
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            if let Some(observation) = &observed {
+                observation.finish(if error.status == StatusCode::GATEWAY_TIMEOUT {
+                    Outcome::TimedOut
+                } else {
+                    Outcome::Failed
+                });
             }
-        };
+            return Err(error);
+        }
+    };
     let status = response.status();
     if !status.is_success() {
         if let Some(observation) = &observed {
             observation.finish(Outcome::Failed);
         }
+        let headers = response.headers().clone();
         let body = response.bytes().await.unwrap_or_default();
-        return Err(status_error(status, &body));
+        return Err(
+            status_error(status, &body).with_retry_after(super::failover::retry_hint(
+                status,
+                &headers,
+                &body,
+                crate::usage::ledger::now_unix(),
+            )),
+        );
     }
     Ok(UpstreamStream::new(response, observed))
 }
@@ -1410,6 +1545,60 @@ mod tests {
         assert_eq!(metrics.stream_output_basis, OutputBasis::NonReasoning);
         let timing = records[0].timing.as_ref().unwrap();
         assert!(timing.terminal_us > timing.first_visible_us);
+    }
+
+    fn codex_stream(body: String) -> UpstreamStream {
+        let response = axum::http::Response::builder()
+            .status(200)
+            .header("content-type", "text/event-stream")
+            .body(body)
+            .unwrap();
+        UpstreamStream::new(reqwest::Response::from(response), None)
+    }
+
+    /// The captured stream opens with a quota frame that has room left: it
+    /// is read, kept, and handed out again exactly as it came.
+    #[tokio::test]
+    async fn a_stream_with_quota_left_is_relayed_untouched_after_the_look() {
+        let sse = Case::load("messages-tool-call-streaming").upstream_sse();
+        let expected: Vec<String> = parse_sse(&sse)
+            .into_iter()
+            .map(|frame| frame.data)
+            .collect();
+        let mut stream = codex_stream(sse);
+        assert!(stream.exhausted_quota().await.is_none());
+        let mut seen = Vec::new();
+        while let Some(frame) = stream.next().await {
+            seen.push(frame.unwrap().raw);
+        }
+        assert_eq!(seen, expected);
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_opens_on_an_exhausted_plan_is_a_429_with_its_reset() {
+        let frame = json!({"type": "codex.rate_limits", "plan_type": "plus",
+            "rate_limits": {"allowed": false, "limit_reached": true,
+                "primary": {"used_percent": 100, "window_minutes": 300, "reset_after_seconds": 7200},
+                "secondary": {"used_percent": 60, "window_minutes": 10080, "reset_after_seconds": 400000}},
+            "credits": {"has_credits": false, "unlimited": false, "balance": "0"}});
+        let mut stream = codex_stream(format!(
+            "data: {frame}\n\ndata: {{\"type\":\"response.created\",\"response\":{{\"id\":\"r\"}}}}\n\n"
+        ));
+        let refusal = stream.exhausted_quota().await.unwrap();
+        assert_eq!(refusal.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(refusal.kind, "rate_limit_error");
+        assert_eq!(refusal.retry_after, Some(Duration::from_secs(7200)));
+
+        // Credits rescue an exhausted window, as they always have.
+        let mut rescued = frame.clone();
+        rescued["credits"]["has_credits"] = json!(true);
+        let mut stream = codex_stream(format!("data: {rescued}\n\n"));
+        assert!(stream.exhausted_quota().await.is_none());
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap().event,
+            UpstreamEvent::RateLimits(_)
+        ));
+        assert!(stream.next().await.is_none());
     }
 
     #[test]

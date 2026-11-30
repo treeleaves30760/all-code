@@ -556,6 +556,12 @@ pub(crate) fn status_rows(config_dir: &Path) -> Vec<(&'static str, String)> {
             format!("{routes} · on disk; nothing is being served")
         },
     ));
+    // Switches to and from a fallback profile, by any bridge - this one or a
+    // session's own. Nothing at all when none happened.
+    rows.extend(crate::bridge::failover::status_rows(
+        config_dir,
+        crate::usage::ledger::now_unix(),
+    ));
     rows
 }
 

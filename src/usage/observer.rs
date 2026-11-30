@@ -65,6 +65,39 @@ impl RequestObservation {
         }))
     }
 
+    /// The same request, opened again against another ledger: a turn a
+    /// fallback serves is that fallback's to account for, under its own
+    /// profile, provider and model. The client-side facts - streaming, wire,
+    /// output basis, the downstream ids - carry over; nothing measured does.
+    pub(crate) fn retarget(&self, ledger: Arc<Ledger>, model: &str) -> Self {
+        let (streaming, protocol, basis, ids) = {
+            let state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                state
+                    .record
+                    .timing
+                    .as_ref()
+                    .is_some_and(|timing| timing.client_streaming),
+                state.protocol,
+                state.output_basis,
+                state.record.ids.clone(),
+            )
+        };
+        let fresh = Self::new(ledger, model, streaming, protocol, basis);
+        fresh.update(|record| record.ids = ids);
+        fresh
+    }
+
+    /// Drops this observation without a row: the request it was opened for
+    /// was never sent, so there is nothing to account for.
+    pub(crate) fn discard(&self) {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .finalized = true;
+    }
+
     pub(crate) fn elapsed_us(&self) -> u64 {
         u64::try_from(self.0.start.elapsed().as_micros()).unwrap_or(u64::MAX)
     }
