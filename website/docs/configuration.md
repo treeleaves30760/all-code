@@ -224,3 +224,17 @@ that covers the Codex login and local runtimes such as Ollama.
 
 The context choice stops at step 2: with neither `--context` nor
 `context = "max"` on the profile, a session gets the model's standard window.
+
+## The remote page's files
+
+Two more entries in the config directory belong to
+[remote control](./remote-control.md):
+
+- `web/`: the remote page's `settings.json`, `themes/` and `mods/`, with an
+  `AGENTS.md` reference and `examples/`; `alc remote web check` validates it.
+- `remote.toml`: sharing — on/off, share-by-default, bind address, port, and the
+  permission ceiling. `alc config show` prints the sharing and share-by-default
+  values as comments at the end.
+
+On Windows, `credentials.toml` lives under the current user's AppData, with the
+rest of the config directory.

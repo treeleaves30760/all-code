@@ -407,3 +407,19 @@ environment values work under `--tmux`.
 `alc --dry-run` redacts API keys and auth tokens, `alc config show` prints only
 whether a profile has a key, and `alc usage` never prints a credential of any
 kind.
+
+## What `alc doctor` checks
+
+`alc doctor` reports the environment and credential paths, all nine agent
+binaries, every provider profile against all nine agents, the resolved
+per-agent defaults, a leftover GPT model pinned in `~/.claude/settings.json`,
+the Codex bridge's model, effort, context choice and `codex login` state, and
+the Antigravity CLI: agy's binary, the profile, the model source, a line on how
+other agents hand agy tasks through `alc mcp agy`, and a dimmed warning that
+`alc --codex agy` changes the official client's endpoint, which Antigravity
+does not sanction. alc never reads agy's login, so there is no login row.
+
+It also checks an enabled Ollama, llama.cpp or vLLM profile against its running
+server ([Local models](./local-models.md)), the tmux it would use for `--tmux`,
+and the remote-control posture — then prints a summary of issues with a fix for
+each, and exits non-zero when it finds one.

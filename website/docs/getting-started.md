@@ -270,4 +270,71 @@ Pending is not complete; do not stop active work merely to satisfy an update.
 
 After sessions/helpers using retained generations are done, delete `alc` and
 its adjacent `.alc` install directory. `alc config path` names the configuration
-directory; removing it also deletes locally saved API keys.
+directory; removing it also deletes locally saved API keys, and cannot be
+undone.
+
+## Build from source
+
+Rust 1.88 or newer:
+
+```sh
+cargo build --release --locked
+```
+
+The Codex bridge is alc's own code (`src/bridge/`), compiled into the binary, so
+a source build is a complete one — `alc --codex <agent>` works with nothing else
+installed. Release archives ship one binary, `alc`, for the same reason, with the
+license notices (`LICENSE`, `THIRD_PARTY.md`, `THIRD_PARTY_LICENSES/`) beside it.
+
+Useful development checks:
+
+```sh
+cargo fmt -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-targets
+```
+
+## Command reference
+
+| Command | What it does |
+| --- | --- |
+| `alc claude`, `codex`, `opencode`, `pi`, `copilot`, `goose`, `qwen`, `kimi`, `agy` | Launch that agent on its configured provider |
+| `alc config` | The configuration TUI; also `init`, `show`, `path`, `upsert`, `key`, `set-default`, `remove` ([Configuration](./configuration.md)) |
+| `alc doctor` | Binaries, credentials, compatibility, defaults, bridge and remote state; interactive on a terminal, `--plain` ([What `alc doctor` checks](./troubleshooting.md#what-alc-doctor-checks)) |
+| `alc models` | The GPT models the Codex bridge offers, or with `--agy` the Antigravity CLI's; `--refresh`, `--json` |
+| `alc mcp agy` | A stdio MCP server whose one tool hands a task to `agy --print` ([Handing tasks to agy](./providers.md#handing-tasks-to-agy)); `alc claude --with-agy` wires it into Claude Code |
+| `alc usage [weekly\|monthly\|yearly]` | Accounts/quota, the compatibility ledger, and daily token/cost statistics; a tabbed dashboard on a terminal; `--timezone`, `--chart[=PATH]`, `--wrapped[=PATH]`, `--daily`, `--monthly`, `--details`, `--offline`, `--pricing-file`, `--no-tui` (`-nt`), `--json` ([Usage](./usage.md)) |
+| `alc tps` | Client-observed TTFT and estimated/E2E tokens per second; a dashboard on a terminal; latest 20 timed requests by default (200 in the dashboard), `--include-unmeasured`, `--limit`, `--no-tui` (`-nt`), `--json` |
+| `alc update` | Verify and activate an immutable alc generation; `--check`, `--force`, `--download-only`, `--from ... --offline`, `--rollback` ([Update](#update)) |
+| `alc share <agent>` | Launch with the session mirrored to a browser page ([Remote control](./remote-control.md)) |
+| `alc sessions` | Shared sessions across generations and legacy, with each owner's page link |
+| `alc attach <id>` | Put this terminal back on a shared session |
+| `alc rename <id> <name>` | Rename a session's card on the page |
+| `alc kill <id>` | Stop a shared session |
+| `alc hub` | `status`, `start`, `stop --drain`, `stop -a`/`--all` (every owner and its sessions); otherwise multiple owners require `--runtime <id\|legacy>` to stop |
+| `alc bridge` | Durable Claude Codex/metrics host; `status`, `stop`; multiple owners require `--runtime <id\|legacy>` to stop ([Background sessions](./background-sessions.md)) |
+| `alc remote` | `status`, `url`, `on`/`off`, `auto-share`, `allow-host`, `token --rotate`, `web` |
+| `alc confirm <ticket>` | Approve a permission change a shared session asked for |
+
+`alc <command> --help` has the flags for each.
+
+Besides `--model`, `--effort`, `--context` and `--save`, `--with-agy` is also
+Claude's alc-specific flag that is not forwarded. A `--settings` you pass to
+Claude Code is merged into alc's, yours winning, because Claude Code reads only
+one. Other forwarding examples:
+
+```sh
+alc --ollama opencode run "fix the failing test"
+alc --codex claude -- -p "fix the flaky test"
+alc --codex claude -- --bg --name nightly "run the slow suite"
+```
+
+The `--` goes straight after the agent's name, before all of its flags; later
+in the line it reaches the agent as an argument of its own.
+
+`alc --codex --dry-run claude` prints the resolved agent and provider, the
+command with secrets redacted, a line for the built-in adapter when the launch
+uses one, and every file it would write. With `--share` the command carries the
+permission flag a real share would add, on every agent, and a mistyped
+`--permission` fails the dry run as it would the launch. A dry run starts no
+listener and writes nothing, including with `--metrics`.

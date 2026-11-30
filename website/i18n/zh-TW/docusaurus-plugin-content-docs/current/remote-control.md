@@ -491,3 +491,55 @@ alc confirm <ticket>
 
 頁面自己的外觀與 mods 不放在 `remote.toml`，而是在它旁邊的 `web/` 裡 —— 見
 [設定與主題](#設定與主題)與 [Mods](#mods)。
+
+## 權限層級
+
+alc 有五個層級，越後面越鬆：`plan`（只讀、只規劃，什麼都不寫）、`ask`（任何會改變
+世界的動作都先問）、`auto-edit`（改檔案不問，執行指令還是要問）、`auto`（在 agent
+自己那個沙箱的範圍內自行動作），以及 `full`（完全不設閘門）。`--permission <rung>`
+決定 session 從哪一級開始。
+
+沒有指定 `--permission` 的共享 session，在那四個 alc 拿真正的 `--help` 驗證過旗標的
+agent 上 —— Claude Code、Codex、OpenCode 和 agy（agy 自己的預設就會先問，所以 alc
+不替它加旗標）—— 會從 **ask** 開始，所以在手機上打開的連結，看到的不會是一個自行
+其是的 agent。Pi、Copilot CLI、Goose、Qwen Code 與 Kimi 則完全照它們自己的預設啟動：
+把一個沒驗證過的旗標名稱猜進 argv，換來的不是更緊的 session，而是一個根本起不來的
+session。你還是可以用 `--permission` 指名層級，alc 就會照文件把旗標傳過去 —— Pi
+除外，它根本沒有權限模型可設。session 跑著的時候頁面可以改層級，但有一個上限 ——
+預設是 `auto-edit`，在 `alc config` 的 **Sharing & remote** 畫面裡設定。
+
+超過上限時，`alc confirm` 會印出 `granted: <rung>`，接下來一分鐘內頁面可以套用這
+一次變更。沒被兌現的 ticket 五分鐘後過期 —— 而 `alc confirm` 在沒有控制終端機的
+情況下會拒絕執行，所以 agent 沒辦法自己兌現自己的 ticket。
+
+alc 為每個 agent 都記下：旗標有沒有拿真正的 `--help` 驗證過、模式到底能不能在
+session 中途改（Kimi 和 agy 只能重啟換；Pi 沒有權限模型，也沒有沙箱），以及目前的
+模式是啟動時設定的、從畫面上讀回來的，還是只是假設的。頁面會把 agent 自己的說法
+擺在 alc 的層級旁邊（`auto-edit · Accept edits`）。一個被共享的 `alc --codex claude`，
+跑的是和沒被共享的那一個同一個背景橋接。
+
+## 威脅模型補充
+
+- 瀏覽器走的 HTTP 平面，和真正建立行程的那條通道，是兩個不同的 socket，憑證也不
+  同 —— 在 Unix 上，控制通道是放在 `0700` 目錄裡的 `0600` unix socket，所以瀏覽器
+  的 token 碰不到 session 的建立。
+- alc 要求 WebSocket 升級帶 `Origin`。這一點加上 `Host` 檢查，就是用來阻擋別的
+  來源網頁透過你的瀏覽器操控你的 agent。
+- `--share` 需要兩端都是真正的終端機，輸入或輸出被重導向時會拒絕，所以像
+  `alc claude -p … > out.txt` 這種腳本用法，行為和沒有共享時完全一樣。
+
+## 頁面與 tmux 補充
+
+標題列最右邊的按鈕會打開 session 資料夾的唯讀檔案面板：可以逐層瀏覽資料夾，點一個
+檔案就在終端機旁邊閱讀；點另一個就換過去，開著的檔案有變動時會自動重新載入。
+
+不加 `--tmux` 的共享 session 是一個終端機、兩個觀看者，而一個終端機只有一種尺寸：
+它一開始是你啟動時所在的終端機的尺寸 —— 它就在那裡，正用那個尺寸畫著畫面 —— 所以
+頁面不會去動它，直到你讓頁面接手。
+
+加了 `--tmux`、尺寸在頁面手上時，比它更窄或更矮的終端機會看到畫面的左上角（用
+`ctrl-b :refresh-client -L/-R/-U/-D` 平移）。手機進入睡眠時尺寸維持原樣；沒有
+瀏覽器接上時，尺寸就停在啟動時的樣子。鍵盤也歸 tmux 管，換來的是 tmux 自己的捲動
+紀錄，以及一個 ssh 斷線也還在的 session。在 tmux 裡面跑 alc 也沒問題；`alc doctor`
+會告訴你裝的是哪一版 tmux，而 `--tmux` 只對被共享的 session 有意義 —— 沒有共享就
+傳這個旗標，它會直接說。

@@ -533,3 +533,67 @@ It is a separate file because `config.toml` refuses keys it does not recognise.
 
 The page's own look and mods live apart from `remote.toml`, in `web/` beside
 it — see [Settings and themes](#settings-and-themes) and [Mods](#mods).
+
+## Permission rungs
+
+alc has five rungs, loosest last: `plan` (reads and plans, writes nothing), `ask`
+(asks before anything that changes the world), `auto-edit` (edits files without
+asking, still asks for commands), `auto` (acts inside whatever sandbox the agent
+has), and `full` (no gate). `--permission <rung>` sets where a session starts.
+
+A shared session with no `--permission` starts at **ask** on the four agents
+whose flags alc verified against a real `--help` — Claude Code, Codex, OpenCode,
+and agy, whose own default already asks, so alc adds no flag to it — so a link
+opened on a phone is not looking at an autonomous agent there. Pi, Copilot CLI,
+Goose, Qwen Code, and Kimi launch exactly as they would on their own, because
+guessing an unverified flag name into argv produces a session that will not
+start rather than a tightened one; name the rung with `--permission` to have alc
+pass the documented flag anyway, except on Pi, which has no permission model to
+set. The page can change the rung while the session runs, up to the ceiling —
+`auto-edit` by default, set on the **Sharing & remote** screen of `alc config`.
+
+Past the ceiling, `alc confirm` prints `granted: <rung>`, and the page may apply
+that one change within the next minute. Tickets expire unredeemed after five
+minutes — and since `alc confirm` refuses to run without a controlling
+terminal, the agent cannot redeem its own ticket.
+
+For each agent alc records whether it verified the flags against a real
+`--help`, whether the mode can be changed mid-session at all (Kimi and agy are
+relaunch-only; Pi has no permission model and is not sandboxed), and whether the
+current mode was set at launch, read back off the screen, or merely assumed. The
+page shows the agent's own word beside alc's rung — `auto-edit · Accept edits`.
+A shared `alc --codex claude` runs on the same background bridge as an unshared
+one.
+
+## More on the threat model
+
+- The browser's HTTP plane and the channel that creates processes are different
+  sockets with different credentials — on Unix the control channel is a `0600`
+  unix socket in a `0700` directory, so a browser token cannot reach session
+  creation.
+- alc requires an `Origin` on the WebSocket upgrade. That, with the `Host`
+  check, is what stops a page at some other origin from driving your agent
+  through your browser.
+- `--share` needs a real terminal on both ends and refuses when input or output
+  is redirected, so a scripted `alc claude -p … > out.txt` keeps behaving
+  exactly as it does without sharing.
+
+## More on the page and tmux
+
+The button at the right end of the header opens the read-only file panel on the
+session's folder: walk its folders, and pick a file to read it beside the
+terminal; picking another swaps it, and the open file reloads while it changes.
+
+A shared session without `--tmux` is one terminal with two viewers, and a
+terminal has one size: it starts as the size of the terminal you launched from,
+which is still sitting there drawing at it, so the page leaves it alone until
+you fit it.
+
+With `--tmux`, while the page holds the size a narrower or shorter terminal
+shows the top-left corner of the screen (pan with
+`ctrl-b :refresh-client -L/-R/-U/-D`). A phone going to sleep leaves the size
+where it is; with no browser attached it stays where it launched. tmux owns the
+keyboard too, and in exchange you get tmux's scrollback and a session that
+survives an ssh drop. Running alc from inside tmux is fine; `alc doctor` says
+which tmux you have, and `--tmux` only applies to a shared session — it says so
+if you pass it without one.

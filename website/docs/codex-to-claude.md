@@ -233,3 +233,48 @@ project's `THIRD_PARTY.md` and your provider terms before using subscription
 credentials through it.
 
 :::
+
+## What it needs, and what it leaves behind
+
+`alc --codex claude` needs the `auth.json` that `codex login` writes, and
+`claude` on PATH — alc launches coding agents, it does not bundle them. It does
+not need an API key, an alc configuration file, or the `codex` binary at launch;
+that one is for running `codex login` itself and for keeping the [model
+catalog](#model-catalog) fresh. alc checks the login before it looks for the
+agent, so somebody missing both is told about `codex login` first.
+
+It writes no `config.toml`: the starter configuration, compiled into the binary,
+already carries a Codex profile and is read in memory. What it does keep is a
+model catalog cache, metadata-only usage records, and the runtime and settings
+files that let [background sessions](./background-sessions.md) survive.
+
+alc prints nothing at launch — bar one note when an `ultra` effort from your
+Codex config is clamped to `max` — so what you are looking at is Claude Code.
+
+## The picker
+
+alc passes the model list through Claude Code's
+[`modelPicker`](https://code.claude.com/docs/en/settings-reference#modelpicker)
+setting, added in Claude Code 2.1.243. The picker shows only the GPT models and
+the Default row, because Claude's own lineup cannot be served through the
+adapter; older clients ignore the setting and still get the launch default as a
+selectable entry. The Default row follows the alc default.
+
+## How the other agents are wired
+
+OpenCode, Pi, and Kimi Code CLI speak the adapter's OpenAI Responses surface
+directly; Copilot CLI, Goose, and Qwen Code speak its OpenAI Chat Completions
+surface. Each is wired in with its own mechanism — `alc-codex` in
+`OPENCODE_CONFIG_CONTENT`, an `alc-codex` `models.json` entry, an `alc-codex`
+temp config, or the same BYOK environment variables and `--auth-type` each
+already uses for the `openai` kind — pointed at the loopback adapter instead of
+an in-session picker. Codex CLI itself (`alc codex`) runs natively on its own
+login, with no bridge and its own picker.
+
+## Upstream references
+
+See OpenAI's [model selection guide](https://developers.openai.com/api/docs/guides/latest-model)
+for current upstream details. Because the bridge keeps no allowlist, a model
+alc has not been taught about is reachable on the day Codex ships it: that is
+what made `gpt-6-astra` usable in alc 1.5.0, when the hard-coded list in the
+bridge alc used to depend on was a release behind.

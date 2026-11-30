@@ -371,3 +371,18 @@ tmux 的 Windows 移植版用 ANSI 字碼頁傳遞命令列，所以路徑不是
 
 `alc --dry-run` 會遮蔽 API key 與 auth token，`alc config show` 只會顯示某個 profile
 有沒有金鑰，而 `alc usage` 不管哪一種憑證都不會印出來。
+
+## `alc doctor` 檢查哪些項目
+
+`alc doctor` 會回報環境與憑證路徑、全部九個 agent 的執行檔、每個 provider
+profile 對照全部九個 agent 的結果、解析後的各 agent 預設值、殘留在
+`~/.claude/settings.json` 裡被釘住的 GPT 模型、Codex 橋接的模型、推理強度、
+context window 選擇與 `codex login` 狀態，以及 Antigravity CLI：agy 執行檔、
+profile、模型清單來源、一行說明其他 agent 透過 `alc mcp agy` 把任務交給 agy，
+以及一行暗色警告：`alc --codex agy` 會改動官方用戶端的端點，Antigravity 並不
+認可。alc 從不讀取 agy 的登入，所以沒有登入那一列。
+
+它也會把已啟用的 Ollama、llama.cpp 或 vLLM profile 拿去對照執行中的伺服器（見
+[本機模型](./local-models.md)），檢查 `--tmux` 會用到的 tmux，以及遠端控制的
+現況 —— 最後印出一份問題摘要，每一項都附上修法；只要找到其中一個問題，就會以
+非零狀態結束。
