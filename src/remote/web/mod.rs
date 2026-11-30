@@ -328,6 +328,9 @@ impl WebDir {
 #[cfg(test)]
 mod tests {
     use super::test_support::{dir, write};
+    // Only the symlink test below, which is unix-only, names anything of the
+    // parent's; on Windows this import would be unused.
+    #[cfg(unix)]
     use super::*;
 
     #[test]
