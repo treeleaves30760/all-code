@@ -371,3 +371,15 @@ tmux 的 Windows 移植版用 ANSI 字碼頁傳遞命令列，所以路徑不是
 
 `alc --dry-run` 會遮蔽 API key 與 auth token，`alc config show` 只會顯示某個 profile
 有沒有金鑰，而 `alc usage` 不管哪一種憑證都不會印出來。
+
+## `provider '…' falls back to '…', which cannot be used`
+
+你啟動的 profile 列了一個 alc 在這個 shell 裡用不了的[備援](./configuration.md#備援-profile)：
+它沒有 API 金鑰、沒有指定模型、找不到它的 Codex 登入，或它是和這個 session 同一個
+登入的 `codex` profile。冒號後面的訊息會說明是哪一種。請修好那個 profile，或用
+`alc config upsert` 加上 `--fallback ''` 把它從清單拿掉。
+
+`alc bridge status` 印出 `fallback  codex's fallback … could not be set up`，是背景
+橋接針對它自己的環境說同一件事：通常是金鑰只存在於背景橋接從沒看到的環境變數裡。
+用 `alc config key` 把它存起來，再執行 `alc bridge stop`，讓下一個 session 啟動的
+橋接能讀到它。

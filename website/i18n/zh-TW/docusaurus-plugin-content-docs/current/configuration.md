@@ -207,3 +207,38 @@ Ollama 這類本機執行環境都屬於這種。
 
 context 選擇只到第 2 步為止：既沒有 `--context`，profile 上也沒有
 `context = "max"` 時，session 用的就是模型的標準 window。
+
+## 備援 profile
+
+profile 上的 `fallback` 列出當這個 profile 因額度拒絕橋接中的回合時，依序接手的
+profile（何時切換、停留多久，見[供應商額度用完時自動切換](./providers.md#供應商額度用完時自動切換)）：
+
+```toml
+[providers.codex]
+kind = "codex"
+fallback = ["openrouter", "codex-work"]
+
+[providers.codex-work]
+kind = "codex"
+codex_home = "/Users/you/.codex-work"
+```
+
+用 `alc config upsert` 加上 `--fallback a,b` 設定，或用 `--fallback ''` 清除。
+以下情況的清單會被拒絕：
+
+- 列了不存在的 profile、列了自己，或同一個 profile 列了兩次；
+- 和其他 profile 的清單形成循環（`codex` → `openrouter` → `codex`）；
+- 列了 `antigravity` profile，或是 alc 橋接所支援的 API（OpenAI Responses、Chat
+  Completions、Anthropic Messages）一種都不提供的 profile。`codex` profile
+  一定可以當備援。
+
+只會採用你啟動的那個 profile 自己的清單；備援自己的清單不會再往下接。已關閉的
+備援會被略過。其餘的會在啟動時於你的 shell 裡檢查，遇到無法使用的（沒有金鑰、
+沒有模型）就拒絕啟動，而不是等到主要 provider 用完那天才發現。第二個 `codex`
+profile 只有在擁有自己的 `codex_home` 時才能當備援 —— 用同一個登入就會共用剛剛
+用完的那份額度，alc 會拒絕這種設定。沒有使用的清單永遠不會寫入，所以不用這個
+功能的設定檔，儲存結果和以前完全相同。
+
+每次切換到備援與每次切回，都會附加到設定目錄裡的 `failover.jsonl` —— 只有
+profile 名稱、狀態碼與時間，不含金鑰 —— `alc bridge status` 與 `alc doctor`
+會加以摘要。刪掉它只會遺失這些歷史紀錄。

@@ -224,3 +224,71 @@ OpenRouter、DeepSeek、自訂端點，或任何 Claude Code 連得到的地方�
 
 [Codex 橋接](./codex-to-claude.md#auto-模式與提示快取)與本機伺服器原本就是這樣
 運作。
+
+## 供應商額度用完時自動切換
+
+橋接中的 session 所用的 provider 因為額度或速率上限用完而拒絕某一回合時，alc
+可以把同一個回合交給另一個 profile，讓 session 繼續下去。agent 每次請求都會送出
+整段對話，所以接手的 profile 看得到先前 provider 看過的一切。你不設定就什麼都
+不會改變：在你啟動的 profile 上列出備援即可。
+
+```toml
+[providers.codex]
+kind = "codex"
+fallback = ["openrouter", "ollama"]
+```
+
+或是 `alc config upsert codex --fallback openrouter,ollama`（給空值則清除清單）。
+備援依序嘗試；清單必須遵守的規則見[備援 profile](./configuration.md#備援-profile)。
+
+**什麼時候切換。** 只在上游於任何一段回答送到 agent 之前就拒絕、而且原因是額度
+時才切換：HTTP 429、HTTP 402（OpenRouter 與 DeepSeek 用來表示點數用完），或
+ChatGPT 方案的 Codex 額度已經用盡。400、401、403 是要由你修正的問題，會和以前
+一樣原樣顯示。伺服器錯誤（5xx）與連線失敗也不會切換 —— 它們通常在 agent 自己
+重試之前就恢復了，為了一次短暫中斷就把 session 搬走，等於讓另一個帳號替一分鐘
+就會好的問題付錢。已經回答到一半才失敗的回合，絕不會再送到任何地方。
+
+**備援跑什麼模型。** 它自己的預設模型（profile 上的 `model`），以及它有固定時
+的 `reasoning_effort`。Claude Code 看到的仍是它自己要求的模型 id；Chat
+Completions 與 Responses 的 client 會在回應裡看到備援的模型 id，就像它們在
+Codex 登入上本來就會看到上游自己對模型的稱呼一樣。
+
+**會停留多久。** 直到被拒絕的 provider 自己給出的重置時間（`retry-after`、速率
+上限的重置標頭，或 ChatGPT 方案的時間窗），沒有給的話就是五分鐘 —— 而且最多
+一小時，所以要好幾天後才重置的每週時間窗，每小時會再問一次。時間到之後的第一個
+回合會回到你啟動的 profile。若每個備援也都拒絕，仍會再問一次啟動的 profile，
+agent 收到的是它的拒絕訊息，後面附上每個備援的回應。
+
+**對話歷史。** 文字、工具呼叫與工具結果可以帶到任何 provider。推理內容則不行：
+ChatGPT 方案的推理是針對該帳號加密的，而 Claude Code 的 thinking 區塊在橋接上
+本來就不會送往上游。alc 會丟掉接收端讀不懂的部分，所以無論是備援，或是回到原本
+profile 之後，都不會因為對方留下的東西而拒絕回合。切換過之後，Codex 登入上的
+session 在這個橋接剩下的生命週期裡會失去推理的連續性，但不會掉回合。
+
+**怎麼知道發生了切換。** 不會在 agent 畫面上印任何東西。`alc bridge status` 與
+`alc doctor` 會顯示過去一天內最近一次的切換與切回，以及原因：
+
+```text
+failover  codex -> openrouter since 12 min ago · codex refused for quota: rate_limit_error (429 Too Many Requests) · asked again in 48 min
+```
+
+每次切換都會在 alc 設定目錄的 `failover.jsonl` 留下一行（只有 profile 名稱與
+狀態碼，絕不含金鑰或 provider 自己的訊息）。備援服務的每個回合都會在
+[`alc usage`](./usage.md) 裡記在備援的 profile、provider 與模型名下 —— 也就是
+真正付錢的那個帳號 —— 它在 `usage.jsonl` 的那一列會以 `failover_from` 註明原本
+啟動的 profile。被拒絕的那次請求，則是記在原 profile 名下的一筆失敗紀錄。
+
+**適用範圍。** 所有經過 alc 橋接的 session：`codex` profile 上的 Claude Code
+（透過背景橋接），或沒有 Anthropic 端點的 profile 上的 Claude Code；`codex`
+profile 上的 OpenCode、Pi、Kimi、Copilot、Goose 與 Qwen；沒有 Responses API 的
+profile 上的 Codex CLI；`codex` 或 API profile 上的 agy。直接和 provider 溝通的
+agent —— `anthropic` 或任何 Anthropic 相容端點上的 Claude Code、`codex` 上的
+Codex CLI、API profile 上的 OpenCode —— 中間沒有橋接，對它們來說 profile 的
+`fallback` 清單不會生效。
+
+**金鑰。** 備援的金鑰用該 profile 平常讀取金鑰的方式讀取，但讀取的是執行橋接的
+那個行程：一般啟動是你的 shell，共享 session 是 hub，`codex` profile 上的 Claude
+Code 則是[背景橋接](./background-sessions.md#背景橋接)。用 `alc config key` 存起來
+的金鑰在任何地方都能用；只放在環境變數裡的金鑰，只有在設了那個變數的地方能用。
+啟動時會先在你的 shell 裡檢查每一個備援，遇到無法使用的就拒絕啟動；背景橋接則會
+略過它無法設定的備援，並在 `alc bridge status` 裡說明。

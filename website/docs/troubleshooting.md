@@ -407,3 +407,18 @@ environment values work under `--tmux`.
 `alc --dry-run` redacts API keys and auth tokens, `alc config show` prints only
 whether a profile has a key, and `alc usage` never prints a credential of any
 kind.
+
+## `provider '…' falls back to '…', which cannot be used`
+
+The launched profile lists a [fallback](./configuration.md#fallback-profiles)
+alc cannot reach from this shell: it has no API key, it names no model, its
+Codex login is missing, or it is a `codex` profile on the same login as the
+session. The
+message after the colon says which. Fix that profile, or take it off the list
+with `alc config upsert <name> --fallback ''`.
+
+`alc bridge status` printing `fallback  codex's fallback … could not be set up`
+is the background bridge saying the same about its own environment: usually a
+key that only exists in an environment variable the bridge never saw. Save it
+with `alc config key <name>`, then `alc bridge stop` so the next session starts
+a bridge that reads it.
