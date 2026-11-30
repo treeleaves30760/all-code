@@ -214,3 +214,45 @@ route，新啟動使用新世代。新版 alc-managed 更新會跨行程鎖住�
 看過專案的 `THIRD_PARTY.md` 與你的 provider 條款。
 
 :::
+
+## 它需要什麼，又會留下什麼
+
+`alc --codex claude` 需要 `codex login` 寫下的 `auth.json`，以及 PATH 上的
+`claude` —— alc 負責啟動 coding agent，本身不附帶它們。它不需要 API key、alc 的
+設定檔，或啟動時的 `codex` 執行檔；那個執行檔是用來跑 `codex login` 本身，以及
+讓[模型目錄](#模型目錄)保持新鮮的。alc 會先檢查登入，再去找 agent，所以兩樣都缺
+的人會先被告知 `codex login`。
+
+它不會寫出 `config.toml`：初始設定編在執行檔裡，本來就帶著一組 Codex profile，
+在記憶體裡讀取。它會留下的是模型清單快取、純中繼資料用量紀錄，以及讓[背景
+session](./background-sessions.md) 持續運作的 runtime 與設定檔。
+
+alc 啟動時什麼都不印 —— 只有一種例外：你的 Codex 設定要的 `ultra` 強度被降到
+`max` 時會說一句 —— 所以你看到的就是 Claude Code。
+
+## 選單
+
+alc 會透過 Claude Code 的
+[`modelPicker`](https://code.claude.com/docs/en/settings-reference#modelpicker)
+設定傳入模型清單，這個設定自 Claude Code 2.1.243 起提供。選單只會顯示這些 GPT
+模型與 Default 一列，因為 Claude 自家的模型無法經由轉接器服務；舊版的 client
+會忽略這個設定，仍可拿到啟動時的預設模型作為可選項目。Default 一列跟著 alc 的
+預設值。
+
+## 其他 agent 怎麼接上
+
+OpenCode、Pi、Kimi Code CLI 會直接使用轉接器的 OpenAI Responses 介面；Copilot
+CLI、Goose、Qwen Code 則使用它的 OpenAI Chat Completions 介面。每一個都用各自
+的機制接上（`OPENCODE_CONFIG_CONTENT` 裡的 `alc-codex`、一筆 `alc-codex` 的
+`models.json` 項目、一份 `alc-codex` 暫存設定，或是每個 agent 原本用在 `openai`
+這個 kind 上、同一套 BYOK 環境變數與 `--auth-type`），只是改指向 loopback
+轉接器，而不是 session 內的選單。Codex CLI 本身（`alc codex`）則用它自己的登入
+原生執行，不經橋接，用它自己的選單。
+
+## 上游參考
+
+上游的最新細節可參考 OpenAI 的
+[模型選擇指南](https://developers.openai.com/api/docs/guides/latest-model)。
+因為橋接不保留任何允許清單，alc 沒被教過的模型在 Codex 推出的當天就叫得到：
+1.5.0 的 `gpt-6-astra` 就是這樣能用起來的 —— 當時 alc 所依賴的那個橋接裡寫死的
+清單，落後了一個版本。

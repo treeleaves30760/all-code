@@ -239,3 +239,34 @@ Four cases differ:
 
 The [Codex bridge](./codex-to-claude.md#auto-mode-and-prompt-caching) and local
 servers already worked this way.
+
+## Protocols by kind
+
+What each provider kind speaks, and whether Claude Code runs on it:
+
+| Kind | Protocols | Claude-ready? |
+| --- | --- | --- |
+| `anthropic` | anthropic | Yes |
+| `openai` | responses, chat | Yes (bridge) |
+| `openrouter` | anthropic, responses, chat | Yes |
+| `codex` | native | Yes (bridge) |
+| `antigravity` | native (`agy` only) | No (agy only; see [Antigravity](#antigravity)) |
+| `ollama` | anthropic, responses, chat | Yes |
+| `vllm` | responses, chat (+ anthropic) | Yes |
+| `llamacpp` | anthropic, responses, chat | Yes |
+| `deepseek` | chat (+ anthropic) | Yes |
+| `moonshot` | chat (+ anthropic) | Yes |
+| `zai` | chat (+ anthropic) | Yes |
+| `minimax` | chat (+ anthropic) | Yes |
+| `groq` | chat | Yes (bridge) |
+| `xai` | chat | Yes (bridge) |
+| `google` | chat | Yes (bridge) |
+| `custom` | configurable | Yes (directly or through the bridge) |
+
+For `deepseek`, `moonshot`, `zai` and `minimax`, "(+ anthropic)" is the
+separate Anthropic-compatible base URL listed under [Claude-ready without extra
+configuration](#claude-ready-without-extra-configuration), also shown by
+`alc config show`. The local servers answer Anthropic Messages at their root
+([Claude Code on a local server](#claude-code-on-a-local-server)). "Yes
+(bridge)" means Claude Code runs there through alc's bridge ([Any provider, any
+agent](#any-provider-any-agent)).

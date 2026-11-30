@@ -253,4 +253,68 @@ Windows 若鎖住入口，新交易會以錯誤結束，保留驗證過的 paylo
 
 等使用保留世代的 session／helper 都結束，再刪除 `alc` 與旁邊的 `.alc` 安裝
 目錄。設定目錄的位置由 `alc config path` 告訴你；刪掉它的同時，也會刪掉本機
-儲存的 API key。
+儲存的 API key，且無法復原。
+
+## 從原始碼建置
+
+需要 Rust 1.88 以上：
+
+```sh
+cargo build --release --locked
+```
+
+Codex 橋接是 alc 自己的程式碼（`src/bridge/`），直接編進執行檔裡，所以從
+原始碼建置就是完整的建置 —— 什麼都不用再裝，`alc --codex <agent>` 就能
+用。發行包也因為同樣的理由只放一個執行檔 `alc`，旁邊附上授權聲明
+（`LICENSE`、`THIRD_PARTY.md`、`THIRD_PARTY_LICENSES/`）。
+
+常用的開發檢查：
+
+```sh
+cargo fmt -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-targets
+```
+
+## 指令一覽
+
+| 指令 | 作用 |
+| --- | --- |
+| `alc claude`、`codex`、`opencode`、`pi`、`copilot`、`goose`、`qwen`、`kimi`、`agy` | 用該 agent 設定好的 provider 啟動它 |
+| `alc config` | 設定用的 TUI；另有 `init`、`show`、`path`、`upsert`、`key`、`set-default`、`remove`（見[設定](./configuration.md)） |
+| `alc doctor` | 執行檔、憑證、相容性、預設值，以及橋接與遠端狀態；在終端機上是互動畫面，`--plain`（見[`alc doctor` 檢查哪些項目](./troubleshooting.md#alc-doctor-檢查哪些項目)） |
+| `alc models` | Codex 橋接提供的 GPT 模型，加上 `--agy` 則是 Antigravity CLI 的模型；`--refresh`、`--json` |
+| `alc mcp agy` | stdio MCP 伺服器，唯一的工具會把任務交給 `agy --print`（見[把工作交給 agy](./providers.md#把工作交給-agy)）；`alc claude --with-agy` 會把它接進 Claude Code |
+| `alc usage [weekly\|monthly\|yearly]` | 帳號／額度、相容帳本與每日 token／成本統計；在終端機上是分頁儀表板；`--timezone`、`--chart[=PATH]`、`--wrapped[=PATH]`、`--daily`、`--monthly`、`--details`、`--offline`、`--pricing-file`、`--no-tui`（`-nt`）、`--json`（見[用量](./usage.md)） |
+| `alc tps` | 用戶端觀測的 TTFT 與估算／E2E 每秒 token 數；在終端機上是儀表板；預設最新 20 筆有 timing 的請求（儀表板為 200 筆），`--include-unmeasured`、`--limit`、`--no-tui`（`-nt`）、`--json` |
+| `alc update` | 驗證並啟用不可變的 alc 世代；`--check`、`--force`、`--download-only`、`--from ... --offline`、`--rollback`（見[更新](#更新)） |
+| `alc share <agent>` | 啟動 agent，並把 session 鏡像到網頁（見[遠端控制](./remote-control.md)） |
+| `alc sessions` | 跨世代與 legacy 的共享 session，以及各 owner 的頁面連結 |
+| `alc attach <id>` | 把這個終端機接回某個共享的 session |
+| `alc rename <id> <name>` | 替頁面上某個 session 的卡片改名 |
+| `alc kill <id>` | 停掉一個共享的 session |
+| `alc hub` | `status`、`start`、`stop --drain`、`stop -a`／`--all`（所有 owner 與其 session）；否則多個 owner 時停止須指定 `--runtime <id\|legacy>` |
+| `alc bridge` | Claude 的持續 Codex／量測 host；`status`、`stop`；多個 owner 時停止須指定 `--runtime <id\|legacy>`（見[背景 session](./background-sessions.md)） |
+| `alc remote` | `status`、`url`、`on`/`off`、`auto-share`、`allow-host`、`token --rotate`、`web` |
+| `alc confirm <ticket>` | 核准某個共享 session 提出的權限變更 |
+
+各指令有哪些旗標，`alc <command> --help` 會告訴你。
+
+除了 `--model`、`--effort`、`--context`、`--save` 之外，`--with-agy` 也是 Claude
+專用、屬於 alc、不會被轉送的旗標。你自己傳給 Claude Code 的 `--settings` 會被合併
+進 alc 那一份，衝突時以你的為準，因為 Claude Code 只讀一份。其他參數傳遞的例子：
+
+```sh
+alc --ollama opencode run "fix the failing test"
+alc --codex claude -- -p "fix the flaky test"
+alc --codex claude -- --bg --name nightly "run the slow suite"
+```
+
+`--` 要緊接在 agent 名稱後面，排在它所有旗標之前；寫得比那更後面，它就會
+變成一個參數本身，被傳到 agent 手上。
+
+`alc --codex --dry-run claude` 會印出解析後的 agent 與 provider、機密已遮蔽的
+指令、啟動有用到內建轉接器時的那一行，以及它會寫入的每一個檔案。加上
+`--share` 時，指令裡會帶著真正共享時會加上的權限旗標，每個 agent 都一樣；打錯的
+`--permission` 也會讓 dry-run 失敗，就跟真正啟動時一樣。Dry-run 不啟動
+listener，也不寫入任何東西，包含加了 `--metrics` 的情況。

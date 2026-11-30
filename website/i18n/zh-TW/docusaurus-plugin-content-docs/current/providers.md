@@ -224,3 +224,33 @@ OpenRouter、DeepSeek、自訂端點，或任何 Claude Code 連得到的地方�
 
 [Codex 橋接](./codex-to-claude.md#auto-模式與提示快取)與本機伺服器原本就是這樣
 運作。
+
+## 各 kind 支援的協定
+
+每一種 provider kind 講哪些協定，以及 Claude Code 能不能跑在上面：
+
+| Kind | 支援協定 | Claude 可用？ |
+| --- | --- | --- |
+| `anthropic` | anthropic | 可 |
+| `openai` | responses, chat | 可（橋接） |
+| `openrouter` | anthropic, responses, chat | 可 |
+| `codex` | native | 可（橋接） |
+| `antigravity` | native（只有 `agy`） | 否（只給 agy；見 [Antigravity](#antigravity)） |
+| `ollama` | anthropic, responses, chat | 可 |
+| `vllm` | responses, chat (+ anthropic) | 可 |
+| `llamacpp` | anthropic, responses, chat | 可 |
+| `deepseek` | chat (+ anthropic) | 可 |
+| `moonshot` | chat (+ anthropic) | 可 |
+| `zai` | chat (+ anthropic) | 可 |
+| `minimax` | chat (+ anthropic) | 可 |
+| `groq` | chat | 可（橋接） |
+| `xai` | chat | 可（橋接） |
+| `google` | chat | 可（橋接） |
+| `custom` | 可設定 | 可（直接或透過橋接） |
+
+對 `deepseek`、`moonshot`、`zai`、`minimax` 來說，「(+ anthropic)」指的是
+[不用額外設定就能跑 Claude](#不用額外設定就能跑-claude) 列出的那個另外的
+Anthropic 相容 base URL，`alc config show` 也看得到。本機伺服器則在根路徑上提供
+Anthropic Messages（見[在本機伺服器上跑 Claude Code](#在本機伺服器上跑-claude-code)）。
+「可（橋接）」表示 Claude Code 是透過 alc 的橋接跑在上面（見[任何 provider 接任何
+agent](#任何-provider-接任何-agent)）。

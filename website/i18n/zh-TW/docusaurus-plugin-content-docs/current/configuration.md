@@ -207,3 +207,16 @@ Ollama 這類本機執行環境都屬於這種。
 
 context 選擇只到第 2 步為止：既沒有 `--context`，profile 上也沒有
 `context = "max"` 時，session 用的就是模型的標準 window。
+
+## 遠端頁面的檔案
+
+設定目錄裡還有兩項屬於[遠端控制](./remote-control.md)：
+
+- `web/`：遠端頁面的 `settings.json`、`themes/` 與 `mods/`，附有一份 `AGENTS.md`
+  參考文件與 `examples/`；`alc remote web check` 會驗證它。
+- `remote.toml`：共享設定 —— 開或關、是否預設共享、綁定位址、port 與權限
+  上限。`alc config show` 會把 sharing 與 share-by-default 兩個值以註解
+  的形式印在輸出的最後。
+
+在 Windows 上，`credentials.toml` 和設定目錄的其他檔案一樣，位於目前使用者的
+AppData 底下。
