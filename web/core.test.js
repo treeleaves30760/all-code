@@ -1336,3 +1336,67 @@ test('every string the page uses exists, and every string is used', () => {
   assert.deepEqual(missing, [], 'used but not defined');
   assert.deepEqual(unused, [], 'defined but never used');
 });
+
+/* ------------------------------------------------------ away from desk */
+
+/* The quick actions are key presses, and exactly these three: a phone
+ * answering an agent needs to accept, back out and interrupt, and nothing
+ * here may guess at a particular agent's prompt. */
+test('the quick actions send Enter, Esc and Ctrl-C and nothing else', () => {
+  const bytes = Object.fromEntries(core.QUICK_ACTIONS.map((action) => [action.id, action.data]));
+  assert.deepEqual(bytes, { confirm: '\r', cancel: '\x1b', interrupt: '\x03' });
+});
+
+/* A double tap on Confirm would answer the agent's next prompt unread, and
+ * a double tap on Interrupt exits Claude Code. */
+test('a quick action double-tapped inside its cooldown goes through once', () => {
+  const gate = core.createQuickGate();
+  assert.equal(gate.allow('confirm', 1000), true);
+  assert.equal(gate.allow('confirm', 1200), false);
+  // The dropped press did not restart the clock.
+  assert.equal(gate.allow('confirm', 1700), true);
+  // Each action has its own clock.
+  assert.equal(gate.allow('cancel', 1710), true);
+  assert.equal(gate.allow('interrupt', 2000), true);
+  assert.equal(gate.allow('interrupt', 3000), false);
+  assert.equal(gate.allow('interrupt', 3500), true);
+  gate.reset();
+  assert.equal(gate.allow('interrupt', 3501), true);
+});
+
+test('dictation shows only where there is a recognizer, and works only over HTTPS', () => {
+  function Recognizer() {}
+  assert.deepEqual(core.dictationSupport({}), { show: false, usable: false, ctor: null });
+  assert.deepEqual(core.dictationSupport(null), { show: false, usable: false, ctor: null });
+  // The plain-HTTP LAN link: shown, so it can say why it cannot listen.
+  const lan = core.dictationSupport({ webkitSpeechRecognition: Recognizer, isSecureContext: false });
+  assert.equal(lan.show, true);
+  assert.equal(lan.usable, false);
+  assert.equal(lan.ctor, null);
+  // A tunnel's HTTPS link, or localhost.
+  const tunnel = core.dictationSupport({ SpeechRecognition: Recognizer, isSecureContext: true });
+  assert.equal(tunnel.usable, true);
+  assert.equal(tunnel.ctor, Recognizer);
+});
+
+test('dictation listens in the browser’s first language', () => {
+  assert.equal(core.dictationLang(['zh-TW', 'en-US']), 'zh-TW');
+  assert.equal(core.dictationLang(['', 'en-GB']), 'en-GB');
+  assert.equal(core.dictationLang([]), 'en-US');
+  assert.equal(core.dictationLang(undefined), 'en-US');
+});
+
+test('dictated words join the prompt with a space only where one belongs', () => {
+  assert.equal(core.mergeDictation('', ' run the tests '), 'run the tests');
+  assert.equal(core.mergeDictation('please', 'run the tests'), 'please run the tests');
+  assert.equal(core.mergeDictation('please ', 'run'), 'please run');
+  assert.equal(core.mergeDictation('請幫我', '跑測試'), '請幫我跑測試');
+  assert.equal(core.mergeDictation('fix', '測試'), 'fix測試');
+  assert.equal(core.mergeDictation('keep this', ''), 'keep this');
+});
+
+test('a recognition result list reads as one transcript', () => {
+  const results = [[{ transcript: 'run the ' }], [{ transcript: 'tests' }], [], null];
+  assert.equal(core.transcriptOf(results), 'run the tests');
+  assert.equal(core.transcriptOf(undefined), '');
+});

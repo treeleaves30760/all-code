@@ -1370,8 +1370,112 @@ body[data-sizing="session"] #terminal > .xterm {
  * the refusal as JSON. #permLabel stays: which mode an agent is in is worth
  * knowing even when it is not yours to change. */
 body.viewer #composer,
-body.viewer .keys {
+body.viewer .keys,
+body.viewer .quick {
   display: none;
+}
+
+/* ---- quick answers ----
+ *
+ * Enter, Esc and Ctrl-C as three thumb-sized buttons along the bottom, just
+ * above the composer, for answering an agent from a phone without hunting
+ * along the key row. Only on a narrow or touch screen: on a desktop the key
+ * row and a real keyboard already do this, and every pixel of height here
+ * would be a terminal row taken away. */
+.quick {
+  display: none;
+}
+
+@media (max-width: 899px), (pointer: coarse) {
+  .quick {
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--s2);
+    padding: var(--s2) max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
+    background: var(--surface);
+    border-top: 1px solid var(--line);
+  }
+
+  /* The quick row sits on the composer; one rule between them is enough. */
+  .quick + #composer {
+    border-top: 0;
+  }
+}
+
+.quick button {
+  min-height: 48px;
+  min-width: 44px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.15;
+  background: var(--raised);
+  border-color: var(--line);
+  border-bottom-width: 2px;
+  border-bottom-color: var(--line-strong);
+  border-radius: var(--r-md);
+  touch-action: manipulation;
+}
+
+.quick .quick-key {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.quick .quick-confirm {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.quick .quick-interrupt {
+  color: var(--danger);
+}
+
+.quick button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+/* The microphone: beside Send, the same height, a lit ring while it listens. */
+.dictate {
+  flex: 0 0 auto;
+  align-self: stretch;
+  min-width: 44px;
+  min-height: 40px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--raised);
+  border-radius: var(--r-md);
+  touch-action: manipulation;
+}
+
+.dictate.listening {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  animation: dictate-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes dictate-pulse {
+  50% {
+    box-shadow: 0 0 0 4px var(--danger-soft);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dictate.listening {
+    animation: none;
+  }
 }
 
 body.viewer .perm select,
@@ -4009,6 +4113,7 @@ body[data-backdrop] #files,
 body[data-backdrop] .dock,
 body[data-backdrop] .perm,
 body[data-backdrop] .keys,
+body[data-backdrop] .quick,
 body[data-backdrop] #composer {
   background: color-mix(in srgb, var(--surface) 82%, transparent);
   backdrop-filter: blur(10px);

@@ -163,6 +163,10 @@
       <symbol id="i-terminal" viewBox="0 0 16 16">
         <path d="m3.5 4.5 3 3.5-3 3.5M8.5 11.5h4" />
       </symbol>
+      <symbol id="i-mic" viewBox="0 0 16 16">
+        <rect x="5.75" y="1.75" width="4.5" height="8" rx="2.25" />
+        <path d="M3.25 7.5a4.75 4.75 0 0 0 9.5 0M8 12.25v2" />
+      </symbol>
       <symbol id="i-check" viewBox="0 0 16 16">
         <path d="m3.5 8.5 3 3 6-7" />
       </symbol>
@@ -420,6 +424,11 @@
 
         <div id="keys" class="keys" role="group" aria-label="Terminal keys"></div>
 
+        <!-- Large answers for a phone: Enter, Esc and Ctrl-C as thumb-sized
+             buttons. Laid out only on a narrow or touch screen; app.css
+             decides that, and a read-only link never sees them. -->
+        <div id="quick" class="quick" role="group"></div>
+
         <form id="composer">
           <textarea
             id="compose"
@@ -430,6 +439,10 @@
             autocorrect="off"
             spellcheck="false"
           ></textarea>
+          <!-- Shown only where the browser has speech recognition. -->
+          <button type="button" id="dictate" class="dictate" aria-pressed="false" hidden>
+            <svg class="glyph" aria-hidden="true"><use href="#i-mic" /></svg>
+          </button>
           <button type="submit" id="send"></button>
         </form>
           </div>
