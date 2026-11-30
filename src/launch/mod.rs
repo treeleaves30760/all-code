@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,11 @@ use crate::config::{
     atomic_write,
 };
 use crate::model_catalog::ModelInfo;
+
+mod process;
+
+pub(crate) use process::run_session_command;
+use process::{agent_binary_override, exit_code, is_secret_env, resolve_program, shell_quote};
 
 #[derive(Debug, Clone, Default)]
 pub struct LaunchOverrides {
@@ -826,46 +831,6 @@ fn redact_secret_env(document: &mut serde_json::Value) {
     }
 }
 
-/// `alc claude attach|logs|stop|kill|respawn|rm|daemon …`: straight to Claude
-/// Code, which manages its background sessions itself. The session already
-/// carries its settings file, and waking it runs the helper that starts the
-/// bridge, so alc adds nothing but the Claude Code config directory a pinned
-/// profile names - and records no launch, because none starts.
-pub(crate) fn run_session_command(
-    store: &Store,
-    requested_provider: Option<&str>,
-    args: &[OsString],
-    dry_run: bool,
-) -> Result<u8> {
-    let (profile_name, provider) = store.config.resolve(Agent::Claude, requested_provider)?;
-    let program = agent_binary_override(Agent::Claude).unwrap_or_else(|| OsString::from("claude"));
-    let config_dir = provider.pinned_claude_config_dir().map(OsString::from);
-    if dry_run {
-        let mut parts = Vec::new();
-        if let Some(dir) = &config_dir {
-            parts.push(format!("CLAUDE_CONFIG_DIR={}", shell_quote(dir)));
-        }
-        parts.push(shell_quote(&program));
-        parts.extend(args.iter().map(|arg| shell_quote(arg)));
-        println!(
-            "agent: claude\nprovider: {profile_name} ({})\ncommand: {}",
-            provider.kind,
-            parts.join(" ")
-        );
-        return Ok(0);
-    }
-    let program = resolve_program(&program, Agent::Claude)?;
-    let mut command = Command::new(&program);
-    command.args(args);
-    if let Some(dir) = &config_dir {
-        command.env("CLAUDE_CONFIG_DIR", dir);
-    }
-    let status = command
-        .status()
-        .with_context(|| format!("failed to launch {}", program.display()))?;
-    Ok(exit_code(status))
-}
-
 /// The in-process bridge plan for a kind reached through alc's bridge - the
 /// Codex login - or `None` for a kind an agent reaches directly.
 pub(crate) fn bridge_plan(
@@ -1199,66 +1164,6 @@ pub(crate) fn has_option(args: &[OsString], long: &str, short: &str) -> bool {
 pub(crate) fn prepend_args(spec: &mut LaunchSpec, args: &[&str]) {
     for (offset, arg) in args.iter().enumerate() {
         spec.args.insert(offset, OsString::from(*arg));
-    }
-}
-
-fn agent_binary_override(agent: Agent) -> Option<OsString> {
-    let name = match agent {
-        Agent::Claude => "ALC_CLAUDE_BIN",
-        Agent::Codex => "ALC_CODEX_BIN",
-        Agent::Opencode => "ALC_OPENCODE_BIN",
-        Agent::Pi => "ALC_PI_BIN",
-        Agent::Copilot => "ALC_COPILOT_BIN",
-        Agent::Goose => "ALC_GOOSE_BIN",
-        Agent::Qwen => "ALC_QWEN_BIN",
-        Agent::Kimi => "ALC_KIMI_BIN",
-        Agent::Agy => "ALC_AGY_BIN",
-    };
-    env::var_os(name).filter(|value| !value.is_empty())
-}
-
-fn resolve_program(program: &OsStr, agent: Agent) -> Result<PathBuf> {
-    let as_path = PathBuf::from(program);
-    if as_path.components().count() > 1 || as_path.is_absolute() {
-        if as_path.exists() {
-            return Ok(as_path);
-        }
-        bail!(
-            "configured {agent} binary does not exist: {}",
-            as_path.display()
-        );
-    }
-    which::which(program).with_context(|| {
-        format!(
-            "'{agent}' is not installed or not on PATH; install it first, then retry `alc {agent}`"
-        )
-    })
-}
-
-fn exit_code(status: ExitStatus) -> u8 {
-    status
-        .code()
-        .and_then(|code| u8::try_from(code).ok())
-        .unwrap_or(1)
-}
-
-fn is_secret_env(name: &OsStr) -> bool {
-    let upper = name.to_string_lossy().to_ascii_uppercase();
-    upper.contains("API_KEY") || upper.contains("AUTH_TOKEN") || upper.ends_with("_TOKEN")
-}
-
-fn shell_quote(value: &OsStr) -> String {
-    let value = value.to_string_lossy();
-    if value.is_empty() {
-        return "''".to_owned();
-    }
-    if value
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || "-._/:=@".contains(character))
-    {
-        value.into_owned()
-    } else {
-        format!("'{}'", value.replace('\'', "'\\''"))
     }
 }
 
