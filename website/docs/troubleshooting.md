@@ -425,3 +425,18 @@ It also checks an enabled Ollama, llama.cpp or vLLM profile against its running
 server ([Local models](./local-models.md)), the tmux it would use for `--tmux`,
 and the remote-control posture — then prints a summary of issues with a fix for
 each, and exits non-zero when it finds one.
+
+## `provider '…' falls back to '…', which cannot be used`
+
+The launched profile lists a [fallback](./configuration.md#fallback-profiles)
+alc cannot reach from this shell: it has no API key, it names no model, its
+Codex login is missing, or it is a `codex` profile on the same login as the
+session. The
+message after the colon says which. Fix that profile, or take it off the list
+with `alc config upsert <name> --fallback ''`.
+
+`alc bridge status` printing `fallback  codex's fallback … could not be set up`
+is the background bridge saying the same about its own environment: usually a
+key that only exists in an environment variable the bridge never saw. Save it
+with `alc config key <name>`, then `alc bridge stop` so the next session starts
+a bridge that reads it.

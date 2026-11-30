@@ -617,6 +617,17 @@ pub struct Provider {
     /// API key.
     pub claude_config_dir: Option<String>,
     pub enabled: bool,
+    /// Profiles that answer a bridged turn this one refuses for quota, in the
+    /// order they are tried (`crate::bridge::failover`).
+    ///
+    /// Opt-in and empty by default, which is the whole safety argument: a
+    /// profile that names none is served exactly as before. Only this
+    /// profile's own list is read when it is the one launched; a fallback's
+    /// list is not followed, so a chain is spelled out in full where it is
+    /// meant. Written after every other field, and only when non-empty, so a
+    /// config that never used it saves byte for byte as it always did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<String>,
 }
 
 impl Default for Provider {
@@ -675,6 +686,7 @@ impl Provider {
             codex_home: None,
             claude_config_dir: None,
             enabled: true,
+            fallback: Vec::new(),
         }
     }
 
@@ -834,6 +846,24 @@ impl Provider {
         {
             return None;
         }
+        self.api_wire()
+    }
+
+    /// The wire alc's bridge would speak to this profile's own API, whichever
+    /// agent is asking: the preference [`Provider::bridge_wire`] applies once
+    /// it has decided the agent needs a translation at all. A fallback is
+    /// always reached through the bridge, so this is the question a fallback
+    /// is asked. `None` for a login rather than an API (Codex, Antigravity)
+    /// and for a profile that offers nothing the bridge speaks.
+    pub fn api_wire(&self) -> Option<ApiWire> {
+        if matches!(self.kind, ProviderKind::Codex | ProviderKind::Antigravity)
+            || matches!(
+                self.protocol,
+                Protocol::CodexNative | Protocol::AntigravityNative
+            )
+        {
+            return None;
+        }
         let openai = self.effective_base_url().is_some();
         if openai && self.protocol == Protocol::OpenaiResponses {
             Some(ApiWire::Responses)
@@ -949,6 +979,7 @@ impl Config {
             }
             provider.validate_account_dirs(name)?;
         }
+        self.validate_fallbacks()?;
         for agent in Agent::ALL {
             let default_name = self.defaults.get(agent);
             match self.providers.get(default_name) {
@@ -969,6 +1000,72 @@ impl Config {
                 // once the user actually launches that agent (resolve reports it).
                 _ => {}
             }
+        }
+        Ok(())
+    }
+
+    /// Refuses a `fallback` list the bridge could not follow.
+    ///
+    /// Checked for every profile, turned off or not: the names are structure,
+    /// and a list that points nowhere is a mistake whichever profile is on
+    /// today. A turned-off fallback is not an error here - it is skipped when
+    /// a turn needs it, so turning a profile off never invalidates the file.
+    ///
+    /// Cycles are refused although only the launched profile's own list is
+    /// ever followed: `a` naming `b` while `b` names `a` reads as a chain,
+    /// and refusing it now keeps the meaning of today's configs unchanged if
+    /// lists are ever followed further.
+    fn validate_fallbacks(&self) -> Result<()> {
+        for (name, provider) in &self.providers {
+            for (position, fallback) in provider.fallback.iter().enumerate() {
+                if fallback == name {
+                    bail!(
+                        "provider '{name}' lists itself as a fallback; remove it from `fallback`"
+                    );
+                }
+                if provider.fallback[..position].contains(fallback) {
+                    bail!("provider '{name}' lists fallback '{fallback}' twice");
+                }
+                let Some(target) = self.providers.get(fallback) else {
+                    bail!(
+                        "provider '{name}' falls back to '{fallback}', which does not exist; run `alc config` to see the profiles"
+                    );
+                };
+                if target.kind == ProviderKind::Antigravity {
+                    bail!(
+                        "provider '{name}' falls back to '{fallback}', but agy's login is agy's alone and alc's bridge does not use it"
+                    );
+                }
+                if target.kind != ProviderKind::Codex && target.api_wire().is_none() {
+                    bail!(
+                        "provider '{name}' falls back to '{fallback}' ({}), which alc's bridge cannot serve; a fallback must be a codex profile or speak OpenAI Responses, Chat Completions or Anthropic Messages",
+                        target.kind
+                    );
+                }
+            }
+        }
+        for start in self.providers.keys() {
+            let mut path = vec![start.as_str()];
+            self.refuse_cycle(&mut path)?;
+        }
+        Ok(())
+    }
+
+    fn refuse_cycle<'a>(&'a self, path: &mut Vec<&'a str>) -> Result<()> {
+        let Some(last) = path.last().copied() else {
+            return Ok(());
+        };
+        let Some(provider) = self.providers.get(last) else {
+            return Ok(());
+        };
+        for next in &provider.fallback {
+            if path.contains(&next.as_str()) {
+                path.push(next);
+                bail!("provider fallbacks form a cycle: {}", path.join(" -> "));
+            }
+            path.push(next);
+            self.refuse_cycle(path)?;
+            path.pop();
         }
         Ok(())
     }
@@ -1966,5 +2063,82 @@ mod secret_write_tests {
         atomic_write(&path, b"first", false).unwrap();
         atomic_write(&path, b"second", false).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+    }
+
+    fn with_fallback(name: &str, fallback: &[&str]) -> Config {
+        let mut config = Config::default();
+        config.providers.get_mut(name).unwrap().fallback =
+            fallback.iter().map(|name| (*name).to_owned()).collect();
+        config
+    }
+
+    #[test]
+    fn a_fallback_list_round_trips_and_an_unused_one_is_never_written() {
+        let text = toml::to_string_pretty(&Config::default()).unwrap();
+        assert!(!text.contains("fallback"), "{text}");
+        let config = with_fallback("codex", &["openrouter", "ollama"]);
+        config.validate().unwrap();
+        let text = toml::to_string_pretty(&config).unwrap();
+        let read: Config = toml::from_str(&text).unwrap();
+        assert_eq!(read.providers["codex"].fallback, ["openrouter", "ollama"]);
+    }
+
+    #[test]
+    fn a_fallback_that_does_not_exist_is_refused_by_name() {
+        let error = with_fallback("codex", &["nowhere"])
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("'codex' falls back to 'nowhere'"), "{error}");
+        assert!(error.contains("does not exist"), "{error}");
+    }
+
+    #[test]
+    fn a_fallback_cycle_or_self_reference_is_refused() {
+        let error = with_fallback("codex", &["codex"])
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("lists itself"), "{error}");
+
+        let mut config = with_fallback("codex", &["openrouter"]);
+        config.providers.get_mut("openrouter").unwrap().fallback = vec!["codex".to_owned()];
+        let error = config.validate().unwrap_err().to_string();
+        assert!(error.contains("form a cycle"), "{error}");
+        assert!(
+            error.contains("codex -> openrouter -> codex")
+                || error.contains("openrouter -> codex -> openrouter"),
+            "{error}"
+        );
+
+        let error = with_fallback("codex", &["openrouter", "openrouter"])
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("twice"), "{error}");
+    }
+
+    #[test]
+    fn a_fallback_must_be_something_the_bridge_can_serve() {
+        let error = with_fallback("codex", &["antigravity"])
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("agy's login is agy's alone"), "{error}");
+
+        let mut config = with_fallback("codex", &["odd"]);
+        let mut odd = Provider::for_kind(ProviderKind::Custom);
+        odd.base_url = Some("https://example.invalid/v1".to_owned());
+        odd.model = "m".to_owned();
+        odd.protocol = Protocol::CodexNative;
+        config.providers.insert("odd".to_owned(), odd);
+        let error = config.validate().unwrap_err().to_string();
+        assert!(error.contains("cannot serve"), "{error}");
+
+        // A Codex login and every API kind the starter config ships are fine,
+        // and a turned-off fallback is not a reason to refuse the file.
+        let mut config = with_fallback("openrouter", &["codex", "anthropic", "openai", "vllm"]);
+        config.providers.get_mut("vllm").unwrap().model = "m".to_owned();
+        config.validate().unwrap();
     }
 }

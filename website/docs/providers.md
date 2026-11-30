@@ -270,3 +270,87 @@ configuration](#claude-ready-without-extra-configuration), also shown by
 ([Claude Code on a local server](#claude-code-on-a-local-server)). "Yes
 (bridge)" means Claude Code runs there through alc's bridge ([Any provider, any
 agent](#any-provider-any-agent)).
+
+## Failover when a provider runs out
+
+When the provider behind a bridged session refuses a turn because its quota
+or rate limit is spent, alc can hand that same turn to another profile and let
+the session carry on. The agent sends the whole conversation with every
+request, so the profile that takes over sees everything the first one did.
+Nothing changes unless you ask for it: list the fallbacks on the profile you
+launch.
+
+```toml
+[providers.codex]
+kind = "codex"
+fallback = ["openrouter", "ollama"]
+```
+
+or `alc config upsert codex --fallback openrouter,ollama` (an empty value
+clears the list). Fallbacks are tried in order; [Fallback
+profiles](./configuration.md#fallback-profiles) has the rules a list must
+follow.
+
+**When it switches.** Only when the upstream says no before any of the answer
+has reached the agent, and only for quota: HTTP 429, HTTP 402 (out of credits,
+as OpenRouter and DeepSeek say it), or a ChatGPT plan whose Codex quota is
+exhausted. A 400, 401 or 403 is yours to fix and is shown as it always was.
+Server errors (5xx) and connection failures do not switch either — they are
+usually over before the agent's own retry, and moving a session for an outage
+would bill another account for something that clears in a minute. A turn that
+fails halfway through is never re-sent anywhere.
+
+**What the fallback runs.** Its own default model (`model` on its profile), and
+its own `reasoning_effort` when it pins one. Claude Code keeps seeing the model
+id it asked for; the Chat Completions and Responses clients see the fallback's
+model id in the answer, as they already see the upstream's own name for the
+model on the Codex login.
+
+**How long it stays.** Until the refused provider's own reset time, when it
+gives one (`retry-after`, the rate-limit reset headers, or the ChatGPT plan's
+window), otherwise five minutes — and never more than an hour, so a weekly
+window that resets in days is asked again hourly. The first turn after that
+goes back to the launched profile. If every fallback refuses too, the launched
+profile is asked anyway, and the agent gets its refusal with each fallback's
+answer appended.
+
+**History.** Text, tool calls and tool results carry over to any provider.
+Reasoning does not: a ChatGPT plan's reasoning is encrypted for that account,
+and Claude Code's thinking blocks are never sent upstream on the bridge. alc
+drops what the receiving side cannot read, so neither the fallback nor the
+launched profile, once it is back, refuses a turn over the other's leftovers.
+After a switch, a session on the Codex login loses reasoning continuity for
+the rest of that bridge's life; it does not lose turns.
+
+**Finding out.** Nothing is printed over the agent. `alc bridge status` and
+`alc doctor` show the latest switch and return of the last day, and why:
+
+```text
+failover  codex -> openrouter since 12 min ago · codex refused for quota: rate_limit_error (429 Too Many Requests) · asked again in 48 min
+```
+
+Each switch is a line in `failover.jsonl` in alc's config directory (profile
+names and status codes only, never a key or the provider's own message). Every
+turn a fallback serves is counted in [`alc usage`](./usage.md) under the
+fallback's profile, provider and model — the account that actually paid for it
+— and its row in `usage.jsonl` names the launched profile as `failover_from`.
+The refused request is a failed row under the launched profile.
+
+**Where it works.** Every session that runs through alc's bridge: Claude Code
+on a `codex` profile (through the background bridge) or on a profile with no
+Anthropic endpoint; OpenCode, Pi, Kimi, Copilot, Goose and Qwen on a `codex`
+profile; Codex CLI on a profile with no Responses API; agy on a `codex` or API
+profile. An agent that talks to its provider natively — Claude Code on
+`anthropic` or any Anthropic-compatible endpoint, Codex CLI on `codex`,
+OpenCode on an API profile — has no bridge in between, and the profile's
+`fallback` list is not used for it.
+
+**Keys.** A fallback's key is read the way that profile's key is always read,
+but by the process running the bridge: your shell for an ordinary launch, the
+hub for a shared session, the [background
+bridge](./background-sessions.md#the-background-bridge) for Claude Code on a
+Codex profile. A key saved with `alc config key <name>` works everywhere; one
+that lives only in an environment variable works where that variable is set.
+The launch checks every fallback in your shell first and refuses to start with
+one it cannot use; the background bridge leaves out one it cannot set up and
+says so in `alc bridge status`.

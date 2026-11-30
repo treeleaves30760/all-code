@@ -387,3 +387,15 @@ profile、模型清單來源、一行說明其他 agent 透過 `alc mcp agy` 把
 [本機模型](./local-models.md)），檢查 `--tmux` 會用到的 tmux，以及遠端控制的
 現況 —— 最後印出一份問題摘要，每一項都附上修法；只要找到其中一個問題，就會以
 非零狀態結束。
+
+## `provider '…' falls back to '…', which cannot be used`
+
+你啟動的 profile 列了一個 alc 在這個 shell 裡用不了的[備援](./configuration.md#備援-profile)：
+它沒有 API 金鑰、沒有指定模型、找不到它的 Codex 登入，或它是和這個 session 同一個
+登入的 `codex` profile。冒號後面的訊息會說明是哪一種。請修好那個 profile，或用
+`alc config upsert` 加上 `--fallback ''` 把它從清單拿掉。
+
+`alc bridge status` 印出 `fallback  codex's fallback … could not be set up`，是背景
+橋接針對它自己的環境說同一件事：通常是金鑰只存在於背景橋接從沒看到的環境變數裡。
+用 `alc config key` 把它存起來，再執行 `alc bridge stop`，讓下一個 session 啟動的
+橋接能讀到它。

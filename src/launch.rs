@@ -343,7 +343,11 @@ impl LaunchSpec {
 /// has a key anyway: a vLLM or llama.cpp server started with `--api-key`.
 /// Without it `alc config key` on a vLLM, Ollama, or custom profile saves a key
 /// that every agent builder skips, and the server answers each launch with 401.
-fn with_key_auth<'a>(store: &Store, profile: &str, provider: &'a Provider) -> Cow<'a, Provider> {
+pub(crate) fn with_key_auth<'a>(
+    store: &Store,
+    profile: &str,
+    provider: &'a Provider,
+) -> Cow<'a, Provider> {
     if provider.auth != AuthStyle::None || store.credentials.key_for(profile, provider).is_none() {
         return Cow::Borrowed(provider);
     }
@@ -422,6 +426,27 @@ pub fn build(
     // path resolving to nothing costs a restore, not a launch.
     if spec.codex_route().is_some() {
         spec.claude_settings_file = agents::claude::user_settings_path(provider);
+    }
+
+    // The profile's fallbacks, checked in the same shell, so a missing key or
+    // login is said before the agent starts rather than found out the day the
+    // primary runs dry. The bridge resolves them again where it runs. A launch
+    // the bridge does not carry has nothing in between to fail over, and its
+    // list is not read at all.
+    if spec.is_bridged() {
+        for (name, plan) in
+            crate::bridge::failover::resolve(store, profile_name, spec.codex_auth_file.as_deref())
+        {
+            let plan = plan.with_context(|| {
+                format!(
+                    "provider '{profile_name}' falls back to '{name}', which cannot be used; \
+                     fix it or remove it from `fallback`"
+                )
+            })?;
+            if let Some(key) = plan.key().map(str::to_owned) {
+                spec.mark_secret_value(&key);
+            }
+        }
     }
 
     // Recorded once here rather than at each builder's own resolution site:
@@ -893,6 +918,45 @@ pub(crate) fn api_bridge_plan(
              {profile_name} --model <id>` or pass --model"
         );
     }
+    let endpoint = api_endpoint(store, profile_name, provider, wire)?;
+    if let Some(key) = &endpoint.key {
+        spec.mark_secret_value(key);
+    }
+    let effort = overrides.reasoning_effort.or(provider.reasoning_effort);
+    let options = if overrides.model_options.is_empty() {
+        vec![ModelInfo {
+            id: model.clone(),
+            name: model.clone(),
+            description: format!("{model} through '{profile_name}' ({})", wire.as_str()),
+            context_window: overrides.context_window.unwrap_or(128_000),
+            max_context_window: 0,
+            default_effort: effort.unwrap_or(ReasoningEffort::Medium),
+            supported_efforts: vec![effort.unwrap_or(ReasoningEffort::Medium)],
+            priority: None,
+        }]
+    } else {
+        overrides.model_options.clone()
+    };
+    Ok(Some(BridgePlan {
+        model,
+        effort,
+        context_window: overrides.context_window,
+        options,
+        api,
+        upstream: Some(endpoint),
+    }))
+}
+
+/// Where the bridge sends `profile_name`'s turns over `wire`, and the key it
+/// signs them with, read the way this profile's key is always read. Shared by
+/// a launch's own plan and by a fallback's (`bridge::failover`), so a profile
+/// reached as a fallback is reached exactly as it would be launched.
+pub(crate) fn api_endpoint(
+    store: &Store,
+    profile_name: &str,
+    provider: &Provider,
+    wire: crate::config::ApiWire,
+) -> Result<crate::config::ApiEndpoint> {
     let url = match wire {
         crate::config::ApiWire::Responses | crate::config::ApiWire::Chat => {
             let base = openai_style_base_url(provider)
@@ -923,38 +987,13 @@ pub(crate) fn api_bridge_plan(
         }
         AuthStyle::ApiKey | AuthStyle::Bearer => Some(key_or_error(profile_name, provider, saved)?),
     };
-    if let Some(key) = &key {
-        spec.mark_secret_value(key);
-    }
-    let effort = overrides.reasoning_effort.or(provider.reasoning_effort);
-    let options = if overrides.model_options.is_empty() {
-        vec![ModelInfo {
-            id: model.clone(),
-            name: model.clone(),
-            description: format!("{model} through '{profile_name}' ({})", wire.as_str()),
-            context_window: overrides.context_window.unwrap_or(128_000),
-            max_context_window: 0,
-            default_effort: effort.unwrap_or(ReasoningEffort::Medium),
-            supported_efforts: vec![effort.unwrap_or(ReasoningEffort::Medium)],
-            priority: None,
-        }]
-    } else {
-        overrides.model_options.clone()
-    };
-    Ok(Some(BridgePlan {
-        model,
-        effort,
-        context_window: overrides.context_window,
-        options,
-        api,
-        upstream: Some(crate::config::ApiEndpoint {
-            kind: provider.kind,
-            wire,
-            url,
-            auth: provider.auth,
-            key,
-        }),
-    }))
+    Ok(crate::config::ApiEndpoint {
+        kind: provider.kind,
+        wire,
+        url,
+        auth: provider.auth,
+        key,
+    })
 }
 
 pub(crate) fn resolve_codex_model(provider: &Provider) -> Result<String> {
@@ -1319,7 +1358,29 @@ impl Bridge {
         // rather than inside `block_on`: blocking I/O does not belong on an
         // async worker. A failure is reported as itself, before a port is
         // even reserved.
+        // The profile's fallbacks, read where this bridge runs: a shared
+        // session's hub reads keys and logins from its own environment.
+        let failover = crate::bridge::failover::for_bridge(
+            crate::bridge::failover::Setup {
+                config_dir,
+                primary: &spec.provider_name,
+                agent: spec.agent,
+                primary_login: plan
+                    .upstream
+                    .is_none()
+                    .then_some(native.auth_file.as_path()),
+                primary_cooldown: std::sync::Arc::default(),
+                ledger: native.ledger.clone(),
+            },
+            &|auth_file| {
+                std::sync::Arc::new(crate::bridge::auth::AuthManager::new(auth_file.to_owned()))
+            },
+        );
         let state = crate::bridge::BridgeState::new(native)
+            .map(|state| match failover {
+                Some(failover) => state.with_failover(failover),
+                None => state,
+            })
             .map(std::sync::Arc::new)
             .map_err(|error| anyhow::anyhow!("the {adapter} could not start: {error:#}"))?;
 

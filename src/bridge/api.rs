@@ -127,6 +127,7 @@ async fn open(
         if status.is_success() {
             return Ok(response);
         }
+        let headers = response.headers().clone();
         let refusal = response.bytes().await.unwrap_or_default();
         if status == StatusCode::BAD_REQUEST
             && attempt < REFUSAL_RETRIES
@@ -134,7 +135,14 @@ async fn open(
         {
             continue;
         }
-        return Err(refused(api, status, &refusal));
+        return Err(
+            refused(api, status, &refusal).with_retry_after(super::failover::retry_hint(
+                status,
+                &headers,
+                &refusal,
+                crate::usage::ledger::now_unix(),
+            )),
+        );
     }
     unreachable!("the loop returns on the last attempt")
 }

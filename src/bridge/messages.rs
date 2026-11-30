@@ -1312,7 +1312,9 @@ async fn messages(
 ) -> Result<Response, BridgeError> {
     let affinity = RequestAffinity::from_headers(headers);
     let mut request = parse(body)?;
-    let api = matches!(state.upstream, super::Upstream::Api(_));
+    // A fallback may be an API even when this bridge's own upstream is not;
+    // chatgpt.com never sees either field, which are not serialised for it.
+    let api = matches!(state.upstream, super::Upstream::Api(_)) || state.failover.is_some();
     serve_codex_model(&state.config, &mut request);
     let mut upstream_request = to_upstream(&request, affinity.as_ref())?;
     if api {
