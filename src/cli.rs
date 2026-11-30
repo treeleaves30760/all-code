@@ -592,7 +592,7 @@ enum ConfigCommand {
     /// Print alc's configuration paths.
     Path,
     /// Create or update a provider profile without the TUI.
-    Upsert(UpsertArgs),
+    Upsert(Box<UpsertArgs>),
     /// Remove a provider profile.
     Remove {
         /// Provider profile name.
@@ -671,6 +671,11 @@ struct UpsertArgs {
     /// Empty clears it.
     #[arg(long, value_name = "DIR")]
     claude_config_dir: Option<String>,
+
+    /// Profiles that take a bridged turn this one refuses for quota, tried in
+    /// order (comma-separated). Empty clears the list.
+    #[arg(long, value_name = "NAMES")]
+    fallback: Option<String>,
 
     /// Disable this profile without deleting it.
     #[arg(long, conflicts_with = "enable")]
@@ -1740,7 +1745,7 @@ fn run_config(store: &mut Store, args: ConfigArgs) -> Result<u8> {
             Ok(0)
         }
         Some(ConfigCommand::Upsert(args)) => {
-            upsert(store, args)?;
+            upsert(store, *args)?;
             store.save()?;
             println!(
                 "saved provider configuration to {}",
@@ -1836,6 +1841,14 @@ fn upsert(store: &mut Store, args: UpsertArgs) -> Result<()> {
     }
     if let Some(dir) = args.claude_config_dir {
         provider.claude_config_dir = non_empty(dir);
+    }
+    if let Some(names) = args.fallback {
+        provider.fallback = names
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
     }
     if args.disable {
         provider.enabled = false;
