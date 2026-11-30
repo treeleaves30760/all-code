@@ -3,7 +3,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use std::time::Duration;
+
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agents::claude_settings::{
@@ -515,9 +518,11 @@ pub(crate) fn resolve_claude_config_dir(
 ///
 /// alc still cannot stop Claude Code writing its own settings. What it does
 /// instead is read this before a bridged launch and put the value back when
-/// the agent exits (`DefaultModelGuard`), which leaves `alc doctor` reading
-/// it for the cases a guard cannot cover: a session killed outright, and a
-/// pin written by an alc older than 1.8.0.
+/// the agent exits (`DefaultModelGuard`). A session killed outright leaves a
+/// record that the next alc command completes (`recover_stale_defaults`),
+/// which leaves `alc doctor` reading it for what neither can cover: a pin
+/// written by an alc older than 1.8.0, a record kept in another
+/// `--config-dir`, or a value set by hand.
 ///
 /// A file that is missing, unreadable, or not JSON reads as "no opinion".
 /// For the diagnostic that is because a parse error in somebody else's
@@ -615,45 +620,353 @@ pub(crate) fn decide_default_model(
 ///
 /// Held by `launch::SessionGuards`, so it fires wherever a session ends -
 /// `launch::execute` reaping the child, or the hub's pump thread reaching the
-/// pty's EOF, tmux sessions included. It is a `Drop`, so `kill -9` skips it;
-/// `alc doctor` is the report for what that leaves behind, and the
-/// `Remove` arm above is what clears it on the next bridged launch.
+/// pty's EOF, tmux sessions included. It is a `Drop`, so `kill -9` or a lost
+/// power supply skips it - which is why the snapshot is not only held here
+/// but also written to disk as a record (`HeldRecord`) for the length of the
+/// session. A record whose owner is gone is completed by the next alc
+/// command that looks (`recover_stale_defaults`), with the same decision and
+/// the user's original value, rather than by the `Remove` arm above, which
+/// could only drop the key and lose what the user had.
 ///
 /// Every failure is swallowed. It runs while a session is being torn down,
 /// there is no one left to tell, and a settings file alc could not rewrite
-/// is the state `alc doctor` already knows how to describe.
+/// is the state `alc doctor` already knows how to describe. A record that
+/// could not be written leaves the guard exactly as it was before records
+/// existed: it still restores on a clean exit.
 pub(crate) struct DefaultModelGuard {
     settings: PathBuf,
     previous: Option<String>,
     offered: Vec<String>,
+    records: PathBuf,
+    held: Option<HeldRecord>,
 }
 
 impl DefaultModelGuard {
-    /// Takes the snapshot. Call before the agent starts.
-    pub(crate) fn arm(settings: PathBuf, offered: Vec<String>) -> Self {
+    /// Takes the snapshot and records it in `records`. Call before the agent
+    /// starts.
+    ///
+    /// Snapshot and record are taken under the records lock, so a recovery
+    /// running in another alc either finishes before the snapshot is read -
+    /// and this session starts from the repaired value - or finds this
+    /// session's record already live and waits for it. Without the lock it
+    /// could repair the file between the two, and this session would carry a
+    /// snapshot of the very pin that had just been repaired.
+    pub(crate) fn arm(settings: PathBuf, offered: Vec<String>, records: &Path) -> Self {
+        let _records_lock = lock_records(records);
         let previous = pinned_model(&settings);
+        let held = HeldRecord::write(
+            records,
+            &DefaultModelRecord {
+                settings: settings.clone(),
+                previous: previous.clone(),
+                offered: offered.clone(),
+            },
+        )
+        .ok();
         Self {
             settings,
             previous,
             offered,
+            records: records.to_owned(),
+            held,
         }
+    }
+
+    /// Ends the guard as `kill -9` would: the record stays on disk, its
+    /// owner's lock is released, and nothing is restored.
+    #[cfg(test)]
+    fn crash(mut self) {
+        let held = self.held.take();
+        std::mem::forget(self);
+        drop(held);
     }
 }
 
 impl Drop for DefaultModelGuard {
     fn drop(&mut self) {
+        // Taken for the write as well as for the sweep after it, so this
+        // restore and a recovery in another alc never read-modify-write the
+        // same file at once. A lock that cannot be had in time does not stop
+        // the restore - that is the guard's whole job - only the sweep.
+        let records_lock = lock_records(&self.records);
         let fix = decide_default_model(
             self.previous.as_deref(),
             pinned_model(&self.settings).as_deref(),
             &self.offered,
         );
-        let value = match &fix {
-            DefaultModelFix::Leave => return,
-            DefaultModelFix::Restore(model) => Some(model.as_str()),
-            DefaultModelFix::Remove => None,
-        };
-        let _ = write_default_model(&self.settings, value);
+        let _ = apply_default_model_fix(&self.settings, &fix);
+        if let Some(held) = self.held.take() {
+            held.release();
+        }
+        // A crashed session's record that waited for this one to end is
+        // completed now, from the state this session left the file in. See
+        // `recover_stale_defaults` for why it waited.
+        if records_lock.is_some() {
+            let _ = recover_locked(&self.records);
+        }
     }
+}
+
+/// Writes what `fix` says, answering whether anything was written.
+fn apply_default_model_fix(settings: &Path, fix: &DefaultModelFix) -> Result<bool> {
+    let value = match fix {
+        DefaultModelFix::Leave => return Ok(false),
+        DefaultModelFix::Restore(model) => Some(model.as_str()),
+        DefaultModelFix::Remove => None,
+    };
+    write_default_model(settings, value)?;
+    Ok(true)
+}
+
+/// Where a bridged session's snapshot of Claude Code's default model is kept
+/// on disk while the session runs.
+///
+/// Inside alc's config directory, but deliberately not inside one runtime
+/// generation's run directory: a record must be found by whichever alc runs
+/// next, and after `alc update` that is a different generation from the one
+/// that crashed. The directory is almost always empty - a record lives
+/// exactly as long as its session - which is what lets every command afford
+/// to look.
+pub(crate) fn default_model_records(config_dir: &Path) -> PathBuf {
+    config_dir.join("run").join("claude-default-model")
+}
+
+/// Serializes everything that reads or writes the records, and every write
+/// alc makes to the `model` key through them. Never removed: see `file_lock`.
+const RECORDS_LOCK: &str = "records.lock";
+
+/// How long a guard or a recovery waits for another one to finish. Each holds
+/// the lock for a few file operations, so this is only reached by an alc that
+/// is stuck, and then the waiter gets on without it.
+const RECORDS_LOCK_WAIT: Duration = Duration::from_secs(2);
+
+fn lock_records(records: &Path) -> Option<crate::file_lock::FileLock> {
+    owner_only_dir(records).ok()?;
+    crate::file_lock::FileLock::acquire_timeout(&records.join(RECORDS_LOCK), RECORDS_LOCK_WAIT).ok()
+}
+
+/// The records directory, created if needed and kept to its owner on unix,
+/// as the hub keeps its own run directory (`remote::settings::restricted_dir`,
+/// which is private to that module). A record names the user's settings file
+/// and nothing more, but it is nobody else's to read or plant.
+fn owner_only_dir(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("failed to restrict {} to its owner", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// What a guard knows, as it is kept on disk. It holds no secret, and must
+/// not: a settings path, a model id, and the model ids the session offered.
+#[derive(Debug, Serialize, Deserialize)]
+struct DefaultModelRecord {
+    settings: PathBuf,
+    previous: Option<String>,
+    offered: Vec<String>,
+}
+
+/// A record on disk and the lock that says its owner is alive.
+///
+/// The liveness test is an OS file lock (`file_lock::FileLock`) on a file
+/// beside the record, held from before the record is written until after it
+/// is removed - the mechanism the hub's `hub.owner.lock` already relies on.
+/// A pid would do the same job worse: it is checked differently on every
+/// platform, and an operating system hands a dead owner's pid to the next
+/// process, which would keep a crashed session's record "alive" for as long
+/// as that stranger ran. A lock is released by the kernel when its holder
+/// dies, however it dies, and its descriptor is close-on-exec, so the agent
+/// alc spawns does not inherit it and keep it held.
+struct HeldRecord {
+    record: PathBuf,
+    lock_path: PathBuf,
+    lock: crate::file_lock::FileLock,
+}
+
+impl HeldRecord {
+    /// Locks first, then writes: a recovery finds records by listing them, so
+    /// a record must not be visible for even a moment before its lock is
+    /// held, or it would read as a crash.
+    fn write(records: &Path, contents: &DefaultModelRecord) -> Result<Self> {
+        owner_only_dir(records)?;
+        let mut id = [0_u8; 8];
+        getrandom::fill(&mut id)
+            .map_err(|error| anyhow::anyhow!("failed to read system randomness: {error}"))?;
+        let id: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+        let lock_path = records.join(format!("{id}.lock"));
+        let record = records.join(format!("{id}.json"));
+        let lock = crate::file_lock::FileLock::acquire_timeout(&lock_path, Duration::ZERO)?;
+        let encoded = serde_json::to_vec(contents).context("failed to encode the record")?;
+        // As a secret for the exclusive, unguessable temp file and the 0600
+        // mode, not because the record holds one.
+        if let Err(error) = crate::config::atomic_write(&record, &encoded, true) {
+            drop(lock);
+            let _ = fs::remove_file(&lock_path);
+            return Err(error);
+        }
+        Ok(Self {
+            record,
+            lock_path,
+            lock,
+        })
+    }
+
+    /// Removes the record, then gives up the lock and its file - in that
+    /// order, so a record is never seen without a live lock beside it.
+    fn release(self) {
+        let _ = fs::remove_file(&self.record);
+        drop(self.lock);
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+/// One repair `recover_stale_defaults` made, for whoever wants to say so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Recovered {
+    pub(crate) settings: PathBuf,
+    pub(crate) fix: DefaultModelFix,
+    /// The adapter-only value the file held before the repair.
+    pub(crate) replaced: Option<String>,
+}
+
+impl Recovered {
+    /// A sentence for the terminal and for `alc doctor`.
+    pub(crate) fn describe(&self) -> String {
+        let replaced = self.replaced.as_deref().unwrap_or("none");
+        match &self.fix {
+            DefaultModelFix::Restore(model) => format!(
+                "put Claude Code's default model back to '{model}' (was '{replaced}') in {}",
+                self.settings.display()
+            ),
+            DefaultModelFix::Remove => format!(
+                "removed the Codex-only default model '{replaced}' from {}",
+                self.settings.display()
+            ),
+            DefaultModelFix::Leave => format!("left {} as it was", self.settings.display()),
+        }
+    }
+}
+
+/// Completes the guards that never ran: records whose owner is no longer
+/// alive.
+///
+/// Each is given the decision its guard would have made, against the file as
+/// it is now, so everything `decide_default_model` promises still holds - a
+/// real Claude model the user picked since is kept, and a snapshot that was
+/// itself adapter-only is never put back. Several stale records for one file
+/// are applied one after another, which is the overlap its note describes,
+/// and converges the same way whichever is applied first.
+///
+/// The one new case is a crashed record beside a *live* session on the same
+/// settings file, and that record waits. Completing it at once could only be
+/// as good as waiting, and sometimes worse: a live session that started on
+/// the crashed one's pin remembers that pin as "what the user had", so the
+/// repair would be undone by the live guard's `Remove` the moment its Claude
+/// Code wrote a GPT model again - and the user's own value, which only the
+/// record remembered, would be gone with the record. Waiting costs nothing
+/// either, since the file names a GPT model while a bridged session runs
+/// anyway. So the record stays, and the live guard's own `Drop` completes it
+/// as that session ends, against whatever that session left.
+///
+/// A record whose settings file is missing or no longer parses is removed
+/// without writing anything, because `write_default_model` refuses both - a
+/// file alc cannot parse is a file alc will not rewrite. A record that does
+/// not parse itself is removed too.
+///
+/// Cheap when there is nothing to do, which is nearly always: one listing of
+/// a directory that usually does not exist, and nothing is created or locked
+/// unless a record is there. Every failure is swallowed - this runs ahead of
+/// launches that must not be stopped by it.
+pub(crate) fn recover_stale_defaults(records: &Path) -> Vec<Recovered> {
+    if record_entries(records).is_empty() {
+        return Vec::new();
+    }
+    // Another alc holding the lock is doing this same work.
+    match lock_records(records) {
+        Some(_records_lock) => recover_locked(records),
+        None => Vec::new(),
+    }
+}
+
+/// The records in `records`, each with the lock file beside it, in a stable
+/// order. Only `<id>.json` names count: `atomic_write`'s temp files and the
+/// locks are not records.
+fn record_entries(records: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let Ok(entries) = fs::read_dir(records) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(PathBuf, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let id = name.to_str()?.strip_suffix(".json")?;
+            if id.is_empty() || id.starts_with('.') {
+                return None;
+            }
+            Some((entry.path(), records.join(format!("{id}.lock"))))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The sweep itself, for a caller already holding the records lock.
+fn recover_locked(records: &Path) -> Vec<Recovered> {
+    let mut live = Vec::new();
+    let mut stale = Vec::new();
+    for (record, lock_path) in record_entries(records) {
+        match crate::file_lock::FileLock::acquire_timeout(&lock_path, Duration::ZERO) {
+            Ok(lock) => stale.push((record, lock_path, lock)),
+            // Held, or impossible to tell. Either way not this sweep's to
+            // touch, and the file it guards is one a stale record waits on.
+            Err(_) => {
+                if let Some(owner) = read_record(&record) {
+                    live.push(same_file(&owner.settings));
+                }
+            }
+        }
+    }
+
+    let mut recovered = Vec::new();
+    for (record, lock_path, lock) in stale {
+        let contents = read_record(&record);
+        if let Some(contents) = &contents {
+            if live.contains(&same_file(&contents.settings)) {
+                continue;
+            }
+            let current = pinned_model(&contents.settings);
+            let fix = decide_default_model(
+                contents.previous.as_deref(),
+                current.as_deref(),
+                &contents.offered,
+            );
+            if apply_default_model_fix(&contents.settings, &fix).unwrap_or(false) {
+                recovered.push(Recovered {
+                    settings: contents.settings.clone(),
+                    fix,
+                    replaced: current,
+                });
+            }
+        }
+        // Completed, or a record that does not parse and never will.
+        let _ = fs::remove_file(&record);
+        drop(lock);
+        let _ = fs::remove_file(&lock_path);
+    }
+    recovered
+}
+
+fn read_record(record: &Path) -> Option<DefaultModelRecord> {
+    serde_json::from_str(&fs::read_to_string(record).ok()?).ok()
+}
+
+/// Two spellings of one settings file compare equal once resolved; a file
+/// that is gone compares as written.
+fn same_file(settings: &Path) -> PathBuf {
+    fs::canonicalize(settings).unwrap_or_else(|_| settings.to_owned())
 }
 
 /// Sets or removes the top-level `model` key of an existing JSON file,
@@ -854,6 +1167,12 @@ mod tests {
         vec!["gpt-6-astra".to_owned(), "kimi-k2-thinking".to_owned()]
     }
 
+    /// The records directory for a test: inside its temp dir, never alc's
+    /// real config directory.
+    fn records(dir: &tempfile::TempDir) -> PathBuf {
+        default_model_records(&dir.path().join("alc"))
+    }
+
     #[test]
     fn a_model_is_bridge_only_by_the_offered_list_or_the_gpt_prefix() {
         assert!(bridge_only_model(&offered(), "gpt-6-astra"), "offered");
@@ -936,11 +1255,11 @@ mod tests {
 
         for b_first in [true, false] {
             fs::write(&settings, r#"{"model": "opus[1m]"}"#).unwrap();
-            let a = DefaultModelGuard::arm(settings.clone(), offered());
+            let a = DefaultModelGuard::arm(settings.clone(), offered(), &records(&dir));
             // What Claude Code writes once the session settles on a bridged
             // model, and what B therefore snapshots.
             fs::write(&settings, r#"{"model": "gpt-6-astra"}"#).unwrap();
-            let b = DefaultModelGuard::arm(settings.clone(), offered());
+            let b = DefaultModelGuard::arm(settings.clone(), offered(), &records(&dir));
 
             if b_first {
                 drop(b);
@@ -1020,7 +1339,11 @@ mod tests {
         let original = "{\n  \"model\": \"opus[1m]\",\n  \"tui\": \"fullscreen\"\n}\n";
         fs::write(&settings, original).unwrap();
 
-        drop(DefaultModelGuard::arm(settings.clone(), offered()));
+        drop(DefaultModelGuard::arm(
+            settings.clone(),
+            offered(),
+            &records(&dir),
+        ));
 
         // Byte-for-byte: a session that left no adapter-only model behind
         // must not even reformat the file.
@@ -1033,20 +1356,24 @@ mod tests {
         let settings = dir.path().join("settings.json");
 
         fs::write(&settings, r#"{"model": "opus[1m]"}"#).unwrap();
-        let guard = DefaultModelGuard::arm(settings.clone(), offered());
+        let guard = DefaultModelGuard::arm(settings.clone(), offered(), &records(&dir));
         // What Claude Code does when the session settles on a bridged model.
         fs::write(&settings, r#"{"model": "gpt-6-astra"}"#).unwrap();
         drop(guard);
         assert_eq!(pinned_model(&settings), Some("opus[1m]".to_owned()));
 
         // The same run again, starting from the pin a killed session left.
-        let guard = DefaultModelGuard::arm(settings.clone(), offered());
+        let guard = DefaultModelGuard::arm(settings.clone(), offered(), &records(&dir));
         fs::write(&settings, r#"{"model": "gpt-6-astra"}"#).unwrap();
         drop(guard);
         assert_eq!(pinned_model(&settings), Some("opus[1m]".to_owned()));
 
         fs::write(&settings, r#"{"model": "gpt-5.6-sol"}"#).unwrap();
-        drop(DefaultModelGuard::arm(settings.clone(), offered()));
+        drop(DefaultModelGuard::arm(
+            settings.clone(),
+            offered(),
+            &records(&dir),
+        ));
         assert_eq!(pinned_model(&settings), None, "an inherited pin is cleared");
     }
 
@@ -1057,13 +1384,21 @@ mod tests {
         // Missing: alc is putting a value back, not deciding that Claude
         // Code should have a settings file.
         let absent = dir.path().join("gone").join("settings.json");
-        drop(DefaultModelGuard::arm(absent.clone(), offered()));
+        drop(DefaultModelGuard::arm(
+            absent.clone(),
+            offered(),
+            &records(&dir),
+        ));
         assert!(!absent.exists(), "no file and no directory were created");
 
         // Unparseable: a file alc cannot read is a file alc will not write.
         let broken = dir.path().join("settings.json");
         fs::write(&broken, "{not json").unwrap();
-        drop(DefaultModelGuard::arm(broken.clone(), offered()));
+        drop(DefaultModelGuard::arm(
+            broken.clone(),
+            offered(),
+            &records(&dir),
+        ));
         assert_eq!(fs::read_to_string(&broken).unwrap(), "{not json");
     }
 
@@ -1081,5 +1416,368 @@ mod tests {
 
         let mode = fs::metadata(&settings).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "atomic_write's 0644 must not have leaked");
+    }
+
+    /// The `.json` records still on disk, whoever owns them.
+    fn record_count(records: &Path) -> usize {
+        record_entries(records).len()
+    }
+
+    /// What Claude Code does once a session settles on a bridged model.
+    fn claude_code_picks(settings: &Path, model: &str) {
+        fs::write(settings, format!(r#"{{"model": "{model}"}}"#)).unwrap();
+    }
+
+    #[test]
+    fn a_guard_keeps_a_record_while_it_lives_and_removes_it_on_a_clean_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+        let settings = dir.path().join("settings.json");
+        claude_code_picks(&settings, "opus[1m]");
+
+        let guard = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+        assert_eq!(record_count(&records), 1);
+        let (record, _) = &record_entries(&records)[0];
+        let contents = read_record(record).unwrap();
+        assert_eq!(contents.settings, settings);
+        assert_eq!(contents.previous.as_deref(), Some("opus[1m]"));
+        assert_eq!(contents.offered, offered());
+
+        claude_code_picks(&settings, "gpt-6-astra");
+        drop(guard);
+        assert_eq!(pinned_model(&settings), Some("opus[1m]".to_owned()));
+        assert_eq!(record_count(&records), 0, "a clean exit leaves no record");
+        let leftovers: Vec<_> = fs::read_dir(&records)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != RECORDS_LOCK)
+            .collect();
+        assert!(leftovers.is_empty(), "nothing but the lock: {leftovers:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_records_directory_and_its_records_are_the_owners_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+        let settings = dir.path().join("settings.json");
+        claude_code_picks(&settings, "opus[1m]");
+        let guard = DefaultModelGuard::arm(settings, offered(), &records);
+
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&records), 0o700);
+        assert_eq!(mode(&record_entries(&records)[0].0), 0o600);
+        drop(guard);
+    }
+
+    /// The gap the records close: a session killed outright, then the next
+    /// alc command, which finds the user's own value and puts it back.
+    #[test]
+    fn a_crashed_sessions_record_is_completed_with_the_users_original_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+        let settings = dir.path().join("settings.json");
+        fs::write(&settings, r#"{"model": "opus[1m]", "tui": "fullscreen"}"#).unwrap();
+
+        let guard = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+        fs::write(
+            &settings,
+            r#"{"model": "gpt-6-astra", "tui": "fullscreen"}"#,
+        )
+        .unwrap();
+        guard.crash();
+        assert_eq!(pinned_model(&settings), Some("gpt-6-astra".to_owned()));
+        assert_eq!(record_count(&records), 1, "the crash left its record");
+
+        let repaired = recover_stale_defaults(&records);
+        assert_eq!(
+            repaired,
+            vec![Recovered {
+                settings: settings.clone(),
+                fix: DefaultModelFix::Restore("opus[1m]".to_owned()),
+                replaced: Some("gpt-6-astra".to_owned()),
+            }]
+        );
+        assert_eq!(pinned_model(&settings), Some("opus[1m]".to_owned()));
+        let document: Value =
+            serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(document["tui"], "fullscreen", "one key and nothing else");
+        assert_eq!(record_count(&records), 0);
+        assert!(recover_stale_defaults(&records).is_empty(), "done once");
+    }
+
+    #[test]
+    fn a_crash_before_anything_was_pinned_drops_the_bridged_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+        let settings = dir.path().join("settings.json");
+        fs::write(&settings, r#"{"tui": "fullscreen"}"#).unwrap();
+
+        let guard = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+        claude_code_picks(&settings, "gpt-6-astra");
+        guard.crash();
+
+        let repaired = recover_stale_defaults(&records);
+        assert_eq!(repaired.len(), 1);
+        assert_eq!(repaired[0].fix, DefaultModelFix::Remove);
+        assert_eq!(pinned_model(&settings), None);
+    }
+
+    /// A session that starts after the crash must snapshot the repaired
+    /// value, not the leftover pin - which is why `launch::prepare` recovers
+    /// before it arms.
+    #[test]
+    fn the_next_session_snapshots_the_repaired_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+        let settings = dir.path().join("settings.json");
+        claude_code_picks(&settings, "opus[1m]");
+        let crashed = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+        claude_code_picks(&settings, "gpt-6-astra");
+        crashed.crash();
+
+        recover_stale_defaults(&records);
+        let next = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+        assert_eq!(next.previous.as_deref(), Some("opus[1m]"));
+        claude_code_picks(&settings, "gpt-6-astra");
+        drop(next);
+        assert_eq!(pinned_model(&settings), Some("opus[1m]".to_owned()));
+    }
+
+    #[test]
+    fn a_live_sessions_record_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+        let settings = dir.path().join("settings.json");
+        claude_code_picks(&settings, "opus[1m]");
+
+        let live = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+        claude_code_picks(&settings, "gpt-6-astra");
+
+        assert!(recover_stale_defaults(&records).is_empty());
+        assert_eq!(
+            pinned_model(&settings),
+            Some("gpt-6-astra".to_owned()),
+            "the running session keeps the model it is on"
+        );
+        assert_eq!(record_count(&records), 1, "and keeps its record");
+
+        drop(live);
+        assert_eq!(pinned_model(&settings), Some("opus[1m]".to_owned()));
+    }
+
+    /// A user who picked a real Claude model after the crash keeps it, and
+    /// the file is not even reformatted.
+    #[test]
+    fn a_recovery_overrules_nothing_the_user_chose_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+        let settings = dir.path().join("settings.json");
+        claude_code_picks(&settings, "opus[1m]");
+        let guard = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+        guard.crash();
+
+        let chosen = "{\n  \"model\": \"sonnet\"\n}\n";
+        fs::write(&settings, chosen).unwrap();
+        assert!(recover_stale_defaults(&records).is_empty());
+        assert_eq!(fs::read_to_string(&settings).unwrap(), chosen);
+        assert_eq!(record_count(&records), 0, "nothing left to do, so it goes");
+    }
+
+    /// The existing promise, carried over: a file alc cannot find or parse is
+    /// a file alc will not write - and the record is discarded, not kept
+    /// around to try again.
+    #[test]
+    fn a_record_whose_settings_file_is_gone_or_broken_is_discarded_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+
+        let absent = dir.path().join("gone").join("settings.json");
+        fs::create_dir_all(absent.parent().unwrap()).unwrap();
+        claude_code_picks(&absent, "opus[1m]");
+        let guard = DefaultModelGuard::arm(absent.clone(), offered(), &records);
+        guard.crash();
+        fs::remove_dir_all(absent.parent().unwrap()).unwrap();
+
+        let broken = dir.path().join("settings.json");
+        claude_code_picks(&broken, "opus[1m]");
+        let guard = DefaultModelGuard::arm(broken.clone(), offered(), &records);
+        guard.crash();
+        fs::write(&broken, "{not json").unwrap();
+
+        assert_eq!(record_count(&records), 2);
+        assert!(recover_stale_defaults(&records).is_empty());
+        assert!(!absent.parent().unwrap().exists(), "nothing was created");
+        assert_eq!(fs::read_to_string(&broken).unwrap(), "{not json");
+        assert_eq!(record_count(&records), 0, "both records discarded");
+    }
+
+    #[test]
+    fn a_record_that_does_not_parse_is_discarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+        owner_only_dir(&records).unwrap();
+        fs::write(records.join("0123456789abcdef.json"), "{half a rec").unwrap();
+        // `atomic_write`'s temp file is not a record, and is not touched.
+        fs::write(records.join(".0123.json.feed.tmp"), "x").unwrap();
+
+        assert!(recover_stale_defaults(&records).is_empty());
+        assert_eq!(record_count(&records), 0);
+        assert!(!records.join("0123456789abcdef.lock").exists());
+    }
+
+    /// Nothing is created for a directory that is not there - the path every
+    /// launch and every ordinary command takes.
+    #[test]
+    fn recovery_with_no_records_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+        assert!(recover_stale_defaults(&records).is_empty());
+        assert!(!records.exists());
+    }
+
+    /// Live session A on the user's `opus[1m]`, crashed session B that
+    /// snapshotted A's GPT pin. Completing B at once would `Remove` the key
+    /// under A; it waits instead, and A's own exit completes it.
+    #[test]
+    fn a_crashed_record_waits_for_a_live_session_on_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+        let settings = dir.path().join("settings.json");
+        claude_code_picks(&settings, "opus[1m]");
+
+        let a = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+        claude_code_picks(&settings, "gpt-6-astra");
+        let b = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+        b.crash();
+
+        assert!(recover_stale_defaults(&records).is_empty(), "B waits");
+        assert_eq!(pinned_model(&settings), Some("gpt-6-astra".to_owned()));
+        assert_eq!(record_count(&records), 2);
+
+        drop(a);
+        assert_eq!(pinned_model(&settings), Some("opus[1m]".to_owned()));
+        assert_eq!(record_count(&records), 0, "A's exit completed B as well");
+    }
+
+    /// The reverse, and the case waiting exists for. Crashed A remembers
+    /// `opus[1m]`; live B started on A's pin, so it remembers a GPT model. If
+    /// A were completed at once and B's Claude Code then wrote a GPT model
+    /// again, B's exit would `Remove` the key and the user's own value -
+    /// which only A's record knew - would be lost. Waiting, it survives.
+    #[test]
+    fn the_users_value_survives_a_crash_followed_by_a_live_session_that_repins() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+        let settings = dir.path().join("settings.json");
+        claude_code_picks(&settings, "opus[1m]");
+
+        let a = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+        claude_code_picks(&settings, "gpt-6-astra");
+        // B is armed while A still runs, so the records lock is not what
+        // orders them; then A dies.
+        let b = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+        a.crash();
+
+        assert!(recover_stale_defaults(&records).is_empty(), "A waits for B");
+        // B's user switches model, which Claude Code writes as the default.
+        claude_code_picks(&settings, "kimi-k2-thinking");
+        drop(b);
+
+        assert_eq!(pinned_model(&settings), Some("opus[1m]".to_owned()));
+        assert_eq!(record_count(&records), 0);
+    }
+
+    /// Two sessions that both crashed, recovered together: the overlap note
+    /// on `decide_default_model`, with no live guard left to rely on. Both
+    /// creation orders, since the records are applied in name order and the
+    /// names are random.
+    #[test]
+    fn two_crashed_sessions_converge_on_what_the_user_actually_had() {
+        for a_first in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let records = records(&dir);
+            let settings = dir.path().join("settings.json");
+            claude_code_picks(&settings, "opus[1m]");
+
+            let a = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+            claude_code_picks(&settings, "gpt-6-astra");
+            let b = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+            if a_first {
+                a.crash();
+                b.crash();
+            } else {
+                b.crash();
+                a.crash();
+            }
+
+            recover_stale_defaults(&records);
+            assert_eq!(
+                pinned_model(&settings),
+                Some("opus[1m]".to_owned()),
+                "a_first={a_first}"
+            );
+            assert_eq!(record_count(&records), 0);
+        }
+    }
+
+    /// One crashed and one clean exit, in both orders: whichever of the two
+    /// crashed, the user ends on their own default.
+    #[test]
+    fn overlapping_sessions_converge_whichever_of_them_crashed() {
+        for a_crashes in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let records = records(&dir);
+            let settings = dir.path().join("settings.json");
+            claude_code_picks(&settings, "opus[1m]");
+
+            let a = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+            claude_code_picks(&settings, "gpt-6-astra");
+            let b = DefaultModelGuard::arm(settings.clone(), offered(), &records);
+            let survivor = if a_crashes {
+                a.crash();
+                b
+            } else {
+                b.crash();
+                a
+            };
+            // An alc command while the survivor runs.
+            recover_stale_defaults(&records);
+            drop(survivor);
+            // And one after, which must find nothing left to do.
+            assert!(recover_stale_defaults(&records).is_empty());
+
+            assert_eq!(
+                pinned_model(&settings),
+                Some("opus[1m]".to_owned()),
+                "a_crashes={a_crashes}"
+            );
+            assert_eq!(record_count(&records), 0);
+        }
+    }
+
+    /// Waiting is per settings file: a live session on one Claude config
+    /// directory does not hold up the repair of another.
+    #[test]
+    fn a_live_session_on_another_settings_file_does_not_hold_up_a_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = records(&dir);
+        let work = dir.path().join("work-settings.json");
+        let home = dir.path().join("settings.json");
+        claude_code_picks(&work, "sonnet");
+        claude_code_picks(&home, "opus[1m]");
+
+        let live = DefaultModelGuard::arm(work.clone(), offered(), &records);
+        let crashed = DefaultModelGuard::arm(home.clone(), offered(), &records);
+        claude_code_picks(&home, "gpt-6-astra");
+        crashed.crash();
+
+        assert_eq!(recover_stale_defaults(&records).len(), 1);
+        assert_eq!(pinned_model(&home), Some("opus[1m]".to_owned()));
+        assert_eq!(record_count(&records), 1, "the live one's");
+        drop(live);
     }
 }

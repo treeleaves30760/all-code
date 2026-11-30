@@ -569,6 +569,14 @@ pub(crate) fn prepare(mut spec: LaunchSpec, config_dir: &Path) -> Result<Prepare
         crate::runtime::materialize_exe(config_dir)?;
     }
 
+    // Every launch, of any agent, bridged or not, finishes what a killed
+    // bridged session left undone - here because both spawn paths, the
+    // terminal's and the hub's, come through this function. Before the
+    // snapshot below, so a session starting after a crash snapshots the
+    // repaired value rather than the leftover pin.
+    let records = agents::claude::default_model_records(config_dir);
+    agents::claude::recover_stale_defaults(&records);
+
     // Before the agent starts, so what is read is what the user had.
     // `claude_settings_file` is only set for a bridged Claude launch, and the
     // plan's `offered` is the list this session put in Claude Code's picker,
@@ -578,7 +586,9 @@ pub(crate) fn prepare(mut spec: LaunchSpec, config_dir: &Path) -> Result<Prepare
         .claude_settings_file
         .clone()
         .zip(spec.settings_plan.as_ref().map(|plan| plan.offered.clone()))
-        .map(|(settings, offered)| agents::claude::DefaultModelGuard::arm(settings, offered));
+        .map(|(settings, offered)| {
+            agents::claude::DefaultModelGuard::arm(settings, offered, &records)
+        });
 
     let bridge = if let Some(plan) = spec.bridge.clone() {
         let bridge = Bridge::start(&plan, &spec, config_dir)?;

@@ -755,6 +755,24 @@ pub fn run() -> Result<u8> {
         _ => {}
     }
     let mut store = Store::load(cli.config_dir.clone())?;
+    // A bridged session killed before it could put Claude Code's default
+    // model back left a record; the next ordinary command finishes the job,
+    // so a plain `claude` is broken for as short a time as alc can manage.
+    // One listing of a directory that is nearly always absent. Not for
+    // `doctor`, which does it itself in order to report it, nor for the two
+    // commands Claude Code and the bridge run on their own, unseen.
+    if !matches!(
+        cli.command,
+        Command::Doctor(_) | Command::ClaudeCredential(_) | Command::Bridge(_)
+    ) {
+        let records = crate::agents::claude::default_model_records(&store.dir);
+        for repair in crate::agents::claude::recover_stale_defaults(&records) {
+            eprintln!(
+                "alc: {} (a bridged session ended without doing it)",
+                repair.describe()
+            );
+        }
+    }
     let sharing = Sharing {
         metrics: cli.metrics,
         enabled: cli.share && !cli.no_share,
