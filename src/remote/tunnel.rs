@@ -1,0 +1,543 @@
+//! `alc remote tunnel`: puts the page on a tunnel in one command.
+//!
+//! The manual version was three steps that had to happen in the right order
+//! and against the right port: allow the tunnel's hostname, restart the hub
+//! so it noticed, start the tunnel against whichever port this runtime's hub
+//! happened to get. A Cloudflare quick tunnel made it worse, because its
+//! hostname is random and only known once the tunnel prints it.
+//!
+//! This runs the tunnel in the foreground and asks the running hub to answer
+//! to exactly that tunnel's hostname for as long as the tunnel lives (see
+//! `CtlRequest::HoldHost`). Nothing is written to `remote.toml`, no wildcard
+//! is added, and Ctrl-C - or this process dying any other way - closes the
+//! tunnel and takes the name away again.
+//!
+//! alc still never terminates TLS or listens on the internet itself: the
+//! tunnel program does that, talking to the hub on loopback, which is the
+//! posture the module note in `remote` describes.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+
+use crate::remote::{ctl, hub, qr};
+
+/// Which tunnel to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    /// `cloudflared tunnel --url`: a quick tunnel, public, random hostname.
+    Cloudflare,
+    /// `tailscale serve`: HTTPS inside your tailnet only.
+    Tailscale,
+}
+
+impl Provider {
+    fn program(self) -> &'static str {
+        match self {
+            Self::Cloudflare => "cloudflared",
+            Self::Tailscale => "tailscale",
+        }
+    }
+
+    fn install_hint(self) -> &'static str {
+        match self {
+            Self::Cloudflare => {
+                if cfg!(target_os = "macos") {
+                    "install it with `brew install cloudflared`"
+                } else if cfg!(windows) {
+                    "install it with `winget install --id Cloudflare.cloudflared`"
+                } else {
+                    "install cloudflared from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+                }
+            }
+            Self::Tailscale => {
+                "install Tailscale from https://tailscale.com/download and sign in, then run this again"
+            }
+        }
+    }
+}
+
+/// The hub a tunnel is opened for, as `remote::run_command` resolved it.
+pub(crate) struct Target {
+    pub run_dir: PathBuf,
+    pub ctl: String,
+    pub port: u16,
+    pub operator: String,
+    /// The runtime, for the status line when more than one could exist.
+    pub scope: String,
+}
+
+/// How long cloudflared gets to print its hostname. A quick tunnel is
+/// usually up in two or three seconds; this is for a slow network.
+const CLOUDFLARE_STARTUP: Duration = Duration::from_secs(60);
+
+/// How long after the hostname appears alc waits for cloudflared to report
+/// a registered connection before printing the link anyway.
+const CLOUDFLARE_CONNECTED: Duration = Duration::from_secs(15);
+
+/// Lines of the tunnel program's output kept to show if it fails.
+const TAIL: usize = 30;
+
+/// Finds the tunnel program, or says how to install it.
+pub(crate) fn find(provider: Provider) -> Result<PathBuf> {
+    if let Ok(found) = which::which(provider.program()) {
+        return Ok(found);
+    }
+    // The Mac App Store and standalone Tailscale apps ship the CLI inside
+    // the bundle and only put it on PATH if asked to.
+    if provider == Provider::Tailscale && cfg!(target_os = "macos") {
+        let bundled = Path::new("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
+        if bundled.is_file() {
+            return Ok(bundled.to_owned());
+        }
+    }
+    bail!(
+        "`{}` is not installed (or not on PATH); {}",
+        provider.program(),
+        provider.install_hint()
+    )
+}
+
+/// Runs the tunnel until it ends or Ctrl-C, holding its hostname on the hub
+/// meanwhile.
+pub(crate) fn run(provider: Provider, program: &Path, target: &Target) -> Result<u8> {
+    let local = format!("http://127.0.0.1:{}", target.port);
+    interrupts_reach_only_the_tunnel();
+    match provider {
+        Provider::Cloudflare => run_cloudflare(program, &local, target),
+        Provider::Tailscale => run_tailscale(program, &local, target),
+    }
+}
+
+fn run_cloudflare(program: &Path, local: &str, target: &Target) -> Result<u8> {
+    println!(
+        "starting a Cloudflare quick tunnel to {local} (runtime {})…",
+        target.scope
+    );
+    let mut command = Command::new(program);
+    command.args(["tunnel", "--no-autoupdate", "--url", local]);
+    let (mut child, lines) = spawn(command)?;
+    let mut tail = VecDeque::new();
+
+    // The hostname is cloudflared's to choose, so nothing can be allowed
+    // until it has said what it is.
+    let host = wait_for(&mut child, &lines, &mut tail, CLOUDFLARE_STARTUP, |line| {
+        cloudflare_host(line)
+    })
+    .context("cloudflared did not open a quick tunnel")?;
+    let hold = ctl::hold_host_at(&target.run_dir, &target.ctl, &host)?;
+    // Not fatal: the hostname is live, cloudflared just has not said its
+    // edge connection is registered yet.
+    let _ = wait_for(
+        &mut child,
+        &lines,
+        &mut tail,
+        CLOUDFLARE_CONNECTED,
+        |line| line.contains("Registered tunnel connection").then_some(()),
+    );
+
+    announce(&host, target, Exposure::Internet);
+    let code = follow(&mut child, &lines, |line| {
+        // cloudflared logs every connection event; only its errors are news.
+        if line.contains(" ERR ") {
+            eprintln!("  cloudflared: {}", line.trim());
+        }
+    });
+    drop(hold);
+    println!("tunnel closed; the hub no longer answers to {host}");
+    Ok(code)
+}
+
+fn run_tailscale(program: &Path, local: &str, target: &Target) -> Result<u8> {
+    let status = Command::new(program)
+        .args(["status", "--json"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .context("failed to ask tailscale for its status")?;
+    if !status.status.success() {
+        bail!("`tailscale status` failed; is the Tailscale service running? (`tailscale up`)");
+    }
+    let host = tailscale_host(&String::from_utf8_lossy(&status.stdout))?;
+    // The name is known up front here, so it is held before the tunnel
+    // exists: the first request through it is already answered.
+    let hold = ctl::hold_host_at(&target.run_dir, &target.ctl, &host)?;
+
+    println!(
+        "starting `tailscale serve` for https://{host} → {local} (runtime {})…",
+        target.scope
+    );
+    let mut command = Command::new(program);
+    command.args(["serve", local]);
+    let (mut child, lines) = spawn(command)?;
+    let mut tail = VecDeque::new();
+
+    // tailscale's own messages matter here - the first run may ask for HTTPS
+    // to be enabled on the tailnet, with a link to do it - so they are all
+    // passed through, and the page link is printed once tailscale says it is
+    // serving rather than on a guess.
+    let ready = wait_for(&mut child, &lines, &mut tail, Duration::MAX, |line| {
+        eprintln!("  tailscale: {}", line.trim_end());
+        tailscale_ready(line, &host).then_some(())
+    });
+    if let Err(error) = ready {
+        drop(hold);
+        return Err(error.context("`tailscale serve` did not start"));
+    }
+
+    announce(&host, target, Exposure::Tailnet);
+    let code = follow(&mut child, &lines, |line| {
+        eprintln!("  tailscale: {}", line.trim_end());
+    });
+    drop(hold);
+    println!("tunnel closed; the hub no longer answers to {host}");
+    Ok(code)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Exposure {
+    Internet,
+    Tailnet,
+}
+
+/// The link, its code, and what handing it out means.
+fn announce(host: &str, target: &Target, exposure: Exposure) {
+    let url = format!("https://{host}/#k={}", target.operator);
+    println!();
+    println!("  open  {url}");
+    qr::print(&qr::plan(&url, &qr::Terminal::detect()));
+    for line in warning(exposure) {
+        println!("  {line}");
+    }
+    println!("  ctrl-c closes the tunnel; your sessions keep running.");
+}
+
+/// What the user is told about the link they are about to scan or share.
+fn warning(exposure: Exposure) -> [&'static str; 2] {
+    match exposure {
+        Exposure::Internet => [
+            "this link is on the public internet: anyone who has it can type into your sessions,",
+            "with your permissions on this machine. Keep it to yourself; `alc remote token --rotate` revokes it.",
+        ],
+        Exposure::Tailnet => [
+            "reachable from devices in your tailnet: anyone there who has this link can type into",
+            "your sessions, with your permissions on this machine. `alc remote token --rotate` revokes it.",
+        ],
+    }
+}
+
+/// Starts the tunnel program with its output collected line by line.
+fn spawn(mut command: Command) -> Result<(ChildGuard, Receiver<String>)> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("failed to start {:?}", command.get_program()))?;
+    let (sender, lines) = mpsc::channel();
+    if let Some(stdout) = child.stdout.take() {
+        pump(stdout, sender.clone());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        pump(stderr, sender);
+    }
+    Ok((ChildGuard(child), lines))
+}
+
+/// Forwards one pipe's lines. Kept reading for the tunnel's whole life, or
+/// a chatty cloudflared would fill the pipe and stall.
+fn pump(pipe: impl Read + Send + 'static, sender: mpsc::Sender<String>) {
+    thread::Builder::new()
+        .name("alc-tunnel-output".to_owned())
+        .spawn(move || {
+            let mut reader = BufReader::new(pipe);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if sender
+                            .send(String::from_utf8_lossy(&line).into_owned())
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .ok();
+}
+
+/// Reads lines until `found` picks one, the program exits, or `limit`
+/// passes. On failure the error carries the program's last lines, which is
+/// usually where it said why.
+fn wait_for<T>(
+    child: &mut ChildGuard,
+    lines: &Receiver<String>,
+    tail: &mut VecDeque<String>,
+    limit: Duration,
+    mut found: impl FnMut(&str) -> Option<T>,
+) -> Result<T> {
+    let deadline = Instant::now().checked_add(limit);
+    loop {
+        match lines.recv_timeout(Duration::from_millis(250)) {
+            Ok(line) => {
+                if let Some(value) = found(&line) {
+                    return Ok(value);
+                }
+                if tail.len() == TAIL {
+                    tail.pop_front();
+                }
+                tail.push_back(line.trim_end().to_owned());
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = child.0.wait();
+            }
+        }
+        if let Ok(Some(status)) = child.0.try_wait() {
+            bail!("it exited ({status}){}", shown(tail));
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            bail!("it gave no sign of being ready in time{}", shown(tail));
+        }
+    }
+}
+
+fn shown(tail: &VecDeque<String>) -> String {
+    if tail.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; its last output:\n{}",
+            tail.iter().cloned().collect::<Vec<_>>().join("\n")
+        )
+    }
+}
+
+/// Passes output on until the tunnel ends, then says how it ended.
+fn follow(child: &mut ChildGuard, lines: &Receiver<String>, mut each: impl FnMut(&str)) -> u8 {
+    loop {
+        match lines.recv_timeout(Duration::from_millis(250)) {
+            Ok(line) => each(&line),
+            Err(RecvTimeoutError::Timeout) => {
+                if let Ok(Some(_)) = child.0.try_wait() {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    // A tunnel ended by Ctrl-C exits non-zero on some platforms and zero on
+    // others; either way it ended because it was asked to, so this is a
+    // success. A tunnel that fell over on its own said why above.
+    let _ = child.0.wait();
+    0
+}
+
+/// Kills the tunnel if alc leaves early, so an error path cannot leave a
+/// public tunnel running to a hub that no longer answers to it.
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.try_wait() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// Lets Ctrl-C end the tunnel and not alc.
+///
+/// The terminal delivers Ctrl-C to the tunnel program and to alc alike.
+/// The tunnel should die of it; alc should outlive it by long enough to
+/// close the hold and say the tunnel is gone. A handler rather than an
+/// ignore disposition, because an ignored SIGINT is inherited across exec
+/// and the tunnel would then never stop.
+fn interrupts_reach_only_the_tunnel() {
+    #[cfg(unix)]
+    {
+        extern "C" fn nothing(_: libc::c_int) {}
+        // SAFETY: the handler does nothing, which is async-signal-safe.
+        unsafe {
+            libc::signal(
+                libc::SIGINT,
+                nothing as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
+        }
+    }
+    #[cfg(windows)]
+    crate::remote::win::ignore_console_interrupts();
+}
+
+/// The quick tunnel's hostname, if this line of cloudflared's output is the
+/// one that announces it.
+///
+/// cloudflared's log also carries Cloudflare's own documentation and terms
+/// links and, on failure, the `api.trycloudflare.com` endpoint it called, so
+/// "the first https link" would be wrong. Only a single-label name under
+/// `trycloudflare.com` that is not the API counts.
+pub(crate) fn cloudflare_host(line: &str) -> Option<String> {
+    const SUFFIX: &str = ".trycloudflare.com";
+    line.match_indices("https://").find_map(|(at, scheme)| {
+        let rest = &line[at + scheme.len()..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
+            .unwrap_or(rest.len());
+        let host = rest[..end].trim_end_matches('.').to_ascii_lowercase();
+        let label = host.strip_suffix(SUFFIX)?;
+        if label.is_empty() || label.contains('.') || label == "api" {
+            return None;
+        }
+        hub::held_host_entry(&host).ok()
+    })
+}
+
+/// This machine's name in its tailnet, from `tailscale status --json`.
+pub(crate) fn tailscale_host(json: &str) -> Result<String> {
+    let status: serde_json::Value =
+        serde_json::from_str(json).context("tailscale's status was not JSON alc can read")?;
+    let state = status
+        .get("BackendState")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if state != "Running" {
+        bail!(
+            "Tailscale is not connected (state: {}); run `tailscale up` and try again",
+            if state.is_empty() { "unknown" } else { state }
+        );
+    }
+    let name = status
+        .pointer("/Self/DNSName")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim_end_matches('.');
+    if name.is_empty() {
+        bail!(
+            "this machine has no tailnet name; turn on MagicDNS and HTTPS certificates in the Tailscale admin console"
+        );
+    }
+    hub::held_host_entry(name)
+}
+
+/// Whether `tailscale serve` has said it is serving this machine's name.
+pub(crate) fn tailscale_ready(line: &str, host: &str) -> bool {
+    line.contains(&format!("https://{host}")) || line.contains("Press Ctrl+C to exit")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Captured from cloudflared 2024.x starting a quick tunnel, including
+    /// the lines that carry other https links.
+    const CLOUDFLARED: &str = "\
+2024-05-01T10:00:00Z INF Thank you for trying Cloudflare Tunnel. Doing so, without a Cloudflare account, is a quick way to experiment and try it out. However, be aware that these account-less Tunnels have no uptime guarantee, are subject to the Cloudflare Online Services Terms of Use (https://www.cloudflare.com/website-terms/), and Cloudflare reserves the right to investigate your use of Tunnels for violations of such terms. If you intend to use Tunnels in production you should use a pre-created named tunnel by following: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks
+2024-05-01T10:00:00Z INF Requesting new quick Tunnel on trycloudflare.com...
+2024-05-01T10:00:02Z INF +--------------------------------------------------------------------------------------------+
+2024-05-01T10:00:02Z INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |
+2024-05-01T10:00:02Z INF |  https://seasonal-deck-organisms-sf.trycloudflare.com                                      |
+2024-05-01T10:00:02Z INF +--------------------------------------------------------------------------------------------+
+2024-05-01T10:00:02Z INF Cannot determine default configuration path. No file [config.yml config.yaml] in [~/.cloudflared ~/.cloudflare-warp ~/cloudflare-warp /etc/cloudflared /usr/local/etc/cloudflared]
+2024-05-01T10:00:02Z INF Version 2024.4.1
+2024-05-01T10:00:03Z INF Registered tunnel connection connIndex=0 connection=1b3b5c1e event=0 ip=198.41.200.13 location=sjc07 protocol=quic
+";
+
+    #[test]
+    fn the_quick_tunnel_hostname_is_read_from_cloudflareds_banner() {
+        let found: Vec<String> = CLOUDFLARED.lines().filter_map(cloudflare_host).collect();
+        assert_eq!(found, ["seasonal-deck-organisms-sf.trycloudflare.com"]);
+    }
+
+    /// A failed request names the API endpoint, which must never be taken
+    /// for the tunnel's own name.
+    #[test]
+    fn the_api_endpoint_and_other_links_are_not_a_tunnel() {
+        for line in [
+            r#"2024-05-01T10:00:01Z ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp: lookup api.trycloudflare.com: no such host"#,
+            "see https://developers.cloudflare.com/cloudflare-one/",
+            "https://trycloudflare.com/",
+            "https://a.b.trycloudflare.com",
+            "https://evil.example/?x=.trycloudflare.com",
+            "https://evil-trycloudflare.com",
+            "no link here",
+        ] {
+            assert_eq!(cloudflare_host(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_hostname_is_lowercased_and_stops_at_the_first_non_host_character() {
+        assert_eq!(
+            cloudflare_host("INF |  https://Quiet-River.TryCloudflare.com/ |").as_deref(),
+            Some("quiet-river.trycloudflare.com")
+        );
+    }
+
+    /// Trimmed from `tailscale status --json` on a connected machine.
+    #[test]
+    fn the_tailnet_name_comes_from_tailscale_status() {
+        let json = r#"{"Version":"1.76.1","BackendState":"Running",
+            "Self":{"HostName":"box","DNSName":"box.tail1a2b.ts.net.","Online":true}}"#;
+        assert_eq!(tailscale_host(json).unwrap(), "box.tail1a2b.ts.net");
+    }
+
+    #[test]
+    fn a_stopped_or_nameless_tailscale_says_what_to_do() {
+        let stopped = r#"{"BackendState":"Stopped","Self":{"DNSName":""}}"#;
+        assert!(
+            tailscale_host(stopped)
+                .unwrap_err()
+                .to_string()
+                .contains("tailscale up")
+        );
+        let nameless = r#"{"BackendState":"Running","Self":{"DNSName":""}}"#;
+        assert!(
+            tailscale_host(nameless)
+                .unwrap_err()
+                .to_string()
+                .contains("MagicDNS")
+        );
+        assert!(tailscale_host("not json").is_err());
+    }
+
+    #[test]
+    fn tailscale_serve_is_ready_when_it_names_the_link() {
+        let host = "box.tail1a2b.ts.net";
+        assert!(tailscale_ready("https://box.tail1a2b.ts.net/", host));
+        assert!(tailscale_ready("Press Ctrl+C to exit.", host));
+        assert!(!tailscale_ready("Available within your tailnet:", host));
+        assert!(!tailscale_ready(
+            "Serve is not enabled on your tailnet. To enable, visit: https://login.tailscale.com/f/serve?node=x",
+            host
+        ));
+    }
+
+    /// The warning is printed with every tunnel link, and has to say the two
+    /// things a user must know: who can reach it, and what it lets them do.
+    #[test]
+    fn the_public_tunnel_says_who_can_use_the_link() {
+        let public = warning(Exposure::Internet).join(" ");
+        assert!(public.contains("public internet"));
+        assert!(public.contains("anyone who has it can type"));
+        assert!(warning(Exposure::Tailnet).join(" ").contains("tailnet"));
+    }
+
+    #[test]
+    fn a_missing_program_names_how_to_install_it() {
+        let hint = Provider::Cloudflare.install_hint();
+        assert!(hint.contains("cloudflared"), "{hint}");
+        assert!(Provider::Tailscale.install_hint().contains("tailscale.com"));
+    }
+}

@@ -989,6 +989,90 @@ fn a_tunnel_hostname_is_offered_as_a_link_too() {
     alc(&temp).args(["hub", "stop"]).assert().success();
 }
 
+/// The page's port, read off the link `alc remote url` prints.
+fn page_port(temp: &tempfile::TempDir) -> u16 {
+    let output = alc(temp).args(["remote", "url"]).output().expect("run alc");
+    let text = String::from_utf8(output.stdout).expect("utf-8");
+    let rest = text
+        .split("http://127.0.0.1:")
+        .nth(1)
+        .expect("a loopback link");
+    rest[..rest.find('/').expect("a path")]
+        .parse()
+        .expect("a port")
+}
+
+/// The status line a bare `GET /healthz` gets when it says it is for `host`.
+fn status_for_host(port: u16, host: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    write!(
+        stream,
+        "GET /healthz HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("send");
+    let mut reply = String::new();
+    let _ = stream.read_to_string(&mut reply);
+    reply.lines().next().unwrap_or_default().to_owned()
+}
+
+/// Adding a tunnel's name used to need the hub restarted, which ended every
+/// session it ran. A running hub now picks the name up when it is added.
+#[test]
+fn an_allowed_host_reaches_a_running_hub_without_a_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    ephemeral_remote(&temp);
+    alc(&temp).args(["hub", "start"]).assert().success();
+    let port = page_port(&temp);
+
+    assert!(
+        status_for_host(port, "box.tail1a2b.ts.net").contains(" 403"),
+        "an unlisted name is refused"
+    );
+    alc(&temp)
+        .args(["remote", "allow-host", "box.tail1a2b.ts.net"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("answers to it now"));
+    assert!(
+        status_for_host(port, "box.tail1a2b.ts.net").contains(" 200"),
+        "the running hub answers to the new name"
+    );
+    // Nothing else came with it.
+    assert!(status_for_host(port, "other.tail1a2b.ts.net").contains(" 403"));
+
+    alc(&temp).args(["hub", "stop"]).assert().success();
+}
+
+/// Scripts read these commands, so a pipe gets the plain links and nothing
+/// else - no QR code, no note about phones.
+#[test]
+fn a_piped_qr_prints_exactly_what_url_prints() {
+    let temp = tempfile::tempdir().unwrap();
+    ephemeral_remote(&temp);
+    alc(&temp).args(["hub", "start"]).assert().success();
+
+    let url = alc(&temp).args(["remote", "url"]).output().unwrap();
+    let qr = alc(&temp).args(["remote", "qr"]).output().unwrap();
+    assert!(qr.status.success());
+    assert_eq!(qr.stdout, url.stdout);
+
+    alc(&temp).args(["hub", "stop"]).assert().success();
+}
+
+#[test]
+fn a_tunnel_without_its_program_says_how_to_install_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .env("PATH", empty.path())
+        .args(["remote", "tunnel", "cloudflare"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("`cloudflared` is not installed"))
+        .stderr(predicate::str::contains("cloudflared"));
+}
+
 #[test]
 fn asking_for_the_link_without_a_hub_says_how_to_get_one() {
     let temp = tempfile::tempdir().unwrap();

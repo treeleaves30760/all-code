@@ -430,6 +430,25 @@ enum RemoteSubcommand {
     },
     /// Print the link to the page, including its token.
     Url,
+    /// Print the link as a QR code for a phone's camera.
+    ///
+    /// Only for a link a phone can reach (a LAN or tunnel address); a
+    /// loopback link gets the ways to make one instead. Piped, it prints
+    /// exactly what `alc remote url` does.
+    Qr,
+    /// Put the page on a tunnel until Ctrl-C: cloudflare (public, random
+    /// hostname) or tailscale (your tailnet only).
+    ///
+    /// Runs the tunnel program in the foreground against this runtime's hub,
+    /// which answers to the tunnel's hostname only while it runs. Nothing is
+    /// added to remote.toml.
+    Tunnel {
+        // Not named `provider`: that is the global --provider flag's id, and
+        // clap mixes the two up at runtime.
+        /// cloudflare or tailscale.
+        #[arg(value_name = "PROVIDER")]
+        kind: TunnelKind,
+    },
     /// Share every session without passing --share.
     AutoShare {
         /// on or off.
@@ -521,6 +540,12 @@ enum LayoutSubcommand {
 enum OnOff {
     On,
     Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum TunnelKind {
+    Cloudflare,
+    Tailscale,
 }
 
 #[derive(Debug, Args)]
@@ -1580,6 +1605,11 @@ fn run_remote(store: &Store, args: RemoteArgs) -> Result<u8> {
         Some(RemoteSubcommand::Off) => RemoteCommand::Disable,
         Some(RemoteSubcommand::AllowHost { host }) => RemoteCommand::AllowHost { host },
         Some(RemoteSubcommand::Url) => RemoteCommand::Url,
+        Some(RemoteSubcommand::Qr) => RemoteCommand::Qr,
+        Some(RemoteSubcommand::Tunnel { kind }) => RemoteCommand::Tunnel(match kind {
+            TunnelKind::Cloudflare => remote::TunnelProvider::Cloudflare,
+            TunnelKind::Tailscale => remote::TunnelProvider::Tailscale,
+        }),
         Some(RemoteSubcommand::AutoShare { state }) => RemoteCommand::AutoShare {
             on: state == OnOff::On,
         },
