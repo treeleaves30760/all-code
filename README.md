@@ -42,7 +42,8 @@ Claude Code starts on `gpt-6.1-sol` at `low` effort — or on whatever your own
 for GPT-6.1 Sol, 272K for the others), with every GPT model Codex serves in its
 own `/model` picker. Every Claude alias lands on a Codex model, so no request
 reaches a Claude model. Your plain `claude` still reaches Anthropic afterwards:
-alc puts back the default model the picker writes to `~/.claude/settings.json`.
+alc puts back the default model the picker writes to `~/.claude/settings.json`,
+and if a session is killed before it can, the next `alc` command does it.
 
 ```sh
 alc --codex claude --model gpt-6-luna --effort low   # this run only
@@ -80,6 +81,16 @@ mode works on every provider. On a local server alc pins every model alias to
 the loaded model, reads the real context window, and raises the first-token
 timeouts to thirty minutes.
 
+**Failover.** When the provider behind a bridged session runs out of quota, alc
+hands the same turn to a fallback profile and the session carries on, then goes
+back once the limit resets. It is off until a profile names one:
+
+```toml
+[providers.codex]
+kind = "codex"
+fallback = ["openrouter", "ollama"]
+```
+
 Google's Antigravity CLI runs as itself: `alc agy` launches it on its own
 Google login, which alc never reads. Antigravity's terms forbid other tools
 from signing in with that login, so any other agent on it is refused;
@@ -98,6 +109,10 @@ from anywhere that can reach the machine. Your terminal keeps working.
 alc --share claude         # prints the page link
 alc sessions               # the link again, then what is running
 alc attach 7QK2            # back on a session, from any terminal
+
+alc remote tunnel tailscale    # your tailnet only: prints a QR code to scan
+alc remote tunnel cloudflare   # public link, works over cellular; Ctrl-C closes it
+alc remote qr                  # the link again, as a QR code
 ```
 
 ![The remote page with a session open](website/static/img/remote/session.png)
@@ -106,8 +121,10 @@ The page gives you the live screen, a key bar for the keys a phone keyboard
 lacks, a composer that sends a whole prompt at once, a read-only file panel,
 and Usage, Studio and Settings tabs that mods can extend. Sessions belong to a
 background hub, so they outlive the terminal that started them (`ctrl-\` then
-`d` detaches). It listens on loopback only until you allow more; reach it over
-your own Wi-Fi (`--bind-lan`), Tailscale, or a Cloudflare Tunnel.
+`d` detaches). On a phone, thumb-sized Confirm, Cancel and Interrupt buttons
+and dictation answer the agent. It listens on loopback only until you allow
+more: `--bind-lan` for your own Wi-Fi, or a tunnel, which the hub answers to
+only while it runs.
 
 The link is the credential: anyone who has it can type into the session.
 Shared Claude Code, Codex, OpenCode and agy sessions start in **ask** mode, and

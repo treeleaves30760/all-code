@@ -41,7 +41,8 @@ Claude Code 會以 `gpt-6.1-sol`、`low` 強度啟動 —— 或是你自己的
 window（GPT-6.1 Sol 是 500K，其他模型是 272K），而且 Codex 提供的每個 GPT 模型
 都會出現在它自己的 `/model` 選單裡。Claude 的每個別名都會落在 Codex 模型上，
 所以沒有任何請求會送到 Claude 模型。之後你直接跑 `claude`，還是會連到
-Anthropic：選單寫進 `~/.claude/settings.json` 的預設模型，alc 會放回去。
+Anthropic：選單寫進 `~/.claude/settings.json` 的預設模型，alc 會放回去；就算
+session 來不及放回去就被砍掉，你下一次執行的 `alc` 指令也會補上。
 
 ```sh
 alc --codex claude --model gpt-6-luna --effort low   # 只有這一次
@@ -77,6 +78,16 @@ alc 會在啟動前檢查每一組 agent／provider 的組合；agent 講不了 
 上，alc 會把每個模型別名都釘在載入的模型上、讀出真正的 context window，並把第一
 個 token 的逾時拉長到三十分鐘。
 
+**自動切換備援。** 經過橋接的 session 所用的 provider 額度用完時，alc 會把同一個
+回合交給備援 profile，讓 session 繼續進行，等額度重置後再切回來。要有 profile
+指定備援才會啟用：
+
+```toml
+[providers.codex]
+kind = "codex"
+fallback = ["openrouter", "ollama"]
+```
+
 Google 的 Antigravity CLI 以它自己的身分執行：`alc agy` 用它自己的 Google 登入
 啟動它，alc 從不讀取那個登入。Antigravity 的條款禁止其他工具用那個登入登入，
 所以其他 agent 用它都會被拒絕；`alc claude --with-agy` 則讓 Claude Code 透過
@@ -95,15 +106,20 @@ MCP 把任務交給 agy。
 alc --share claude         # 印出頁面連結
 alc sessions               # 再找一次連結，然後是有哪些在跑
 alc attach 7QK2            # 從任何終端機接回某個 session
+
+alc remote tunnel tailscale    # 只限你的 tailnet：印出 QR code 給手機掃
+alc remote tunnel cloudflare   # 公開連結，行動網路也能用；按 Ctrl-C 關閉
+alc remote qr                  # 再顯示一次連結，附 QR code
 ```
 
 ![打開一個 session 的遠端頁面](../website/static/img/remote/session.png)
 
 頁面給你即時畫面、一列手機鍵盤沒有的按鍵、一個把整段提示詞一次送出的輸入框、
 唯讀的檔案面板，以及 mods 可以擴充的用量、工作室與設定分頁。Session 由背景的
-hub 擁有，所以活得比啟動它的終端機久（`ctrl-\` 然後 `d` 卸離）。它只綁在
-loopback 上，直到你允許更多；可以透過自己的 Wi-Fi（`--bind-lan`）、Tailscale
-或 Cloudflare Tunnel 從手機連上。
+hub 擁有，所以活得比啟動它的終端機久（`ctrl-\` 然後 `d` 卸離）。在手機上，有
+大顆的確認、取消、中斷按鈕和語音輸入可以回應 agent。它只綁在 loopback 上，直到
+你允許更多：自己的 Wi-Fi 用 `--bind-lan`，或是開一條 tunnel —— hub 只有在
+tunnel 執行期間才認得它的名字。
 
 連結本身就是憑證：拿到的人就能對 session 輸入。被共享的 Claude Code、Codex、
 OpenCode 與 agy session 會以 **ask** 模式啟動，而要把 session 放寬到超過你設定的
