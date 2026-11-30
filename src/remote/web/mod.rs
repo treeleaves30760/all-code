@@ -48,7 +48,7 @@ use crate::config::atomic_write;
 
 /// The reference written into the folder. An agent asked to "make the page
 /// do X" is pointed here first, the way `herdr-app` points its own at one.
-pub(crate) const AGENTS_MD: &str = include_str!("../../web/custom/AGENTS.md");
+pub(crate) const AGENTS_MD: &str = include_str!("../../../web/custom/AGENTS.md");
 
 // `CUSTOM_FILES`: every file under `web/custom/examples` - the official
 // mods, layouts and themes, and the new-mod templates - as
