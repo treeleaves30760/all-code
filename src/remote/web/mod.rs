@@ -46,6 +46,9 @@ use sha2::{Digest, Sha256};
 
 use crate::config::atomic_write;
 
+#[cfg(test)]
+mod test_support;
+
 /// The reference written into the folder. An agent asked to "make the page
 /// do X" is pointed here first, the way `herdr-app` points its own at one.
 pub(crate) const AGENTS_MD: &str = include_str!("../../../web/custom/AGENTS.md");
@@ -1985,20 +1988,8 @@ fn is_font_family(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::{dir, write};
     use super::*;
-
-    fn dir() -> (tempfile::TempDir, WebDir) {
-        let temp = tempfile::tempdir().unwrap();
-        let web = WebDir::new(temp.path());
-        web.scaffold().unwrap();
-        (temp, web)
-    }
-
-    fn write(web: &WebDir, relative: &str, text: &str) {
-        let path = web.root().join(relative);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
 
     #[test]
     fn scaffold_writes_the_reference_and_examples_but_no_mods() {
