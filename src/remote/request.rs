@@ -18,6 +18,7 @@
 //! a request has been refused, the stream position is no longer trustworthy.
 
 use std::io::{BufRead, Read};
+use std::sync::RwLock;
 
 use anyhow::{Context, Result, bail};
 
@@ -407,14 +408,31 @@ pub(crate) struct Guard {
     /// origin is allowed exactly when its host part is. Keeping them as two
     /// lists let them drift, and a request is only safe when the name the
     /// browser thinks it is talking to and the page that asked for it agree.
-    pub hosts: Vec<HostPattern>,
+    ///
+    /// Behind a lock because a running hub can be told to read the list
+    /// again (`alc remote allow-host`, `alc remote tunnel`): restarting it
+    /// for a new name would end every session it carries. Only the hub's
+    /// control channel can replace it, and only with what `remote.toml`
+    /// and the live tunnels say - never with anything a browser sent.
+    pub hosts: RwLock<Vec<HostPattern>>,
     pub operator: String,
     pub viewer: String,
 }
 
 impl Guard {
     fn allows_host(&self, host: &str) -> bool {
-        self.hosts.iter().any(|pattern| pattern.matches(host))
+        // A poisoned lock means a writer panicked mid-swap; refusing every
+        // host is the failure that cannot let anyone in.
+        self.hosts
+            .read()
+            .is_ok_and(|hosts| hosts.iter().any(|pattern| pattern.matches(host)))
+    }
+
+    /// Replaces every name this server answers to at once.
+    pub(crate) fn replace_hosts(&self, hosts: Vec<HostPattern>) {
+        if let Ok(mut current) = self.hosts.write() {
+            *current = hosts;
+        }
     }
 
     /// An origin is `scheme://host[:port]`. Only http and https are ever
@@ -537,13 +555,32 @@ mod host_pattern_tests {
 
     fn guard(hosts: &[&str]) -> Guard {
         Guard {
-            hosts: hosts
-                .iter()
-                .map(|entry| HostPattern::parse(entry))
-                .collect(),
+            hosts: RwLock::new(
+                hosts
+                    .iter()
+                    .map(|entry| HostPattern::parse(entry))
+                    .collect(),
+            ),
             operator: "operator-token-for-tests-0000".to_owned(),
             viewer: "viewer-token-for-tests-000000".to_owned(),
         }
+    }
+
+    /// A running hub is told about a tunnel's name after it started; the
+    /// swap has to take the old list away as well as add the new one.
+    #[test]
+    fn replacing_the_hosts_takes_effect_for_the_next_request() {
+        let guard = guard(&["127.0.0.1:8787"]);
+        assert!(!guard.allows_host("quiet-river.trycloudflare.com"));
+        guard.replace_hosts(vec![
+            HostPattern::parse("127.0.0.1:8787"),
+            HostPattern::parse("quiet-river.trycloudflare.com"),
+        ]);
+        assert!(guard.allows_host("quiet-river.trycloudflare.com"));
+        assert!(guard.allows_origin("https://quiet-river.trycloudflare.com"));
+        guard.replace_hosts(vec![HostPattern::parse("127.0.0.1:8787")]);
+        assert!(!guard.allows_host("quiet-river.trycloudflare.com"));
+        assert!(guard.allows_host("127.0.0.1:8787"));
     }
 
     #[test]
@@ -644,10 +681,10 @@ mod tests {
 
     fn guard() -> Guard {
         Guard {
-            hosts: vec![
+            hosts: RwLock::new(vec![
                 HostPattern::Exact("127.0.0.1:8787".to_owned()),
                 HostPattern::Exact("alc.example:8787".to_owned()),
-            ],
+            ]),
             operator: "operator-token-0000000000000000".to_owned(),
             viewer: "viewer-token-000000000000000000".to_owned(),
         }
@@ -927,7 +964,7 @@ mod tests {
         // A guard built before its secrets were loaded must not accept the
         // empty string as either grade.
         let guard = Guard {
-            hosts: Vec::new(),
+            hosts: RwLock::new(Vec::new()),
             operator: String::new(),
             viewer: String::new(),
         };

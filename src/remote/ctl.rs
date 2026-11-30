@@ -77,7 +77,24 @@ pub(crate) enum CtlRequest {
     Shutdown {
         drain: bool,
     },
+    /// Reads `remote.toml`'s `allowed_hosts` again, so `alc remote
+    /// allow-host` reaches a running hub without ending its sessions.
+    /// Answered only by a hub whose hello lists [`LIVE_HOSTS_CAPABILITY`].
+    ReloadHosts,
+    /// Answers to one exact hostname for as long as this connection stays
+    /// open, for a tunnel `alc remote tunnel` is running in the foreground.
+    ///
+    /// Tied to the connection rather than to a later "release" request so
+    /// that every way the tunnel's alc can end - Ctrl-C, a closed terminal,
+    /// a kill - takes the name away with it: the kernel closes the socket
+    /// and the hub notices. Nothing is written to `remote.toml`.
+    HoldHost {
+        host: String,
+    },
 }
+
+/// A hub that can change which names it answers to without a restart.
+pub(crate) const LIVE_HOSTS_CAPABILITY: &str = "live-hosts-v1";
 
 /// Everything the hub needs to spawn an agent on the client's behalf.
 ///
@@ -299,6 +316,45 @@ pub(crate) fn request_at(run_dir: &Path, secret: &str, body: &CtlRequest) -> Res
         bail!("{message}");
     }
     Ok(reply)
+}
+
+/// Asks the hub to answer to `host` and returns the connection that keeps it
+/// doing so. Dropping the stream - or this process ending - releases it.
+pub(crate) fn hold_host_at(run_dir: &Path, secret: &str, host: &str) -> Result<CtlStream> {
+    let mut stream = connect_at(run_dir)?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(10)))?;
+    let body = CtlRequest::HoldHost {
+        host: host.to_owned(),
+    };
+    let envelope = serde_json::json!({ "secret": secret, "request": body });
+    let mut line = serde_json::to_string(&envelope)?;
+    line.push('\n');
+    stream
+        .write_all(line.as_bytes())
+        .context("failed to send a request to the hub")?;
+    stream.flush().ok();
+    // One byte at a time, so nothing past the reply is taken off the socket
+    // into a buffer that is then thrown away. The reply is one short line.
+    let mut reply = Vec::new();
+    let mut byte = [0_u8; 1];
+    loop {
+        match stream.read(&mut byte) {
+            Ok(0) => bail!("the hub closed the connection without answering"),
+            Ok(_) if byte[0] == b'\n' => break,
+            Ok(_) if reply.len() < 64 * 1024 => reply.push(byte[0]),
+            Ok(_) => bail!("the hub sent an answer alc cannot read"),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error).context("the hub did not answer"),
+        }
+    }
+    let reply: CtlReply =
+        serde_json::from_slice(&reply).context("the hub sent an answer alc cannot read")?;
+    match reply {
+        CtlReply::Ok => Ok(stream),
+        CtlReply::Error { message } => bail!("{message}"),
+        other => bail!("the hub answered a hold with {other:?}"),
+    }
 }
 
 pub(crate) fn connect(config_dir: &Path) -> Result<CtlStream> {
