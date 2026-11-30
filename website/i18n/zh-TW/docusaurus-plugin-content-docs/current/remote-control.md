@@ -28,6 +28,7 @@ alc share opencode -- --mini
 alc session claude-7QK2M9XB4T (claude@all-code)
   open  http://127.0.0.1:8787/#k=…
   hub   127.0.0.1:8787 · loopback only (pid 48213) · this link grants input; keep it to yourself
+  phone loopback-only; `alc remote tunnel tailscale|cloudflare` or `--bind-lan` reaches it from a phone
   keys  ctrl-\ then d detaches; the session keeps running
 ```
 
@@ -43,6 +44,8 @@ alc session claude-7QK2M9XB4T (claude@all-code)
 
 - **Session** 是清單，旁邊是打開的 session：終端機、按鍵列（Esc、Tab、⇧Tab、
   黏著的 Ctrl、方向鍵）、寫長提示用的輸入框、[權限](#權限模式)列與唯讀的檔案面板。
+  手機上還會多出大顆的確認、取消、中斷按鈕，瀏覽器支援時還有語音輸入 —— 見
+  [從手機連上](#從手機連上)。
 - **用量**是一張儀表板，列出這台機器上的 agent 花了多少 —— 見
   [頁面上的用量](#頁面上的用量)。
 - **工作室**負責排列頁面：版面（一次換掉整個外觀，也能一鍵回到預設）、每個 mod
@@ -180,37 +183,81 @@ alc.define('hello', (mod) => {
 
 ## 從手機連上
 
-預設只綁 loopback。在你開口之前，什麼都不會對外。多個 runtime owner 時，
-Tailscale／Cloudflare 請用目標 owner 頁面 URL 的 port，不要假設永遠是 8787。
-以下指令以預設 port 為例。既有 hub 保留啟動時的 allowlist；等 session 結束後，
-再明確停止／重啟該 owner 才能讀到新允許的名字。Drain 會結束 session，不是
-更新步驟。
+預設只綁 loopback。在你開口之前，什麼都不會對外。
 
-**Tailscale** —— alc 留在 loopback 上，對外的事交給 Tailscale。走 HTTPS，
-中間沒有第三方。
+**一個指令搞定** —— `alc remote tunnel` 會在前景對這個 runtime 的 hub（不管它
+拿到哪個 port）開一條 tunnel，印出連結和給手機相機掃的 QR code，按 Ctrl-C 就
+關掉 tunnel：
 
 ```sh
-alc remote allow-host box.tail1a2b.ts.net
-tailscale serve 8787
-alc --share claude
+alc --share claude               # 在一個終端機裡
+alc remote tunnel tailscale      # 在另一個終端機：HTTPS，只限你的 tailnet
+alc remote tunnel cloudflare     # 或是公開的 quick tunnel，在哪裡都連得到
 ```
 
+```text
+  open  https://quiet-river-blue-lamp.trycloudflare.com/#k=…
+  （這個連結的 QR code）
+  this link is on the public internet: anyone who has it can type into your sessions,
+  with your permissions on this machine. Keep it to yourself; `alc remote token --rotate` revokes it.
+  ctrl-c closes the tunnel; your sessions keep running.
+```
+
+- 需要先裝好 `cloudflared` 或 `tailscale`；缺哪一個，alc 會告訴你怎麼裝。
+  沒有 hub 在跑就會啟動一個；同時有不只一個 runtime 的 hub 在跑時，用
+  `--runtime <id|legacy>` 指定要哪一個。
+- tunnel 在跑的期間，hub 只多回應這條 tunnel 的那一個主機名稱，其他一概不認：
+  不會加萬用字元，不會寫進 `remote.toml`，而且指令一結束 —— 不論是 Ctrl-C、
+  關掉終端機還是被 kill —— 這個名字就跟著消失。執行中的 hub 不用重啟就能認得
+  這個名字；舊版 alc 啟動的 hub 做不到，這時指令會拒絕並說明該怎麼做，而不是
+  給你一條只會回「forbidden」的連結。
+- **Tailscale** 跑的是 `tailscale serve`：只有你 tailnet 裡的裝置連得到，走
+  HTTPS，中間沒有第三方。第一次執行時它可能會要你在 tailnet 上啟用 HTTPS；
+  alc 會把它的訊息原樣轉給你看。
+- **Cloudflare** 跑的是 quick tunnel：在哪裡都連得到，行動網路也行，主機名稱
+  每次執行都隨機換新。TLS 由 Cloudflare 終結，quick tunnel 也沒有可用性保證；
+  要長期使用，請自己跑具名 tunnel、在前面加上 Access，再自行允許它的名字。
+- token 只會印在你的終端機上。它不會交給 tunnel 程式、不會寫進任何 log，而帶著
+  它的 fragment 也從不送到伺服器 —— 但你給誰看了連結或 QR code，誰就能打字。
+
 **你自己的 Wi-Fi** —— 什麼都不必裝，但走的是純 HTTP，token 會以明文穿過網路。
-在家沒問題；在咖啡廳的 Wi-Fi 上請改用 tunnel。
+在家沒問題；在咖啡廳的 Wi-Fi 上請改用 tunnel。頁面上的語音輸入也需要 HTTPS，
+所以透過 tunnel 能用，在這裡不能用。
 
 ```sh
 alc --share --bind-lan claude
 ```
 
-**Cloudflare Tunnel** —— 從任何地方都連得上，行動網路也行。TLS 由 Cloudflare
-終結，在意這件事就在前面加上 Access。quick tunnel 每執行一次就換一個新的主機
-名稱，所以要用萬用字元。
+已經在跑的 hub 會維持它啟動時的綁定；如果它綁在 loopback 上，`--bind-lan` 會
+直接說這次沒有套用，而不是印出一條連不上的區網連結。
+
+**QR code** —— 只要 alc 在終端機上印出一條別的裝置開得了的連結（區網位址或
+tunnel 的名字），就會在下面畫出它的 QR code，寬約 43 欄。loopback 連結不會有
+QR code：它會說明手機開不了，並列出能拿到可用連結的方法。終端機太窄時會告訴你
+需要多寬，畫不了顏色的主控台不畫 QR code，而輸出被導向管線時仍是原本那份純文字，
+一個位元組都不變。
 
 ```sh
-alc remote allow-host '*.trycloudflare.com'
-cloudflared tunnel --url http://127.0.0.1:8787
-alc --share claude
+alc remote qr        # 執行中 hub 的連結，手機連得到的每一條都附上 QR code
 ```
+
+**手動來** —— 想自己跑 tunnel 也行。port 請用目標 owner 頁面 URL 裡的那個，
+不要假設是 8787。`alc remote allow-host` 現在會立刻送到執行中的 hub，不會結束
+它的 session；舊版 alc 啟動的 hub 要等下次啟動才會認得新名字。
+
+```sh
+alc remote allow-host box.tail1a2b.ts.net && tailscale serve 8787
+alc remote allow-host '*.trycloudflare.com' && cloudflared tunnel --url http://127.0.0.1:8787
+```
+
+**在手機上** —— 在窄螢幕或觸控螢幕上，頁面會在輸入框上方多出三顆大按鈕：
+**確認**（Enter）、**取消**（Esc）與**中斷**（Ctrl-C）。它們就是單純的按鍵，
+不管是哪個 agent 都一樣；連按兩下只算一次 —— 第二個 Enter 會在你還沒看到之前
+就回答下一個提示，第二個 Ctrl-C 則會直接結束 Claude Code；真的要按第二次，
+稍等一下再按。桌面版不會出現這一列，唯讀連結也永遠拿不到。瀏覽器支援語音辨識
+時，**送出**旁邊會有一個麥克風，把你說的話寫進輸入框，讓你看過再送出。它用的是
+瀏覽器自己的語音服務，音訊可能會送到瀏覽器廠商那裡；而且頁面必須是 HTTPS：
+透過純 HTTP 的區網連結時，它會改為說明原因。
 
 alc 只回應你允許過的名字：它拿 `Host` 標頭去比對一份清單，並且允許 host
 落在同一份清單上的 `Origin`。攻擊者的網頁可以把 `evil.com` 指向 `127.0.0.1`，
@@ -229,6 +276,7 @@ agent 一畫出自己的介面，那個連結就捲走了。
 
 ```sh
 alc remote url        # 選定 runtime 的連結
+alc remote qr         # 同上，手機連得到的每條連結都附上 QR code
 alc sessions          # 所有 owner、各自的連結與 session
 ```
 
@@ -432,7 +480,8 @@ macOS 與 Linux 上仍然會顯示那個訊號。
 
 ## 它做不到的事
 
-- **核准提示是以終端機文字出現的**，不是手機上的對話框。
+- **核准提示是以終端機文字出現的**，不是手機上的對話框。確認、取消、中斷這幾顆
+  按鈕只負責按鍵，不會讀提示內容，所以按之前請先看清楚。
 - **每一條 operator 連結都能同時打字。** 沒有「取得控制權」這種仲裁機制；
   不是你在操作的對象，請發唯讀連結給他們。
 - **session 撐不過重開機**，而且 alc 接不上不是它自己啟動的 session。
@@ -454,6 +503,8 @@ alc remote status
 alc remote on | off
 alc remote token --rotate
 alc remote url
+alc remote qr                # the link as a QR code, for a link a phone can reach
+alc remote tunnel tailscale|cloudflare   # tunnel + link + QR code until Ctrl-C
 alc remote auto-share on
 alc remote allow-host <host>
 alc remote web               # the page's settings, themes and mods folder
