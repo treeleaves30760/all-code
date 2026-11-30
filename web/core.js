@@ -2032,9 +2032,126 @@
     return changed.sort();
   }
 
+  /* ------------------------------------------------------ away from desk */
+
+  /* What a phone does most while the agent works: answer what it asked.
+   * These are plain key presses, not guesses at an agent's prompt format -
+   * Enter accepts the highlighted choice, Esc backs out of it, Ctrl-C
+   * interrupts - which is what every one of the agents takes, whichever is
+   * running.
+   *
+   * Each has a cooldown, because a big button under a thumb gets
+   * double-tapped: a second Enter would answer the agent's NEXT prompt before
+   * anyone has read it, and a second Ctrl-C exits Claude Code outright. A
+   * press inside the cooldown is dropped, not queued. Ctrl-C's is long
+   * enough that quitting takes two deliberate presses. */
+  const QUICK_ACTIONS = [
+    { id: 'confirm', data: '\r', key: '⏎', cooldownMs: 700 },
+    { id: 'cancel', data: '\x1b', key: 'Esc', cooldownMs: 700 },
+    { id: 'interrupt', data: '\x03', key: 'Ctrl-C', cooldownMs: 1500 },
+  ];
+
+  /* Remembers each action's last accepted press; `allow` says whether this
+   * press goes through. A dropped press does not restart the clock, so a
+   * deliberate press just after the cooldown is never eaten. */
+  function createQuickGate(actions) {
+    const cooldown = new Map((actions || QUICK_ACTIONS).map((action) => [action.id, action.cooldownMs || 0]));
+    const last = new Map();
+    return {
+      allow(id, now) {
+        const previous = last.get(id);
+        if (previous !== undefined && now - previous < (cooldown.get(id) || 0)) return false;
+        last.set(id, now);
+        return true;
+      },
+      reset() {
+        last.clear();
+      },
+    };
+  }
+
+  /* Whether the mic button shows, and what tapping it can do.
+   *
+   * No recognizer at all (Firefox): no button. A recognizer on a page that is
+   * not a secure context - the plain-HTTP LAN link - is shown but explains
+   * itself, because browsers refuse the microphone there and a button that
+   * silently did nothing would read as broken; the HTTPS tunnels work. */
+  function dictationSupport(scope) {
+    const ctor = scope && (scope.SpeechRecognition || scope.webkitSpeechRecognition);
+    if (typeof ctor !== 'function') return { show: false, usable: false, ctor: null };
+    const secure = Boolean(scope.isSecureContext);
+    return { show: true, usable: secure, ctor: secure ? ctor : null };
+  }
+
+  /* The language to listen in: the browser's own first choice, which is what
+   * the person speaks far more reliably than the page's two locales. */
+  function dictationLang(languages) {
+    const first = Array.isArray(languages) ? languages.find((tag) => typeof tag === 'string' && tag) : null;
+    return first || 'en-US';
+  }
+
+  const CJK = /[　-〿぀-ヿ㐀-䶿一-鿿豈-﫿＀-￯]/;
+
+  /* What the composer holds while dictating: what was there before, then the
+   * words heard so far. A space goes between them only where a space belongs
+   * - never against Chinese or Japanese, which a recognizer returns without
+   * spaces and where one would be a typo. */
+  function mergeDictation(before, heard) {
+    const base = String(before || '');
+    const text = String(heard || '').trim();
+    if (!text) return base;
+    if (!base || /\s$/.test(base)) return base + text;
+    const joinsCjk = CJK.test(base.slice(-1)) || CJK.test(text[0]);
+    return base + (joinsCjk ? '' : ' ') + text;
+  }
+
+  /* The transcript of a SpeechRecognition result list, final and interim
+   * parts together, as plain data so it can be tested without a browser. */
+  function transcriptOf(results) {
+    let text = '';
+    for (let i = 0; i < (results ? results.length : 0); i += 1) {
+      const alternative = results[i] && results[i][0];
+      if (alternative && typeof alternative.transcript === 'string') text += alternative.transcript;
+    }
+    return text;
+  }
+
+  Object.assign(STRINGS.en, {
+    quickRegion: 'Answer the agent',
+    quickConfirm: 'Confirm',
+    quickCancel: 'Cancel',
+    quickInterrupt: 'Interrupt',
+    dictate: 'Dictate into the prompt',
+    dictateStop: 'Stop dictating',
+    dictateInsecure:
+      'Dictation needs an HTTPS link — open the page through `alc remote tunnel`, or use your keyboard’s microphone.',
+    dictateDenied: 'The browser did not allow the microphone.',
+    dictateNoSpeech: 'Heard nothing.',
+    dictateFailed: 'Dictation stopped: {e}',
+  });
+
+  Object.assign(STRINGS['zh-TW'], {
+    quickRegion: '回應 agent',
+    quickConfirm: '確認',
+    quickCancel: '取消',
+    quickInterrupt: '中斷',
+    dictate: '用語音輸入提示詞',
+    dictateStop: '停止語音輸入',
+    dictateInsecure: '語音輸入需要 HTTPS 連結 —— 請透過 `alc remote tunnel` 開啟頁面，或改用鍵盤上的麥克風。',
+    dictateDenied: '瀏覽器不允許使用麥克風。',
+    dictateNoSpeech: '沒有聽到聲音。',
+    dictateFailed: '語音輸入中斷：{e}',
+  });
+
   return {
     signal,
     STRINGS,
+    QUICK_ACTIONS,
+    createQuickGate,
+    dictationSupport,
+    dictationLang,
+    mergeDictation,
+    transcriptOf,
     pickLocale,
     strings,
     TOKEN_KEY,

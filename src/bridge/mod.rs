@@ -35,6 +35,7 @@ pub(crate) mod api;
 pub(crate) mod auth;
 pub(crate) mod chat;
 pub(crate) mod code_assist;
+pub(crate) mod failover;
 pub(crate) mod messages;
 pub(crate) mod models;
 pub(crate) mod responses;
@@ -117,6 +118,10 @@ pub(crate) struct BridgeState {
     pub http: reqwest::Client,
     /// Set once at startup, so recording a turn costs no lookup and no lock.
     pub ledger: Option<Arc<crate::usage::ledger::Ledger>>,
+    /// The profiles that answer when this upstream refuses for quota. `None`
+    /// unless the launched profile names a `fallback`, and then every send
+    /// takes exactly the path it took before failover existed.
+    pub failover: Option<failover::Failover>,
 }
 
 impl BridgeState {
@@ -169,7 +174,14 @@ impl BridgeState {
             upstream,
             http,
             ledger,
+            failover: None,
         })
+    }
+
+    /// The same state, answering quota refusals from `failover`'s profiles.
+    pub(crate) fn with_failover(mut self, failover: failover::Failover) -> Self {
+        self.failover = Some(failover);
+        self
     }
 }
 
@@ -209,6 +221,11 @@ pub(crate) struct BridgeError {
     /// `overloaded_error`.
     pub kind: &'static str,
     pub message: String,
+    /// How long the upstream said to wait, when a refusal said so: a
+    /// `retry-after`, a rate-limit reset header, or a quota window's reset.
+    /// Read only by [`failover`], to decide how long to stay off this
+    /// upstream; never rendered, so a refusal reads exactly as it always did.
+    pub retry_after: Option<std::time::Duration>,
 }
 
 impl BridgeError {
@@ -217,7 +234,14 @@ impl BridgeError {
             status,
             kind,
             message: message.into(),
+            retry_after: None,
         }
+    }
+
+    /// The same refusal, carrying the wait its upstream asked for.
+    pub(crate) fn with_retry_after(mut self, wait: Option<std::time::Duration>) -> Self {
+        self.retry_after = wait;
+        self
     }
 
     /// The client sent something this bridge cannot translate.

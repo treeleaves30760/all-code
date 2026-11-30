@@ -159,6 +159,16 @@ impl Default for RemoteSettings {
     }
 }
 
+/// One allowlist entry as it is stored: trimmed, lowercased, and refused
+/// when it is a URL or has a space in it rather than being a host.
+pub(crate) fn normalize_host_entry(entry: &str) -> Result<String> {
+    let entry = entry.trim().to_ascii_lowercase();
+    if entry.is_empty() || entry.contains('/') || entry.contains(' ') {
+        bail!("'{entry}' is not a host name; expected `host[:port]` or `*.example.com`");
+    }
+    Ok(entry)
+}
+
 impl RemoteSettings {
     /// Reads `<config_dir>/remote.toml`, returning defaults when absent.
     ///
@@ -184,10 +194,7 @@ impl RemoteSettings {
     /// be called from the command line rather than requiring a file edit at
     /// exactly the moment the user is trying to get connected.
     pub(crate) fn allow_host(config_dir: &Path, entry: &str) -> Result<Self> {
-        let entry = entry.trim().to_ascii_lowercase();
-        if entry.is_empty() || entry.contains('/') || entry.contains(' ') {
-            bail!("'{entry}' is not a host name; expected `host[:port]` or `*.example.com`");
-        }
+        let entry = normalize_host_entry(entry)?;
         let mut settings = Self::load(config_dir)?;
         if !settings.allowed_hosts.contains(&entry) {
             settings.allowed_hosts.push(entry);

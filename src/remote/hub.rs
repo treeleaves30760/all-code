@@ -55,7 +55,7 @@ use crate::remote::ctl::{
 };
 use crate::remote::pane::PendingLaunches;
 use crate::remote::pty::PtyCommand;
-use crate::remote::server::{Registry, Server};
+use crate::remote::server::{HostControl, Registry, Server};
 use crate::remote::session::{Session, SessionSpec, TmuxHost};
 use crate::remote::settings::{RemoteSettings, Secrets};
 use crate::remote::{id, tmux, wire};
@@ -107,6 +107,11 @@ pub(crate) struct Hub {
     /// The loopback port a pane's launcher reaches this hub on.
     #[cfg(not(unix))]
     ctl_port: u16,
+    /// Changes the names the page answers to while the hub runs.
+    hosts: HostControl,
+    /// Exact hostnames live tunnels are holding, one entry per hold, so two
+    /// tunnels on the same name do not release each other's.
+    held: Mutex<Vec<String>>,
 }
 
 impl Hub {
@@ -135,6 +140,7 @@ impl Hub {
         let server_address = server.address();
         let port = server_address.port();
         let registry = server.registry();
+        let hosts = server.host_control(config_dir);
         server.serve();
 
         let listener = ctl::listen(config_dir)?;
@@ -169,6 +175,8 @@ impl Hub {
             panes: PendingLaunches::default(),
             #[cfg(not(unix))]
             ctl_port,
+            hosts,
+            held: Mutex::new(Vec::new()),
         });
 
         let reaper = Arc::clone(&hub);
@@ -244,6 +252,7 @@ impl Hub {
                         capabilities: vec![
                             crate::bridge_host::FORWARD_CAPABILITY.to_owned(),
                             ctl::REQUEST_METRICS_CAPABILITY.to_owned(),
+                            ctl::LIVE_HOSTS_CAPABILITY.to_owned(),
                         ],
                     },
                 );
@@ -318,6 +327,18 @@ impl Hub {
                 }
                 self.relay_terminal(&session, peer, reader);
             }
+            CtlRequest::ReloadHosts => {
+                let _ = match self.apply_hosts() {
+                    Ok(()) => reply(&peer, &CtlReply::Ok),
+                    Err(error) => reply(
+                        &peer,
+                        &CtlReply::Error {
+                            message: format!("{error:#}"),
+                        },
+                    ),
+                };
+            }
+            CtlRequest::HoldHost { host } => self.hold_host(&host, &peer, reader),
             CtlRequest::Resize { id, cols, rows } => {
                 if let Some(session) = self.registry.get(&id) {
                     let _ = session.resize_from_terminal(cols, rows);
@@ -374,6 +395,73 @@ impl Hub {
                 let _ = ctl::connect(&self.config_dir);
             }
         }
+    }
+
+    /// Recomputes the page's host list from `remote.toml` and the holds.
+    fn apply_hosts(&self) -> Result<()> {
+        let held = self
+            .held
+            .lock()
+            .map_err(|_| anyhow::anyhow!("the hub's host list is unavailable"))?
+            .clone();
+        self.hosts.apply(&held)
+    }
+
+    /// Answers to `host` until this control connection closes.
+    ///
+    /// Exact names only: a tunnel knows the one hostname it is serving, and
+    /// a wildcard held this way would let any name under it in for as long
+    /// as the tunnel ran - wider than anything the user asked for by opening
+    /// it. A wildcard stays a deliberate `alc remote allow-host`.
+    fn hold_host(&self, host: &str, peer: &CtlStream, mut reader: BufReader<CtlStream>) {
+        let host = match held_host_entry(host) {
+            Ok(host) => host,
+            Err(error) => {
+                let _ = reply(
+                    peer,
+                    &CtlReply::Error {
+                        message: format!("{error:#}"),
+                    },
+                );
+                return;
+            }
+        };
+        if let Ok(mut held) = self.held.lock() {
+            held.push(host.clone());
+        }
+        if let Err(error) = self.apply_hosts() {
+            self.release_host(&host);
+            let _ = reply(
+                peer,
+                &CtlReply::Error {
+                    message: format!("{error:#}"),
+                },
+            );
+            return;
+        }
+        if reply(peer, &CtlReply::Ok).is_ok() {
+            // Nothing is expected on this connection; it is read only to
+            // learn when it closes, however its owner ended.
+            let mut sink = [0_u8; 256];
+            loop {
+                match reader.read(&mut sink) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        self.release_host(&host);
+    }
+
+    fn release_host(&self, host: &str) {
+        if let Ok(mut held) = self.held.lock()
+            && let Some(at) = held.iter().position(|entry| entry == host)
+        {
+            held.remove(at);
+        }
+        let _ = self.apply_hosts();
     }
 
     /// Runs one attached terminal: the session's output out, the terminal's
@@ -1043,6 +1131,26 @@ fn probe(config_dir: &Path, secrets: &Secrets) -> Option<HubRecord> {
     }
 }
 
+/// A hostname a tunnel may hold: one exact DNS name, no port, no wildcard.
+pub(crate) fn held_host_entry(host: &str) -> Result<String> {
+    let host = crate::remote::settings::normalize_host_entry(host)?;
+    let valid = host.contains('.')
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        });
+    if !valid {
+        bail!("'{host}' is not a single hostname a tunnel can hold");
+    }
+    Ok(host)
+}
+
 pub(crate) fn hello_matches_scope(
     scope: &crate::runtime::RuntimeScope,
     generation: Option<&str>,
@@ -1207,6 +1315,28 @@ pub(crate) fn relay<R: Read, W: Write>(mut from: R, mut to: W) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tunnel holds the one name it serves; anything that would let more
+    /// than that name in is refused before the host list is touched.
+    #[test]
+    fn a_tunnel_can_hold_one_exact_hostname_and_nothing_wider() {
+        assert_eq!(
+            held_host_entry(" Quiet-River-Blue.TryCloudflare.com ").unwrap(),
+            "quiet-river-blue.trycloudflare.com"
+        );
+        assert!(held_host_entry("box.tail1a2b.ts.net").is_ok());
+        for wider in [
+            "*.trycloudflare.com",
+            "trycloudflare.com:443",
+            "localhost",
+            "https://x.trycloudflare.com",
+            "-bad.example",
+            "a..example",
+            "",
+        ] {
+            assert!(held_host_entry(wider).is_err(), "{wider}");
+        }
+    }
 
     #[test]
     fn generation_identity_not_release_text_gates_a_create() {

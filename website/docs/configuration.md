@@ -224,3 +224,58 @@ that covers the Codex login and local runtimes such as Ollama.
 
 The context choice stops at step 2: with neither `--context` nor
 `context = "max"` on the profile, a session gets the model's standard window.
+
+## The remote page's files
+
+Two more entries in the config directory belong to
+[remote control](./remote-control.md):
+
+- `web/`: the remote page's `settings.json`, `themes/` and `mods/`, with an
+  `AGENTS.md` reference and `examples/`; `alc remote web check` validates it.
+- `remote.toml`: sharing — on/off, share-by-default, bind address, port, and the
+  permission ceiling. `alc config show` prints the sharing and share-by-default
+  values as comments at the end.
+
+On Windows, `credentials.toml` lives under the current user's AppData, with the
+rest of the config directory.
+
+## Fallback profiles
+
+`fallback` on a profile names the profiles that take a bridged turn this one
+refuses for quota, in the order they are tried ([Failover when a provider runs
+out](./providers.md#failover-when-a-provider-runs-out) explains when and for
+how long):
+
+```toml
+[providers.codex]
+kind = "codex"
+fallback = ["openrouter", "codex-work"]
+
+[providers.codex-work]
+kind = "codex"
+codex_home = "/Users/you/.codex-work"
+```
+
+Set it with `alc config upsert <name> --fallback a,b`, or clear it with
+`--fallback ''`. A list is refused when it:
+
+- names a profile that does not exist, names the profile itself, or names one
+  twice;
+- forms a cycle with another profile's list (`codex` → `openrouter` → `codex`);
+- names an `antigravity` profile, or one that speaks none of the APIs alc's
+  bridge does (OpenAI Responses, Chat Completions, Anthropic Messages). A
+  `codex` profile is always a valid fallback.
+
+Only the launched profile's own list is followed; a fallback's list is not.
+A turned-off fallback is skipped. A launch checks the rest in your shell and
+refuses to start with one it cannot use — no key, no model — rather than
+finding out the day the primary runs dry. A second
+`codex` profile is only useful as a fallback with a `codex_home` of its own —
+on the same login it shares the quota that just ran out, and alc refuses it.
+An unused list is never written, so a config that does not use it saves
+exactly as before.
+
+Each switch to a fallback and each return is appended to `failover.jsonl` in
+the config directory — profile names, status codes and times, no key — which
+`alc bridge status` and `alc doctor` summarise. Deleting it only forgets the
+history.

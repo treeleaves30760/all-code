@@ -39,6 +39,7 @@ mod local;
 mod pane;
 mod permission;
 mod pty;
+mod qr;
 mod request;
 mod ring;
 mod screen;
@@ -47,6 +48,7 @@ mod server;
 mod session;
 mod settings;
 mod tmux;
+mod tunnel;
 mod utf8;
 mod web;
 mod web_install;
@@ -66,7 +68,7 @@ use anyhow::{Context, Result, bail};
 use crate::config::Store;
 use crate::launch::LaunchSpec;
 use crate::remote::permission::EscalationGate;
-use crate::remote::settings::{Bind, RemoteSettings};
+use crate::remote::settings::RemoteSettings;
 
 // Re-exported for the configuration TUI, which edits these directly.
 pub(crate) use crate::remote::caps::SafetyRung;
@@ -74,6 +76,7 @@ pub(crate) use crate::remote::settings::{Bind as RemoteBind, RemoteSettings as S
 // The background bridge keeps its token and port in the same 0700 run
 // directory, minted the same way. `Secrets` is also this module's own.
 pub(crate) use crate::remote::settings::{Secrets, create_token, generate_token, restricted_dir};
+pub use crate::remote::tunnel::Provider as TunnelProvider;
 use crate::remote::wire::ExitInfo;
 
 /// What `alc remote` was asked to do.
@@ -89,6 +92,10 @@ pub enum RemoteCommand {
     },
     /// Print the link to the page.
     Url,
+    /// Print the link with a QR code a phone can scan.
+    Qr,
+    /// Run a tunnel in the foreground and answer to its hostname meanwhile.
+    Tunnel(TunnelProvider),
     /// Turn sharing every session on or off.
     AutoShare {
         on: bool,
@@ -218,18 +225,37 @@ pub fn share(
         other => bail!("the hub answered a create with {other:?}"),
     };
 
-    let url = server::page_url(hub.port, &secrets.operator, lan_requested);
+    // What the hub actually bound, not what this command asked for: a hub
+    // that was already running keeps its own bind, and printing a LAN link
+    // (and a QR code for it) to a loopback-only hub would hand the phone a
+    // link that cannot connect.
+    let url = server::page_url(hub.port, &secrets.operator, hub.lan);
     println!("alc session {session_id} ({name})");
     println!("  open  {url}");
     println!(
         "  hub   {} (pid {}) · this link grants input; keep it to yourself",
-        if lan_requested || settings.bind == Bind::Lan {
+        if hub.lan {
             format!("0.0.0.0:{} · reachable from this network", hub.port)
         } else {
             format!("127.0.0.1:{} · loopback only", hub.port)
         },
         hub.pid
     );
+    if lan_requested && !hub.lan {
+        println!(
+            "  note  the hub was already running on loopback, so --bind-lan did not apply; \
+             it takes effect when the hub next starts"
+        );
+    }
+    match qr::plan(&url, &qr::Terminal::detect()) {
+        // Every share would otherwise print the same two-line note; one line
+        // that points at the way to a phone is enough here, and
+        // `alc remote qr` gives the full answer.
+        qr::Show::Loopback => println!(
+            "  phone loopback-only; `alc remote tunnel tailscale|cloudflare` or `--bind-lan` reaches it from a phone"
+        ),
+        show => qr::print(&show),
+    }
     match &tmux {
         // tmux owns the keyboard now, so the key alc would otherwise name is
         // not the one that works: `ctrl-\ then d` here would send the user's
@@ -634,7 +660,28 @@ pub fn run_command(store: &Store, command: RemoteCommand) -> Result<u8> {
         RemoteCommand::AllowHost { host } => {
             let settings = RemoteSettings::allow_host(&store.dir, &host)?;
             println!("now answering to: {}", settings.allowed_hosts.join(", "));
-            println!("restart any running hub for this to take effect: alc hub stop --drain");
+            // No hub, or none that can be found, is the common case here:
+            // the name is saved and the next hub starts with it.
+            for owner in owners(store).unwrap_or_default() {
+                if !owner.has(ctl::LIVE_HOSTS_CAPABILITY) {
+                    println!(
+                        "the hub in runtime {} (alc {}) predates live host changes and answers to the new name \
+                         only after it restarts; let its sessions finish, then `alc hub stop`",
+                        owner.scope, owner.record.alc
+                    );
+                    continue;
+                }
+                match ctl::request_at(&owner.run_dir, &owner.ctl, &ctl::CtlRequest::ReloadHosts) {
+                    Ok(_) => println!(
+                        "the running hub (runtime {}) answers to it now; its sessions were left running",
+                        owner.scope
+                    ),
+                    Err(error) => eprintln!(
+                        "could not update the hub in runtime {}: {error:#}; it picks the name up when it next starts",
+                        owner.scope
+                    ),
+                }
+            }
             Ok(0)
         }
         RemoteCommand::Url => {
@@ -643,6 +690,35 @@ pub fn run_command(store: &Store, command: RemoteCommand) -> Result<u8> {
             }
             Ok(0)
         }
+        RemoteCommand::Qr => {
+            let urls = page_urls(store)?;
+            let terminal = qr::Terminal::detect();
+            // One explanation for all the loopback links, not one per link.
+            let mut loopback = false;
+            let mut reachable = false;
+            for url in &urls {
+                println!("{url}");
+                match qr::plan(url, &terminal) {
+                    qr::Show::Loopback => loopback = true,
+                    qr::Show::Nothing => {}
+                    show => {
+                        reachable = true;
+                        qr::print(&show);
+                    }
+                }
+            }
+            if loopback && reachable {
+                println!(
+                    "the 127.0.0.1 link works on this machine only; a phone needs the other one."
+                );
+            } else if loopback {
+                for line in qr::LOOPBACK_NOTE {
+                    println!("{line}");
+                }
+            }
+            Ok(0)
+        }
+        RemoteCommand::Tunnel(provider) => open_tunnel(store, provider),
         RemoteCommand::AutoShare { on } => {
             let mut settings = RemoteSettings::load(&store.dir)?;
             settings.auto_share = on;
@@ -868,9 +944,15 @@ struct Owner {
     record: ctl::HubRecord,
     ctl: String,
     operator: Option<String>,
+    /// What the hub said it can do, from the hello that found it.
+    capabilities: Vec<String>,
 }
 
 impl Owner {
+    fn has(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|value| value == capability)
+    }
+
     fn page_urls(&self, settings: &RemoteSettings) -> Vec<String> {
         let Some(operator) = &self.operator else {
             return Vec::new();
@@ -937,6 +1019,7 @@ fn owners(store: &Store) -> Result<Vec<Owner>> {
             run_dir,
             ctl: ctl_secret,
             operator,
+            capabilities,
             record: ctl::HubRecord {
                 alc,
                 port,
@@ -1044,6 +1127,69 @@ pub(crate) fn page_urls(store: &Store) -> Result<Vec<String>> {
         .iter()
         .flat_map(|owner| owner.page_urls(&settings))
         .collect())
+}
+
+/// `alc remote tunnel`: finds the hub, makes sure it can take a new name
+/// while running, and hands over to the tunnel.
+fn open_tunnel(store: &Store, provider: TunnelProvider) -> Result<u8> {
+    let settings = RemoteSettings::load(&store.dir)?;
+    if !settings.enabled {
+        bail!("remote control is turned off; run `alc remote on` to enable it");
+    }
+    // Before any hub is started or asked anything: a missing program is the
+    // likeliest failure, and its answer is an install command.
+    let program = tunnel::find(provider)?;
+
+    let mut found = owners(store)?;
+    if found.is_empty() {
+        // A tunnel to nothing is useless, and starting the hub here is what
+        // `alc <agent> --share` would do anyway. Loopback, whatever the
+        // settings say: the tunnel is how this one is reached.
+        let secrets = Secrets::load_or_create(&store.dir)?;
+        hub::spawn_or_join(&store.dir, &secrets, false)?;
+        found = owners(store)?;
+    }
+    let owner = match found.as_slice() {
+        [owner] => owner,
+        [] => bail!("no hub is running and none could be started; try `alc hub start`"),
+        _ => {
+            let names = found
+                .iter()
+                .map(|owner| format!("{} (port {})", owner.scope.identity(), owner.record.port))
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!(
+                "more than one hub is running ({names}); choose the one to put on the tunnel with \
+                 --runtime <id|legacy>"
+            )
+        }
+    };
+    if !owner.has(ctl::LIVE_HOSTS_CAPABILITY) {
+        bail!(
+            "the running hub (alc {}, runtime {}) cannot answer to a new name without restarting, and a \
+             tunnel to it would only show \"forbidden\"; let its sessions finish, run `alc hub stop`, \
+             and run this again",
+            owner.record.alc,
+            owner.scope
+        );
+    }
+    let Some(operator) = owner.operator.clone() else {
+        bail!(
+            "could not read the page token for runtime {}; `alc remote token --rotate` makes a fresh one",
+            owner.scope
+        );
+    };
+    tunnel::run(
+        provider,
+        &program,
+        &tunnel::Target {
+            run_dir: owner.run_dir.clone(),
+            ctl: owner.ctl.clone(),
+            port: owner.record.port,
+            operator,
+            scope: owner.scope.to_string(),
+        },
+    )
 }
 
 fn resolve_owned<'a>(owners: &'a [Owner], prefix: &str) -> Result<(&'a Owner, String)> {

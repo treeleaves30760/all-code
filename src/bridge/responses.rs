@@ -134,6 +134,9 @@ async fn relay(state: &BridgeState, body: Bytes) -> Result<Response, BridgeError
     if !matches!(state.upstream, super::Upstream::Codex(_)) {
         return relay_antigravity(state, &request, streaming).await;
     }
+    // The client's body as it came, for a fallback to translate: the repairs
+    // below are chatgpt.com's, not the fallback's.
+    let original = state.failover.as_ref().map(|_| request.clone());
     normalise(&mut request);
     let observed = upstream::observation(
         state,
@@ -142,6 +145,19 @@ async fn relay(state: &BridgeState, body: Bytes) -> Result<Response, BridgeError
         None,
         crate::usage::records::OutputBasis::Unknown,
     );
+    if let (Some(failover), Some(original)) = (&state.failover, &original) {
+        failover.sanitise_json(&mut request);
+        if failover.primary_cooling()
+            && let Some(response) =
+                relay_fallback(state, failover, original, streaming, observed.as_ref()).await
+        {
+            // Never sent to chatgpt.com, so not chatgpt.com's row.
+            if let Some(observation) = &observed {
+                observation.discard();
+            }
+            return Ok(response);
+        }
+    }
 
     for attempt in 0..=REFUSAL_RETRIES {
         let payload = serialise(&request, &model)?;
@@ -158,6 +174,37 @@ async fn relay(state: &BridgeState, body: Bytes) -> Result<Response, BridgeError
                 return Err(error);
             }
         };
+        if let (Some(failover), Some(original)) = (&state.failover, &original) {
+            let status = response.status();
+            if status.is_success() {
+                failover.primary_served();
+            } else if super::failover::is_quota_refusal(status) {
+                let wait_headers = response.headers().clone();
+                let headers = passthrough_headers(response.headers());
+                let refusal = response.bytes().await.unwrap_or_default();
+                if let Some(observation) = &observed {
+                    observation.finish(Outcome::Failed);
+                }
+                failover.primary_refused(
+                    &upstream::status_error(status, &refusal).with_retry_after(
+                        super::failover::retry_hint(
+                            status,
+                            &wait_headers,
+                            &refusal,
+                            crate::usage::ledger::now_unix(),
+                        ),
+                    ),
+                );
+                if let Some(response) =
+                    relay_fallback(state, failover, original, streaming, observed.as_ref()).await
+                {
+                    return Ok(response);
+                }
+                // No fallback could take it: chatgpt.com's own verdict, as
+                // this surface always relays it.
+                return Ok(buffered_response(status, headers, refusal));
+            }
+        }
         if response.status() != StatusCode::BAD_REQUEST {
             if !response.status().is_success()
                 && let Some(observation) = &observed
@@ -187,6 +234,35 @@ async fn relay(state: &BridgeState, body: Bytes) -> Result<Response, BridgeError
         }
     }
     unreachable!("the loop returns on the last attempt")
+}
+
+/// The turn a passthrough could not place on chatgpt.com, answered by the
+/// first fallback that takes it ([`super::failover`]), or `None` when none
+/// would - and the caller then does what it would have done without one.
+///
+/// A fallback speaks no chatgpt.com dialect, so the client's body is read into
+/// the bridge's own request, as for an API upstream, and the answer goes back
+/// as the translated Responses events that path already relays.
+async fn relay_fallback(
+    state: &BridgeState,
+    failover: &super::failover::Failover,
+    original: &Value,
+    streaming: bool,
+    template: Option<&RequestObservation>,
+) -> Option<Response> {
+    let request = antigravity_request(original, state.config.effort).ok()?;
+    let stream = super::failover::serve_fallbacks(state, failover, &request, template)
+        .await
+        .ok()?;
+    if streaming {
+        Some(stream_antigravity(stream))
+    } else {
+        Some(
+            fold_antigravity(stream)
+                .await
+                .unwrap_or_else(|error| error.openai()),
+        )
+    }
 }
 
 /// A Responses request, for Antigravity: unlike chatgpt.com, Code Assist

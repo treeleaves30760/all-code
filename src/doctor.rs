@@ -273,17 +273,32 @@ fn default_row(config: &Config, theme: &Theme, agent: Agent) -> Row {
 /// that it does not exist.
 ///
 /// Since 1.8.0 alc puts that one key back when a bridged session exits
-/// (`agents::claude::DefaultModelGuard`), so anything found here is
-/// *leftover*: a session killed outright, so its guard never ran; a pin
-/// written by an alc older than 1.8.0; or a value the user set by hand. The
-/// remediation says so, and names the launch that clears it - a pre-launch
-/// value that is itself bridge-only is removed rather than re-pinned.
+/// (`agents::claude::DefaultModelGuard`), and a session killed outright -
+/// `kill -9`, a crash, a lost power supply - leaves a record of what the
+/// user had, which this check completes first and reports as repaired
+/// (`agents::claude::recover_stale_defaults`). So anything still found after
+/// that is *leftover*: a pin written by an alc older than 1.8.0 or before
+/// records existed, a record kept under another `--config-dir`, or a value
+/// the user set by hand. The remediation says so, and names the launch that
+/// clears it - a pre-launch value that is itself bridge-only is removed
+/// rather than re-pinned.
 ///
 /// Reported whether or not a Codex profile is still configured, and that
 /// matters more now than it did: the pin is a machine-global side effect
 /// that outlives the profile that produced it, and somebody who removed the
 /// profile will never run the launch that self-heals.
 fn claude_code_default_model(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
+    let repaired = crate::agents::claude::recover_stale_defaults(
+        &crate::agents::claude::default_model_records(&store.dir),
+    );
+    let rows = repaired_default_model_rows(theme, &repaired);
+    let mut heading_shown = false;
+    if !rows.is_empty() {
+        heading(theme, "Claude Code settings");
+        marked(theme, &rows);
+        heading_shown = true;
+    }
+
     // Resolved through the profile Claude Code would launch on, so a profile
     // that pins its own config directory is checked there rather than in
     // whatever `~/.claude` the shell points at. An unresolvable default falls
@@ -309,7 +324,9 @@ fn claude_code_default_model(store: &Store, theme: &Theme, issues: &mut Vec<Issu
     if !crate::agents::claude::bridge_only_model(&offered, &model) {
         return;
     }
-    heading(theme, "Claude Code settings");
+    if !heading_shown {
+        heading(theme, "Claude Code settings");
+    }
     marked(
         theme,
         &[Row::new(
@@ -336,6 +353,34 @@ fn claude_code_default_model(store: &Store, theme: &Theme, issues: &mut Vec<Issu
             settings.display()
         )),
     ));
+}
+
+/// One good row per repair the check above just made. Good rather than a
+/// warning because there is nothing left for the reader to do; shown at all
+/// because alc wrote to a file that is not its own, and says so.
+fn repaired_default_model_rows(
+    theme: &Theme,
+    repaired: &[crate::agents::claude::Recovered],
+) -> Vec<Row> {
+    repaired
+        .iter()
+        .map(|repair| {
+            Row::new(
+                Status::Good,
+                "default model",
+                format!(
+                    "repaired{GUTTER}{}",
+                    theme.paint(
+                        Tone::Dim,
+                        &format!(
+                            "{} - a bridged session ended without doing it",
+                            repair.describe()
+                        )
+                    )
+                ),
+            )
+        })
+        .collect()
 }
 
 /// The bridge Claude Code sessions reach the Codex login through, and whether
@@ -1465,6 +1510,51 @@ mod tests {
         rows.iter()
             .find(|row| row.name == name)
             .unwrap_or_else(|| panic!("no {name} row"))
+    }
+
+    /// The repair `alc doctor` makes before it looks for a leftover pin, from
+    /// the record exactly as a killed session leaves it: the JSON, and a lock
+    /// file beside it that nobody holds.
+    #[test]
+    fn doctor_completes_a_killed_sessions_record_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("alc");
+        let records = crate::agents::claude::default_model_records(&config_dir);
+        std::fs::create_dir_all(&records).unwrap();
+        let settings = dir.path().join("settings.json");
+        std::fs::write(&settings, r#"{"model": "gpt-6-astra"}"#).unwrap();
+        let record = serde_json::json!({
+            "settings": settings,
+            "previous": "opus[1m]",
+            "offered": ["gpt-6-astra"],
+        });
+        std::fs::write(records.join("00c0ffee00c0ffee.json"), record.to_string()).unwrap();
+        std::fs::write(records.join("00c0ffee00c0ffee.lock"), "").unwrap();
+
+        let repaired = crate::agents::claude::recover_stale_defaults(&records);
+        let rows = repaired_default_model_rows(&plain(), &repaired);
+
+        assert_eq!(
+            crate::agents::claude::pinned_model(&settings).as_deref(),
+            Some("opus[1m]")
+        );
+        let repaired = row(&rows, "default model");
+        assert!(repaired.status == Some(Status::Good));
+        assert!(repaired.detail.contains("repaired"), "{}", repaired.detail);
+        assert!(
+            repaired.detail.contains("'opus[1m]'"),
+            "{}",
+            repaired.detail
+        );
+        assert!(
+            repaired.detail.contains("gpt-6-astra"),
+            "{}",
+            repaired.detail
+        );
+        assert!(
+            repaired_default_model_rows(&plain(), &[]).is_empty(),
+            "nothing repaired, nothing said"
+        );
     }
 
     #[test]

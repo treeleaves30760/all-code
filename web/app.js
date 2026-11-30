@@ -39,7 +39,7 @@
     'viewerNote', 'code', 'gutter', 'source', 'viewerEmpty', 'viewerEmptyText',
     'stage', 'center', 'dockLeft', 'dockRight', 'viewTop', 'viewBottom', 'listTop', 'listBottom',
     'barSlot', 'winTray', 'windows', 'studio', 'backdrop', 'backdropArt', 'backdropDim',
-    'fitToggle', 'sizeNoteFit',
+    'fitToggle', 'sizeNoteFit', 'quick', 'dictate',
   ]) {
     el[id] = document.getElementById(id);
   }
@@ -1388,6 +1388,11 @@
     el.compose.disabled = !allowed;
     el.send.disabled = !allowed;
     for (const button of el.keys.children) button.disabled = !allowed;
+    // The server refuses a viewer's input anyway; these are taken away so
+    // a read-only link never shows a button that looks like it would work.
+    for (const button of el.quick.children) button.disabled = !allowed;
+    el.dictate.disabled = !allowed;
+    if (!allowed) stopDictation();
   }
 
   function attach(card) {
@@ -1452,6 +1457,9 @@
     // were made for: carrying either into the next one sends it somewhere
     // the user never meant.
     releaseCtrl();
+    // Dictation would otherwise keep writing into the next session's box.
+    stopDictation();
+    quickGate.reset();
     el.compose.value = '';
     autoGrow();
     attached.value = null;
@@ -2001,6 +2009,9 @@
 
   el.composer.addEventListener('submit', (event) => {
     event.preventDefault();
+    // A recognizer still listening would write its last words back into
+    // the box this is about to clear.
+    stopDictation();
     const text = el.compose.value;
     if (!text) return;
     // One paste, not a stream of keystrokes: a mobile IME rewrites what it
@@ -2027,6 +2038,131 @@
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       el.composer.requestSubmit();
+    }
+  });
+
+  /* ------------------------------------------------------ quick answers */
+
+  /* The three presses a phone makes most while the agent works, as buttons
+   * a thumb can hit without looking for them on the key row. The stylesheet
+   * lays the row out only on a narrow or touch screen, so a desktop keeps
+   * every terminal row. core.createQuickGate drops a double tap. */
+  const QUICK_LABELS = {
+    confirm: T.quickConfirm,
+    cancel: T.quickCancel,
+    interrupt: T.quickInterrupt,
+  };
+  const quickGate = core.createQuickGate(core.QUICK_ACTIONS);
+
+  el.quick.setAttribute('aria-label', T.quickRegion);
+  for (const action of core.QUICK_ACTIONS) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `quick-${action.id}`;
+    const word = document.createElement('span');
+    word.className = 'quick-word';
+    word.textContent = QUICK_LABELS[action.id];
+    const key = document.createElement('span');
+    key.className = 'quick-key';
+    key.textContent = action.key;
+    button.append(word, key);
+    button.setAttribute('aria-label', `${QUICK_LABELS[action.id]} (${action.key})`);
+    // A press must not take focus from wherever it was: on a phone that is
+    // the on-screen keyboard closing and the terminal jumping.
+    button.addEventListener('mousedown', (event) => event.preventDefault());
+    button.addEventListener('click', () => {
+      if (!quickGate.allow(action.id, Date.now())) return;
+      if (!send({ t: 'input', data: action.data })) {
+        toast(connection.value === 'ended' ? T.ended : T.reconnecting, 'warn');
+      }
+    });
+    el.quick.append(button);
+  }
+
+  /* ----------------------------------------------------------- dictation */
+
+  /* Speech into the composer, never straight into the agent: what was heard
+   * lands in the box to be read and sent, because a misheard word sent as a
+   * prompt is a wrong instruction to something that edits files. The
+   * browser's own recognizer does the listening - nothing is vendored - and
+   * browsers allow the microphone only in a secure context, so the plain-HTTP
+   * LAN link gets an explanation instead (see core.dictationSupport). */
+  const dictation = core.dictationSupport(window);
+  let recognition = null;
+
+  el.dictate.hidden = !dictation.show;
+  setDictating(false);
+
+  function setDictating(on) {
+    el.dictate.classList.toggle('listening', on);
+    el.dictate.setAttribute('aria-pressed', String(on));
+    const label = on ? T.dictateStop : T.dictate;
+    el.dictate.setAttribute('aria-label', label);
+    el.dictate.title = label;
+  }
+
+  function stopDictation() {
+    if (!recognition) return;
+    const ending = recognition;
+    recognition = null;
+    try {
+      ending.abort();
+    } catch {
+      // Already stopped.
+    }
+    setDictating(false);
+  }
+
+  el.dictate.addEventListener('click', () => {
+    if (recognition) {
+      // Stop, not abort: what has been said so far is still delivered.
+      try {
+        recognition.stop();
+      } catch {
+        stopDictation();
+      }
+      return;
+    }
+    if (!dictation.usable) {
+      toast(T.dictateInsecure, 'warn');
+      return;
+    }
+    let listener;
+    try {
+      listener = new dictation.ctor();
+    } catch (error) {
+      toast(T.dictateFailed.replace('{e}', String(error && error.message ? error.message : error)), 'warn');
+      return;
+    }
+    listener.lang = core.dictationLang(navigator.languages || [navigator.language]);
+    listener.interimResults = true;
+    listener.continuous = false;
+    const before = el.compose.value;
+    listener.addEventListener('result', (event) => {
+      if (recognition !== listener) return;
+      el.compose.value = core.mergeDictation(before, core.transcriptOf(event.results));
+      autoGrow();
+    });
+    listener.addEventListener('error', (event) => {
+      if (recognition !== listener) return;
+      const code = event && event.error;
+      if (code === 'aborted') return;
+      if (code === 'not-allowed' || code === 'service-not-allowed') toast(T.dictateDenied, 'warn');
+      else if (code === 'no-speech') toast(T.dictateNoSpeech);
+      else toast(T.dictateFailed.replace('{e}', String(code || 'error')), 'warn');
+    });
+    listener.addEventListener('end', () => {
+      if (recognition !== listener) return;
+      recognition = null;
+      setDictating(false);
+    });
+    recognition = listener;
+    try {
+      listener.start();
+      setDictating(true);
+    } catch (error) {
+      recognition = null;
+      toast(T.dictateFailed.replace('{e}', String(error && error.message ? error.message : error)), 'warn');
     }
   });
 

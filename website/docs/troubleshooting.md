@@ -197,11 +197,13 @@ Two things cause this.
 **A GPT model left in Claude Code's settings.** The model a session settles on
 is saved to `~/.claude/settings.json` as your default for new sessions, and a
 plain `claude` afterwards has no adapter in front of it. alc puts that key back
-when a bridged session exits, so one you still find is a leftover from a
-session that was killed outright or a value set by hand.
+when a bridged session exits, and when one was killed outright, the next `alc`
+command puts back the value you had before it. One you still find is a value
+set by hand, one left by an alc older than 1.8.0, or one from a session that
+ran under a different `--config-dir`.
 
 ```sh
-alc doctor            # names the file and the line when it finds one
+alc doctor            # repairs a killed session's leftover and says so; names any other
 alc --codex claude    # clears it on exit; alc passes the model itself
 ```
 
@@ -407,3 +409,34 @@ environment values work under `--tmux`.
 `alc --dry-run` redacts API keys and auth tokens, `alc config show` prints only
 whether a profile has a key, and `alc usage` never prints a credential of any
 kind.
+
+## What `alc doctor` checks
+
+`alc doctor` reports the environment and credential paths, all nine agent
+binaries, every provider profile against all nine agents, the resolved
+per-agent defaults, a leftover GPT model pinned in `~/.claude/settings.json`,
+the Codex bridge's model, effort, context choice and `codex login` state, and
+the Antigravity CLI: agy's binary, the profile, the model source, a line on how
+other agents hand agy tasks through `alc mcp agy`, and a dimmed warning that
+`alc --codex agy` changes the official client's endpoint, which Antigravity
+does not sanction. alc never reads agy's login, so there is no login row.
+
+It also checks an enabled Ollama, llama.cpp or vLLM profile against its running
+server ([Local models](./local-models.md)), the tmux it would use for `--tmux`,
+and the remote-control posture — then prints a summary of issues with a fix for
+each, and exits non-zero when it finds one.
+
+## `provider '…' falls back to '…', which cannot be used`
+
+The launched profile lists a [fallback](./configuration.md#fallback-profiles)
+alc cannot reach from this shell: it has no API key, it names no model, its
+Codex login is missing, or it is a `codex` profile on the same login as the
+session. The
+message after the colon says which. Fix that profile, or take it off the list
+with `alc config upsert <name> --fallback ''`.
+
+`alc bridge status` printing `fallback  codex's fallback … could not be set up`
+is the background bridge saying the same about its own environment: usually a
+key that only exists in an environment variable the bridge never saw. Save it
+with `alc config key <name>`, then `alc bridge stop` so the next session starts
+a bridge that reads it.

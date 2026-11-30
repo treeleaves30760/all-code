@@ -111,3 +111,14 @@ llama.cpp and vLLM
 名單裡、單一請求能用的 context 不到 64k，以及沒有 `/v1/messages` —— Claude Code
 需要它，其他 agent 不需要。這個路由是用空的 body 去問，伺服器在任何模型讀進一個
 token 之前就會拒絕，所以這項檢查不會佔用共用伺服器的資源。
+
+## 第一輪有多慢
+
+第一個 token 的逾時比聽起來重要。Claude Code 每個 session 的第一個請求大約有
+25k 到 40k tokens —— 系統提示、工具 schema、專案內容 —— 而筆電等級的模型每秒只
+讀得了幾十個 token：在 M3 MacBook Air 上，`gemma4:12b` 讀完 22k tokens 的請求要
+約六分鐘才吐出第一個 token，39k 的要十五分鐘。沒有拉長逾時，Claude Code 每次
+嘗試六分鐘後就放棄，然後從頭再來一次。
+
+已啟用的 Ollama profile，`alc doctor` 會印出 **Ollama** 區塊：伺服器版本、模型
+是否已 pull、能否呼叫工具，以及它實際拿到的 context 長度。

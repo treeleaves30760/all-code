@@ -120,3 +120,17 @@ than 64k of context, and when there is no `/v1/messages` — which Claude Code
 needs and the other agents do not. The route is asked with an empty body, which
 the server refuses before any model reads a token, so the check costs a shared
 server nothing.
+
+## How slow the first turn is
+
+The first-token timeouts matter more than they sound. Claude Code opens every
+session with a request of roughly 25k to 40k tokens — system prompt, tool
+schemas, project context — and a laptop-sized model reads that at a few dozen
+tokens per second: on an M3 MacBook Air, `gemma4:12b` needs about six minutes
+before the first token of a 22k-token request, and fifteen for a 39k one.
+Without the raised timeouts Claude Code abandons each attempt after six minutes
+and starts over.
+
+`alc doctor` prints an **Ollama** section for an enabled Ollama profile: the
+server version, whether the model is pulled, whether it can call tools, and the
+context it actually gets.

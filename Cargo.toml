@@ -1,6 +1,6 @@
 [package]
 name = "all-code"
-version = "3.0.0"
+version = "3.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "One CLI to configure and launch Claude Code, Codex, OpenCode, Pi, Copilot CLI, Goose, Qwen Code, Kimi Code CLI, and Antigravity CLI with multiple LLM providers"
@@ -41,6 +41,10 @@ getrandom = "0.4"
 portable-pty = "0.9"
 # PNG reports render offline, including fonts, without platform font libraries.
 plotters = { version = "0.3.7", default-features = false, features = ["bitmap_backend", "bitmap_encoder", "ab_glyph"] }
+# The terminal QR code for the remote-control link. MIT, no dependencies and
+# no features: alc draws the modules itself with half-block characters, so no
+# image stack comes with it.
+qrcodegen = "1.8"
 ratatui = "0.30"
 reqwest = { version = "0.12", default-features = false, features = [
     "json",

@@ -46,6 +46,9 @@ pub(crate) struct Host {
     observer_key: super::observer_auth::ObserverKey,
     routes: Mutex<HashMap<String, Arc<BridgeState>>>,
     logins: Mutex<HashMap<PathBuf, Arc<AuthManager>>>,
+    /// One quota per login, so one cooldown per login: every route over an
+    /// `auth.json` stays off it once any of them has been refused.
+    cooldowns: Mutex<HashMap<PathBuf, Arc<crate::bridge::failover::Cooldown>>>,
     forward: Mutex<HashMap<String, ForwardEntry>>,
     activity: Activity,
     stop: Arc<tokio::sync::Notify>,
@@ -94,6 +97,7 @@ impl Host {
             observer_key: super::observer_auth::ObserverKey::load(config_dir)?,
             routes: Mutex::default(),
             logins: Mutex::default(),
+            cooldowns: Mutex::default(),
             forward: Mutex::default(),
             activity: Activity::new(crate::usage::ledger::now_unix()),
             stop: Arc::new(tokio::sync::Notify::new()),
@@ -126,6 +130,19 @@ impl Host {
             })?
     }
 
+    /// The one credential manager this process keeps for `auth_file`: a
+    /// Codex refresh token is single-use, so two managers over one file would
+    /// spend it twice.
+    fn login(&self, auth_file: &Path) -> Arc<AuthManager> {
+        Arc::clone(
+            self.logins
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(auth_file.to_owned())
+                .or_insert_with(|| Arc::new(AuthManager::new(auth_file.to_owned()))),
+        )
+    }
+
     /// Blocking: see [`Self::route`].
     fn build_route(&self, id: &str) -> Result<Arc<BridgeState>, BridgeError> {
         let record = files::read_route(&self.config_dir, id)
@@ -144,12 +161,25 @@ impl Host {
         let ledger = Some(self.config_dir.join(crate::usage::ledger::LEDGER_FILE));
         let built = match record.kind {
             RouteKind::Codex => {
-                let login = Arc::clone(
-                    self.logins
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .entry(record.auth_file.clone())
-                        .or_insert_with(|| Arc::new(AuthManager::new(record.auth_file.clone()))),
+                let login = self.login(&record.auth_file);
+                // Read from this process's config and environment: see
+                // `bridge::failover::resolve` for what that means for keys.
+                let failover = crate::bridge::failover::for_bridge(
+                    crate::bridge::failover::Setup {
+                        config_dir: &self.config_dir,
+                        primary: &record.profile,
+                        agent: Agent::Claude,
+                        primary_login: Some(&record.auth_file),
+                        primary_cooldown: Arc::clone(
+                            self.cooldowns
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .entry(record.auth_file.clone())
+                                .or_default(),
+                        ),
+                        ledger: ledger.clone(),
+                    },
+                    &|auth_file| self.login(auth_file),
                 );
                 let config = BridgeConfig {
                     auth_file: record.auth_file.clone(),
@@ -162,7 +192,10 @@ impl Host {
                     claude_tiers: Some(record.tiers),
                     upstream: UpstreamKind::Codex,
                 };
-                BridgeState::with_auth(config, login)
+                BridgeState::with_auth(config, login).map(|state| match failover {
+                    Some(failover) => state.with_failover(failover),
+                    None => state,
+                })
             }
         };
         let state = Arc::new(built.map_err(|error| {

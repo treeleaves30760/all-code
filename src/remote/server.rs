@@ -265,7 +265,7 @@ impl Server {
             .context("failed to read the remote-control server's address")?;
 
         let guard = crate::remote::request::Guard {
-            hosts: allowed_hosts(address, settings, lan),
+            hosts: std::sync::RwLock::new(allowed_hosts(address, settings, lan, &[])),
             operator: secrets.operator.clone(),
             viewer: secrets.viewer.clone(),
         };
@@ -306,6 +306,16 @@ impl Server {
         Arc::clone(&self.context.registry)
     }
 
+    /// The handle a hub uses to change which names this server answers to
+    /// while it runs.
+    pub(crate) fn host_control(&self, config_dir: &std::path::Path) -> HostControl {
+        HostControl {
+            context: Arc::clone(&self.context),
+            address: self.address,
+            config_dir: config_dir.to_owned(),
+        }
+    }
+
     /// Accepts connections until the process ends. Runs on its own thread;
     /// a session's lifetime, not this loop, is what ends the program.
     pub(crate) fn serve(self) {
@@ -343,6 +353,31 @@ impl Server {
     }
 }
 
+/// Re-reads which names a running server answers to.
+///
+/// What it can add is bounded by what a restart would have added: the names
+/// in `remote.toml`, which only this account can write, plus exact names a
+/// tunnel holding the hub's control channel is open on (`hub::Hub` keeps
+/// those, and drops each when its connection closes). The loopback names and
+/// the LAN decision are recomputed exactly as at bind time, so a reload can
+/// never put a loopback-bound hub on the network.
+pub(crate) struct HostControl {
+    context: Arc<Serving>,
+    address: SocketAddr,
+    config_dir: std::path::PathBuf,
+}
+
+impl HostControl {
+    pub(crate) fn apply(&self, held: &[String]) -> Result<()> {
+        let settings = RemoteSettings::load(&self.config_dir)?;
+        let lan = self.address.ip().is_unspecified();
+        self.context
+            .guard
+            .replace_hosts(allowed_hosts(self.address, &settings, lan, held));
+        Ok(())
+    }
+}
+
 /// Every name this server answers to.
 ///
 /// The loopback entries carry the port, which is what makes the check a
@@ -350,7 +385,12 @@ impl Server {
 /// evil.com can be pointed at 127.0.0.1, and the port is the part it cannot
 /// borrow. A tunnel's hostname is added by the user, and is allowed with or
 /// without a port because a tunnel terminating on 443 sends none.
-fn allowed_hosts(address: SocketAddr, settings: &RemoteSettings, lan: bool) -> Vec<HostPattern> {
+fn allowed_hosts(
+    address: SocketAddr,
+    settings: &RemoteSettings,
+    lan: bool,
+    held: &[String],
+) -> Vec<HostPattern> {
     let port = address.port();
     let mut hosts = vec![
         HostPattern::Exact(format!("127.0.0.1:{port}")),
@@ -368,6 +408,9 @@ fn allowed_hosts(address: SocketAddr, settings: &RemoteSettings, lan: bool) -> V
             .iter()
             .map(|entry| HostPattern::parse(entry)),
     );
+    // Held names are exact by construction (`Hub` refuses a wildcard), so a
+    // tunnel can never widen this past the one hostname it is serving.
+    hosts.extend(held.iter().map(|entry| HostPattern::Exact(entry.clone())));
     hosts
 }
 

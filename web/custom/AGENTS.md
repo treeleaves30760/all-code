@@ -413,7 +413,7 @@ releases):
 |---|---|
 | Header | `#bar`, `#title`, `#subtitle` (`.sub-name`, `.sub-facts`), `.nav`, `.nav-tab[aria-current="page"]`, `#barSlot`, `#link` (`.status-dot`), `#grade` (`.pill.operator`), `#paletteToggle`, `#filesToggle`, `#fitToggle`, `#winTray` |
 | Session list | `#list`, `.list-head`, `.filter`, `#sessions .card[aria-current]` (`.avatar`, `.dot`, `.name`, `.meta`, `.cwd`, `.age`, `.chips`), `.empty` |
-| Coding view | `#view`, `.perm`, `.perm-label`, `.perm-chip`, `.perm-order`, `.perm-note`, `.perm-flag`, `#sizeNote`, `#stage`, `#center`, `#terminal`, `.dock`, `.keys button` (`.held`), `#composer`, `#compose`, `#send`, `#files` |
+| Coding view | `#view`, `.perm`, `.perm-label`, `.perm-chip`, `.perm-order`, `.perm-note`, `.perm-flag`, `#sizeNote`, `#stage`, `#center`, `#terminal`, `.dock`, `.keys button` (`.held`), `#quick` (`.quick-confirm`, `.quick-cancel`, `.quick-interrupt`; narrow or touch screens only), `#composer`, `#compose`, `#dictate` (`.listening`), `#send`, `#files` |
 | Pages | `#usage`, `#settings`, `#studio`, `#page`, `.page-head`, `.page-title`, `.page-sub`, `.panel`, `.stat`, `.settings-panel`, `.section-title`, `.settings-toc`, `.toc-link`, `.studio-tabs`, `.studio-tab[aria-selected]`, `.layout-card` (`.active`, `.layout-preview`), `.mod-line`, `.theme-card` |
 | Overlays | `.win`, `.win-head`, `.win-title`, `.win-close`, `.win-body`, `.dialog`, `.dialog-title`, `.palette-box`, `.palette-item[aria-selected]`, `.menu-list`, `.menu-item`, `#toast` |
 | Controls | `.btn` (`.accent`, `.danger`, `.small`), `.pill`, `.badge`, `.chip`, `.segmented button[aria-checked]`, `.switch-track`, `.text-input` |

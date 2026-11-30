@@ -181,11 +181,12 @@ alc models --refresh
 
 **留在 Claude Code 設定裡的 GPT 模型。** 一個 session 最後落在哪個模型，就會被寫進
 `~/.claude/settings.json`，成為你之後新 session 的預設值，而之後直接跑的 `claude`
-前面並沒有轉接器。alc 會在轉接過的 session 結束時把那個欄位放回去，所以你現在還找
-得到的，是被直接砍掉的 session 留下的殘留，或是手動設進去的值。
+前面並沒有轉接器。alc 會在轉接過的 session 結束時把那個欄位放回去；session 被直接
+砍掉時，下一個 `alc` 指令會把你原本的值放回去。你現在還找得到的，是手動設進去的值、
+1.8.0 以前的 alc 留下的值，或是在另一個 `--config-dir` 底下跑的 session 留下的值。
 
 ```sh
-alc doctor            # names the file and the line when it finds one
+alc doctor            # repairs a killed session's leftover and says so; names any other
 alc --codex claude    # clears it on exit; alc passes the model itself
 ```
 
@@ -371,3 +372,30 @@ tmux 的 Windows 移植版用 ANSI 字碼頁傳遞命令列，所以路徑不是
 
 `alc --dry-run` 會遮蔽 API key 與 auth token，`alc config show` 只會顯示某個 profile
 有沒有金鑰，而 `alc usage` 不管哪一種憑證都不會印出來。
+
+## `alc doctor` 檢查哪些項目
+
+`alc doctor` 會回報環境與憑證路徑、全部九個 agent 的執行檔、每個 provider
+profile 對照全部九個 agent 的結果、解析後的各 agent 預設值、殘留在
+`~/.claude/settings.json` 裡被釘住的 GPT 模型、Codex 橋接的模型、推理強度、
+context window 選擇與 `codex login` 狀態，以及 Antigravity CLI：agy 執行檔、
+profile、模型清單來源、一行說明其他 agent 透過 `alc mcp agy` 把任務交給 agy，
+以及一行暗色警告：`alc --codex agy` 會改動官方用戶端的端點，Antigravity 並不
+認可。alc 從不讀取 agy 的登入，所以沒有登入那一列。
+
+它也會把已啟用的 Ollama、llama.cpp 或 vLLM profile 拿去對照執行中的伺服器（見
+[本機模型](./local-models.md)），檢查 `--tmux` 會用到的 tmux，以及遠端控制的
+現況 —— 最後印出一份問題摘要，每一項都附上修法；只要找到其中一個問題，就會以
+非零狀態結束。
+
+## `provider '…' falls back to '…', which cannot be used`
+
+你啟動的 profile 列了一個 alc 在這個 shell 裡用不了的[備援](./configuration.md#備援-profile)：
+它沒有 API 金鑰、沒有指定模型、找不到它的 Codex 登入，或它是和這個 session 同一個
+登入的 `codex` profile。冒號後面的訊息會說明是哪一種。請修好那個 profile，或用
+`alc config upsert` 加上 `--fallback ''` 把它從清單拿掉。
+
+`alc bridge status` 印出 `fallback  codex's fallback … could not be set up`，是背景
+橋接針對它自己的環境說同一件事：通常是金鑰只存在於背景橋接從沒看到的環境變數裡。
+用 `alc config key` 把它存起來，再執行 `alc bridge stop`，讓下一個 session 啟動的
+橋接能讀到它。

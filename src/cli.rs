@@ -430,6 +430,25 @@ enum RemoteSubcommand {
     },
     /// Print the link to the page, including its token.
     Url,
+    /// Print the link as a QR code for a phone's camera.
+    ///
+    /// Only for a link a phone can reach (a LAN or tunnel address); a
+    /// loopback link gets the ways to make one instead. Piped, it prints
+    /// exactly what `alc remote url` does.
+    Qr,
+    /// Put the page on a tunnel until Ctrl-C: cloudflare (public, random
+    /// hostname) or tailscale (your tailnet only).
+    ///
+    /// Runs the tunnel program in the foreground against this runtime's hub,
+    /// which answers to the tunnel's hostname only while it runs. Nothing is
+    /// added to remote.toml.
+    Tunnel {
+        // Not named `provider`: that is the global --provider flag's id, and
+        // clap mixes the two up at runtime.
+        /// cloudflare or tailscale.
+        #[arg(value_name = "PROVIDER")]
+        kind: TunnelKind,
+    },
     /// Share every session without passing --share.
     AutoShare {
         /// on or off.
@@ -523,6 +542,12 @@ enum OnOff {
     Off,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum TunnelKind {
+    Cloudflare,
+    Tailscale,
+}
+
 #[derive(Debug, Args)]
 struct RemoteTokenArgs {
     /// Mint fresh tokens.
@@ -592,7 +617,7 @@ enum ConfigCommand {
     /// Print alc's configuration paths.
     Path,
     /// Create or update a provider profile without the TUI.
-    Upsert(UpsertArgs),
+    Upsert(Box<UpsertArgs>),
     /// Remove a provider profile.
     Remove {
         /// Provider profile name.
@@ -671,6 +696,11 @@ struct UpsertArgs {
     /// Empty clears it.
     #[arg(long, value_name = "DIR")]
     claude_config_dir: Option<String>,
+
+    /// Profiles that take a bridged turn this one refuses for quota, tried in
+    /// order (comma-separated). Empty clears the list.
+    #[arg(long, value_name = "NAMES")]
+    fallback: Option<String>,
 
     /// Disable this profile without deleting it.
     #[arg(long, conflicts_with = "enable")]
@@ -755,6 +785,24 @@ pub fn run() -> Result<u8> {
         _ => {}
     }
     let mut store = Store::load(cli.config_dir.clone())?;
+    // A bridged session killed before it could put Claude Code's default
+    // model back left a record; the next ordinary command finishes the job,
+    // so a plain `claude` is broken for as short a time as alc can manage.
+    // One listing of a directory that is nearly always absent. Not for
+    // `doctor`, which does it itself in order to report it, nor for the two
+    // commands Claude Code and the bridge run on their own, unseen.
+    if !matches!(
+        cli.command,
+        Command::Doctor(_) | Command::ClaudeCredential(_) | Command::Bridge(_)
+    ) {
+        let records = crate::agents::claude::default_model_records(&store.dir);
+        for repair in crate::agents::claude::recover_stale_defaults(&records) {
+            eprintln!(
+                "alc: {} (a bridged session ended without doing it)",
+                repair.describe()
+            );
+        }
+    }
     let sharing = Sharing {
         metrics: cli.metrics,
         enabled: cli.share && !cli.no_share,
@@ -1562,6 +1610,11 @@ fn run_remote(store: &Store, args: RemoteArgs) -> Result<u8> {
         Some(RemoteSubcommand::Off) => RemoteCommand::Disable,
         Some(RemoteSubcommand::AllowHost { host }) => RemoteCommand::AllowHost { host },
         Some(RemoteSubcommand::Url) => RemoteCommand::Url,
+        Some(RemoteSubcommand::Qr) => RemoteCommand::Qr,
+        Some(RemoteSubcommand::Tunnel { kind }) => RemoteCommand::Tunnel(match kind {
+            TunnelKind::Cloudflare => remote::TunnelProvider::Cloudflare,
+            TunnelKind::Tailscale => remote::TunnelProvider::Tailscale,
+        }),
         Some(RemoteSubcommand::AutoShare { state }) => RemoteCommand::AutoShare {
             on: state == OnOff::On,
         },
@@ -1740,7 +1793,7 @@ fn run_config(store: &mut Store, args: ConfigArgs) -> Result<u8> {
             Ok(0)
         }
         Some(ConfigCommand::Upsert(args)) => {
-            upsert(store, args)?;
+            upsert(store, *args)?;
             store.save()?;
             println!(
                 "saved provider configuration to {}",
@@ -1836,6 +1889,14 @@ fn upsert(store: &mut Store, args: UpsertArgs) -> Result<()> {
     }
     if let Some(dir) = args.claude_config_dir {
         provider.claude_config_dir = non_empty(dir);
+    }
+    if let Some(names) = args.fallback {
+        provider.fallback = names
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
     }
     if args.disable {
         provider.enabled = false;

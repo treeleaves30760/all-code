@@ -221,6 +221,11 @@ pub(crate) struct UsageRecord {
     pub service_tier: Option<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// The launched profile, when this turn was served by one of its
+    /// fallbacks instead (`bridge::failover`). `profile` is the profile that
+    /// actually answered and is billed; this says whose session it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failover_from: Option<String>,
 }
 
 impl UsageRecord {
@@ -243,6 +248,7 @@ impl UsageRecord {
             billing: Billing::Unknown,
             service_tier: None,
             warnings: Vec::new(),
+            failover_from: None,
         }
     }
 

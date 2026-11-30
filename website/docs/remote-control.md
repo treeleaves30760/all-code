@@ -28,6 +28,7 @@ alc share opencode -- --mini
 alc session claude-7QK2M9XB4T (claude@all-code)
   open  http://127.0.0.1:8787/#k=…
   hub   127.0.0.1:8787 · loopback only (pid 48213) · this link grants input; keep it to yourself
+  phone loopback-only; `alc remote tunnel tailscale|cloudflare` or `--bind-lan` reaches it from a phone
   keys  ctrl-\ then d detaches; the session keeps running
 ```
 
@@ -45,7 +46,9 @@ bar on a phone, where an open session takes the whole screen.
 
 - **Sessions** is the list, and beside it the open session: terminal, key bar
   (Esc, Tab, ⇧Tab, sticky Ctrl, arrows), a composer for long prompts, the
-  [permission](#permission-modes) bar and the read-only file panel.
+  [permission](#permission-modes) bar and the read-only file panel. A phone
+  also gets large Confirm, Cancel and Interrupt buttons and, where the browser
+  supports it, dictation — see [On the phone](#reaching-it-from-a-phone).
 - **Usage** is a dashboard of what the agents on this machine have spent — see
   [Usage on the page](#usage-on-the-page).
 - **Studio** arranges the page: layouts (a whole look at a time, and
@@ -194,38 +197,90 @@ carries on.
 
 ## Reaching it from a phone
 
-The default binds to loopback. Nothing is exposed until you say so. With
-multiple runtime owners, use the port from the intended owner's page URL for
-Tailscale/Cloudflare rather than assuming it is always 8787. The commands below
-use the default-port example. Existing hubs keep their launch-time allowlist;
-let sessions finish before explicitly stopping/restarting that owner to pick
-up new allowed names. A drain ends sessions and is not an update step.
+The default binds to loopback. Nothing is exposed until you say so.
 
-**Tailscale** — alc stays on loopback and Tailscale does the exposing. HTTPS,
-no third party in the middle.
+**One command** — `alc remote tunnel` runs a tunnel in the foreground against
+this runtime's hub, whatever port it got, prints the link with a QR code for
+the phone's camera, and closes the tunnel on Ctrl-C:
 
 ```sh
-alc remote allow-host box.tail1a2b.ts.net
-tailscale serve 8787
-alc --share claude
+alc --share claude               # in one terminal
+alc remote tunnel tailscale      # in another: HTTPS, your tailnet only
+alc remote tunnel cloudflare     # or a public quick tunnel, reachable from anywhere
 ```
 
+```text
+  open  https://quiet-river-blue-lamp.trycloudflare.com/#k=…
+  (a QR code of that link)
+  this link is on the public internet: anyone who has it can type into your sessions,
+  with your permissions on this machine. Keep it to yourself; `alc remote token --rotate` revokes it.
+  ctrl-c closes the tunnel; your sessions keep running.
+```
+
+- It needs `cloudflared` or `tailscale` installed, and says how to install
+  the one that is missing. With no hub running it starts one; with hubs from
+  more than one runtime running, pick one with `--runtime <id|legacy>`.
+- The hub answers to exactly the tunnel's hostname, for as long as the tunnel
+  runs, and to nothing else: no wildcard is added, nothing is written to
+  `remote.toml`, and the name goes away when the command ends — Ctrl-C, a
+  closed terminal or a kill alike. The running hub takes the name without a
+  restart. A hub started by an older alc cannot, so the command refuses with
+  what to do rather than hand you a link that answers "forbidden".
+- **Tailscale** runs `tailscale serve`: only devices in your tailnet reach it,
+  with HTTPS and no third party in the middle. Its first run may ask you to
+  enable HTTPS on the tailnet; alc passes its messages through.
+- **Cloudflare** runs a quick tunnel: reachable from anywhere, including
+  cellular, with a new random hostname each run. Cloudflare terminates the
+  TLS and gives quick tunnels no uptime guarantee; for anything lasting, run
+  a named tunnel with Access in front of it and allow its name yourself.
+- The token is printed to your terminal only. It is never handed to the
+  tunnel program or written to a log, and the fragment that carries it never
+  reaches a server — but anyone you show the link or the code to can type.
+
 **Your own Wi-Fi** — nothing to install, but plain HTTP, so the token crosses
-the network in clear. Fine at home; use a tunnel on café Wi-Fi.
+the network in clear. Fine at home; use a tunnel on café Wi-Fi. Dictation on
+the page also needs HTTPS, so it works through a tunnel and not here.
 
 ```sh
 alc --share --bind-lan claude
 ```
 
-**Cloudflare Tunnel** — works from anywhere, including cellular. Cloudflare
-terminates the TLS, so put Access in front of it if that matters. A quick
-tunnel mints a new hostname every run, hence the wildcard.
+A hub that is already running keeps the bind it started with; when it is on
+loopback, `--bind-lan` says it did not apply rather than print a LAN link that
+cannot connect.
+
+**QR codes** — whenever alc prints a link another device can open (a LAN
+address or a tunnel's name) to a terminal, it draws it underneath as a QR
+code, about 43 columns wide. A loopback link gets no code: it says a phone
+cannot open it and lists the ways to get one that can. A narrower terminal is
+told the width it needs, a console that cannot draw colour gets no code, and
+piped output stays exactly the plain text it always was.
 
 ```sh
-alc remote allow-host '*.trycloudflare.com'
-cloudflared tunnel --url http://127.0.0.1:8787
-alc --share claude
+alc remote qr        # the running hub's links, with a code for each reachable one
 ```
+
+**By hand** — the tunnel is still yours to run if you prefer. Use the port
+from the intended owner's page URL rather than assuming 8787.
+`alc remote allow-host` now reaches a running hub at once, without ending its
+sessions; a hub started by an older alc picks the name up only when it next
+starts.
+
+```sh
+alc remote allow-host box.tail1a2b.ts.net && tailscale serve 8787
+alc remote allow-host '*.trycloudflare.com' && cloudflared tunnel --url http://127.0.0.1:8787
+```
+
+**On the phone** — on a narrow or touch screen the page adds three large
+buttons above the composer: **Confirm** (Enter), **Cancel** (Esc) and
+**Interrupt** (Ctrl-C). They are plain key presses, whatever the agent, and a
+double tap counts once — a second Enter would answer the next prompt unread,
+and a second Ctrl-C quits Claude Code; press again after a moment to mean it.
+A desktop never shows the row, and a view-only link never gets it. Where the
+browser has speech recognition, a microphone beside **Send** dictates into the
+composer for you to read before sending. It uses the browser's own speech
+service, which may send the audio to the browser's vendor, and it needs an
+HTTPS page: over the plain-HTTP LAN link it explains that instead.
 
 alc answers only to names you allowed: it checks the `Host` header against a
 list and allows an `Origin` whose host is on the same list. An attacker's page
@@ -244,6 +299,7 @@ The link scrolls away as soon as the agent draws its interface.
 
 ```sh
 alc remote url        # the selected runtime's link
+alc remote qr         # the same, with a QR code for each link a phone can reach
 alc sessions          # all owners, their links, then their sessions
 ```
 
@@ -472,7 +528,9 @@ an exit status, where macOS and Linux show the signal.
 
 ## What this does not do
 
-- **Approval prompts arrive as terminal text**, not as mobile dialogs.
+- **Approval prompts arrive as terminal text**, not as mobile dialogs. The
+  Confirm, Cancel and Interrupt buttons press keys; they do not read the
+  prompt, so read it before you press.
 - **Every operator link can type at once.** There is no take-control
   arbitration; hand out viewer links for anything you are not driving.
 - **Sessions do not survive a reboot**, and alc cannot attach to a session it
@@ -496,6 +554,8 @@ alc remote status
 alc remote on | off
 alc remote token --rotate
 alc remote url
+alc remote qr                # the link as a QR code, for a link a phone can reach
+alc remote tunnel tailscale|cloudflare   # tunnel + link + QR code until Ctrl-C
 alc remote auto-share on
 alc remote allow-host <host>
 alc remote web               # the page's settings, themes and mods folder
@@ -533,3 +593,67 @@ It is a separate file because `config.toml` refuses keys it does not recognise.
 
 The page's own look and mods live apart from `remote.toml`, in `web/` beside
 it — see [Settings and themes](#settings-and-themes) and [Mods](#mods).
+
+## Permission rungs
+
+alc has five rungs, loosest last: `plan` (reads and plans, writes nothing), `ask`
+(asks before anything that changes the world), `auto-edit` (edits files without
+asking, still asks for commands), `auto` (acts inside whatever sandbox the agent
+has), and `full` (no gate). `--permission <rung>` sets where a session starts.
+
+A shared session with no `--permission` starts at **ask** on the four agents
+whose flags alc verified against a real `--help` — Claude Code, Codex, OpenCode,
+and agy, whose own default already asks, so alc adds no flag to it — so a link
+opened on a phone is not looking at an autonomous agent there. Pi, Copilot CLI,
+Goose, Qwen Code, and Kimi launch exactly as they would on their own, because
+guessing an unverified flag name into argv produces a session that will not
+start rather than a tightened one; name the rung with `--permission` to have alc
+pass the documented flag anyway, except on Pi, which has no permission model to
+set. The page can change the rung while the session runs, up to the ceiling —
+`auto-edit` by default, set on the **Sharing & remote** screen of `alc config`.
+
+Past the ceiling, `alc confirm` prints `granted: <rung>`, and the page may apply
+that one change within the next minute. Tickets expire unredeemed after five
+minutes — and since `alc confirm` refuses to run without a controlling
+terminal, the agent cannot redeem its own ticket.
+
+For each agent alc records whether it verified the flags against a real
+`--help`, whether the mode can be changed mid-session at all (Kimi and agy are
+relaunch-only; Pi has no permission model and is not sandboxed), and whether the
+current mode was set at launch, read back off the screen, or merely assumed. The
+page shows the agent's own word beside alc's rung — `auto-edit · Accept edits`.
+A shared `alc --codex claude` runs on the same background bridge as an unshared
+one.
+
+## More on the threat model
+
+- The browser's HTTP plane and the channel that creates processes are different
+  sockets with different credentials — on Unix the control channel is a `0600`
+  unix socket in a `0700` directory, so a browser token cannot reach session
+  creation.
+- alc requires an `Origin` on the WebSocket upgrade. That, with the `Host`
+  check, is what stops a page at some other origin from driving your agent
+  through your browser.
+- `--share` needs a real terminal on both ends and refuses when input or output
+  is redirected, so a scripted `alc claude -p … > out.txt` keeps behaving
+  exactly as it does without sharing.
+
+## More on the page and tmux
+
+The button at the right end of the header opens the read-only file panel on the
+session's folder: walk its folders, and pick a file to read it beside the
+terminal; picking another swaps it, and the open file reloads while it changes.
+
+A shared session without `--tmux` is one terminal with two viewers, and a
+terminal has one size: it starts as the size of the terminal you launched from,
+which is still sitting there drawing at it, so the page leaves it alone until
+you fit it.
+
+With `--tmux`, while the page holds the size a narrower or shorter terminal
+shows the top-left corner of the screen (pan with
+`ctrl-b :refresh-client -L/-R/-U/-D`). A phone going to sleep leaves the size
+where it is; with no browser attached it stays where it launched. tmux owns the
+keyboard too, and in exchange you get tmux's scrollback and a session that
+survives an ssh drop. Running alc from inside tmux is fine; `alc doctor` says
+which tmux you have, and `--tmux` only applies to a shared session — it says so
+if you pass it without one.
