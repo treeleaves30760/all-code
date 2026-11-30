@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use super::csp::csp_hash;
 use super::disk::{is_plain_file, read_capped, slugs};
 use super::names::{is_slug, truncate};
-use super::{MAX_JSON, WebDir, WebSettings};
+use super::settings::WebSettings;
+use super::{MAX_JSON, WebDir};
 
 /// The largest mod file served. A mod is a page feature, not a framework.
 const MAX_MOD_FILE: u64 = 256 * 1024;

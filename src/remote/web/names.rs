@@ -72,7 +72,7 @@ pub(super) fn is_font_family(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::remote::web::WebSettings;
+    use crate::remote::web::settings::WebSettings;
     use crate::remote::web::test_support::{dir, write};
 
     #[test]

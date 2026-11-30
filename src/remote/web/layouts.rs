@@ -12,10 +12,10 @@ use crate::config::atomic_write;
 use super::catalog::CatalogKind;
 use super::disk::{is_plain_file, json_ids, read_capped};
 use super::names::{is_hex_colour, is_slug, is_theme_name, truncate};
-use super::{
-    Background, CUSTOM_FILES, Density, Layout, LookRestore, MAX_ENTRIES, MAX_JSON,
-    TerminalOverride, WebDir, WebSettings, settings_text,
+use super::settings::{
+    Background, Density, Layout, LookRestore, TerminalOverride, WebSettings, settings_text,
 };
+use super::{CUSTOM_FILES, MAX_ENTRIES, MAX_JSON, WebDir};
 
 /// A layout: a set of mods with where their widgets go, and the look
 /// around them - theme, background, density, the terminal's font. Lives in
@@ -420,7 +420,7 @@ impl WebDir {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::web::CursorStyle;
+    use crate::remote::web::settings::CursorStyle;
     use crate::remote::web::test_support::{dir, write};
 
     #[test]
