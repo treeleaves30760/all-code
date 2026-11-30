@@ -151,10 +151,18 @@ alc reads that one key before the launch and puts it back when the session
 exits. Nothing else in the file is touched, and nothing is written at all
 unless the value it finds is one only the adapter can serve.
 
-Two cases it leaves alone. A real Claude model you switched to mid-session is
-your choice about your own default, so it stands. A session killed outright
-runs no cleanup — `alc doctor` names the file and the line, and the next
-bridged launch clears it.
+A real Claude model you switched to mid-session is your choice about your own
+default, so it stands.
+
+A session killed outright — `kill -9`, a crash, a power cut — runs no cleanup,
+so alc also keeps a small note of what the key said before the launch (the
+file's path and the model ids, nothing secret) under its own config directory
+for as long as the session runs. The next `alc` command you run, any command
+and any agent, finds the note of a session that is no longer alive and puts
+your original value back; `alc doctor` does the same and says what it
+repaired. If another bridged session is still running on the same file, the
+note waits for that session to exit and is completed then. Until some `alc`
+command runs, a plain `claude` still sees the leftover.
 
 Do not try to isolate this with `CLAUDE_CONFIG_DIR`: that moves Claude Code's
 whole configuration home, login included.
