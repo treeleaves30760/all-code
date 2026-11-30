@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::atomic_write;
 
+use super::layouts::LayoutDef;
 use super::mods::{Manifest, OFFICIAL_SOURCE};
 use super::names::{is_slug, truncate};
 use super::themes::ThemeFile;
-use super::{CUSTOM_FILES, LayoutDef, WebDir};
+use super::{CUSTOM_FILES, WebDir};
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct Catalog {
