@@ -99,7 +99,7 @@ rather than letting the request be refused mid-session.
 ## Context window
 
 Each model starts on the window Codex itself gives it: 500K tokens for GPT-6.1
-Sol, 272K for the others. Every one of them can run with up to 872K, and
+Sol and GPT-6.1 Terra, 272K for the others. Every one of them can run with up to 872K, and
 `--context max` asks for that:
 
 ```sh

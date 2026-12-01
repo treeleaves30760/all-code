@@ -39,7 +39,7 @@ PATH — it launches coding agents, it does not bundle them — and no API key.
 
 Claude Code starts on `gpt-6.1-sol` at `low` effort — or on whatever your own
 `~/.codex/config.toml` names — on the model's real Codex context window (500K
-for GPT-6.1 Sol, 272K for the others), with every GPT model Codex serves in its
+for GPT-6.1 Sol and Terra, 272K for the others), with every GPT model Codex serves in its
 own `/model` picker. Every Claude alias lands on a Codex model, so no request
 reaches a Claude model. Your plain `claude` still reaches Anthropic afterwards:
 alc puts back the default model the picker writes to `~/.claude/settings.json`,

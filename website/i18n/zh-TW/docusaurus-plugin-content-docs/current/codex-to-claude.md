@@ -95,8 +95,8 @@ session](./background-sessions.md#每一個-claude-模型都變成-codex-模型)
 
 ## Context window
 
-每個模型一開始用的是 Codex 自己給它的 window：GPT-6.1 Sol 是 500K token，其他
-模型是 272K。它們每一個都能用到 872K，`--context max` 就是要這個：
+每個模型一開始用的是 Codex 自己給它的 window：GPT-6.1 Sol 與 GPT-6.1 Terra 是
+500K token，其他模型是 272K。它們每一個都能用到 872K，`--context max` 就是要這個：
 
 ```sh
 alc --codex claude --context max         # 只有這一次
