@@ -58,6 +58,9 @@ jobs:
         with:
           toolchain: stable
           target: ${{ matrix.target }}
+          # Deny rustc warnings only, as v1 did; see ci.yml.
+          rustflags: -D warnings
+          build-warnings: warn
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}

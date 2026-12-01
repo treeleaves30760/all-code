@@ -16,6 +16,9 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: stable
+          # Deny rustc warnings only, as v1 did; see ci.yml.
+          rustflags: -D warnings
+          build-warnings: warn
       - uses: Swatinem/rust-cache@v2
       - name: Install latest Codex CLI
         run: npm install --global @openai/codex@latest
@@ -34,6 +37,9 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: stable
+          # Deny rustc warnings only, as v1 did; see ci.yml.
+          rustflags: -D warnings
+          build-warnings: warn
       - uses: Swatinem/rust-cache@v2
       - name: Install latest Codex CLI
         run: npm install --global @openai/codex@latest

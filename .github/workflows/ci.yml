@@ -17,6 +17,13 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt
+          # v1's behaviour: rustc and clippy warnings fail the build, cargo's
+          # own warnings (manifest lints and the like) do not. v2's default
+          # denies those too, so a new stable cargo lint could break main
+          # with no change here; build-warnings is read by cargo 1.97+ only,
+          # rustflags is what 1.88 sees.
+          rustflags: -D warnings
+          build-warnings: warn
       - run: cargo fmt -- --check
 
       # The remote-control page ships inside the binary, so its JavaScript
@@ -62,6 +69,8 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+          rustflags: -D warnings
+          build-warnings: warn
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Link a distinct same-version host generation
@@ -82,9 +91,8 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: '1.88'
-          # v2 denies warnings through CARGO_BUILD_WARNINGS, which only
-          # cargo 1.97+ reads; 1.88 needs the RUSTFLAGS v1 used to set.
           rustflags: -D warnings
+          build-warnings: warn
       - run: cargo check --locked --all-targets --all-features
 
   unix-installer:
@@ -110,6 +118,8 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: stable
+          rustflags: -D warnings
+          build-warnings: warn
       - uses: Swatinem/rust-cache@v2
       # Test this PR's verified payload, not an older latest release whose
       # executable does not implement the immutable installation transaction.
