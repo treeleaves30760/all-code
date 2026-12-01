@@ -6,7 +6,7 @@ rust-version = "1.88"
 description = "One CLI to configure and launch Claude Code, Codex, OpenCode, Pi, Copilot CLI, Goose, Qwen Code, Kimi Code CLI, and Antigravity CLI with multiple LLM providers"
 license = "MIT"
 repository = "https://github.com/treeleaves30760/all-code"
-homepage = "https://treeleaves30760.github.io/all-code/"
+homepage = "https://all-code.treeleaves30760.com/"
 documentation = "https://treeleaves30760.github.io/all-code/"
 readme = "README.md"
 keywords = ["llm", "claude-code", "codex", "opencode", "coding-agent"]
@@ -25,7 +25,9 @@ avt = "0.18"
 # src/bridge only. Versions match what the vendored bridge already pulled in,
 # so adding them as direct dependencies costs no new crates.
 axum = "0.8"
-base64 = "0.22"
+# Only the scalar engines are used; leaving out the default `simd-unsafe`
+# keeps the build ureq already makes of 0.23 unchanged.
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10"
