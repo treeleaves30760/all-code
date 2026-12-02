@@ -343,30 +343,28 @@ bundle 裡的腳本；請為此平台取得新的已驗證 bundle。驗證失敗
 在 TUI 之外，`alc remote auto-share on` 設定的是同一個東西，`alc remote status`
 會回報它。某一列顯示 `on (inactive)`，代表共享本身是關的：請執行 `alc remote on`。
 
-## Windows 上的 `--tmux` 找不到 tmux，或找到的版本不對
+## `--mux needs pairmux 1.10.0 or newer`
 
-在 Windows 上，`--tmux` 需要 tmux 的原生 Windows 移植版：
+`--mux` 讓 agent 跑在 pairmux 裡，需要 PATH 上有 **1.10.0 以上**的 pairmux，或
+`ALC_PAIRMUX` 指定的執行檔。完全找不到時，alc 會直接說，並附上安裝指令；找到的版本
+太舊時，它會說 `` pairmux X.Y.Z is at … but `--mux` needs 1.10.0 or newer ``。照當初
+安裝的方式安裝或升級，然後開一個新的終端機：
 
-```powershell
-winget install arndawg.tmux-windows
+```sh
+uv tool install pairmux                                  # or: uv tool upgrade pairmux
+brew install --cask treeleaves30760/pairmux/pairmux      # macOS (or: brew upgrade --cask pairmux)
 ```
 
-裝完之後開一個新的終端機，讓它讀到更新後的 PATH。`alc doctor` 的 **tmux** 那一列會告訴你
-有沒有找到原生版。
+或使用 [pairmux.treeleaves30760.com](https://pairmux.treeleaves30760.com) 上的安裝器。
+`alc doctor` 的 **pairmux** 那一列會告訴你找到哪一版，`alc --dry-run --share --mux <agent>`
+則會印出一行 `mux:`，說明 session 能不能啟動。不想裝的話，拿掉 `--mux` 就好，
+[遠端控制](./remote-control.md)不靠它也能用，只是尺寸會是你終端機的，頁面則把 agent
+的畫面縮放到放得下。
 
-psmux 也會裝一個 `tmux.exe`，但 alc 驅動不了它 —— 它跑不了 alc 用來建立 session 的
-那串指令。兩個可以同時裝著：alc 會越過 PATH 上的 psmux，去找原生版。MSYS2、Cygwin 或
-WSL 版的 tmux，在 Windows 上一樣不會被拿來用。不想裝的話，拿掉 `--tmux` 就好，
-[遠端控制](./remote-control.md)不靠它也能用。
+## `the running hub (alc …) predates --mux`
 
-## `alc is installed at …, and tmux for Windows cannot start a program whose path is not plain ASCII`
-
-tmux 的 Windows 移植版用 ANSI 字碼頁傳遞命令列，所以路徑不是純 ASCII 的程式，它根本
-啟動不了。alc 裝在這種資料夾底下時，會改用 Windows 的 8.3 短路徑；只有那顆磁碟
-關掉了短檔名，`--tmux` 才會拒絕。請把 alc 裝到一個純 ASCII 的路徑底下，或拿掉 `--tmux`。
-
-這裡說的是 alc 自己的安裝路徑：專案資料夾、參數與環境變數含有中文之類的非 ASCII
-字元，在 `--tmux` 底下都沒問題。
+這個 hub 是較舊、還不認得 `--mux` 的 alc 啟動的。等它的 session 都結束後執行
+`alc hub stop` 再試一次，或拿掉這個旗標。
 
 ## 輸出裡的機密資料
 
@@ -384,7 +382,7 @@ profile、模型清單來源、一行說明其他 agent 透過 `alc mcp agy` 把
 認可。alc 從不讀取 agy 的登入，所以沒有登入那一列。
 
 它也會把已啟用的 Ollama、llama.cpp 或 vLLM profile 拿去對照執行中的伺服器（見
-[本機模型](./local-models.md)），檢查 `--tmux` 會用到的 tmux，以及遠端控制的
+[本機模型](./local-models.md)），檢查 `--mux` 會用到的 pairmux，以及遠端控制的
 現況 —— 最後印出一份問題摘要，每一項都附上修法；只要找到其中一個問題，就會以
 非零狀態結束。
 

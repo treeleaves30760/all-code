@@ -1194,42 +1194,42 @@ test('a framed grid is too small once shrunk or under 9px', () => {
   assert.equal(core.framedTooSmall(12, 13, 1), false);
   assert.equal(core.framedTooSmall(8.5, 13, 1), true);
   assert.equal(core.framedTooSmall(13, 13, 0.8), true);
-  assert.equal(core.tmuxCommand({ agent: 'codex' }), 'alc share --tmux codex');
+  assert.equal(core.muxCommand({ agent: 'codex' }), 'alc share --mux codex');
 });
 
-test('a --tmux page holds the size by default, a plain one when asked', () => {
-  const plain = { id: 'p', tmux: null };
-  const tmux = { id: 't', tmux: { session: 'alc' } };
+test('a --mux page holds the size by default, a plain one when asked', () => {
+  const plain = { id: 'p', mux: null };
+  const mux = { id: 't', mux: { socket: 'alc-x', terminal: 'agent' } };
   // The default per mode.
-  assert.equal(core.wantsFit(tmux, {}), true);
+  assert.equal(core.wantsFit(mux, {}), true);
   assert.equal(core.wantsFit(plain, {}), false);
   assert.equal(core.wantsFit(plain, { plainDefault: true }), true);
-  assert.equal(core.wantsFit(tmux, { plainDefault: false }), true);
+  assert.equal(core.wantsFit(mux, { plainDefault: false }), true);
   // A choice made on this page wins over either default.
-  assert.equal(core.wantsFit(tmux, { choice: false }), false);
+  assert.equal(core.wantsFit(mux, { choice: false }), false);
   assert.equal(core.wantsFit(plain, { choice: true }), true);
   assert.equal(core.wantsFit(plain, { choice: false, plainDefault: true }), false);
   // A terminal or another page took it: not taken again until asked.
-  assert.equal(core.wantsFit(tmux, { yielded: true }), false);
+  assert.equal(core.wantsFit(mux, { yielded: true }), false);
   assert.equal(core.wantsFit(plain, { yielded: true, choice: true }), false);
   // Nothing to hold for a session that ended, or none at all.
-  assert.equal(core.wantsFit({ ...tmux, exit: { code: 0 } }, {}), false);
+  assert.equal(core.wantsFit({ ...mux, exit: { code: 0 } }, {}), false);
   assert.equal(core.wantsFit(null, {}), false);
-  assert.equal(core.wantsFit(tmux), true);
+  assert.equal(core.wantsFit(mux), true);
 });
 
 test('the size note names who holds the size and offers what helps', () => {
-  const plain = { id: 'p', tmux: null, fitted: false };
-  const tmux = { id: 't', tmux: { session: 'alc' }, fitted: false };
+  const plain = { id: 'p', mux: null, fitted: false };
+  const mux = { id: 't', mux: { socket: 'alc-x', terminal: 'agent' }, fitted: false };
   // A plain session's terminal holds it: an operator can fit it, a viewer
-  // is pointed at --tmux.
+  // is pointed at --mux.
   assert.deepEqual(core.sizeNote(plain, true), { text: 'sizeFramedFit', fit: true, command: true });
   assert.deepEqual(core.sizeNote(plain, false), { text: 'sizeFramed', fit: false, command: true });
-  // A --tmux session never offers the command that would start one.
-  assert.deepEqual(core.sizeNote(tmux, true), { text: 'sizeFramedFit', fit: true, command: false });
-  assert.deepEqual(core.sizeNote(tmux, false), { text: 'sizeFramedFit', fit: false, command: false });
+  // A --mux session never offers the command that would start one.
+  assert.deepEqual(core.sizeNote(mux, true), { text: 'sizeFramedFit', fit: true, command: false });
+  assert.deepEqual(core.sizeNote(mux, false), { text: 'sizeFramedFit', fit: false, command: false });
   // Another page holds it.
-  assert.equal(core.sizeNote({ ...tmux, fitted: true }, true).text, 'sizeFramedPage');
+  assert.equal(core.sizeNote({ ...mux, fitted: true }, true).text, 'sizeFramedPage');
   assert.equal(core.sizeNote({ ...plain, fitted: true }, false).text, 'sizeFramedPage');
   for (const key of ['sizeFramed', 'sizeFramedFit', 'sizeFramedPage']) {
     assert.ok(core.STRINGS.en[key] && core.STRINGS['zh-TW'][key], key);

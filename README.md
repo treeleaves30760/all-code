@@ -132,7 +132,7 @@ loosening a session past the ceiling you set needs `alc confirm <ticket>` typed
 at a terminal on the host machine.
 
 → [Remote control](https://treeleaves30760.github.io/all-code/remote-control):
-reaching it from a phone, `--tmux`, permissions and the threat model ·
+reaching it from a phone, `--mux`, permissions and the threat model ·
 [Mods and themes](https://treeleaves30760.github.io/all-code/mods)
 
 ## Background sessions
@@ -189,9 +189,9 @@ irm https://raw.githubusercontent.com/treeleaves30760/all-code/main/install.ps1 
 ```
 
 The installer verifies the download, puts `alc` in `~/.local/bin` (Windows:
-`%USERPROFILE%\.local\bin`) and adds it to your PATH. When tmux 3.2 or newer is
-missing it also tries to install it, though only `--tmux` needs it; `ALC_NO_TMUX_INSTALL=1` and
-`ALC_NO_PATH_UPDATE=1` opt out. Install the agents you plan to use yourself.
+`%USERPROFILE%\.local\bin`) and adds it to your PATH. When pairmux 1.10.0 or newer is
+missing it also offers to set it up (with `uv`, when present), though only `--mux` needs it;
+`ALC_NO_PAIRMUX_INSTALL=1` and `ALC_NO_PATH_UPDATE=1` opt out. Install the agents you plan to use yourself.
 
 ```sh
 alc doctor                 # binaries, credentials, compatibility; a fix for each issue
@@ -205,7 +205,7 @@ it, then optionally the directory `alc config path` names — which also deletes
 your saved API keys.
 
 → [Getting started](https://treeleaves30760.github.io/all-code/getting-started):
-every platform, tmux setup, installer opt-outs, updating, building, uninstalling ·
+every platform, pairmux setup, installer opt-outs, updating, building, uninstalling ·
 [Command reference](https://treeleaves30760.github.io/all-code/getting-started#command-reference) ·
 [Configuration](https://treeleaves30760.github.io/all-code/configuration) ·
 [Troubleshooting](https://treeleaves30760.github.io/all-code/troubleshooting)

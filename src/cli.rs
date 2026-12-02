@@ -106,23 +106,23 @@ struct Cli {
     #[arg(long, global = true, conflicts_with = "share")]
     no_share: bool,
 
-    /// Run the agent inside tmux, so this terminal and the browser page can
-    /// hold different sizes, with the page setting the agent's.
+    /// Run the agent inside pairmux, so this terminal and the browser page
+    /// can hold different sizes, with the page setting the agent's.
     ///
     /// Without it the size is this terminal's and the page scales the
     /// agent's screen to fit its window. Only applies to a shared session:
     /// without one there is only one viewer and nothing to disagree about.
-    /// Needs tmux 3.2 or newer; on Windows, the native port
-    /// (`winget install arndawg.tmux-windows`).
+    /// Needs pairmux 1.10.0 or newer (`uv tool install pairmux`). `--tmux` is
+    /// its old name and still works.
     //
     // Deliberately no `env`, unlike `--share`. This flag refuses a launch
-    // that is not shared, so an `ALC_TMUX=1` left in a shell profile would
+    // that is not shared, so an `ALC_MUX=1` left in a shell profile would
     // turn every ordinary `alc claude` in that shell into an error - a
     // standing preference that breaks the common case is not one worth
     // having. If it earns one later it belongs in `remote.toml`, beside
     // `auto_share`, where turning it on cannot fail an unshared run.
-    #[arg(short = 't', long, global = true)]
-    tmux: bool,
+    #[arg(short = 't', long = "mux", alias = "tmux", global = true)]
+    mux: bool,
 
     /// Bind the session page to this machine's network address instead of
     /// loopback, so a phone on the same Wi-Fi can reach it directly.
@@ -226,10 +226,6 @@ enum Command {
     Agy(Passthrough),
     /// Serve an agent as an MCP tool other agents can call, over stdio.
     Mcp(McpArgs),
-    /// Starts a `--tmux` session's agent from inside its tmux pane, on
-    /// Windows. Not for people: the hub puts this on the pane's command line.
-    #[command(name = remote::PANE_SUBCOMMAND, hide = true)]
-    TmuxPane(TmuxPaneArgs),
 }
 
 #[derive(Debug, Args)]
@@ -244,14 +240,6 @@ enum McpServer {
     /// own sign-in in the working directory and returns its answer. Add it to
     /// any MCP client as a stdio server: `alc mcp agy`.
     Agy,
-}
-
-#[derive(Debug, Args)]
-struct TmuxPaneArgs {
-    /// The hub's loopback control port.
-    port: u16,
-    /// The one-time token that collects this pane's launch.
-    token: String,
 }
 
 #[derive(Debug, Args)]
@@ -762,11 +750,6 @@ pub fn run() -> Result<u8> {
             args.rollback.as_deref(),
         );
     }
-    // Before the configuration is loaded, because the launcher needs none of
-    // it: everything it runs arrives from the hub, already resolved.
-    if let Command::TmuxPane(args) = &cli.command {
-        remote::run_pane(args.port, &args.token);
-    }
     if let Command::Mcp(args) = &cli.command {
         let store = Store::load_without_credentials(cli.config_dir.clone())?;
         return match args.server {
@@ -810,7 +793,7 @@ pub fn run() -> Result<u8> {
         lan: cli.bind_lan,
         name: cli.name.clone(),
         permission: cli.permission.clone(),
-        tmux: cli.tmux,
+        mux: cli.mux,
     };
 
     match cli.command {
@@ -842,7 +825,6 @@ pub fn run() -> Result<u8> {
         }
         Command::Update(_) => unreachable!("update is handled before config loading"),
         Command::Install(_) => unreachable!("installation is handled before config loading"),
-        Command::TmuxPane(_) => unreachable!("the pane launcher is handled before config loading"),
         Command::Mcp(_) => unreachable!("MCP servers are handled before credentials are loaded"),
         Command::Remote(args) => run_remote(&store, args),
         Command::Confirm(args) => remote::confirm(&store, &args.ticket),
@@ -885,7 +867,7 @@ pub fn run() -> Result<u8> {
                 lan: cli.bind_lan,
                 name: cli.name.clone(),
                 permission: cli.permission.clone(),
-                tmux: cli.tmux,
+                mux: cli.mux,
             };
             match args.agent {
                 Agent::Claude => run_claude(
@@ -1080,9 +1062,9 @@ struct Sharing {
     name: Option<String>,
     /// The permission rung the session starts in, when the user named one.
     permission: Option<String>,
-    /// Run the agent inside tmux, so the terminal and the page can hold
+    /// Run the agent inside pairmux, so the terminal and the page can hold
     /// different sizes. Only meaningful alongside a mirrored session.
-    tmux: bool,
+    mux: bool,
 }
 
 /// alc's own flags, which `trailing_var_arg` hands to the agent verbatim
@@ -1092,13 +1074,15 @@ struct Sharing {
 /// gesture there is, and without this it silently sends `--share` to the
 /// model as prompt text, or exits with the agent's own unknown-flag error
 /// naming a flag the agent has never heard of.
-const ALC_OWNED_FLAGS: [&str; 8] = [
+const ALC_OWNED_FLAGS: [&str; 9] = [
     "--metrics",
     "--share",
     "--no-share",
     "--bind-lan",
     "--name",
     "--permission",
+    "--mux",
+    // The old name of `--mux`, still accepted.
     "--tmux",
     "-t",
 ];
@@ -1470,17 +1454,17 @@ fn run_spec(
         !sharing.forced_off && remote::shares_by_default(store) && remote::can_share()
     };
 
-    // `--tmux` exists to stop two viewers of one session fighting over one
+    // `--mux` exists to stop two viewers of one session fighting over one
     // size. Without a mirror there is only one viewer, so the flag would be
     // asking alc to add a multiplexer to a session nothing else is watching
     // - and would drag in the whole question of what happens to a detached
     // agent whose Codex adapter lives in the alc process that just exited.
     // Refusing is one message instead of a second code path with a worse
     // answer.
-    if sharing.tmux && !share_now {
+    if sharing.mux && !share_now {
         bail!(
-            "`--tmux` fixes the size conflict between this terminal and the browser page, \
-             so it only applies to a shared session; add `--share`, or drop `--tmux`"
+            "`--mux` fixes the size conflict between this terminal and the browser page, \
+             so it only applies to a shared session; add `--share`, or drop `--mux`"
         );
     }
 
@@ -1566,13 +1550,13 @@ fn run_spec(
         }
         // A dry run exists to report what a real run would do, which
         // includes admitting the launch it is describing would be refused.
-        if sharing.tmux {
-            match remote::tmux_status(&store.dir) {
+        if sharing.mux {
+            match remote::mux_status() {
                 Ok(found) => println!(
-                    "tmux: would run the agent under {found}, so this terminal and the page \
+                    "mux: would run the agent under {found}, so this terminal and the page \
                      hold their own sizes"
                 ),
-                Err(error) => println!("tmux: WOULD FAIL - {error}"),
+                Err(error) => println!("mux: WOULD FAIL - {error}"),
             }
         }
         if share_now {
@@ -1596,7 +1580,7 @@ fn run_spec(
             sharing.lan,
             sharing.name,
             sharing.permission,
-            sharing.tmux,
+            sharing.mux,
         );
     }
     launch::execute(spec, &store.dir)

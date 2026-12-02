@@ -772,7 +772,7 @@ fn create_session(run_dir: &Path, work: &Path, fake: &Path, runtime: Option<&str
     });
     if let Some(runtime) = runtime {
         body["generation"] = json!(runtime);
-        body["protocol"] = json!(1);
+        body["protocol"] = json!(2);
     }
     let reply = ctl(run_dir, body);
     assert_eq!(reply["reply"], "created", "{reply}");
@@ -888,7 +888,7 @@ fn session_management_routes_to_the_real_owner_and_cleanup_stays_in_scope() {
     let new_session = create_session(&new_run, work.path(), &fake, Some(&id));
     let hello = ctl(&new_run, json!({"op":"hello"}));
     assert_eq!(hello["generation"], id);
-    assert_eq!(hello["protocol"], 1);
+    assert_eq!(hello["protocol"], 2);
     assert!(
         hello["capabilities"]
             .as_array()

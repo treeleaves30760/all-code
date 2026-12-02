@@ -1160,7 +1160,7 @@ fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving) {
         return;
     };
 
-    // A page states a size only when it means to hold it - a `--tmux`
+    // A page states a size only when it means to hold it - a `--mux`
     // session as it opens, a plain one once "Fit to this page" is on - and
     // says so with `take`; a page that is not holding the size frames the
     // grid instead. Honoured here as well as on a `resize` frame because the
@@ -1286,7 +1286,7 @@ fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving) {
 
     // A page that fitted a plain session to itself and then went away would
     // otherwise leave the launching terminal drawing for the page's size. A
-    // `--tmux` window stays where it is; see `Session::viewer_left`.
+    // `--mux` session stays at its size; see `Session::viewer_left`.
     let _ = session.viewer_left(viewer);
     session.unsubscribe(viewer);
 }

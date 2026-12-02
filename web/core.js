@@ -476,11 +476,11 @@
     if (card.provider_kind && card.provider_kind !== card.agent) bits.push(card.provider_kind);
     if (card.model) bits.push(card.model);
     if (card.effort) bits.push(card.effort);
-    // Worth a chip because it changes what this page does: a tmux
+    // Worth a chip because it changes what this page does: a --mux
     // session's size is this window's from the moment it opens, so resizing
     // it resizes the agent - where a plain session's belongs to the terminal
     // that launched it until somebody asks this page to fit it.
-    if (card.tmux) bits.push('tmux');
+    if (card.mux) bits.push('pairmux');
     return bits.filter(Boolean);
   }
 
@@ -972,7 +972,7 @@
     aboutShortcuts: 'Shortcuts',
     shortcutPalette: 'Command palette',
     shortcutSend: 'Send prompt',
-    sizeFramed: 'Drawn at {c}×{r}, its own terminal’s size. To fill this screen, start it with --tmux:',
+    sizeFramed: 'Drawn at {c}×{r}, its own terminal’s size. To fill this screen, start it with --mux:',
     sizeHide: 'Hide',
   });
 
@@ -1076,7 +1076,7 @@
     aboutShortcuts: '快捷鍵',
     shortcutPalette: '指令面板',
     shortcutSend: '送出提示詞',
-    sizeFramed: '以 {c}×{r} 顯示，也就是它自己終端機的大小。要填滿畫面，請用 --tmux 啟動：',
+    sizeFramed: '以 {c}×{r} 顯示，也就是它自己終端機的大小。要填滿畫面，請用 --mux 啟動：',
     sizeHide: '隱藏',
   });
 
@@ -1354,7 +1354,7 @@
     fitTakenPage: 'Another page took this session’s size, so this one shows it framed.',
     fitPlain: 'Fit plain sessions to this page',
     fitPlainLabel: 'Plain sessions',
-    fitPlainHelp: 'A session started without --tmux is drawn at its own terminal’s size. This lets the page resize it instead, until that terminal is resized again. A --tmux session is always fitted to the page that opens it.',
+    fitPlainHelp: 'A session started without --mux is drawn at its own terminal’s size. This lets the page resize it instead, until that terminal is resized again. A --mux session is always fitted to the page that opens it.',
     sizeFramedFit: 'Drawn at {c}×{r}, its own terminal’s size.',
     sizeFramedPage: 'Drawn at {c}×{r}, the size another page set.',
   });
@@ -1506,7 +1506,7 @@
     fitTakenPage: '另一個頁面取得了這個 session 的大小，所以這裡改以原尺寸顯示。',
     fitPlain: '讓一般 session 符合這個頁面',
     fitPlainLabel: '一般 session',
-    fitPlainHelp: '沒有用 --tmux 啟動的 session 會以它自己終端機的大小顯示。開啟後由頁面決定大小，直到那個終端機再次調整大小。--tmux session 則一律先符合開啟它的頁面。',
+    fitPlainHelp: '沒有用 --mux 啟動的 session 會以它自己終端機的大小顯示。開啟後由頁面決定大小，直到那個終端機再次調整大小。--mux session 則一律先符合開啟它的頁面。',
     sizeFramedFit: '以 {c}×{r} 顯示，也就是它自己終端機的大小。',
     sizeFramedPage: '以 {c}×{r} 顯示，也就是另一個頁面設定的大小。',
   });
@@ -1860,8 +1860,8 @@
    *
    * One rule for both kinds of session, with a different default. The last
    * side to act on the size holds it: this page by taking it, a terminal by
-   * being resized or attached. `--tmux` is asked for by somebody who is
-   * about to go and use the page, so a `--tmux` page takes the size as it
+   * being resized or attached. `--mux` is asked for by somebody who is
+   * about to go and use the page, so a `--mux` page takes the size as it
    * opens; a plain session's size is its launching terminal's until the
    * person asks (`plainDefault` is the settings switch that asks for every
    * plain session). Either way an explicit choice made on this page wins,
@@ -1871,29 +1871,29 @@
   function wantsFit(card, { choice, yielded, plainDefault } = {}) {
     if (!card || card.exit || yielded) return false;
     if (typeof choice === 'boolean') return choice;
-    return card.tmux ? true : !!plainDefault;
+    return card.mux ? true : !!plainDefault;
   }
 
   /* What the note over a framed grid says, and which of its buttons show.
    *
    * `text` names the string: the size another page set, when one holds it;
-   * otherwise the terminal's. The `--tmux` command is offered only for a
+   * otherwise the terminal's. The `--mux` command is offered only for a
    * plain session - it is the way to start one whose size a page can have
-   * by default, which a `--tmux` session already is. "Fit to this page" is
+   * by default, which a `--mux` session already is. "Fit to this page" is
    * for an operator, since a read-only link never sets the size. */
   function sizeNote(card, operator) {
     const page = !!(card && card.fitted);
     return {
-      text: page ? 'sizeFramedPage' : (operator || (card && card.tmux)) ? 'sizeFramedFit' : 'sizeFramed',
+      text: page ? 'sizeFramedPage' : (operator || (card && card.mux)) ? 'sizeFramedFit' : 'sizeFramed',
       fit: !!operator,
-      command: !(card && card.tmux),
+      command: !(card && card.mux),
     };
   }
 
   /* The command that starts the same agent so a page holds its size by
    * default. */
-  function tmuxCommand(card) {
-    return `alc share --tmux ${(card && card.agent) || 'claude'}`;
+  function muxCommand(card) {
+    return `alc share --mux ${(card && card.agent) || 'claude'}`;
   }
 
   /* ----------------------------------------------------------- dashboard */
@@ -2221,7 +2221,7 @@
     framedTooSmall,
     wantsFit,
     sizeNote,
-    tmuxCommand,
+    muxCommand,
     SLOTS,
     PANEL_SIZES,
     PANEL_DEFAULTS,

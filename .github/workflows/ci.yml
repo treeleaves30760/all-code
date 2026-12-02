@@ -72,6 +72,37 @@ jobs:
           rustflags: -D warnings
           build-warnings: warn
       - uses: Swatinem/rust-cache@v2
+      # The live --mux tests drive a real pairmux. On a contributor's machine
+      # they skip without one; here pairmux 1.10.0+ is required, and
+      # ALC_REQUIRE_PAIRMUX on `cargo test` turns any skip into a failure, so
+      # a green run means they ran.
+      - uses: astral-sh/setup-uv@v7
+      - name: Install pairmux for the live multiplexer tests
+        shell: bash
+        run: |
+          uv tool install pairmux
+          uv tool dir --bin >> "$GITHUB_PATH"
+      - name: Require pairmux 1.10.0 or newer
+        shell: bash
+        run: |
+          version="$(pairmux version)"
+          echo "pairmux $version"
+          echo "$version" | awk '
+            NR == 1 {
+              if (!match($0, /^v?[0-9]+\.[0-9]+\.[0-9]+/)) exit 1
+              core = substr($0, RSTART, RLENGTH); sub(/^v/, "", core)
+              rest = substr($0, RSTART + RLENGTH)
+              split(core, v, ".")
+              # A pre-release (1.10.0-rc.1) is older than its release.
+              if (v[1] != 1) exit !(v[1] > 1)
+              if (v[2] != 10) exit !(v[2] > 10)
+              if (v[3] != 0) exit 0
+              exit (substr(rest, 1, 1) == "-")
+            }
+            END { if (NR == 0) exit 1 }' || {
+            echo "::error::the live --mux tests need pairmux 1.10.0 or newer, got '$version'"
+            exit 1
+          }
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Link a distinct same-version host generation
         if: runner.os != 'Windows'
@@ -83,6 +114,8 @@ jobs:
           cargo build --locked
           printf 'ALC_TEST_OTHER_BINARY=%s\n' "$fixture_dir/alc" >> "$GITHUB_ENV"
       - run: cargo test --all-targets --all-features
+        env:
+          ALC_REQUIRE_PAIRMUX: '1'
 
   msrv:
     runs-on: ubuntu-latest
@@ -140,12 +173,12 @@ jobs:
           $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText((Join-Path $fixture 'checksums.txt'), "$digest  $asset`n", [Text.UTF8Encoding]::new($false))
           "ALC_TEST_RELEASE_DIR=$fixture" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Test tmux setup offline with Windows PowerShell 5.1
+      - name: Test pairmux setup offline with Windows PowerShell 5.1
         shell: powershell
-        run: ./tests/install-tmux-windows.ps1
-      - name: Test tmux setup offline with PowerShell 7
+        run: ./tests/install-pairmux-windows.ps1
+      - name: Test pairmux setup offline with PowerShell 7
         shell: pwsh
-        run: ./tests/install-tmux-windows.ps1
+        run: ./tests/install-pairmux-windows.ps1
       - name: Test installer with Windows PowerShell 5.1
         shell: powershell
         run: ./tests/install-windows.ps1

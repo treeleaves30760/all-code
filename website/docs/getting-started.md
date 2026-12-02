@@ -49,71 +49,52 @@ The installer verifies the payload and runs alc's internal install transaction.
 future activation changes the manifest, not a locked Windows front. Keep the
 adjacent `.alc` directory with the entry point.
 
-### Optional tmux setup
+### Optional pairmux setup
 
 After alc is downloaded, SHA-256 verified, and installed, the installer checks
-`tmux -V` for **3.2 or newer**. Compatible versions are left alone. Otherwise it
-tries to install or upgrade tmux using an existing system package manager:
+`pairmux version` for **1.10.0 or newer**. A compatible version is left alone.
+Otherwise, if `uv` is on PATH, it runs `uv tool install --upgrade pairmux`; if
+not, it prints the commands to run yourself. uv itself is never installed.
 
-- **Windows:** WinGet, `arndawg.tmux-windows`, user scope, with no forced CPU
-  architecture. The automatic flow accepts package/source agreements and
-  disables interaction. psmux and non-native ports are skipped; an old or
-  unparseable first native port on PATH still blocks later versions.
-- **macOS:** `brew install tmux`, or `brew upgrade tmux` when already installed;
-  Homebrew is never run with sudo.
-- **Linux / WSL:** the first available `apt-get`, `dnf`, `yum`, `pacman`,
-  `zypper`, or `apk`. Non-root installs use cached sudo credentials, or prompt
-  only through a controlling terminal when stdout or stderr is a terminal.
-  Package commands use noninteractive sudo and never read the piped script.
-  pacman does not separately refresh indexes, avoiding a partial upgrade.
-
-**Only `--tmux` needs tmux; ordinary alc and plain `--share` do not.** Missing
-managers, unavailable privileges, unsupported packages/architectures, failed
-installs, or an old PATH entry hiding the new version produce warnings and
-manual instructions, without failing the alc installation. No Homebrew/WinGet
-bootstrap, source build, psmux removal, or tmux configuration changes are made.
-The version is checked again rather than assuming the package operation worked.
-
-PowerShell appends new User/Machine PATH entries without replacing session-only
-paths. If tmux is still missing, restart the terminal and check `tmux -V` and
-`alc doctor`. Manual fallbacks (choose your platform):
-
-```powershell
-winget install --id arndawg.tmux-windows --exact
-```
+**Only `--mux` needs pairmux; ordinary alc and plain `--share` do not.** A
+missing uv, a failed install, or an old PATH entry hiding the new version
+produce a warning and manual instructions, without failing the alc
+installation. The version is checked again rather than assuming the install
+worked. If pairmux is still missing, open a new terminal (uv's tool directory
+may need `uv tool update-shell` to be on PATH) and check `pairmux version` and
+`alc doctor`. Manual setup:
 
 ```sh
-brew install tmux                                      # macOS (upgrade if already installed)
-sudo apt-get update && sudo apt-get install -y tmux     # Debian / Ubuntu / WSL
-sudo dnf install -y tmux                               # Fedora / RHEL (or yum)
-sudo pacman -S --needed tmux                           # Arch; keep the system fully updated
-sudo zypper install tmux                               # openSUSE
-sudo apk add --upgrade tmux                            # Alpine
+uv tool install pairmux                                  # or: uv tool upgrade pairmux
+brew install --cask treeleaves30760/pairmux/pairmux      # macOS, alternatively
 ```
+
+or the installer at [pairmux.treeleaves30760.com](https://pairmux.treeleaves30760.com).
+To use a pairmux that is not on PATH, set `ALC_PAIRMUX` to the binary.
 
 ### Installer opt-outs
 
-`ALC_NO_TMUX_INSTALL=1` skips automatic tmux setup. Independently,
-`ALC_NO_PATH_UPDATE=1` disables **alc's own** PATH edits and session PATH refresh;
-open a new terminal for package-manager PATH changes. WinGet can still modify
-persistent PATH itself. Set **both** to avoid dependency-install side effects as
-well as installer PATH edits:
+`ALC_NO_PAIRMUX_INSTALL=1` skips automatic pairmux setup (the older
+`ALC_NO_TMUX_INSTALL=1` is still honoured). Independently,
+`ALC_NO_PATH_UPDATE=1` disables **alc's own** PATH edits and session PATH refresh.
+Set **both** to avoid dependency-install side effects as well as installer PATH
+edits:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/treeleaves30760/all-code/main/install.sh | ALC_NO_TMUX_INSTALL=1 ALC_NO_PATH_UPDATE=1 sh
+curl -fsSL https://raw.githubusercontent.com/treeleaves30760/all-code/main/install.sh | ALC_NO_PAIRMUX_INSTALL=1 ALC_NO_PATH_UPDATE=1 sh
 ```
 
 ```powershell
-$env:ALC_NO_TMUX_INSTALL = '1'
+$env:ALC_NO_PAIRMUX_INSTALL = '1'
 $env:ALC_NO_PATH_UPDATE = '1'
 irm https://raw.githubusercontent.com/treeleaves30760/all-code/main/install.ps1 | iex
 # Optional: clear these overrides for future installs in this session.
-Remove-Item Env:ALC_NO_TMUX_INSTALL, Env:ALC_NO_PATH_UPDATE
+Remove-Item Env:ALC_NO_PAIRMUX_INSTALL, Env:ALC_NO_PATH_UPDATE
 ```
 
 From source, with Rust 1.88 or newer: `cargo build --release --locked`. The
 Codex bridge is part of the binary, so nothing else is needed for the bridge.
-Install tmux separately if you want `--tmux` with a source build.
+Install pairmux separately if you want `--mux` with a source build.
 
 ## First run
 
@@ -174,7 +155,7 @@ alc claude -- --model sonnet      # `--` hands even those names to Claude
 ```
 
 alc's own flags — `--metrics`, `--runtime`, `--share`, `--no-share`, `--bind-lan`,
-`--name`, `--permission`, `--tmux`, `-t` — go before the agent name. After it, alc stops
+`--name`, `--permission`, `--mux`, `-t` — go before the agent name. After it, alc stops
 rather than passing them to the agent, unless you put `--` straight after the
 agent name, which says you meant the agent's flag:
 
@@ -230,7 +211,7 @@ Download-only never activates; its destination must be new or empty. Keep each
 bundle in its own directory. Bundle/verification failures do not switch the
 active generation. Rollback keeps the other generations and does not restart
 hosts. Self-update changes only alc: **`alc --codex update` is still alc
-self-update, not a Codex CLI update**. No agent, tmux, or PATH update is performed.
+self-update, not a Codex CLI update**. No agent, pairmux, or PATH update is performed.
 External package updates or shared-auth rotation are outside this guarantee;
 older hosts and external Codex do not cooperate with the new alc refresh lock.
 

@@ -158,18 +158,22 @@ pub(crate) struct SessionCard {
     /// exists for.
     pub unsandboxed: bool,
     pub permission: crate::remote::permission::PermState,
-    /// The tmux session the agent runs in, when the launch asked for one.
+    /// The pairmux terminal the agent runs in, when the launch asked for one.
     ///
     /// On the card rather than kept in the hub because it is what a terminal
-    /// needs in order to attach as its own tmux client - which is the entire
-    /// point of `--tmux`, and something only the client can do for itself.
-    /// It also lets `alc sessions` mark which sessions detach with tmux's
-    /// prefix rather than with alc's own key, before the user is inside one.
+    /// needs in order to attach as its own pairmux client - which is the
+    /// entire point of `--mux`, and something only the client can do for
+    /// itself. It also lets `alc sessions` mark which sessions detach with
+    /// pairmux's prefix rather than with alc's own key, before the user is
+    /// inside one.
     ///
-    /// The socket is a unix socket in the user's own 0700 directory, so the
-    /// browser it is also sent to can do nothing with it.
+    /// The socket is a unix-domain socket in a 0700 directory of the user's
+    /// own, so the browser it is also sent to can do nothing with it. A card
+    /// from a hub older than protocol 2 carries `tmux` instead, which this
+    /// build does not read: such a session is attached through the hub's
+    /// relay, which works for either.
     #[serde(default)]
-    pub tmux: Option<crate::remote::tmux::Tmux>,
+    pub mux: Option<crate::remote::mux::Mux>,
     /// A page holds this session's size rather than a terminal; a terminal
     /// takes it back when it is resized or attached.
     #[serde(default)]

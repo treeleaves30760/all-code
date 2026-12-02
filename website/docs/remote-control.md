@@ -3,12 +3,12 @@ id: remote-control
 title: Remote control
 sidebar_label: Remote control
 sidebar_position: 5
-description: Mirror any coding-agent session to its owner's web page and drive it from a phone, with permission modes, tmux sizing, cross-generation session discovery, and a link-as-credential security model.
+description: Mirror any coding-agent session to its owner's web page and drive it from a phone, with permission modes, pairmux sizing, cross-generation session discovery, and a link-as-credential security model.
 keywords:
   - claude code on phone
   - remote coding agent
   - share terminal session
-  - tmux
+  - pairmux
   - tailscale cloudflare tunnel
 ---
 
@@ -32,9 +32,8 @@ alc session claude-7QK2M9XB4T (claude@all-code)
   keys  ctrl-\ then d detaches; the session keeps running
 ```
 
-Remote control works on Windows 10 and 11 as it does on macOS and Linux;
-`--tmux` there needs the native Windows port of tmux, covered in
-[Who owns the size](#who-owns-the-size).
+Remote control works on Windows 10 and 11 as it does on macOS and Linux,
+`--mux` included.
 
 ![The remote page with a session open: the session rail, the terminal, the key bar and the composer](/img/remote/session.png)
 
@@ -336,8 +335,11 @@ A page that types into a coding agent is remote code execution on your machine.
 - **Host and Origin are checked**, down to the port, and tokens are compared in
   constant time.
 - **A shared session is screen sharing.** alc masks the API keys it put into
-  the environment, in every view including your own terminal. Anything else the
-  agent prints, a viewer sees.
+  the environment, in every view including your own terminal (under `--mux`,
+  every view but your own terminal; see below). It recognises a key the agent
+  printed in one piece, however the screen wraps it; one the agent itself
+  splits up - a full-screen agent laying it out across rows - is not
+  recognised. Anything else the agent prints, a viewer sees.
 - **The file panel stays in the session's folder.** A link that can type can
   read files under the folder the agent started in — paths that climb out of it
   or symlinks that point out of it are refused, `.git` is not listed, files are
@@ -453,9 +455,9 @@ does not match, and follows your terminal as it is resized.
 On a screen 900px or wider with a session open, the **Hide sessions** button
 beside Back folds the session list away so the terminal gets the page's full
 width, and **Show sessions** brings it back. A session the page holds the size
-of — a `--tmux` one (below) by default — actually gets the extra columns; any
+of — a `--mux` one (below) by default — actually gets the extra columns; any
 other is drawn larger. The browser remembers the choice. There is no keyboard shortcut for
-it on purpose: every key belongs to the terminal, and `ctrl-b` is tmux's
+it on purpose: every key belongs to the terminal, and `ctrl-b` is pairmux's
 prefix. A phone already shows one pane at a time, so nothing changes there.
 
 When that grid has to shrink to fit — a 120-column terminal on a phone, or a
@@ -463,68 +465,89 @@ narrow space beside the file panel — the page says so above the terminal and
 offers two ways out: **Fit to this page**, which lets this page resize the
 session (the button beside the file panel's does the same, and *Plain sessions*
 in Settings or the Studio makes it the default), or the command
-`alc share --tmux <agent>`, to copy. A fitted session goes back to its
+`alc share --mux <agent>`, to copy. A fitted session goes back to its
 terminal's size as soon as that terminal is resized, or when the page lets go
 (**Give the size back**) or closes. Hide the note with its ×.
 
-![A plain session on a phone, with the note that offers --tmux](/img/remote/size-note.png)
+![A plain session on a phone, with the note that offers --mux](/img/remote/size-note.png)
 
-`--tmux` is for when the page is the side you will actually use. It runs the
-agent inside tmux, so your terminal and the hub each attach as their own
-client — and this time the page takes the agent's size as it opens. Resize your
+(The screenshot predates the rename and shows the command's old spelling,
+`--tmux`; the note now offers `alc share --mux <agent>`, and both work.)
+
+`--mux` is for when the page is the side you will actually use. It runs the
+agent inside [pairmux](https://pairmux.treeleaves30760.com), a terminal
+multiplexer, so your terminal and the hub each attach as their own client — and
+this time the page takes the agent's size as it opens. Resize your
 terminal, or `alc attach` one, and it takes the size back; the page then shows
 the grid framed and offers **Fit to this page** to take it again. Closing the
 page leaves the size where it is. With two pages open, the last to take the size
 holds it.
 
 ```sh
-alc --share --tmux --codex claude    # or -t
+alc --share --mux --codex claude    # or -t
 ```
 
-| | Without `--tmux` | With `--tmux` |
+`--tmux` is the old name of `--mux` and still works.
+
+| | Without `--mux` | With `--mux` |
 | --- | --- | --- |
 | Size | Your terminal's until the page fits it | The page's until your terminal is resized |
-| Detach | `ctrl-\` then `d` | `ctrl-b` then `d` |
-| Scrollback | The page's | The page's, plus tmux copy mode locally |
-| Your terminal's view | Mirrored through the hub, keys masked | A direct tmux client, raw |
+| Detach | `ctrl-\` then `d` | `ctrl-b` then `d` (`ctrl-b ctrl-b` sends a literal `ctrl-b`) |
+| Your terminal's view | Mirrored through the hub, keys masked | A direct pairmux client, unmasked |
 
-That last row matters: with `--tmux` your terminal shows what the agent
+That last row matters: with `--mux` your terminal shows what the agent
 actually printed, including a key it echoes. The browser still sees those
-masked.
+masked: the hub is sent the agent's output exactly as the agent wrote it, from
+its very first byte, and never a redrawn copy of the screen - not as the
+session starts, not when it is resized - so a key is masked as it would be
+without `--mux`. On Windows the console (ConPTY) redraws the agent's output
+before pairmux sees it, so there a long key can arrive split across rows and
+reach the page unmasked.
 
-Needs tmux 3.2 or newer and applies only to a shared session. alc starts its
-own tmux server per session with no configuration file, so your own tmux is
-never touched and an agent cannot reach a session's server through a
-`~/.tmux.conf`. Keystrokes from the page go to the agent's pane directly, so a
-viewer cannot reach tmux's command prompt; your own terminal is a full client
-and can.
+As without `--mux`, the page keeps scrollback for an agent that draws on the
+normal screen, and after a resize the page shows what the agent repaints at the
+new size, rather than a copy pairmux redrew.
 
-On Windows, `--tmux` needs the native Windows port of tmux (tested: tmux
-3.6a-win32). The alc installer checks for it and tries to install it automatically;
-see [installation and opt-outs](./getting-started.md#optional-tmux-setup). If setup
-was skipped or failed, use this manual fallback, then open a new terminal so PATH
-picks it up. The tmux row of `alc doctor` says whether it was found.
+Needs pairmux 1.10.0 or newer and applies only to a shared session. Install it
+with `uv tool install pairmux` (on macOS also
+`brew install --cask treeleaves30760/pairmux/pairmux`), or with the installer
+at [pairmux.treeleaves30760.com](https://pairmux.treeleaves30760.com); the alc
+installer offers to set it up (see
+[installation and opt-outs](./getting-started.md#optional-pairmux-setup)). alc
+uses the `pairmux` on PATH, or the binary `ALC_PAIRMUX` names. The pairmux row
+of `alc doctor` says what it found, and `alc --dry-run --share --mux <agent>`
+prints a `mux:` line saying whether it would work.
 
-```powershell
-winget install --id arndawg.tmux-windows --exact
-```
+alc starts a private pairmux server per session — its own socket and
+directories under alc's run directory, the built-in backend, none of your
+pairmux configuration — so your own pairmux is never touched and the session
+does not appear in your `pairmux ls`. The hub holds the client that feeds the
+browser (`pairmux attach --stream`, which is sent the agent's output rather
+than redrawn copies of the screen), and it is the only client that sets the
+agent's terminal size; the agent's output waits for it to attach
+(`pairmux new --hold-output`), so nothing the agent prints first is lost. Your
+terminal attaches as a second client that never sets the size
+(`pairmux attach --ignore-size`), and cannot start the agent's output early.
+The agent gets its arguments, working folder
+and environment exactly as in a plain `--share` session: the environment is
+handed over on stdin, never in an argument list, a file or pairmux's own
+environment, pairmux writes nothing the agent prints to disk, and the agent is
+not told it runs inside pairmux.
 
-psmux also installs a `tmux.exe`, but alc cannot drive it (it cannot run the
-command sequence alc creates a session with), so alc looks past it on PATH for
-the native port and both can stay installed. MSYS2, Cygwin and WSL builds of
-tmux are not used on Windows either.
+Keystrokes from the page go straight to the agent (`pairmux send --hex`), so a
+viewer typing `ctrl-b` cannot detach or control anything; your own terminal is
+a full client and can. pairmux is a boundary between the browser and the agent,
+not between alc and the agent: an agent that can run shell commands could find
+the socket in alc's run directory.
 
-The Windows port passes command lines, environment and working directory
-through the ANSI code page, so the pane runs a small alc launcher that collects
-the agent's exact launch from the hub over loopback. Non-ASCII folder names,
-arguments and environment values therefore work, and the provider API key never
-enters tmux's own environment. If alc itself is installed under a path that is
-not plain ASCII, it uses the Windows 8.3 short path; on a drive with short
-names turned off, `--tmux` refuses and says to install alc under an ASCII path.
-
-Stopping a `--tmux` session on Windows (`alc kill` or `alc hub stop --drain`)
-ends its tmux server and the agent with it. Windows has no hangup signal, so the card says the session ended without
-an exit status, where macOS and Linux show the signal.
+The session card's exit status or signal comes from pairmux. `alc kill`, or the
+page's stop button, sends the agent a hangup (the card shows `signal hup`), then
+stops it by force if it ignores that; a forced stop records no exit status, and
+Windows, which has no hangup signal, always stops it that way. On teardown the
+session's private pairmux server is stopped - no process, socket or lock file
+is left behind - and its pairmux state is removed. If a hub dies with `--mux`
+sessions still open, the next hub to start in that runtime removes what is
+left of the ones whose agent has ended, and leaves a still-running agent alone.
 
 ## What this does not do
 
@@ -545,7 +568,7 @@ an exit status, where macOS and Linux show the signal.
 
 ```sh
 alc --share <agent>          # mirror this session
-alc --share --tmux <agent>   # ...and let the page take the agent's size
+alc --share --mux <agent>    # ...and let the page take the agent's size
 alc share <agent> -- <args>  # the unambiguous form
 alc share <agent> --name x   # name the card (after `--` it is the agent's own)
 alc --no-share <agent>       # never mirror, whatever the settings say
@@ -638,22 +661,22 @@ one.
   is redirected, so a scripted `alc claude -p … > out.txt` keeps behaving
   exactly as it does without sharing.
 
-## More on the page and tmux
+## More on the page and pairmux
 
 The button at the right end of the header opens the read-only file panel on the
 session's folder: walk its folders, and pick a file to read it beside the
 terminal; picking another swaps it, and the open file reloads while it changes.
 
-A shared session without `--tmux` is one terminal with two viewers, and a
+A shared session without `--mux` is one terminal with two viewers, and a
 terminal has one size: it starts as the size of the terminal you launched from,
 which is still sitting there drawing at it, so the page leaves it alone until
 you fit it.
 
-With `--tmux`, while the page holds the size a narrower or shorter terminal
-shows the top-left corner of the screen (pan with
-`ctrl-b :refresh-client -L/-R/-U/-D`). A phone going to sleep leaves the size
-where it is; with no browser attached it stays where it launched. tmux owns the
-keyboard too, and in exchange you get tmux's scrollback and a session that
-survives an ssh drop. Running alc from inside tmux is fine; `alc doctor` says
-which tmux you have, and `--tmux` only applies to a shared session — it says so
-if you pass it without one.
+With `--mux`, while the page holds the size a narrower or shorter terminal
+shows the top-left corner of the screen, clipped, and a larger one shows it
+padded. There is no panning: to see everything, resize the terminal, which takes
+the size back. A phone going to sleep leaves the size where it is; with no
+browser attached it stays where it launched. pairmux owns the keyboard too:
+`ctrl-b` then `d` detaches, `ctrl-b ctrl-b` sends a literal `ctrl-b`, and there
+is no command prompt. `alc doctor` says which pairmux you have, and `--mux` only
+applies to a shared session — it says so if you pass it without one.

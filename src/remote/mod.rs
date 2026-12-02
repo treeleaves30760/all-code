@@ -36,7 +36,7 @@ mod files;
 mod hub;
 mod id;
 mod local;
-mod pane;
+mod mux;
 mod permission;
 mod pty;
 mod qr;
@@ -47,7 +47,6 @@ mod scrub;
 mod server;
 mod session;
 mod settings;
-mod tmux;
 mod tunnel;
 mod utf8;
 mod web;
@@ -153,7 +152,7 @@ pub fn share(
     lan_requested: bool,
     name: Option<String>,
     permission: Option<String>,
-    wants_tmux: bool,
+    wants_mux: bool,
 ) -> Result<u8> {
     let settings = RemoteSettings::load(&store.dir)?;
     if !settings.enabled {
@@ -166,11 +165,11 @@ pub fn share(
     // fail loudly here rather than fill that file with escape sequences.
     require_terminal()?;
     // Resolved here rather than in the hub, even though the hub is what
-    // starts the session: a missing or too-old tmux is the user's own
+    // starts the session: a missing or too-old pairmux is the user's own
     // machine answering, and they should hear it from the command they
     // typed rather than as a failure relayed back over a control socket
     // from a daemon they did not know they had started.
-    let tmux = wants_tmux.then(|| tmux::find_for(&store.dir)).transpose()?;
+    let mux = wants_mux.then(mux::find).transpose()?;
 
     let permission = permission::arm_at_launch(&mut spec, requested);
     let secrets = Secrets::load_or_create(&store.dir)?;
@@ -190,6 +189,16 @@ pub fn share(
     let hub = hub::spawn_or_join(&store.dir, &secrets, lan_requested)?;
     if let Some(refusal) = hub::hub_cannot_carry(&hub.alc, hub.pid, &spec) {
         bail!("{refusal}");
+    }
+    // A hub from before `--mux` would drop the flag it has never heard of
+    // and start a plain session, which is not what was asked for.
+    if wants_mux && hub.protocol < ctl::PROTOCOL {
+        bail!(
+            "the running hub (alc {}, pid {}) predates `--mux`; run `alc hub stop` once its \
+             sessions are done and retry, or drop the flag",
+            hub.alc,
+            hub.pid
+        );
     }
     if spec.forward.is_some() {
         let hello = ctl::request(&store.dir, &secrets.ctl, &ctl::CtlRequest::Hello)?;
@@ -214,7 +223,7 @@ pub fn share(
         rows,
         scrollback_bytes: settings.scrollback_bytes,
         permission,
-        tmux: wants_tmux,
+        mux: wants_mux,
     };
     let session_id = match ctl::request(
         &store.dir,
@@ -256,23 +265,22 @@ pub fn share(
         ),
         show => qr::print(&show),
     }
-    match &tmux {
-        // tmux owns the keyboard now, so the key alc would otherwise name is
-        // not the one that works: `ctrl-\ then d` here would send the user's
-        // first detach attempt straight into the agent. `ctrl-b` and not
-        // "your prefix" because alc's server reads no configuration file, so
-        // the prefix is tmux's own default whatever the user has bound in
-        // their own.
+    match &mux {
+        // pairmux owns the keyboard now, so the key alc would otherwise name
+        // is not the one that works: `ctrl-\ then d` here would send the
+        // user's first detach attempt straight into the agent. `ctrl-b` is
+        // pairmux's prefix, and its server reads no configuration of the
+        // user's that could change it.
         Some(found) => {
             println!(
                 "  keys  ctrl-b then d detaches ({}); the session keeps running",
                 found.label()
             );
-            // The one thing about `--tmux` a user has to be told, because
-            // it is not what a terminal usually promises: an open page sets
-            // the size until this terminal acts on it again. A terminal
-            // showing a corner of the page's size is not broken, and the way
-            // back is one resize away.
+            // The one thing about `--mux` a user has to be told, because it
+            // is not what a terminal usually promises: an open page sets the
+            // size until this terminal acts on it again. A terminal showing
+            // a corner of the page's size is not broken, and the way back is
+            // one resize away.
             println!(
                 "  size  an open page sets it until you resize this terminal, which takes it back; \
                  the page's \"Fit to this page\" takes it again"
@@ -293,7 +301,7 @@ pub fn share(
 }
 
 /// How a terminal came to be attaching, which decides whether attaching
-/// states its size to a `--tmux` session (see `attach_tmux`).
+/// states its size to a `--mux` session (see `attach_mux`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arrival {
     /// The terminal that just launched the session, which was created at
@@ -324,14 +332,14 @@ pub(crate) fn attach(
     rows: u16,
     arrival: Arrival,
 ) -> Result<u8> {
-    // A tmux session is not relayed. The whole point of `--tmux` is that
-    // this terminal becomes a second, independent tmux client, so it runs
+    // A `--mux` session is not relayed. The whole point of `--mux` is that
+    // this terminal becomes a second, independent pairmux client, so it runs
     // one rather than reading the mirror's bytes - which also keeps it off
     // the scrubbed stream it would otherwise be one more reader of.
     if let Some(card) = card_for(run_dir, ctl_secret, session_id)
-        && let Some(host) = card.tmux
+        && let Some(host) = card.mux
     {
-        return attach_tmux(run_dir, ctl_secret, session_id, &host, arrival);
+        return attach_mux(run_dir, ctl_secret, session_id, &host, arrival);
     }
 
     let stream = hub::attach_stream_at(run_dir, ctl_secret, session_id, cols, rows)?;
@@ -404,63 +412,57 @@ pub(crate) fn attach(
     Ok(code)
 }
 
-/// Puts this terminal on a tmux session the hub owns, as a client in its own
-/// right.
+/// Puts this terminal on a `--mux` session the hub owns, as a pairmux client
+/// in its own right.
 ///
 /// Nothing about the mirror changes: the hub still holds its own client, and
-/// the page still shows what the agent draws. This terminal keeps out of
-/// tmux's own size vote (`ignore-size`, see `tmux::Tmux::terminal_argv`) -
-/// and takes part in alc's instead: its size is reported to the hub, which
-/// resizes the *mirror* to it (`Session::resize_from_terminal`). The mirror
-/// stays the only voter and exactly the window's size, which is what the
-/// scrubber and the permission probe need, and this terminal then fits the
-/// window because the window is its size. Until it acts, a page may hold the
-/// size, and this terminal renders whatever of it fits: padded out when it
-/// is larger, clipped to the top-left corner when it is smaller.
+/// the page still shows what the agent draws. This terminal never sizes the
+/// agent's terminal itself (`--ignore-size`, see `mux::Mux::terminal_argv`),
+/// and takes part in alc's sizing instead: its size is reported to the
+/// hub, which resizes the *mirror* to it (`Session::resize_from_terminal`).
+/// The mirror stays the only sizing client and exactly the terminal's size,
+/// which is what the scrubber and the permission probe need, and this
+/// terminal then fits because the agent's terminal is its size. Until it
+/// acts, a page may hold the size, and this terminal shows whatever of it
+/// fits, anchored top-left: padded when it is larger, clipped when it is
+/// smaller.
 ///
 /// It acts when it is resized, and when `alc attach` puts it on the session
 /// (`Arrival::Reattach`). The terminal that has just launched the session
 /// does not state its size on arrival: the session was created at that very
 /// size a moment ago, so stating it could change nothing - except that a
-/// page that opened in between, and took the size as a `--tmux` page does,
+/// page that opened in between, and took the size as a `--mux` page does,
 /// would have it snatched straight back, and the first thing the user saw
 /// would be the two of them fighting.
 ///
-/// The exit code still comes from the card afterwards, for the same reason
-/// the relay path reads it there - tmux's own client exits 0 whether the
-/// agent finished or failed, so asking the hub is the only honest answer.
-fn attach_tmux(
+/// The exit code comes from pairmux, not from the attach client, which
+/// exits 0 for a detach and for the agent ending alike.
+fn attach_mux(
     run_dir: &Path,
     ctl_secret: &str,
     session_id: &str,
-    host: &tmux::Tmux,
+    host: &mux::Mux,
     arrival: Arrival,
 ) -> Result<u8> {
     // Resolved again rather than carried from `share`: `alc attach` reaches
     // here without having been through it, and a terminal that cannot run
-    // tmux should hear that here rather than fail obscurely one line later.
-    let found = tmux::find()?;
+    // pairmux should hear that here rather than fail obscurely one line
+    // later.
+    let found = mux::find()?;
     let mut command = std::process::Command::new(&found.binary);
-    // No vote in tmux's own sizing: the hub resizes the mirror to this
-    // terminal instead, below. See `tmux::Tmux::terminal_argv`.
-    command.args(host.terminal_argv());
-    // A shell already inside tmux exports the address of ITS server, and a
-    // client that inherits it refuses to attach - "sessions should be nested
-    // with care". alc's server is a different one, so nesting is safe; the
-    // note below is so the user is not surprised by needing their outer
-    // prefix first.
-    if env::var_os("TMUX").is_some() {
-        println!(
-            "this terminal is already inside tmux; alc's session runs on its own server, so \
-             reach it with your outer prefix first"
-        );
-    }
-    // Printed before the terminal is handed to tmux, which is the last
+    // Never a sizing client: the hub resizes the mirror to this terminal
+    // instead, below. See `mux::Mux::terminal_argv`. And in alc's own
+    // environment, so a shell that is itself inside a pairmux terminal (or
+    // tmux) makes no difference to which server this reaches.
+    command
+        .env_clear()
+        .envs(host.environment())
+        .args(host.terminal_argv());
+    // Printed before the terminal is handed to pairmux, which is the last
     // moment anything alc writes will be read.
     println!(
         "an open page can set this session's size; resizing this terminal takes it back \
-         (until then a smaller terminal shows the top-left corner: \
-         ctrl-b :refresh-client -L/-R/-U/-D to pan, -c to follow the cursor)"
+         (until then a smaller terminal shows the top-left corner)"
     );
     // The resize lands on the mirror over the control socket, so it is a
     // request like the relay's, captured with this session's own runtime.
@@ -486,8 +488,6 @@ fn attach_tmux(
     }
     let finished = Arc::new(AtomicBool::new(false));
     local::watch_resize(Arc::clone(&finished), state_size);
-    command.env_remove("TMUX");
-    command.env_remove("TMUX_PANE");
 
     let status = command
         .status()
@@ -495,35 +495,48 @@ fn attach_tmux(
     finished.store(true, Ordering::Release);
     let status = status?;
 
-    // The client's own status cannot answer this on its own. A clean detach
-    // exits 0, but so does nothing else: when the agent ends, alc stops the
-    // tmux server to release every client, and a client whose server went
-    // away exits 1 - which would report a session that finished perfectly
-    // well as a failure to attach. So the hub is asked what happened, and
-    // the client's status is only consulted for the case the hub cannot
-    // describe: the session is still there and this terminal never got on
-    // it.
-    match card_for(run_dir, ctl_secret, session_id) {
-        Some(card) => match card.exit.as_ref() {
-            Some(exit) => Ok(exit_code(exit)),
-            None if status.success() => {
+    // The client's own status cannot answer this: it exits 0 for a detach
+    // and for the agent ending alike. pairmux is asked first - the attach
+    // client can end a moment before the hub has noticed anything - and
+    // the card after it, for a session the hub has already finished with.
+    match host.probe(&found.binary) {
+        Some(snapshot) if !snapshot.dead => {
+            if status.success() {
                 println!("detached; the session is still running.");
                 println!("reattach with `alc attach {session_id}`");
-                Ok(0)
+                return Ok(0);
             }
-            None => bail!(
-                "tmux could not put this terminal on session {session_id}; the session is still \
-                 running, so try `alc attach {session_id}` again"
-            ),
-        },
-        None => Ok(0),
+            bail!(
+                "pairmux could not put this terminal on session {session_id}; the session is \
+                 still running, so try `alc attach {session_id}` again"
+            );
+        }
+        Some(snapshot) if snapshot.exit.is_some() => {
+            return Ok(snapshot.exit.as_ref().map(exit_code).unwrap_or(0));
+        }
+        _ => {}
+    }
+    // Ended, and pairmux has nothing more to say: stopped by force, or
+    // already torn down. The card has whatever the hub recorded, once the
+    // hub has caught up.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match card_for(run_dir, ctl_secret, session_id) {
+            Some(card) if card.exit.is_some() => {
+                return Ok(card.exit.as_ref().map(exit_code).unwrap_or(0));
+            }
+            Some(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            _ => return Ok(0),
+        }
     }
 }
 
 /// One session's card, by id, or `None` when no hub can say.
 ///
 /// Errors are folded into `None` on purpose: both callers are asking a
-/// question they have a sensible answer for either way - "is this a tmux
+/// question they have a sensible answer for either way - "is this a `--mux`
 /// session" and "did the agent exit" - and a hub that has gone away between
 /// the attach and this call should not turn a clean detach into a failure.
 fn card_for(run_dir: &Path, ctl_secret: &str, session_id: &str) -> Option<wire::SessionCard> {
@@ -541,24 +554,14 @@ fn exit_code(exit: &ExitInfo) -> u8 {
         .unwrap_or(1)
 }
 
-/// The hidden subcommand a `--tmux` pane runs on Windows, so the parser and
-/// the command line the hub hands tmux name it the same way.
-pub(crate) use pane::SUBCOMMAND as PANE_SUBCOMMAND;
-
-/// Runs a `--tmux` session's pane launcher: collects the agent's launch from
-/// the hub on `port` and runs it, exiting with its status. See `pane`.
-pub fn run_pane(port: u16, token: &str) -> ! {
-    pane::run(port, token)
-}
-
-/// What `--tmux` would do on this machine: the tmux it found, or why it
+/// What `--mux` would do on this machine: the pairmux it found, or why it
 /// could not use one.
 ///
 /// Exists for `--dry-run`, which has to be able to admit that the launch it
 /// is describing would be refused - the same promise the adapter check makes
 /// a few lines above it.
-pub fn tmux_status(config_dir: &Path) -> Result<String> {
-    tmux::find_for(config_dir).map(|found| found.label())
+pub fn mux_status() -> Result<String> {
+    mux::find().map(|found| found.label())
 }
 
 fn requested_rung(permission: Option<&str>) -> Result<Option<SafetyRung>> {
@@ -889,7 +892,7 @@ pub fn run_hub(store: &Store, command: HubCommand) -> Result<u8> {
                         .rung
                         .map(|rung| rung.to_string())
                         .unwrap_or_else(|| "-".to_owned()),
-                    if card.tmux.is_some() { "tmux" } else { "-" },
+                    if card.mux.is_some() { "mux" } else { "-" },
                     session.runtime,
                     card.cwd
                 );
@@ -1517,31 +1520,32 @@ pub fn report(store: &Store) -> RemoteReport {
         rows.push(("also answers to", settings.allowed_hosts.join(", ")));
     }
     rows.push(("ceiling", settings.max_permission.clone()));
-    // A row, never an issue. `--tmux` is opt-in, so a user who never types
-    // it must not start seeing a failing `alc doctor` because the feature
-    // exists - the same rule the agent binaries and the local models follow.
+    // A row, never an issue. `--mux` is opt-in, so a user who never types it
+    // must not start seeing a failing `alc doctor` because the feature exists
+    // - the same rule the agent binaries and the local models follow.
     rows.push((
-        "tmux",
-        match tmux::find() {
-            Ok(found) => format!("{} · `--tmux` available", found.label()),
+        "pairmux",
+        match mux::find() {
+            Ok(found) => format!("{} · `--mux` available", found.label()),
             // A row says what is there, not what a launch would be told: the
             // refusal names the install command and what the user loses,
             // which is the right length for the moment they typed the flag
             // and the wrong length for a status line they did not ask for.
-            #[cfg(unix)]
-            Err(_) => "not found · `--tmux` needs tmux 3.2 or newer".to_owned(),
-            // Not "not found" here: psmux or an MSYS2 tmux may well be on
-            // PATH, and what is missing is the one port that works.
-            #[cfg(windows)]
-            Err(_) if !tmux::native_port_on_path() => {
-                "no native port · `--tmux` needs `winget install arndawg.tmux-windows`".to_owned()
-            }
-            // The port is there and something else is in the way - where alc
-            // itself is installed, say. The dry run prints the whole reason.
-            #[cfg(windows)]
-            Err(_) => "native port found but unusable · `alc --dry-run --share --tmux claude` \
-                       says why"
-                .to_owned(),
+            Err(_) => match mux::installed_version() {
+                Some((major, minor, patch)) => format!(
+                    "{major}.{minor}.{patch} found · `--mux` needs {}.{}.{} or newer",
+                    mux::MIN_VERSION.0,
+                    mux::MIN_VERSION.1,
+                    mux::MIN_VERSION.2
+                ),
+                None => format!(
+                    "not found · `--mux` needs pairmux {}.{}.{} or newer \
+                     (`uv tool install pairmux`)",
+                    mux::MIN_VERSION.0,
+                    mux::MIN_VERSION.1,
+                    mux::MIN_VERSION.2
+                ),
+            },
         },
     ));
 
