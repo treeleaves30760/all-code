@@ -49,68 +49,48 @@ PATH，Windows 則會。支援 Windows PowerShell 5.1 與 PowerShell 7，包含
 `alc.exe`）。完成首次遷移後，後續啟用只切換 manifest，不替換 Windows 鎖住的
 入口。請把旁邊的 `.alc` 目錄與入口一起保留。
 
-### 選用的 tmux 補裝
+### 選用的 pairmux 補裝
 
-下載 alc、通過 SHA-256 驗證並完成安裝後，安裝器會用 `tmux -V` 檢查是否為
-**3.2 以上**。已有相容版本就不更動；否則會透過現有系統套件管理器嘗試
-安裝或升級 tmux：
+下載 alc、通過 SHA-256 驗證並完成安裝後，安裝器會用 `pairmux version` 檢查是否為
+**1.9.0 以上**。已有相容版本就不更動；否則若 PATH 上有 `uv`，會執行
+`uv tool install --upgrade pairmux`；沒有的話，就印出讓你自己執行的指令。安裝器
+不會自動安裝 uv。
 
-- **Windows：**WinGet 的 `arndawg.tmux-windows` 套件，限使用者範圍，不強制
-  CPU 架構。自動流程會接受套件／來源同意並關閉互動提示。會跳過 psmux
-  與非原生移植版；PATH 上第一個原生版若過舊或無法解析，仍會擋住後方新版。
-- **macOS：**`brew install tmux`，已安裝則用 `brew upgrade tmux`；不會透過
-  sudo 執行 Homebrew。
-- **Linux / WSL：**使用第一個找到的 `apt-get`、`dnf`、`yum`、`pacman`、
-  `zypper` 或 `apk`。非 root 使用者會先用 sudo 快取憑證；只有 controlling
-  terminal 可用且 stdout 或 stderr 是終端機時，才會在該終端機要求密碼。
-  套件操作使用非互動 sudo，不會讀取管線裡的腳本。pacman 不單獨更新索引，
-  避免 partial upgrade。
-
-**只有 `--tmux` 需要 tmux，一般 alc 與普通 `--share` 都不需要。**缺少管理器、
-權限不足、套件／架構不支援、安裝失敗，或舊 PATH 項目遮住新版時，都只會
-警告並提供手動指令，不會讓 alc 安裝失敗。不會自動安裝 Homebrew／WinGet、
-從原始碼編譯、移除 psmux 或修改 tmux 設定。套件操作之後會再次檢查版本，
-不會直接假設安裝成功。
-
-PowerShell 會附加新增的 User／Machine PATH 項目，保留 session 專有的路徑。
-若仍找不到 tmux，請重開終端機並檢查 `tmux -V` 與 `alc doctor`。
-手動備援指令（依平台選一個）：
-
-```powershell
-winget install --id arndawg.tmux-windows --exact
-```
+**只有 `--mux` 需要 pairmux，一般 alc 與普通 `--share` 都不需要。**缺少 uv、安裝
+失敗，或舊 PATH 項目遮住新版時，都只會警告並提供手動指令，不會讓 alc 安裝失敗。
+安裝之後會再次檢查版本，不會直接假設安裝成功。若仍找不到 pairmux，請重開終端機
+（uv 的工具目錄可能要先執行 `uv tool update-shell` 才會在 PATH 上），並檢查
+`pairmux version` 與 `alc doctor`。手動安裝：
 
 ```sh
-brew install tmux                                      # macOS（已安裝則用 upgrade）
-sudo apt-get update && sudo apt-get install -y tmux     # Debian / Ubuntu / WSL
-sudo dnf install -y tmux                               # Fedora / RHEL（或 yum）
-sudo pacman -S --needed tmux                           # Arch；請保持整個系統更新
-sudo zypper install tmux                               # openSUSE
-sudo apk add --upgrade tmux                            # Alpine
+uv tool install pairmux                                  # or: uv tool upgrade pairmux
+brew install --cask treeleaves30760/pairmux/pairmux      # macOS, alternatively
 ```
+
+或使用 [pairmux.treeleaves30760.com](https://pairmux.treeleaves30760.com) 上的安裝器。
+要用不在 PATH 上的 pairmux，把 `ALC_PAIRMUX` 設成那個執行檔。
 
 ### 停用自動處理
 
-`ALC_NO_TMUX_INSTALL=1` 跳過自動 tmux 補裝。`ALC_NO_PATH_UPDATE=1` 則獨立
-停用 **alc 安裝器本身**的 PATH 修改與 session PATH 刷新；套件管理器變更的
-PATH 請重開終端機讀取。WinGet 本身仍可能修改永久 PATH。若要同時避免
-補裝依賴的副作用與安裝器修改 PATH，請**兩個都設**：
+`ALC_NO_PAIRMUX_INSTALL=1` 跳過自動 pairmux 補裝（舊的 `ALC_NO_TMUX_INSTALL=1`
+仍然有效）。`ALC_NO_PATH_UPDATE=1` 則獨立停用 **alc 安裝器本身**的 PATH 修改與
+session PATH 刷新。若要同時避免補裝依賴的副作用與安裝器修改 PATH，請**兩個都設**：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/treeleaves30760/all-code/main/install.sh | ALC_NO_TMUX_INSTALL=1 ALC_NO_PATH_UPDATE=1 sh
+curl -fsSL https://raw.githubusercontent.com/treeleaves30760/all-code/main/install.sh | ALC_NO_PAIRMUX_INSTALL=1 ALC_NO_PATH_UPDATE=1 sh
 ```
 
 ```powershell
-$env:ALC_NO_TMUX_INSTALL = '1'
+$env:ALC_NO_PAIRMUX_INSTALL = '1'
 $env:ALC_NO_PATH_UPDATE = '1'
 irm https://raw.githubusercontent.com/treeleaves30760/all-code/main/install.ps1 | iex
 # 選用：清除覆寫，讓此 session 之後的安裝恢復預設行為。
-Remove-Item Env:ALC_NO_TMUX_INSTALL, Env:ALC_NO_PATH_UPDATE
+Remove-Item Env:ALC_NO_PAIRMUX_INSTALL, Env:ALC_NO_PATH_UPDATE
 ```
 
 從原始碼建置需要 Rust 1.88 以上：`cargo build --release --locked`。Codex
-橋接就編在執行檔裡，不需要額外安裝橋接元件。原始碼建置若要搭配 `--tmux`，
-請另行安裝 tmux。
+橋接就編在執行檔裡，不需要額外安裝橋接元件。原始碼建置若要搭配 `--mux`，
+請另行安裝 pairmux。
 
 ## 第一次執行
 
@@ -168,7 +148,7 @@ alc claude -- --model sonnet      # `--` hands even those names to Claude
 ```
 
 alc 自己的旗標 —— `--metrics`、`--runtime`、`--share`、`--no-share`、`--bind-lan`、
-`--name`、`--permission`、`--tmux`、`-t` —— 要寫在 agent 名稱前面。寫在後面，alc
+`--name`、`--permission`、`--mux`、`-t` —— 要寫在 agent 名稱前面。寫在後面，alc
 會直接停下來，而不是把它們交給 agent —— 除非你在 agent 名稱後面緊接著寫上
 `--`，那就表示你指的是 agent 自己的旗標：
 
@@ -219,7 +199,7 @@ alc update --rollback previous --offline
 Download-only 永遠不啟用，目標須為新建或空目錄；各 bundle 各自保存。
 Bundle 或驗證失敗不切換 active 世代。回滾仍保留其他
 世代，不重啟 host。Self-update 只改 alc：**`alc --codex update` 仍是 alc 自我
-更新，不是更新 Codex CLI**。不更新 agent、tmux 或 PATH。外部套件更新與共用
+更新，不是更新 Codex CLI**。不更新 agent、pairmux 或 PATH。外部套件更新與共用
 驗證憑證輪替不在此保證內；舊 host 與外部 Codex 不使用新版 alc 的更新鎖。
 
 ### 管理舊 owner

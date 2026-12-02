@@ -378,31 +378,30 @@ Outside the TUI, `alc remote auto-share on` sets the same thing and `alc remote
 status` reports it. A row reading `on (inactive)` means sharing itself is off:
 run `alc remote on`.
 
-## `--tmux` on Windows finds no tmux, or the wrong one
+## `--mux needs pairmux 1.9.0 or newer`
 
-On Windows, `--tmux` needs the native Windows port of tmux. Install it, then
-open a new terminal so PATH picks it up:
+`--mux` runs the agent inside pairmux, and needs **1.9.0 or newer** on PATH, or
+the binary named by `ALC_PAIRMUX`. When there is none, alc says so and names the
+install command; when the one it finds is older, it says
+`` pairmux X.Y.Z is at … but `--mux` needs 1.9.0 or newer ``. Install or upgrade
+it the way it was installed, then open a new terminal:
 
-```powershell
-winget install arndawg.tmux-windows
+```sh
+uv tool install pairmux                                  # or: uv tool upgrade pairmux
+brew install --cask treeleaves30760/pairmux/pairmux      # macOS (or: brew upgrade --cask pairmux)
 ```
 
-psmux also installs a `tmux.exe`, but alc cannot drive it — it cannot run the
-command sequence alc creates a session with. The two can be installed side by
-side; alc looks past psmux on PATH for the native port. MSYS2, Cygwin and WSL
-builds of tmux are not used on Windows either. The **tmux** row of `alc doctor`
-says whether the native port was found. If you would rather not install it,
-drop `--tmux`; [remote control](./remote-control.md) works without it.
+or use the installer at [pairmux.treeleaves30760.com](https://pairmux.treeleaves30760.com).
+The **pairmux** row of `alc doctor` says which version it found, and
+`alc --dry-run --share --mux <agent>` prints a `mux:` line that says whether the
+session would start. If you would rather not install it, drop `--mux`;
+[remote control](./remote-control.md) works without it, the size is then your
+terminal's and the page scales the agent's screen to fit.
 
-## `alc is installed at …, and tmux for Windows cannot start a program whose path is not plain ASCII`
+## `the running hub (alc …) predates --mux`
 
-The Windows port of tmux passes command lines through the ANSI code page, so it
-cannot start alc from a folder whose path is not plain ASCII. alc falls back to
-the Windows 8.3 short path when there is one, but this drive has short names
-turned off. Install alc under an ASCII path, or drop `--tmux`.
-
-Only alc's own path is affected: non-ASCII project folders, arguments and
-environment values work under `--tmux`.
+The hub was started by an older alc that does not know `--mux`. Run
+`alc hub stop` once its sessions are done and retry, or drop the flag.
 
 ## Secrets in output
 
@@ -422,7 +421,7 @@ other agents hand agy tasks through `alc mcp agy`, and a dimmed warning that
 does not sanction. alc never reads agy's login, so there is no login row.
 
 It also checks an enabled Ollama, llama.cpp or vLLM profile against its running
-server ([Local models](./local-models.md)), the tmux it would use for `--tmux`,
+server ([Local models](./local-models.md)), the pairmux it would use for `--mux`,
 and the remote-control posture — then prints a summary of issues with a fix for
 each, and exits non-zero when it finds one.
 

@@ -83,7 +83,7 @@ Drag the inner edge of the session list, the file panel or a dock to resize it;
 double-click the edge to reset it, or use the arrow keys on it. The terminal
 refits to whatever is left.
 
-A session started with `--tmux` takes the page's size as the page opens it. A
+A session started with `--mux` takes the page's size as the page opens it. A
 plain one is drawn at its own terminal's size, which is why opening the file
 panel used to shrink it into a letterbox. **Fit to this page** (the button beside
 the file panel's, the size note, the palette, or *Plain sessions* in the Studio's

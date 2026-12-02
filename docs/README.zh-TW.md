@@ -126,7 +126,7 @@ OpenCode 與 agy session 會以 **ask** 模式啟動，而要把 session 放寬�
 上限，必須在主機的終端機上輸入 `alc confirm <ticket>`。
 
 → [遠端控制](https://treeleaves30760.github.io/all-code/zh-TW/remote-control)：
-從手機連上、`--tmux`、權限與威脅模型 ·
+從手機連上、`--mux`、權限與威脅模型 ·
 [Mods 與主題](https://treeleaves30760.github.io/all-code/zh-TW/mods)
 
 ## 背景 session
@@ -180,9 +180,9 @@ irm https://raw.githubusercontent.com/treeleaves30760/all-code/main/install.ps1 
 ```
 
 安裝器會驗證下載內容，把 `alc` 放進 `~/.local/bin`（Windows：
-`%USERPROFILE%\.local\bin`）並加進 PATH。缺少 tmux 3.2 以上時，它也會嘗試補裝
-—— 不過只有 `--tmux` 需要它；`ALC_NO_TMUX_INSTALL=1` 與 `ALC_NO_PATH_UPDATE=1` 可以停用這些
-處理。你打算用的 agent 請自己安裝。
+`%USERPROFILE%\.local\bin`）並加進 PATH。缺少 pairmux 1.9.0 以上時，它也會幫你
+補裝（有 `uv` 時）—— 不過只有 `--mux` 需要它；`ALC_NO_PAIRMUX_INSTALL=1` 與 `ALC_NO_PATH_UPDATE=1`
+可以停用這些處理。你打算用的 agent 請自己安裝。
 
 ```sh
 alc doctor                 # 執行檔、憑證、相容性；每個問題都附修法
@@ -195,7 +195,7 @@ alc update --rollback previous
 `alc config path` 顯示的目錄 —— 這也會刪掉你存下的 API key。
 
 → [快速上手](https://treeleaves30760.github.io/all-code/zh-TW/getting-started)：
-各平台、tmux 補裝、停用自動處理、更新、建置、解除安裝 ·
+各平台、pairmux 補裝、停用自動處理、更新、建置、解除安裝 ·
 [指令一覽](https://treeleaves30760.github.io/all-code/zh-TW/getting-started#指令一覽) ·
 [設定](https://treeleaves30760.github.io/all-code/zh-TW/configuration) ·
 [疑難排解](https://treeleaves30760.github.io/all-code/zh-TW/troubleshooting)

@@ -3,12 +3,12 @@ id: remote-control
 title: 遠端控制
 sidebar_label: 遠端控制
 sidebar_position: 5
-description: 把任何 coding agent 的 session 鏡射到其 owner 的網頁，用手機操作；包含權限模式、tmux 尺寸、跨世代 session 搜尋，以及連結本身就是憑證的安全模型。
+description: 把任何 coding agent 的 session 鏡射到其 owner 的網頁，用手機操作；包含權限模式、pairmux 尺寸、跨世代 session 搜尋，以及連結本身就是憑證的安全模型。
 keywords:
   - claude code on phone
   - remote coding agent
   - share terminal session
-  - tmux
+  - pairmux
   - tailscale cloudflare tunnel
   - 中文
 ---
@@ -32,8 +32,7 @@ alc session claude-7QK2M9XB4T (claude@all-code)
   keys  ctrl-\ then d detaches; the session keeps running
 ```
 
-遠端控制在 macOS、Linux 與 Windows 10／11 上都能用；在 Windows 上搭配 `--tmux`
-要有原生 Windows 版 tmux（安裝器會嘗試自動補裝），見[尺寸歸誰管](#尺寸歸誰管)。
+遠端控制在 macOS、Linux 與 Windows 10／11 上都能用，`--mux` 也一樣。
 
 ![開著一個 session 的遠端頁面：session 列、終端機、按鍵列與輸入框](/img/remote/session.png)
 
@@ -413,70 +412,68 @@ session 的尺寸歸最後一個動它的那一邊 —— 頁面靠「符合這�
 
 在寬螢幕上（900px 以上）開著某個 session 時，返回按鈕旁的「隱藏 session 清單」
 按鈕能把 session 清單收起來，讓終端機用滿整個寬度，按「顯示 session 清單」就放
-回來。頁面拿著尺寸的 session —— 下面的 `--tmux` 預設就是 —— agent 會真的拿到多出來
+回來。頁面拿著尺寸的 session —— 下面的 `--mux` 預設就是 —— agent 會真的拿到多出來
 的欄數；其他的只是畫得更大。這個選擇會記在那個瀏覽器裡。這個按鈕刻意沒有快捷鍵，因為
-每一個按鍵都屬於終端機 —— `ctrl-b` 就是 tmux 的 prefix。手機上什麼都沒變，它本來
+每一個按鍵都屬於終端機 —— `ctrl-b` 就是 pairmux 的 prefix。手機上什麼都沒變，它本來
 就一次只顯示一個窗格。
 
 當那個格線得縮小才放得下 —— 例如在手機上看 120 欄的終端機，或檔案面板旁的窄空間
 —— 頁面會在終端機上方說明這件事，並提供兩個解法：**符合這個頁面**，讓這個頁面改變
 session 的大小（檔案面板按鈕旁的按鈕也一樣，而設定或工作室裡的*一般 session* 會把它
-設為預設），或複製指令 `alc share --tmux <agent>`。符合頁面的 session，只要它的
+設為預設），或複製指令 `alc share --mux <agent>`。符合頁面的 session，只要它的
 終端機一調整大小、或頁面放手（**交還大小**）或關閉，就會回到終端機的大小。按提示上的 × 就能
 把它關掉。
 
-![手機上的一般 session，附上建議改用 --tmux 的提示](/img/remote/size-note.png)
+![手機上的一般 session，附上建議改用 --mux 的提示](/img/remote/size-note.png)
 
-`--tmux` 是給「你真正要用的其實是頁面那一邊」準備的。它讓 agent 跑在 tmux
-裡，於是你的終端機和 hub 各自以獨立的 client 連上 —— 而這一次，頁面一打開就拿走
+`--mux` 是給「你真正要用的其實是頁面那一邊」準備的。它讓 agent 跑在終端機多工器
+[pairmux](https://pairmux.treeleaves30760.com) 裡，於是你的終端機和 hub 各自以獨立的 client 連上 —— 而這一次，頁面一打開就拿走
 agent 的尺寸。調整你終端機的大小，或用 `alc attach` 接上一個，它就把尺寸拿回去；
 頁面這時會把格線框起來顯示，並提供**符合這個頁面**再拿回來。關掉頁面，尺寸維持原樣。
 開著兩個頁面時，最後拿走尺寸的那個拿著它。
 
 ```sh
-alc --share --tmux --codex claude    # or -t
+alc --share --mux --codex claude    # or -t
 ```
 
-| | 不用 `--tmux` | 用 `--tmux` |
+`--tmux` 是 `--mux` 的舊名稱，仍然可以用。
+
+| | 不用 `--mux` | 用 `--mux` |
 | --- | --- | --- |
 | 尺寸 | 你終端機的，直到頁面符合它 | 頁面的，直到你的終端機調整大小 |
-| Detach | `ctrl-\` 然後 `d` | `ctrl-b` 然後 `d` |
-| Scrollback | 頁面的 | 頁面的，本機再加上 tmux 的 copy mode |
-| 你終端機上看到的 | 經由 hub 鏡射，金鑰已遮蔽 | 一個完整的 tmux client，原樣呈現 |
+| Detach | `ctrl-\` 然後 `d` | `ctrl-b` 然後 `d`（`ctrl-b ctrl-b` 送出一個 `ctrl-b`） |
+| 你終端機上看到的 | 經由 hub 鏡射，金鑰已遮蔽 | 一個直接的 pairmux client，未遮蔽 |
 
-最後一列很重要：用了 `--tmux`，你的終端機顯示的是 agent 真正印出來的東西，
+最後一列很重要：用了 `--mux`，你的終端機顯示的是 agent 真正印出來的東西，
 包括它自己回顯的金鑰。瀏覽器那邊看到的仍然是遮蔽過的。
 
-需要 tmux 3.2 以上，而且只對分享出去的 session 有作用。alc 會為每個 session
-啟動它自己的 tmux server，不讀任何設定檔，所以你自己的 tmux 完全不會被動到，
-agent 也沒辦法透過 `~/.tmux.conf` 碰到某個 session 的 server。從頁面送出的按鍵
-直接進 agent 的 pane，所以看頁面的人碰不到 tmux 的指令列；你自己的終端機是
-完整的 client，碰得到。
+需要 pairmux 1.9.0 以上，而且只對分享出去的 session 有作用。可以用
+`uv tool install pairmux` 安裝（macOS 也可以用
+`brew install --cask treeleaves30760/pairmux/pairmux`），或用
+[pairmux.treeleaves30760.com](https://pairmux.treeleaves30760.com) 上的安裝器；
+alc 安裝器也會主動幫你裝（見[安裝與停用選項](./getting-started.md#選用的-pairmux-補裝)）。
+alc 用的是 PATH 上的 `pairmux`，或 `ALC_PAIRMUX` 指定的執行檔。`alc doctor` 的
+pairmux 那一列會告訴你找到了什麼，`alc --dry-run --share --mux <agent>` 則會印出一行
+`mux:`，說明這樣跑行不行。
 
-Windows 上要用 tmux 的原生 Windows 移植版（測過的是 tmux 3.6a-win32）。alc
-安裝器會自動檢查並嘗試補裝，詳見[安裝與停用選項](./getting-started.md#選用的-tmux-補裝)。
-若跳過補裝或未能完成，以下是手動備援；裝完之後開一個新的終端機，讓它讀到
-更新後的 PATH。`alc doctor` 的「tmux」那一列會告訴你有沒有找到原生版。
+alc 會為每個 session 啟動一個私有的 pairmux server —— 有自己的 socket，目錄放在
+alc 的 run 目錄底下，用內建 backend，不讀你任何 pairmux 設定 —— 所以你自己的
+pairmux 完全不會被動到，這個 session 也不會出現在你的 `pairmux ls` 裡。餵畫面給
+瀏覽器的那個 client 由 hub 拿著，而且只有它會設定 agent 終端機的尺寸；你的終端機
+是以第二個 client 接上，從不設定尺寸（`pairmux attach --ignore-size`）。agent 拿到的
+參數、工作資料夾與環境變數，和一般 `--share` session 完全一樣：環境變數經由 stdin
+交給它，不會出現在參數列、檔案或 pairmux 自己的環境裡；pairmux 不會把 agent 印出
+的任何東西寫到磁碟上；agent 也不會被告知它跑在 pairmux 裡。
 
-```powershell
-winget install --id arndawg.tmux-windows --exact
-```
+從頁面送出的按鍵直接送進 agent（`pairmux send --hex`），所以看頁面的人就算按了
+`ctrl-b`，也沒辦法 detach 或控制任何東西；你自己的終端機是完整的 client，可以。
+pairmux 是瀏覽器與 agent 之間的界線，不是 alc 與 agent 之間的界線：能跑 shell
+指令的 agent，可以在 alc 的 run 目錄裡找到那個 socket。
 
-psmux 也會裝一個 `tmux.exe`，但 alc 驅動不了它：它跑不了 alc 用來建立 session
-的那一串指令。alc 會跳過 PATH 上的 psmux 去找原生版，所以兩個可以同時裝著。
-MSYS2、Cygwin 與 WSL 的 tmux 在 Windows 上一樣不會被用到。
-
-Windows 版的 tmux 用 ANSI 字碼頁傳遞命令列、環境變數和工作目錄，所以在
-Windows 上，tmux pane 裡跑的是一個小小的啟動器（就是 alc 自己），它透過
-loopback 向 hub 取回 agent 確切的啟動內容。結果是：在 `--tmux` 底下，非 ASCII
-的資料夾名稱、參數和環境變數值都沒問題，provider 的 API key 也永遠不會進到
-tmux 自己的環境裡。如果 alc 本身裝在路徑不是純 ASCII 的資料夾，alc 會改用
-Windows 的 8.3 短路徑；在關掉短檔名的磁碟上，`--tmux` 會拒絕執行，並請你把
-alc 裝到 ASCII 路徑底下。
-
-在 Windows 上停掉一個 `--tmux` session（`alc kill` 或 `alc hub stop --drain`），
-會結束它的 tmux server，agent 也跟著結束。Windows 沒有 hangup 訊號，所以這時 session 卡片只會說 session 已結束，沒有結束狀態；
-macOS 與 Linux 上仍然會顯示那個訊號。
+session 卡片上的結束狀態或訊號來自 pairmux。`alc kill` 或頁面上的停止按鈕會先送給
+agent 一個 hangup（卡片顯示 `signal hup`），它不理會的話再強制停掉；強制停止不會
+留下結束狀態，而 Windows 沒有 hangup 訊號，所以一律是這種停法。收尾時會移除這個
+session 的 pairmux 狀態，它的私有 server 大約 30 秒後會自己結束。
 
 ## 它做不到的事
 
@@ -494,7 +491,7 @@ macOS 與 Linux 上仍然會顯示那個訊號。
 
 ```sh
 alc --share <agent>          # mirror this session
-alc --share --tmux <agent>   # ...and let the page take the agent's size
+alc --share --mux <agent>    # ...and let the page take the agent's size
 alc share <agent> -- <args>  # the unambiguous form
 alc share <agent> --name x   # name the card (after `--` it is the agent's own)
 alc --no-share <agent>       # never mirror, whatever the settings say
@@ -579,18 +576,18 @@ session 中途改（Kimi 和 agy 只能重啟換；Pi 沒有權限模型，也�
 - `--share` 需要兩端都是真正的終端機，輸入或輸出被重導向時會拒絕，所以像
   `alc claude -p … > out.txt` 這種腳本用法，行為和沒有共享時完全一樣。
 
-## 頁面與 tmux 補充
+## 頁面與 pairmux 補充
 
 標題列最右邊的按鈕會打開 session 資料夾的唯讀檔案面板：可以逐層瀏覽資料夾，點一個
 檔案就在終端機旁邊閱讀；點另一個就換過去，開著的檔案有變動時會自動重新載入。
 
-不加 `--tmux` 的共享 session 是一個終端機、兩個觀看者，而一個終端機只有一種尺寸：
+不加 `--mux` 的共享 session 是一個終端機、兩個觀看者，而一個終端機只有一種尺寸：
 它一開始是你啟動時所在的終端機的尺寸 —— 它就在那裡，正用那個尺寸畫著畫面 —— 所以
 頁面不會去動它，直到你讓頁面接手。
 
-加了 `--tmux`、尺寸在頁面手上時，比它更窄或更矮的終端機會看到畫面的左上角（用
-`ctrl-b :refresh-client -L/-R/-U/-D` 平移）。手機進入睡眠時尺寸維持原樣；沒有
-瀏覽器接上時，尺寸就停在啟動時的樣子。鍵盤也歸 tmux 管，換來的是 tmux 自己的捲動
-紀錄，以及一個 ssh 斷線也還在的 session。在 tmux 裡面跑 alc 也沒問題；`alc doctor`
-會告訴你裝的是哪一版 tmux，而 `--tmux` 只對被共享的 session 有意義 —— 沒有共享就
-傳這個旗標，它會直接說。
+加了 `--mux`、尺寸在頁面手上時，比它更窄或更矮的終端機會看到畫面的左上角（超出
+的部分被裁掉），比它大的終端機則會看到四周留白。沒辦法平移：想看到全部，就調整終端機
+大小，尺寸也就跟著拿回來。手機進入睡眠時尺寸維持原樣；沒有瀏覽器接上時，尺寸就停在
+啟動時的樣子。鍵盤也歸 pairmux 管：`ctrl-b` 然後 `d` 是 detach，`ctrl-b ctrl-b` 送出
+一個 `ctrl-b`，沒有指令列。`alc doctor` 會告訴你裝的是哪一版 pairmux，而 `--mux`
+只對被共享的 session 有意義 —— 沒有共享就傳這個旗標，它會直接說。
