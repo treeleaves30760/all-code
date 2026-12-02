@@ -72,18 +72,37 @@ jobs:
           rustflags: -D warnings
           build-warnings: warn
       - uses: Swatinem/rust-cache@v2
-      # The live --mux tests drive a real pairmux. They skip themselves when
-      # pairmux is missing or older than 1.9.0, so its install is best effort.
+      # The live --mux tests drive a real pairmux. On a contributor's machine
+      # they skip without one; here pairmux 1.9.0+ is required, and
+      # ALC_REQUIRE_PAIRMUX on `cargo test` turns any skip into a failure, so
+      # a green run means they ran.
       - uses: astral-sh/setup-uv@v7
       - name: Install pairmux for the live multiplexer tests
-        continue-on-error: true
         shell: bash
         run: |
-          uv tool install pairmux || true
+          uv tool install pairmux
           uv tool dir --bin >> "$GITHUB_PATH"
-      - name: Show the pairmux version
+      - name: Require pairmux 1.9.0 or newer
         shell: bash
-        run: pairmux version || true
+        run: |
+          version="$(pairmux version)"
+          echo "pairmux $version"
+          echo "$version" | awk '
+            NR == 1 {
+              if (!match($0, /^v?[0-9]+\.[0-9]+\.[0-9]+/)) exit 1
+              core = substr($0, RSTART, RLENGTH); sub(/^v/, "", core)
+              rest = substr($0, RSTART + RLENGTH)
+              split(core, v, ".")
+              # A pre-release (1.9.0-rc.1) is older than its release.
+              if (v[1] != 1) exit !(v[1] > 1)
+              if (v[2] != 9) exit !(v[2] > 9)
+              if (v[3] != 0) exit 0
+              exit (substr(rest, 1, 1) == "-")
+            }
+            END { if (NR == 0) exit 1 }' || {
+            echo "::error::the live --mux tests need pairmux 1.9.0 or newer, got '$version'"
+            exit 1
+          }
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Link a distinct same-version host generation
         if: runner.os != 'Windows'
@@ -95,6 +114,8 @@ jobs:
           cargo build --locked
           printf 'ALC_TEST_OTHER_BINARY=%s\n' "$fixture_dir/alc" >> "$GITHUB_ENV"
       - run: cargo test --all-targets --all-features
+        env:
+          ALC_REQUIRE_PAIRMUX: '1'
 
   msrv:
     runs-on: ubuntu-latest

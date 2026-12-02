@@ -1324,6 +1324,28 @@ mod tests {
     }
 }
 
+/// The pairmux the live tests run against, or `None` when they should skip.
+///
+/// Skipping is for contributors without pairmux. CI sets
+/// `ALC_REQUIRE_PAIRMUX`, and there a missing or too-old pairmux fails the
+/// test with the reason instead: a skip prints only to captured output, so
+/// a green run could not otherwise say whether these tests ran at all.
+#[cfg(test)]
+fn live_pairmux() -> Option<Found> {
+    match find() {
+        Ok(found) => Some(found),
+        Err(error)
+            if std::env::var_os("ALC_REQUIRE_PAIRMUX").is_some_and(|value| !value.is_empty()) =>
+        {
+            panic!("ALC_REQUIRE_PAIRMUX is set, so this live test may not skip: {error:#}")
+        }
+        Err(error) => {
+            eprintln!("skipped: {error:#}");
+            None
+        }
+    }
+}
+
 /// Against a real pairmux, when there is one.
 ///
 /// Skipped rather than failed where pairmux is missing or older than the
@@ -1342,14 +1364,9 @@ pub(crate) mod live {
     use std::time::{Duration, Instant};
 
     /// A pairmux new enough for what alc asks of it, or `None`.
+    /// A pairmux new enough for what alc asks of it, or `None` to skip.
     pub(crate) fn pairmux() -> Option<Found> {
-        match find() {
-            Ok(found) => Some(found),
-            Err(error) => {
-                eprintln!("skipped: {error:#}");
-                None
-            }
-        }
+        super::live_pairmux()
     }
 
     /// A run directory short enough for a socket path, under `/tmp` rather
@@ -1947,13 +1964,7 @@ mod live_windows {
     use std::time::{Duration, Instant};
 
     fn pairmux() -> Option<Found> {
-        match find() {
-            Ok(found) => Some(found),
-            Err(error) => {
-                eprintln!("skipped: {error:#}");
-                None
-            }
-        }
+        super::live_pairmux()
     }
 
     struct Live {
