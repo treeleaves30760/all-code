@@ -56,7 +56,11 @@
 //!   a terminal that has already printed gets) and loses nothing the agent
 //!   printed before it attached. The user's terminal cannot release the
 //!   hold: an `--ignore-size` attach does not count, so even a terminal
-//!   attached first sees nothing until the mirror is there.
+//!   attached first sees nothing until the mirror is there. pairmux reports
+//!   `held` on the terminal until the hold is released, which is how alc
+//!   knows the mirror is in place: `create` refuses a terminal that is not
+//!   held to begin with, and `Session::start` returns only once it no
+//!   longer is (`Session::confirm_mirror`).
 //! * **Alternate screen and resets as written.** `?1049h`/`?1049l`, `?47`,
 //!   `?1047` and `ESC c` reach the mirror as the agent wrote them, and the
 //!   attach client puts nothing of its own around them. So the hub's
@@ -202,8 +206,9 @@ use crate::remote::wire::ExitInfo;
 /// 1.10.0 is the release that has every piece this module depends on: a
 /// program argv after `--`, `new --size`, `--env-stdin`, `--bare`,
 /// `--no-log`, `pid`/`cols`/`rows`/`exit` in `peek`, `attach --ignore-size`
-/// and `--quiet`, and `send --hex` (all 1.9.0), and `new --hold-output` and
-/// `attach --stream` (1.10.0), which are what keep the mirror's stream the
+/// and `--quiet`, and `send --hex` (all 1.9.0), and `new --hold-output`,
+/// `held` in `new` and `peek`, and `attach --stream` (1.10.0), which are
+/// what keep the mirror's stream the
 /// agent's own bytes (see the module note). An older one would fail on the
 /// first of them it has never heard of, mid-launch, with its own message.
 pub(crate) const MIN_VERSION: (u32, u32, u32) = (1, 10, 0);
@@ -273,6 +278,12 @@ pub(crate) struct Snapshot {
     /// The program's own pid - the agent, not a shell holding it, because
     /// the argv is run with no shell in between.
     pub pid: Option<u32>,
+    /// Whether the agent's output is still held (`create`'s
+    /// `--hold-output`). pairmux releases the hold only once the first
+    /// sizing client is registered, so a live terminal that stops reporting
+    /// it has the mirror attached, from the agent's first byte. A dead or
+    /// killed terminal is not held either.
+    pub held: bool,
 }
 
 impl Snapshot {
@@ -331,6 +342,7 @@ impl Snapshot {
                 .get("pid")
                 .and_then(serde_json::Value::as_u64)
                 .and_then(|pid| u32::try_from(pid).ok()),
+            held: value.get("held").and_then(serde_json::Value::as_bool) == Some(true),
         })
     }
 }
@@ -760,6 +772,21 @@ impl Mux {
         let _ = writer.join();
         let stdout = String::from_utf8_lossy(&output.stdout);
         if let Some(snapshot) = Snapshot::parse(&stdout) {
+            // Checked on `new`'s own reply rather than a later `peek`: this
+            // is the one answer no client can have attached before, so a live
+            // terminal that is not held here was never held - a pairmux that
+            // accepted the flag and did not hold, and with it the mirror's
+            // first-byte guarantee gone. A later probe could not tell that
+            // from a client attaching in between. Dead is allowed: an agent
+            // that ended at once has released its own hold.
+            if !snapshot.dead && !snapshot.held {
+                bail!(
+                    "pairmux at {} started the agent without holding its output, so the browser \
+                     could miss what it prints first; alc needs a pairmux that supports `new \
+                     --hold-output`",
+                    binary.display()
+                );
+            }
             return Ok(snapshot);
         }
         // pairmux's own message never quotes the environment it was given.
@@ -1352,6 +1379,20 @@ mod tests {
         assert!(snapshot.exit.is_none());
         assert_eq!(snapshot.window, Some((80, 24)));
         assert_eq!(snapshot.pid, Some(4242));
+        assert!(!snapshot.held, "an absent field means not held");
+    }
+
+    #[test]
+    fn a_held_terminal_says_so_until_a_sizing_client_attaches() {
+        let held = Snapshot::parse(
+            r#"{"ok":true,"status":"running","terminal":"agent","pid":1,"cols":80,"rows":24,"held":true}"#,
+        )
+        .unwrap();
+        assert!(held.held && !held.dead);
+        let released =
+            Snapshot::parse(r#"{"ok":true,"status":"running","terminal":"agent","held":false}"#)
+                .unwrap();
+        assert!(!released.held);
     }
 
     #[test]
@@ -1789,6 +1830,8 @@ pub(crate) mod live {
             80,
             24,
         );
+        let held = || live.mux.probe(&live.binary).unwrap().held;
+        assert!(held(), "a new terminal is held");
         let (_terminal, screen) = terminal(&live, 80, 24);
         assert!(
             !settled(&screen, |rows| rows
@@ -1796,6 +1839,7 @@ pub(crate) mod live {
                 .any(|row| row.contains("FIRST-BYTES"))),
             "an --ignore-size client released the hold"
         );
+        assert!(held(), "still held with only the local terminal attached");
         let (_mirror, stream) = record(live.mux.mirror_command(&live.binary), 80, 24);
         assert!(received(&stream, |bytes| contains(bytes, b"FIRST-BYTES")));
         assert!(
@@ -1803,7 +1847,8 @@ pub(crate) mod live {
             "the mirror was sent something ahead of the agent's first byte: {:?}",
             String::from_utf8_lossy(&stream.lock().unwrap())
         );
-        // Released, for every client.
+        // Released, for every client, and pairmux says so.
+        assert!(!held());
         assert!(settled(&screen, |rows| rows
             .iter()
             .any(|row| row.contains("FIRST-BYTES"))));

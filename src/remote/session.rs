@@ -60,20 +60,15 @@ const HANGUP_GRACE: Duration = Duration::from_secs(2);
 /// gone.
 const UNANSWERED_PROBES: u32 = 3;
 
-/// How long `Session::start` gives a `--mux` session's mirror to show it has
-/// attached before taking its still being there as the answer.
-///
-/// The agent's output is held until the mirror attaches (`Mux::create`), so
-/// a mirror whose attach is refused leaves the agent running with nobody
-/// reading it. A refusal is a reply on the socket the attach client has just
-/// connected to and it exits at once, so it lands well inside this; an
-/// attach that succeeds says so sooner whenever the agent prints anything.
-const MIRROR_CONFIRM: Duration = Duration::from_millis(1_000);
+/// How long `Session::start` waits for a `--mux` session's mirror to attach
+/// before giving up on it. Generous: an attach is a process start and one
+/// exchange on a local socket, and the wait ends the moment pairmux says the
+/// hold is released, so this only bounds a machine that is badly stuck.
+const MIRROR_ATTACH: Duration = Duration::from_secs(10);
 
-/// How long, once the mirror has printed something, it still has to end in
-/// for that to have been pairmux's refusal rather than the agent's output:
-/// a refused attach prints its reason and exits straight after.
-const MIRROR_SETTLE: Duration = Duration::from_millis(250);
+/// Between two looks at whether the mirror has attached. Each look is one
+/// short-lived `pairmux peek`.
+const MIRROR_POLL: Duration = Duration::from_millis(20);
 
 /// How long the pump waits, once the mirror has ended, for pairmux to list
 /// the agent as dead. The mirror's attach client ends when the program
@@ -178,10 +173,9 @@ pub(crate) struct Session {
     killing: Mutex<Option<std::time::Instant>>,
     seq: AtomicU64,
     warned_clipboard: AtomicBool,
-    /// Set by the pump on its first read and when its pty closes, so
-    /// `Session::start` can tell a `--mux` mirror that attached from one that
-    /// was refused (`confirm_mirror`).
-    mirror_read: AtomicBool,
+    /// Set by the pump when its pty closes, so `Session::start` can tell a
+    /// `--mux` mirror that was refused from one still attaching
+    /// (`confirm_mirror`).
     mirror_closed: AtomicBool,
 
     /// Filled once, by the pump thread, when the agent is gone.
@@ -282,7 +276,6 @@ impl Session {
             killing: Mutex::new(None),
             seq: AtomicU64::new(0),
             warned_clipboard: AtomicBool::new(false),
-            mirror_read: AtomicBool::new(false),
             mirror_closed: AtomicBool::new(false),
             exit: Mutex::new(None),
             guards: Mutex::new(Some(guards)),
@@ -317,41 +310,56 @@ impl Session {
     /// server is stopped, and the create fails with what the mirror printed,
     /// which is pairmux's own reason.
     ///
-    /// There is no reply to wait for: a stream client prints nothing of its
-    /// own on attaching, and a refused one prints pairmux's reason and exits.
-    /// So the answer is the mirror ending (refused), or its still being
-    /// there `MIRROR_CONFIRM` after it started or `MIRROR_SETTLE` after it
-    /// first printed something, whichever is sooner (attached). A mirror
-    /// that ends because the agent already has is not a failure - an agent
-    /// that exits at once releases its own hold, and the mirror then finds a
-    /// dead terminal. The pump reads the exit from pairmux and the card
-    /// shows it.
+    /// pairmux says when the mirror is attached: a terminal created with
+    /// `--hold-output` reports `held` until the first sizing client is
+    /// registered, and releases the hold only after that, so the first reply
+    /// without it means the mirror is in place and gets the agent's output
+    /// from its first byte. So this polls `probe` until one of:
+    ///
+    /// * not held, and alive: attached.
+    /// * dead: the agent has already ended - one that exits at once releases
+    ///   its own hold, and the mirror then finds a dead terminal. Not a
+    ///   failure: the pump reads the exit from pairmux and the card shows it.
+    /// * the mirror has ended while the terminal is still alive and held:
+    ///   refused. The server is stopped and the create fails with what the
+    ///   mirror printed, which is pairmux's own reason.
+    /// * `MIRROR_ATTACH` has passed: the server is stopped and the create
+    ///   fails saying so.
+    ///
+    /// A probe that fails is asked again, as `watch_mux` does: a client can
+    /// fail for a moment under load, and only an answer decides anything.
     fn confirm_mirror(&self, host: &MuxHost) -> Result<()> {
-        let mut deadline = std::time::Instant::now() + MIRROR_CONFIRM;
-        let mut shortened = false;
+        let deadline = std::time::Instant::now() + MIRROR_ATTACH;
         loop {
-            if self.mirror_closed.load(Ordering::Acquire) {
-                break;
+            // Read before the probe, so a mirror that ended is only taken
+            // for refused when the terminal was still held after it ended.
+            let mirror_ended = self.mirror_closed.load(Ordering::Acquire);
+            match host.mux.probe(&host.binary) {
+                Some(snapshot) if snapshot.dead || !snapshot.held => return Ok(()),
+                Some(_) if mirror_ended => {
+                    let _ = host.mux.stop(&host.binary);
+                    anyhow::bail!(
+                        "pairmux would not attach the hub to the agent's terminal, so the agent \
+                         was stopped before it could run unwatched: {}",
+                        self.mirror_said()
+                    );
+                }
+                _ => {}
             }
-            let now = std::time::Instant::now();
-            // On Windows the mirror's own pty is a ConPTY, which writes
-            // sequences of its own before the attach client has done
-            // anything, so a first read says nothing there.
-            if cfg!(unix) && !shortened && self.mirror_read.load(Ordering::Acquire) {
-                shortened = true;
-                deadline = deadline.min(now + MIRROR_SETTLE);
+            if std::time::Instant::now() >= deadline {
+                let _ = host.mux.stop(&host.binary);
+                anyhow::bail!(
+                    "the hub's pairmux client did not attach to the agent's terminal within {} \
+                     seconds, so the agent was stopped before it could run unwatched",
+                    MIRROR_ATTACH.as_secs()
+                );
             }
-            if now >= deadline {
-                return Ok(());
-            }
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(MIRROR_POLL);
         }
-        match host.mux.probe(&host.binary) {
-            Some(snapshot) if snapshot.dead => return Ok(()),
-            None if self.has_exited() => return Ok(()),
-            _ => {}
-        }
-        let _ = host.mux.stop(&host.binary);
+    }
+
+    /// What the mirror printed - for a refused one, pairmux's reason.
+    fn mirror_said(&self) -> String {
         let printed = self.vt.lock().map(|vt| vt.text()).unwrap_or_default();
         let reason = printed
             .iter()
@@ -359,14 +367,10 @@ impl Session {
             .filter(|line| !line.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
-        let reason = match reason.is_empty() {
+        match reason.is_empty() {
             true => "it ended without saying why".to_owned(),
             false => reason.chars().take(400).collect(),
-        };
-        anyhow::bail!(
-            "pairmux would not attach the hub to the agent's terminal, so the agent was stopped \
-             before it could run unwatched: {reason}"
-        )
+        }
     }
 
     /// Watches the pairmux terminal, because the pty can no longer be the
@@ -480,7 +484,6 @@ impl Session {
                 Err(_) => break,
             };
             let raw = &buffer[..read];
-            self.mirror_read.store(true, Ordering::Release);
 
             let masked = {
                 let mut scrubber = match self.scrubber.lock() {
@@ -1451,6 +1454,38 @@ mod mux_handover {
         );
     }
 
+    /// The session exists as soon as pairmux says the mirror is attached,
+    /// without waiting for the agent to say anything: this agent prints
+    /// nothing at all until a second after it starts, and by the time
+    /// `Session::start` returns the hold is released and nothing has arrived.
+    /// What it prints later reaches the session first, whole.
+    #[test]
+    fn a_silent_agents_session_starts_once_the_mirror_is_attached() {
+        let started = std::time::Instant::now();
+        let Some(running) = agent(
+            "claude-SILENT0001",
+            "sleep 1; printf 'LATER:%s:end\\n' \"$ALC_TEST_KEY\"; sleep 30",
+            &long_secret(),
+            80,
+            24,
+        ) else {
+            return;
+        };
+        let elapsed = started.elapsed();
+        let session = &running.session;
+        let live = &running.live;
+        let snapshot = live.mux.probe(&live.binary).unwrap();
+        assert!(!snapshot.held && !snapshot.dead, "{snapshot:?}");
+        assert!(replay(session).is_empty(), "the agent printed nothing yet");
+        if std::env::var_os("ALC_MUX_TIMING").is_some() {
+            eprintln!("mux-create-ms {}", elapsed.as_millis());
+        }
+        let mask = "*".repeat(long_secret().len());
+        let expected = format!("LATER:{mask}:end\r\n").into_bytes();
+        assert!(replayed(session, |seen| seen.len() >= expected.len()));
+        assert!(replay(session).starts_with(&expected));
+    }
+
     /// Lossless under load: the agent writes well over the 4 MiB pairmux
     /// will queue for a client, as fast as it can, with the credential every
     /// 64th line. Every line reaches a viewer, in order, once, and every
@@ -1506,7 +1541,15 @@ mod mux_handover {
         let mut next = 0;
         let mut masked = 0;
         for line in seen.split(|&byte| byte == b'\n') {
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            // Every trailing carriage return, not one: macOS's tty layer
+            // writes the `\r` of `\n` -> `\r\n` twice now and then when the
+            // agent's pty output queue is full - which backpressure makes
+            // it here - and a plain session's pty does the same. `\r\r\n`
+            // draws exactly as `\r\n` does.
+            let mut line = line;
+            while let Some(shorter) = line.strip_suffix(b"\r") {
+                line = shorter;
+            }
             let Some(rest) = line.strip_prefix(b"L") else {
                 continue;
             };
