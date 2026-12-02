@@ -699,6 +699,15 @@ impl Hub {
         // `Session::kill` cannot reach it, `alc sessions` cannot list it,
         // and `reap_orphans` would delete the temporary config it is still
         // reading while the agent itself carried on.
+        //
+        // Under `--mux` it is also running held: nothing it prints is
+        // processed until the mirror `Session::start` spawns attaches
+        // (`--hold-output`), and the mirror is the only client that can
+        // release it - nothing else knows the socket yet, and a terminal
+        // attaching with `--ignore-size` would not. `Session::start` returns
+        // only once that attach is confirmed, and stops the server itself
+        // when it is refused; the stop below covers everything else that can
+        // fail first, such as the mirror not spawning at all.
         let session = Session::start(
             SessionSpec {
                 id: id.clone(),

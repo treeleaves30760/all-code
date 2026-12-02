@@ -18,10 +18,11 @@
 //! tmux, and the flag was `--tmux`; that spelling still works.)
 //!
 //! The two clients are not equals, and `mirror_command`/`terminal_argv` are
-//! where that is decided: the mirror is a *sizing* client (a plain
-//! `pairmux attach`) and the terminal is not (`--ignore-size`). Whose size
-//! the mirror then carries is alc's decision, not pairmux's, and it is the
-//! same one a plain session makes: the last side to act on the size holds it
+//! where that is decided: the mirror is a *stream* client (`pairmux attach
+//! --stream`), which sizes the terminal, and the user's terminal is an
+//! ordinary client that does not (`--ignore-size`). Whose size the mirror
+//! then carries is alc's decision, not pairmux's, and it is the same one a
+//! plain session makes: the last side to act on the size holds it
 //! (`Session::resize_from_viewer`/`resize_from_terminal`). A page acts by
 //! taking it, which a `--mux` page does as it opens - the browser is what
 //! somebody asking for `--mux` is about to go and use - and the user's
@@ -30,54 +31,92 @@
 //! the attach client in it tells the server, and with the mirror the only
 //! sizing client, the terminal is exactly that size.
 //!
-//! Which client sizes is a safety decision as much as a usability one, and
-//! it does not change when the user's terminal holds the size: that
-//! terminal still gets there through the mirror, never by sizing itself.
-//! pairmux serves an `--ignore-size` client by rendering the screen into it
-//! at its own size, from its own emulator, as a diff of changed rows - not
-//! the program's byte stream. A sizing client gets the program's own
-//! (filtered) output - except for the rendered screens listed under "Known
-//! limits" below. Two things depend on the mirror being the second kind: the
-//! secret scrubber matches contiguous bytes, so a credential re-rendered
-//! across a row boundary would reach the page unmasked, and the permission
-//! probe reads the last rows of a grid that has to be the agent's own. Between alc's own two clients the mirror is always
-//! the terminal's size, so the rendered client is the user's own terminal -
-//! the one client alc neither scrubs nor probes. While a page holds the size
-//! that terminal shows whatever of the screen fits, anchored top-left:
-//! clipped when it is smaller, padded when it is larger, and `alc share` and
-//! `alc attach` both say so; once it takes the size back the screen is its
-//! size and it fits exactly.
+//! # What the mirror is sent
 //!
-//! Known limits (the first three are where pairmux is weaker than tmux was):
+//! The mirror sees the agent's output the way a plain session's pty does:
+//! the bytes the agent wrote, in order, from the first one, and never a
+//! rendering of the screen in their place. That is what `--stream` (pairmux
+//! 1.10.0) and `new --hold-output` give together, and it is what the secret
+//! scrubber needs - it matches contiguous bytes, so a credential that has
+//! been re-rendered across a row boundary is one it cannot see.
+//!
+//! * **Never redrawn.** An ordinary attach client is sent pairmux's own
+//!   rendering of the screen, row by row with a cursor move before each row,
+//!   when it attaches, on every resize, when 4 MiB is queued for it, and
+//!   when the agent switches the alternate screen or resets the terminal. A
+//!   stream client is sent none of these. On a resize the agent is told
+//!   (`SIGWINCH`) and repaints if it wants to, exactly as under a plain
+//!   session's pty; the hub's emulator is resized alongside
+//!   (`Session::set_size_noting`) and follows whatever the agent draws.
+//! * **From the first byte.** The terminal is created with `--hold-output`:
+//!   the agent runs from the start, but nothing it prints is processed until
+//!   the first *sizing* client attaches, and that client is registered
+//!   before any of it is. The mirror is that client, so it gets no
+//!   synchronisation frame (the one rendering a stream client attaching to
+//!   a terminal that has already printed gets) and loses nothing the agent
+//!   printed before it attached. The user's terminal cannot release the
+//!   hold: an `--ignore-size` attach does not count, so even a terminal
+//!   attached first sees nothing until the mirror is there.
+//! * **Alternate screen and resets as written.** `?1049h`/`?1049l`, `?47`,
+//!   `?1047` and `ESC c` reach the mirror as the agent wrote them, and the
+//!   attach client puts nothing of its own around them. So the hub's
+//!   emulator, and the page, follow the agent on and off the alternate
+//!   screen - and an agent drawing on the normal screen leaves scrollback on
+//!   the page, as in a plain session. (An ordinary attach keeps its terminal
+//!   on the alternate screen for the whole attach, which is what the page
+//!   showed before.)
+//! * **Lossless.** When 4 MiB is queued for the mirror, pairmux stops reading
+//!   the agent's output until it drains, so the agent is backpressured the
+//!   way a slow terminal backpressures it. `Session::pump` never blocks, so
+//!   in practice this is the hub keeping up.
+//!
+//! What it is still not: every byte the agent wrote. pairmux answers
+//! terminal queries itself and removes them, and removes a few modes that
+//! would break an attached terminal (the kitty keyboard protocol, Win32
+//! input mode, `DECCOLM`). None of that is text a credential could be part
+//! of.
+//!
+//! The user's terminal is the other kind on purpose. pairmux serves an
+//! `--ignore-size` client by rendering the screen into it at its own size,
+//! from its own emulator - not the program's bytes - and that is the one
+//! client alc neither scrubs nor probes. It shows the agent's real output,
+//! unmasked, as the docs say. While a page holds the size it shows whatever
+//! of the screen fits, anchored top-left: clipped when it is smaller, padded
+//! when it is larger, and `alc share` and `alc attach` both say so; once it
+//! takes the size back the screen is its size and it fits exactly.
+//!
+//! The permission probe depends on the mirror sizing the terminal: it reads
+//! the last rows of the hub's emulator, which is the mirror's pty size, and
+//! those are the agent's bottom rows only while the agent's terminal is that
+//! size too.
+//!
+//! Known limits:
 //!
 //! * A clipped terminal cannot pan. tmux could move the visible corner
 //!   (`refresh-client -L/-R/-U/-D`); pairmux has no command prompt and no
 //!   panning, so the way to see the rest is to take the size back.
 //! * A third client attached by hand without `--ignore-size` *is* a sizing
-//!   client, and the latest sizing client to attach or resize wins - it
-//!   would take the size from the mirror. That is the row-split case on the
-//!   scrubbed stream. Nothing heals it, as nothing did under tmux; reaching
-//!   the socket needs a shell on this machine as this user, from where the
-//!   agent's output was never the interesting target.
+//!   client, and the latest sizing client to attach or resize takes the
+//!   size from the mirror. That no longer reaches the scrubber - the mirror
+//!   is not redrawn, so what it is sent is still the agent's own bytes - but
+//!   the agent then draws for a size the hub's emulator is not, so the page
+//!   shows it mis-laid-out and the permission probe may read the wrong rows
+//!   until the mirror next resizes or that client leaves. Reaching the
+//!   socket needs a shell on this machine as this user.
 //! * `pairmux kill` records no exit, so a session alc had to stop by force
 //!   shows no status. alc signals the agent first (`hangup`), which does.
-//! * Even the mirror, a sizing client, is sometimes sent a rendered screen
-//!   instead of the stream: pairmux discards the client's backlog and sends
-//!   one full redraw of its own emulator's screen, row by row with a cursor
-//!   move before each row (`vt.Screen.Render`). That happens (pairmux 1.9.0,
-//!   `internal/muxd`) when the mirror attaches (`attach_server.go`, `attach`
-//!   calling `requestRedraw`); whenever the terminal's size changes while it
-//!   is attached (`server.go`, `resizeLocked` redraws every client) - which
-//!   under `--mux` is every resize alc makes: a page taking the size or being
-//!   resized while it holds it, a phone rotating, the user's terminal being
-//!   resized or `alc attach` taking the size back; and when more than 4 MiB
-//!   of output is queued for it (`push`, `clientBacklog`). In such a frame a
-//!   credential the agent printed earlier that is still on screen and wraps
-//!   across a row boundary is not contiguous, so the scrubber cannot match
-//!   it and it reaches the page, the replay buffer and the hub's emulator
-//!   unmasked. Resizes are routine, so this is not a corner case in timing;
-//!   what limits it is that the credential has to be on screen, and split
-//!   across rows, at the moment of the redraw.
+//! * The scrubber masks a credential only where the agent wrote it in one
+//!   piece. One the agent itself lays out across rows - a TUI wrapping text
+//!   with cursor movement or newlines of its own - was never contiguous, and
+//!   is not under a plain session either. On Windows the agent's output is
+//!   ConPTY's rendering of its console before pairmux sees it (and the
+//!   mirror's own pty is a ConPTY that renders it again), so a long line can
+//!   arrive split by cursor movement. And a value alc did not hand the agent
+//!   is not in the scrubber's list at all (`scrub`).
+//! * An agent that exits before the mirror has attached releases its own
+//!   hold, and the mirror then finds a dead terminal it cannot attach to: the
+//!   card shows the exit status, but what the agent printed on its way out
+//!   reaches no viewer.
 //!
 //! # Why a private server per session
 //!
@@ -139,11 +178,13 @@
 //!
 //! It *is* a boundary between the browser and the agent, and `send` is where
 //! that lives. A viewer's keystrokes are delivered with `pairmux send --hex`,
-//! never written to the mirror's own terminal, because the mirror is an
-//! attach client and bytes written to it go through its prefix handling
-//! first: a viewer who typed Ctrl-b and `d` would detach the mirror, and one
-//! who typed Ctrl-b and anything else would have the key swallowed. `send`
-//! goes to the program directly, so the prefix is just a byte again.
+//! never written to the mirror's own terminal. A stream client has no prefix
+//! key, so a viewer's Ctrl-b `d` could no longer detach the mirror the way it
+//! would have detached an ordinary attach client; `send` stays because it
+//! hands the program exactly the bytes given, with nothing in between - not
+//! the line discipline of the mirror's pty (raw only once the attach client
+//! has set it so), not ConPTY's input translation on Windows, and not an
+//! attach client that may be on its way out.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -158,12 +199,14 @@ use crate::remote::wire::ExitInfo;
 
 /// The oldest pairmux alc will use.
 ///
-/// 1.9.0 is the release that has every piece this module depends on: a
+/// 1.10.0 is the release that has every piece this module depends on: a
 /// program argv after `--`, `new --size`, `--env-stdin`, `--bare`,
 /// `--no-log`, `pid`/`cols`/`rows`/`exit` in `peek`, `attach --ignore-size`
-/// and `--quiet`, and `send --hex`. An older one would fail on the first of
-/// them it has never heard of, mid-launch, with its own message.
-pub(crate) const MIN_VERSION: (u32, u32, u32) = (1, 9, 0);
+/// and `--quiet`, and `send --hex` (all 1.9.0), and `new --hold-output` and
+/// `attach --stream` (1.10.0), which are what keep the mirror's stream the
+/// agent's own bytes (see the module note). An older one would fail on the
+/// first of them it has never heard of, mid-launch, with its own message.
+pub(crate) const MIN_VERSION: (u32, u32, u32) = (1, 10, 0);
 
 /// Names the pairmux binary to use instead of the one on PATH - for tests,
 /// CI, and anybody with more than one installed.
@@ -387,7 +430,7 @@ fn require_floor(version: (u32, u32, u32), binary: &Path) -> Result<()> {
         bail!(
             "pairmux {major}.{minor}.{patch} is at {} but `--mux` needs {} or newer, for the \
              attach and launch options that let this terminal and the browser hold different \
-             sizes. Upgrade it the way it was installed (`uv tool upgrade pairmux`, `brew \
+             sizes and keep the browser's copy of the agent's output masked. Upgrade it the way it was installed (`uv tool upgrade pairmux`, `brew \
              upgrade --cask pairmux`), or drop the flag - the size is then this terminal's and \
              the page scales to fit.",
             binary.display(),
@@ -414,10 +457,10 @@ fn read_version(binary: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Parses `pairmux version`, which prints `1.9.0`.
+/// Parses `pairmux version`, which prints `1.10.0`.
 ///
 /// Read as semver: a leading `v` or `pairmux ` is tolerated, and a
-/// pre-release (`1.9.0-rc.1`) counts as older than its release, as semver
+/// pre-release (`1.10.0-rc.1`) counts as older than its release, as semver
 /// orders it - a release candidate may not have everything the release
 /// does. An unparseable line is an error rather than an optimistic pass,
 /// because the alternative is failing later with pairmux's own message about
@@ -656,6 +699,14 @@ impl Mux {
     /// attached, so the agent's first look at its terminal is the size the
     /// mirror is about to attach at.
     ///
+    /// `--hold-output`: the agent starts now, but nothing it prints is
+    /// processed until the mirror attaches (`mirror_command`), so the mirror
+    /// gets it from the first byte and with no rendering of the screen ahead
+    /// of it. Until then the agent is running with nobody reading it, which
+    /// is why every caller must either attach the mirror or `stop` the
+    /// server - `Session::start` confirms the attach and stops the server
+    /// when it is refused, and `Hub::create` stops it on any failure.
+    ///
     /// A program pairmux cannot find or run fails here and leaves no
     /// terminal behind. Any other failure may have left a server; the
     /// caller stops it either way.
@@ -674,7 +725,15 @@ impl Mux {
         command
             .args(["new", "--name", &self.terminal, "--cwd"])
             .arg(cwd)
-            .args(["--size", &size, "--no-log", "--bare", "--env-stdin", "--"])
+            .args([
+                "--size",
+                &size,
+                "--no-log",
+                "--bare",
+                "--env-stdin",
+                "--hold-output",
+                "--",
+            ])
             .arg(&launch.program)
             .args(&launch.args)
             .stdin(Stdio::piped())
@@ -725,12 +784,12 @@ impl Mux {
 
     /// Delivers a viewer's keystrokes to the agent.
     ///
-    /// `send --hex` and not a write to the mirror's terminal, because the
-    /// mirror is an attach client: bytes written there go through its prefix
-    /// handling, so a viewer's Ctrl-b would be swallowed with the key after
-    /// it, and Ctrl-b `d` would detach the mirror. `send` goes to the program
-    /// directly - exact bytes, no key names, no newline translation - so the
-    /// prefix is just a byte again.
+    /// `send --hex` and not a write to the mirror's terminal. The mirror, a
+    /// stream client, has no prefix key to swallow a viewer's Ctrl-b, but a
+    /// write there still passes the mirror pty's line discipline (raw only
+    /// once the attach client has made it so) and, on Windows, ConPTY's
+    /// input translation. `send` goes to the program directly - exact bytes,
+    /// no key names, no newline translation.
     ///
     /// Bytes go in chunks, each one argument, so a pasted prompt cannot
     /// become a command line longer than the platform takes.
@@ -751,13 +810,22 @@ impl Mux {
     /// The command the hub runs under its pty to hold this session's mirror
     /// open.
     ///
-    /// A plain attach, so a sizing client: every change of size reaches
+    /// `attach --stream`: a client that is sent the agent's output and never
+    /// a rendering of the screen in its place - not as it attaches (it is
+    /// the client that releases `create`'s `--hold-output`, so it gets the
+    /// output from the first byte), not on a resize, not when it falls
+    /// behind, not around an alternate-screen switch. That is the stream the
+    /// secret scrubber needs: it matches contiguous bytes, and a rendered
+    /// screen splits a wrapped credential across rows. See the module note.
+    ///
+    /// A stream client sizes the terminal, so every change of size reaches
     /// pairmux through this pty, whoever asked for it - a page holding the
     /// size (`Session::resize_from_viewer`) or the user's terminal taking it
     /// back (`Session::resize_from_terminal`). That is what lets the size
     /// change hands without the mirror ever being anything but the
-    /// terminal's size. `--quiet`, so nothing of pairmux's own is printed
-    /// into the mirror's stream when it ends.
+    /// terminal's size. It prints nothing of pairmux's own into the stream
+    /// (`--stream` implies `--quiet`, and writes no alternate screen or reset
+    /// of its own), and ends when the agent does.
     ///
     /// Named for the role rather than taking a flag, so a call site cannot
     /// say the wrong one.
@@ -780,35 +848,45 @@ impl Mux {
     /// The argv the user's own terminal runs to become a client of this
     /// session, after the binary.
     ///
-    /// `--ignore-size` is only for this client, and it is the decision the
-    /// whole feature turns on. A second sizing client would take the size
-    /// whenever it attached or was resized, and the mirror would then be
-    /// served a screen drawn for another size, re-rendered rather than the
-    /// agent's own bytes. Two things break when that client is the mirror:
-    /// the secret scrubber matches contiguous bytes, so a credential split
-    /// across rows reaches the page unmasked; and `permission::probe` reads
-    /// the last rows of a grid that would no longer be the agent's.
+    /// `--ignore-size` is only for this client. A second sizing client would
+    /// take the size whenever it attached or was resized, and the agent
+    /// would then draw for a size the hub's emulator is not:
+    /// `permission::probe` would read the last rows of a grid that is no
+    /// longer the agent's, and the page would show the agent laid out for
+    /// another width.
     ///
-    /// So this client never sizes, and the rendered one is the user's own
-    /// terminal - which is the one client alc neither scrubs nor probes. It
-    /// is not left without a say: `attach_mux` reports its size to the hub,
-    /// which resizes the mirror to it, so the terminal becomes this client's
-    /// size by way of the one client that sizes. Until it does - while a page
+    /// So this client never sizes. It is an ordinary client, which pairmux
+    /// serves a rendering of its own screen - the one client alc neither
+    /// scrubs nor probes, and the one the docs say is unmasked. It is not
+    /// left without a say: `attach_mux` reports its size to the hub, which
+    /// resizes the mirror to it, so the terminal becomes this client's size
+    /// by way of the one client that sizes. Until it does - while a page
     /// holds the size - it shows whatever of the screen fits, anchored
     /// top-left, and `alc share` and `alc attach` both say so.
+    ///
+    /// It also cannot release `create`'s `--hold-output`: pairmux releases
+    /// the hold for the first *sizing* client only, and an `--ignore-size`
+    /// attach does not count. In alc's own order it cannot come first
+    /// anyway: `alc share` and `alc attach` learn the socket from the
+    /// session card, which exists only once `Session::start` has confirmed
+    /// the mirror's attach. But a terminal that did attach first, by hand,
+    /// would see nothing until the mirror was there, and the mirror would
+    /// still get the agent's output from its first byte.
     pub(crate) fn terminal_argv(&self) -> Vec<OsString> {
         self.attach_argv(false)
     }
 
-    fn attach_argv(&self, sizing: bool) -> Vec<OsString> {
+    /// `stream` for the mirror, an ordinary `--ignore-size` client for the
+    /// user's terminal. pairmux refuses the two flags together.
+    fn attach_argv(&self, stream: bool) -> Vec<OsString> {
         let mut argv: Vec<OsString> = ["--socket", &self.socket, "attach"]
             .iter()
             .map(OsString::from)
             .collect();
-        if !sizing {
-            argv.push(OsString::from("--ignore-size"));
+        match stream {
+            true => argv.push(OsString::from("--stream")),
+            false => argv.extend([OsString::from("--ignore-size"), OsString::from("--quiet")]),
         }
-        argv.push(OsString::from("--quiet"));
         argv.push(OsString::from(&self.terminal));
         argv
     }
@@ -1042,15 +1120,17 @@ mod tests {
 
     #[test]
     fn a_version_parses_as_semver() {
-        assert_eq!(parse_version("1.9.0\n"), Some((1, 9, 0)));
+        assert_eq!(parse_version("1.10.0\n"), Some((1, 10, 0)));
         assert_eq!(parse_version("pairmux 1.10.2"), Some((1, 10, 2)));
         assert_eq!(parse_version("v2.0.0\r\n"), Some((2, 0, 0)));
         // Build metadata changes nothing; a pre-release sorts below its
-        // release, so a 1.9.0 release candidate does not pass a 1.9.0 floor.
-        assert_eq!(parse_version("1.9.0+abc"), Some((1, 9, 0)));
-        assert!(parse_version("1.9.0-rc.1").unwrap() < MIN_VERSION);
-        assert!(parse_version("1.9.0-rc.1").unwrap() > (1, 8, 9));
-        assert!(parse_version("1.10.0-rc.1").unwrap() >= MIN_VERSION);
+        // release, so a 1.10.0 release candidate does not pass a 1.10.0
+        // floor, and still sorts above every 1.9 release.
+        assert_eq!(parse_version("1.10.0+abc"), Some((1, 10, 0)));
+        assert!(parse_version("1.10.0-rc.1").unwrap() < MIN_VERSION);
+        assert!(parse_version("1.10.0-rc.1").unwrap() > (1, 9, 9));
+        assert!(parse_version("1.10.1-rc.1").unwrap() >= MIN_VERSION);
+        assert!(parse_version("2.0.0-rc.1").unwrap() > (1, 99, 99));
     }
 
     #[test]
@@ -1065,9 +1145,22 @@ mod tests {
 
     #[test]
     fn the_floor_is_the_release_with_everything_alc_uses() {
-        assert_eq!(MIN_VERSION, (1, 9, 0));
-        assert!(require_floor((1, 8, 0), Path::new("pairmux")).is_err());
-        assert!(require_floor((1, 9, 0), Path::new("pairmux")).is_ok());
+        assert_eq!(MIN_VERSION, (1, 10, 0));
+        // 1.9 has everything but `--hold-output` and `attach --stream`.
+        for below in ["1.9.0", "1.9.9", "1.10.0-rc.1", "0.99.99"] {
+            let version = parse_version(below).unwrap();
+            assert!(
+                require_floor(version, Path::new("pairmux")).is_err(),
+                "{below}"
+            );
+        }
+        for above in ["1.10.0", "1.10.1", "1.11.0", "2.0.0"] {
+            let version = parse_version(above).unwrap();
+            assert!(
+                require_floor(version, Path::new("pairmux")).is_ok(),
+                "{above}"
+            );
+        }
     }
 
     #[test]
@@ -1164,12 +1257,13 @@ mod tests {
 
     #[test]
     fn only_the_local_terminal_stays_out_of_sizing() {
-        // The one flag the whole feature turns on, asserted through the two
+        // The flags the whole feature turns on, asserted through the two
         // role-named constructors, which are the only place the decision is
-        // made: the mirror sizes, so the terminal is the size the page asked
-        // for and the mirror is never the client pairmux re-renders - which
-        // matters because the mirror is the stream the secret scrubber
-        // reads, and it matches contiguous bytes.
+        // made: the mirror is a stream client - it sizes, so the terminal is
+        // the size the page asked for, and it is never sent a rendering of
+        // the screen, which matters because the mirror is the stream the
+        // secret scrubber reads, and it matches contiguous bytes. The local
+        // terminal neither sizes nor streams.
         let mux = Mux::for_session("claude-ABCDEFGHJK", Path::new("/r")).unwrap();
         let mirror = mux.mirror_command(Path::new("/bin/pairmux"));
         assert_eq!(
@@ -1178,7 +1272,7 @@ mod tests {
                 "--socket",
                 "alc-claude-abcdefghjk",
                 "attach",
-                "--quiet",
+                "--stream",
                 "agent"
             ]
         );
@@ -1486,13 +1580,13 @@ pub(crate) mod live {
     }
 
     /// The user's terminal: an `--ignore-size` attach client under a pty.
-    fn terminal(live: &Live, cols: u16, rows: u16) -> (PtyHost, Screen) {
+    pub(crate) fn terminal(live: &Live, cols: u16, rows: u16) -> (PtyHost, Screen) {
         let mut command = live.mux.mirror_command(&live.binary);
         command.args = live.mux.terminal_argv();
         spawn(command, cols, rows)
     }
 
-    type Screen = std::sync::Arc<std::sync::Mutex<avt::Vt>>;
+    pub(crate) type Screen = std::sync::Arc<std::sync::Mutex<avt::Vt>>;
 
     fn spawn(command: PtyCommand, cols: u16, rows: u16) -> (PtyHost, Screen) {
         let (pty, reader) = PtyHost::spawn(&command, Path::new("/"), cols, rows).unwrap();
@@ -1643,6 +1737,122 @@ pub(crate) mod live {
         );
     }
 
+    /// Everything a client under a pty is sent, byte for byte.
+    type Bytes = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+
+    fn record(command: PtyCommand, cols: u16, rows: u16) -> (PtyHost, Bytes) {
+        let (pty, reader) = PtyHost::spawn(&command, Path::new("/"), cols, rows).unwrap();
+        let bytes: Bytes = Default::default();
+        let fed = std::sync::Arc::clone(&bytes);
+        thread::spawn(move || {
+            let mut reader = reader;
+            let mut chunk = [0_u8; 4096];
+            while let Ok(read) = reader.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                fed.lock().unwrap().extend_from_slice(&chunk[..read]);
+            }
+        });
+        (pty, bytes)
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+
+    /// Whether `bytes` comes to satisfy `test` within a few seconds.
+    fn received(bytes: &Bytes, test: impl Fn(&[u8]) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if test(&bytes.lock().unwrap()) {
+                return true;
+            }
+            sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// What `--hold-output` and `--stream` buy together: the agent's first
+    /// bytes wait for the mirror, the mirror's stream starts with them, and
+    /// the user's terminal attaching first - as `alc attach` racing a
+    /// create could - does not release them early.
+    #[test]
+    fn the_agents_output_waits_for_the_mirror_and_starts_its_stream() {
+        let Some(found) = pairmux() else { return };
+        let live = start(
+            &found,
+            "claude-LIVEHOLD01",
+            "printf 'FIRST-BYTES\\n'; sleep 30",
+            80,
+            24,
+        );
+        let (_terminal, screen) = terminal(&live, 80, 24);
+        assert!(
+            !settled(&screen, |rows| rows
+                .iter()
+                .any(|row| row.contains("FIRST-BYTES"))),
+            "an --ignore-size client released the hold"
+        );
+        let (_mirror, stream) = record(live.mux.mirror_command(&live.binary), 80, 24);
+        assert!(received(&stream, |bytes| contains(bytes, b"FIRST-BYTES")));
+        assert!(
+            stream.lock().unwrap().starts_with(b"FIRST-BYTES\r\n"),
+            "the mirror was sent something ahead of the agent's first byte: {:?}",
+            String::from_utf8_lossy(&stream.lock().unwrap())
+        );
+        // Released, for every client.
+        assert!(settled(&screen, |rows| rows
+            .iter()
+            .any(|row| row.contains("FIRST-BYTES"))));
+    }
+
+    /// The mirror's stream is the agent's bytes and nothing else, whatever
+    /// happens to the size: a resize through the mirror, the user's terminal
+    /// being resized, and a third sizing client attached by hand taking the
+    /// size and being resized. An ordinary attach is sent a rendering of the
+    /// screen on every one of those; the agent here prints once and never
+    /// repaints, so anything more on the stream would be pairmux's.
+    #[test]
+    fn the_mirror_is_never_sent_a_rendering_of_the_screen() {
+        let Some(found) = pairmux() else { return };
+        let live = start(
+            &found,
+            "claude-LIVESTRM01",
+            "printf 'ONLY-THIS\\n'; sleep 30",
+            80,
+            24,
+        );
+        let (mirror, stream) = record(live.mux.mirror_command(&live.binary), 80, 24);
+        assert!(received(&stream, |bytes| contains(bytes, b"ONLY-THIS")));
+
+        mirror.resize(100, 30).unwrap();
+        assert_eq!(window(&live, (100, 30)), Some((100, 30)));
+        let (terminal, _) = terminal(&live, 70, 20);
+        terminal.resize(60, 18).unwrap();
+        let mut by_hand = live.mux.mirror_command(&live.binary);
+        by_hand.args = ["--socket", &live.mux.socket, "attach", "--quiet", "agent"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        let (third, _) = spawn(by_hand, 90, 26);
+        assert_eq!(window(&live, (90, 26)), Some((90, 26)), "it takes the size");
+        third.resize(110, 32).unwrap();
+        assert_eq!(window(&live, (110, 32)), Some((110, 32)));
+        // The latest sizing client to resize wins, so the mirror takes it
+        // back. (`third` stays attached to the end: dropping a pty writes an
+        // end-of-file to it, which that client would type into the agent,
+        // and the agent's echo of it would be output of its own.)
+        mirror.resize(80, 24).unwrap();
+        assert_eq!(window(&live, (80, 24)), Some((80, 24)));
+        sleep(Duration::from_millis(500));
+        let seen = String::from_utf8_lossy(&stream.lock().unwrap()).into_owned();
+        assert_eq!(seen, "ONLY-THIS\r\n");
+        drop(third);
+    }
+
     /// The reason the exit comes from pairmux: both attach clients exit 0
     /// whatever the agent did, so without this a failing launch would be
     /// reported on the session card as a clean finish.
@@ -1789,7 +1999,8 @@ pub(crate) mod live {
     }
 
     /// A viewer's bytes reach the agent exactly - the attach prefix among
-    /// them - and never pass through an attach client that would act on it.
+    /// them, which the user's own terminal would act on - by `send`, which
+    /// passes them through no client's pty at all.
     #[test]
     fn a_viewers_bytes_reach_the_agent_exactly() {
         let Some(found) = pairmux() else { return };
@@ -2049,6 +2260,34 @@ mod live_windows {
         pty
     }
 
+    /// The mirror, as the hub holds it, with everything it is sent kept.
+    ///
+    /// Attached in every test that needs the program to get anywhere: its
+    /// output is held until a sizing client attaches (`--hold-output`), and
+    /// on Windows a ConPTY query as the console starts can hold the program
+    /// itself up until then.
+    fn mirror(live: &Live, cols: u16, rows: u16) -> (PtyHost, Bytes) {
+        let command = live.mux.mirror_command(&live.binary);
+        let (pty, reader) = PtyHost::spawn(&command, &std::env::temp_dir(), cols, rows).unwrap();
+        let bytes: Bytes = Default::default();
+        let fed = std::sync::Arc::clone(&bytes);
+        thread::spawn(move || {
+            let mut reader = reader;
+            let mut chunk = [0_u8; 4096];
+            while let Ok(read) = reader.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                if let Ok(mut bytes) = fed.lock() {
+                    bytes.extend_from_slice(&chunk[..read]);
+                }
+            }
+        });
+        (pty, bytes)
+    }
+
+    type Bytes = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+
     fn alive(pid: u32) -> bool {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{
@@ -2109,6 +2348,9 @@ mod live_windows {
         let Some(found) = pairmux() else { return };
         let agent = launch(system32("cmd.exe"), &["/d", "/c", "exit 42"], &[]);
         let live = start(&found, "claude-WINEXIT001", &agent, &std::env::temp_dir());
+        // It may already have ended, and then this attach is refused; the
+        // exit is pairmux's to report either way.
+        let _mirror = mirror(&live, 96, 28);
         let exit = wait_for_end(&live).and_then(|snapshot| snapshot.exit);
         assert_eq!(exit.and_then(|exit| exit.code), Some(42));
     }
@@ -2125,6 +2367,9 @@ mod live_windows {
         );
         let pid = live.pid.unwrap();
         assert!(alive(pid), "the agent never started");
+        // Stopped with the mirror attached, as a session is.
+        let (_mirror, _) = mirror(&live, 96, 28);
+        assert_eq!(window(&live, (96, 28)), Some((96, 28)));
         live.mux.stop(&found.binary).unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
         while alive(pid) && Instant::now() < deadline {
@@ -2185,6 +2430,7 @@ mod live_windows {
             ],
         );
         let live = start(&found, "claude-WINLAUNCH1", &agent, &cwd);
+        let _mirror = mirror(&live, 96, 28);
         let exit = wait_for_end(&live).and_then(|snapshot| snapshot.exit);
         assert_eq!(exit.and_then(|exit| exit.code), Some(7));
 
@@ -2203,5 +2449,37 @@ mod live_windows {
         );
         assert_eq!(seen["pairmux"], serde_json::json!(false));
         assert_eq!(seen["tmux"], serde_json::json!(false));
+    }
+
+    /// A held terminal and a stream mirror on ConPTY: the agent's output
+    /// waits for the mirror and then reaches it, and the session stops
+    /// cleanly with the mirror attached. Only that the text arrives - ConPTY
+    /// renders the console before pairmux sees it, so the bytes are not the
+    /// program's own and nothing here asserts they are.
+    #[test]
+    fn a_held_agents_output_reaches_the_stream_mirror() {
+        let Some(found) = pairmux() else { return };
+        let agent = launch(
+            system32("cmd.exe"),
+            &["/d", "/c", "echo HELD-MARKER& ping -n 30 127.0.0.1 >nul"],
+            &[],
+        );
+        let live = start(&found, "claude-WINHOLD001", &agent, &std::env::temp_dir());
+        let (_mirror, stream) = mirror(&live, 96, 28);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let arrived = || {
+            stream
+                .lock()
+                .map(|bytes| String::from_utf8_lossy(&bytes).contains("HELD-MARKER"))
+                .unwrap_or(false)
+        };
+        while !arrived() && Instant::now() < deadline {
+            sleep(Duration::from_millis(100));
+        }
+        assert!(arrived(), "the agent's output never reached the mirror");
+        assert!(!live.mux.probe(&found.binary).unwrap().dead);
+        live.mux.stop(&found.binary).unwrap();
+        assert!(live.mux.probe(&found.binary).is_none());
+        assert!(!Path::new(&live.mux.state_dir).exists());
     }
 }

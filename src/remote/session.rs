@@ -60,6 +60,21 @@ const HANGUP_GRACE: Duration = Duration::from_secs(2);
 /// gone.
 const UNANSWERED_PROBES: u32 = 3;
 
+/// How long `Session::start` gives a `--mux` session's mirror to show it has
+/// attached before taking its still being there as the answer.
+///
+/// The agent's output is held until the mirror attaches (`Mux::create`), so
+/// a mirror whose attach is refused leaves the agent running with nobody
+/// reading it. A refusal is a reply on the socket the attach client has just
+/// connected to and it exits at once, so it lands well inside this; an
+/// attach that succeeds says so sooner whenever the agent prints anything.
+const MIRROR_CONFIRM: Duration = Duration::from_millis(1_000);
+
+/// How long, once the mirror has printed something, it still has to end in
+/// for that to have been pairmux's refusal rather than the agent's output:
+/// a refused attach prints its reason and exits straight after.
+const MIRROR_SETTLE: Duration = Duration::from_millis(250);
+
 /// How long the pump waits, once the mirror has ended, for pairmux to list
 /// the agent as dead. The mirror's attach client ends when the program
 /// does, and can get there a moment before the server has said so.
@@ -72,8 +87,8 @@ const EXIT_SETTLE: Duration = Duration::from_secs(2);
 /// client rather than the agent: how the agent exited (a client exits 0
 /// whatever the agent did), how to stop it (signalling the client only ends
 /// the mirror and leaves the agent running unwatched), which pid to show on
-/// the card, and how a viewer's keystrokes are delivered (bytes written to
-/// an attach client go through its prefix handling first - see
+/// the card, and how a viewer's keystrokes are delivered (`pairmux send`,
+/// straight to the program rather than through the mirror's pty - see
 /// `Session::input`).
 pub(crate) struct MuxHost {
     pub mux: Mux,
@@ -163,6 +178,11 @@ pub(crate) struct Session {
     killing: Mutex<Option<std::time::Instant>>,
     seq: AtomicU64,
     warned_clipboard: AtomicBool,
+    /// Set by the pump on its first read and when its pty closes, so
+    /// `Session::start` can tell a `--mux` mirror that attached from one that
+    /// was refused (`confirm_mirror`).
+    mirror_read: AtomicBool,
+    mirror_closed: AtomicBool,
 
     /// Filled once, by the pump thread, when the agent is gone.
     ///
@@ -194,6 +214,11 @@ impl Session {
     /// rule for every viewer is both simpler to reason about and the safer
     /// default. What it costs is seeing your own provider key echoed back,
     /// which is not something anyone wants.
+    ///
+    /// The exception is `--mux`, whose terminal is a pairmux client of its
+    /// own and so never passes through here (see `mux`). There, `command` is
+    /// the mirror, and this returns only once the mirror has attached to the
+    /// agent's terminal, or fails having stopped it (`confirm_mirror`).
     pub(crate) fn start(
         session: SessionSpec,
         command: PtyCommand,
@@ -257,6 +282,8 @@ impl Session {
             killing: Mutex::new(None),
             seq: AtomicU64::new(0),
             warned_clipboard: AtomicBool::new(false),
+            mirror_read: AtomicBool::new(false),
+            mirror_closed: AtomicBool::new(false),
             exit: Mutex::new(None),
             guards: Mutex::new(Some(guards)),
         });
@@ -267,7 +294,8 @@ impl Session {
             .spawn(move || pump.pump(reader))
             .context("failed to start the session's output thread")?;
 
-        if session.mux.is_some() {
+        if let Some(host) = session.mux.as_ref() {
+            session.confirm_mirror(host)?;
             let watcher = Arc::clone(&session);
             thread::Builder::new()
                 .name(format!("alc-mux-{}", session.id))
@@ -276,6 +304,69 @@ impl Session {
         }
 
         Ok(session)
+    }
+
+    /// Makes sure a `--mux` session's mirror has attached, before anybody is
+    /// told the session exists.
+    ///
+    /// The agent's output is held until the mirror attaches
+    /// (`Mux::create`'s `--hold-output`), so a mirror pairmux refuses - an
+    /// older server, a terminal that is not there - would leave the agent
+    /// running, held, with nothing reading it, while the hub reported a
+    /// session that never showed a byte. That is refused here instead: the
+    /// server is stopped, and the create fails with what the mirror printed,
+    /// which is pairmux's own reason.
+    ///
+    /// There is no reply to wait for: a stream client prints nothing of its
+    /// own on attaching, and a refused one prints pairmux's reason and exits.
+    /// So the answer is the mirror ending (refused), or its still being
+    /// there `MIRROR_CONFIRM` after it started or `MIRROR_SETTLE` after it
+    /// first printed something, whichever is sooner (attached). A mirror
+    /// that ends because the agent already has is not a failure - an agent
+    /// that exits at once releases its own hold, and the mirror then finds a
+    /// dead terminal. The pump reads the exit from pairmux and the card
+    /// shows it.
+    fn confirm_mirror(&self, host: &MuxHost) -> Result<()> {
+        let mut deadline = std::time::Instant::now() + MIRROR_CONFIRM;
+        let mut shortened = false;
+        loop {
+            if self.mirror_closed.load(Ordering::Acquire) {
+                break;
+            }
+            let now = std::time::Instant::now();
+            // On Windows the mirror's own pty is a ConPTY, which writes
+            // sequences of its own before the attach client has done
+            // anything, so a first read says nothing there.
+            if cfg!(unix) && !shortened && self.mirror_read.load(Ordering::Acquire) {
+                shortened = true;
+                deadline = deadline.min(now + MIRROR_SETTLE);
+            }
+            if now >= deadline {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        match host.mux.probe(&host.binary) {
+            Some(snapshot) if snapshot.dead => return Ok(()),
+            None if self.has_exited() => return Ok(()),
+            _ => {}
+        }
+        let _ = host.mux.stop(&host.binary);
+        let printed = self.vt.lock().map(|vt| vt.text()).unwrap_or_default();
+        let reason = printed
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let reason = match reason.is_empty() {
+            true => "it ended without saying why".to_owned(),
+            false => reason.chars().take(400).collect(),
+        };
+        anyhow::bail!(
+            "pairmux would not attach the hub to the agent's terminal, so the agent was stopped \
+             before it could run unwatched: {reason}"
+        )
     }
 
     /// Watches the pairmux terminal, because the pty can no longer be the
@@ -389,6 +480,7 @@ impl Session {
                 Err(_) => break,
             };
             let raw = &buffer[..read];
+            self.mirror_read.store(true, Ordering::Release);
 
             let masked = {
                 let mut scrubber = match self.scrubber.lock() {
@@ -439,6 +531,8 @@ impl Session {
             self.fanout
                 .broadcast(Frame::Binary(encode_binary(OP_OUTPUT, seq, &masked)));
         }
+
+        self.mirror_closed.store(true, Ordering::Release);
 
         // Both stream buffers hold bytes back by design - the scrubber a
         // partial credential match, the chunker an incomplete character -
@@ -601,9 +695,11 @@ impl Session {
         // `probe` reads the last lines, where an agent renders its mode
         // line, and the emulator's last lines are the bottom of the screen
         // in both modes now. Under `--mux` that holds because the mirror is
-        // the client that sizes the terminal, so the grid alc is feeding is
-        // the agent's own screen - not one pairmux re-rendered for another
-        // size.
+        // the client that sizes the terminal and is sent the agent's own
+        // output (`attach --stream`), so the grid alc is feeding is the
+        // agent's screen at the agent's size, updated exactly as a plain
+        // session's is: after a resize, by whatever the agent repaints, with
+        // no redraw from pairmux in between.
         //
         // This used to be trimmed to the window's row count, and that trim
         // was wrong: `avt::Vt::text()` returns the scrollback as well as the
@@ -728,12 +824,11 @@ impl Session {
 
     /// Delivers a viewer's keystrokes to the agent.
     ///
-    /// A `--mux` session's pty belongs to the mirror's `pairmux attach`
-    /// *client*, and bytes written to it go through its prefix handling
-    /// before they are anything else: a viewer's Ctrl-b would be swallowed
-    /// with the key after it, and Ctrl-b `d` would detach the mirror - which
-    /// would end the session for every viewer. `Mux::send` hands the bytes
-    /// to the program instead, where the prefix is only a byte again.
+    /// A `--mux` session's pty belongs to the mirror's `pairmux attach
+    /// --stream` *client*, not the agent. A stream client has no prefix key,
+    /// but bytes written to its pty still pass that pty's line discipline
+    /// (and, on Windows, ConPTY's input translation) before the client
+    /// forwards them. `Mux::send` hands them to the program exactly.
     ///
     /// Every write that carries a viewer's bytes goes through here,
     /// `permission::apply`'s mode changes included.
@@ -774,10 +869,13 @@ impl Session {
     /// to this page", which `--mux` pages do as they open), move the grid.
     ///
     /// Under `--mux` resizing this pty is the whole mechanism. The pty's
-    /// child is the mirror's `pairmux attach` client, so it sees the new
-    /// size, reports it, and as the only sizing client makes the terminal
-    /// exactly this - which keeps the mirror the terminal's size, the
-    /// property the scrubber and the permission probe rely on (see `mux`).
+    /// child is the mirror's `pairmux attach --stream` client, so it sees the
+    /// new size, reports it, and as the only sizing client makes the
+    /// terminal exactly this - which keeps the hub's emulator the agent's
+    /// size, the property the permission probe relies on (see `mux`).
+    /// Nothing is redrawn into the mirror for it: the agent is sent
+    /// `SIGWINCH` and repaints if it wants to, as under a plain session's
+    /// pty, so the scrubber still sees only the agent's own bytes.
     ///
     /// Several operator pages on one session take turns the same way: the
     /// page that took the size last holds it, and the one it took it from is
@@ -998,7 +1096,9 @@ impl Session {
 #[cfg(all(test, unix))]
 mod mux_handover {
     use super::*;
-    use crate::remote::mux::live::{Live, pairmux, start, window};
+    use crate::remote::mux::Launch;
+    use crate::remote::mux::live::{Live, pairmux, start, start_launch, terminal, window};
+    use crate::remote::wire::OP_OUTPUT;
 
     struct Running {
         session: Arc<Session>,
@@ -1015,7 +1115,27 @@ mod mux_handover {
     fn session(id: &str, cols: u16, rows: u16) -> Option<Running> {
         let found = pairmux()?;
         let live = start(&found, id, "sleep 60", cols, rows);
-        let command = live.mux.mirror_command(&found.binary);
+        Some(wire(live, LaunchSpec::for_test(), id, cols, rows))
+    }
+
+    /// `session`, for an agent running `script` with `secret` handed to it
+    /// as a credential - in its environment as `ALC_TEST_KEY`, and so in the
+    /// list the scrubber masks, as every key alc injects is.
+    fn agent(id: &str, script: &str, secret: &str, cols: u16, rows: u16) -> Option<Running> {
+        let found = pairmux()?;
+        let mut spec = LaunchSpec::for_test();
+        spec.args = ["-c", script]
+            .iter()
+            .map(std::ffi::OsString::from)
+            .collect();
+        spec.set_secret_env("ALC_TEST_KEY", secret);
+        let launch = Launch::agent(Path::new("/bin/sh"), &spec).unwrap();
+        let live = start_launch(&found, id, &launch, Path::new("/"), cols, rows);
+        Some(wire(live, spec, id, cols, rows))
+    }
+
+    fn wire(live: Live, spec: LaunchSpec, id: &str, cols: u16, rows: u16) -> Running {
+        let command = live.mux.mirror_command(&live.binary);
         let temp = tempfile::tempdir().unwrap();
         let session = Session::start(
             SessionSpec {
@@ -1027,17 +1147,17 @@ mod mux_handover {
                 permission: PermState::unknown(),
             },
             command,
-            LaunchSpec::for_test(),
+            spec,
             temp.path(),
             SessionGuards::none(),
             Some(MuxHost {
                 mux: live.mux.clone(),
-                binary: found.binary,
+                binary: live.binary.clone(),
                 pid: live.pid,
             }),
         )
         .unwrap();
-        Some(Running { session, live })
+        Running { session, live }
     }
 
     /// Size frames told so far, as `(cols, rows, fitted, holder)`.
@@ -1156,5 +1276,305 @@ mod mux_handover {
             thread::sleep(Duration::from_millis(50));
         }
         assert!(!Path::new(&running.live.mux.state_dir).exists());
+    }
+
+    /// A credential long enough to wrap twice on an 80-column terminal, and
+    /// made of nothing the stand-in agents print otherwise.
+    fn long_secret() -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+        let tail: String = (0..170)
+            .map(|at| char::from(ALPHABET[(at * 7 + at / ALPHABET.len()) % ALPHABET.len()]))
+            .collect();
+        format!("sk-test-{tail}")
+    }
+
+    /// Every OUTPUT payload in `frames`, in order, and whether the session
+    /// told this viewer it had closed.
+    fn outputs(frames: impl IntoIterator<Item = Arc<Frame>>, into: &mut Vec<u8>) -> bool {
+        for frame in frames {
+            match frame.as_ref() {
+                Frame::Binary(bytes) if bytes.first() == Some(&OP_OUTPUT) => {
+                    into.extend_from_slice(&bytes[9..]);
+                }
+                Frame::Close => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+
+    /// Neither the secret nor any eight bytes of it - the scrubber's own
+    /// floor, and short enough that no row of a wrapped copy is missed.
+    fn assert_masked(what: &str, seen: &[u8], secret: &str) {
+        for piece in secret.as_bytes().windows(8) {
+            assert!(
+                !contains(seen, piece),
+                "{what} carries {:?} of the secret",
+                String::from_utf8_lossy(piece)
+            );
+        }
+    }
+
+    /// Everything the ring holds, from the start of the session.
+    fn replay(session: &Session) -> Vec<u8> {
+        session.ring.lock().unwrap().since(0).unwrap()
+    }
+
+    /// Waits until the replay buffer satisfies `test`.
+    fn replayed(session: &Session, test: impl Fn(&[u8]) -> bool) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if test(&replay(session)) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// The gap the stream mirror closes. Under an ordinary attach, pairmux
+    /// sent the mirror a row-by-row rendering of the screen on every resize
+    /// and around every alternate-screen switch, and a credential that had
+    /// soft-wrapped on screen was then split across rows where the scrubber
+    /// could not match it. Here the agent prints a long one that wraps, and
+    /// the session is resized by a page, by the user's terminal, again after
+    /// the agent enters the alternate screen, and once more after it leaves:
+    /// every view a viewer can get - the frames it is sent, the replay a
+    /// reconnecting one is caught up from, and the snapshot a late one is
+    /// drawn from - has the mask, and no piece of the key.
+    #[test]
+    fn a_wrapped_secret_stays_masked_through_resizes_and_the_alternate_screen() {
+        let secret = long_secret();
+        let Some(running) = agent(
+            "claude-SCRUBWRAP1",
+            "printf 'one:%s:end\\n' \"$ALC_TEST_KEY\"; read a; \
+             printf '\\033[?1049halt:%s:end\\n' \"$ALC_TEST_KEY\"; read b; \
+             printf '\\033[?1049lback:%s:end\\n' \"$ALC_TEST_KEY\"; read c; \
+             printf 'DONE\\n'; sleep 30",
+            &secret,
+            80,
+            24,
+        ) else {
+            return;
+        };
+        let session = &running.session;
+        let live = &running.live;
+        let viewer = session.subscribe();
+        let mask = "*".repeat(secret.len());
+        let printed = |tag: &str| format!("{tag}:{mask}:end").into_bytes();
+        assert!(replayed(session, |seen| contains(seen, &printed("one"))));
+
+        // A page takes the size, as a `--mux` page does on opening.
+        session.resize_from_viewer(Some(1), 100, 30, true).unwrap();
+        assert_eq!(window(live, (100, 30)), Some((100, 30)));
+        // The user's terminal, attached as `alc share` attaches it, is
+        // resized and takes the size back through the hub.
+        let (local, _) = terminal(live, 70, 20);
+        local.resize(70, 20).unwrap();
+        session.resize_from_terminal(70, 20).unwrap();
+        assert_eq!(window(live, (70, 20)), Some((70, 20)));
+
+        session.input(b"a\r").unwrap();
+        assert!(replayed(session, |seen| contains(seen, &printed("alt"))));
+        session.resize_from_viewer(Some(1), 90, 28, true).unwrap();
+        assert_eq!(window(live, (90, 28)), Some((90, 28)));
+        session.input(b"b\r").unwrap();
+        assert!(replayed(session, |seen| contains(seen, &printed("back"))));
+        session.resize_from_viewer(Some(2), 120, 36, true).unwrap();
+        assert_eq!(window(live, (120, 36)), Some((120, 36)));
+        session.input(b"c\r").unwrap();
+        assert!(replayed(session, |seen| contains(seen, b"DONE")));
+        thread::sleep(Duration::from_millis(300));
+
+        let mut sent = Vec::new();
+        outputs(viewer.rx.try_iter(), &mut sent);
+        let ring = replay(session);
+        let snapshot = session.snapshot();
+        assert_masked("what a viewer was sent", &sent, &secret);
+        assert_masked("the replay buffer", &ring, &secret);
+        assert_masked("the snapshot", snapshot.as_bytes(), &secret);
+        // The masks are there in its place, and the alternate-screen switch
+        // reached the viewer as the agent wrote it.
+        for tag in ["alt", "back"] {
+            assert!(contains(&sent, &printed(tag)), "{tag}");
+        }
+        assert!(contains(&ring, &printed("one")));
+        assert!(contains(&sent, b"\x1b[?1049h") && contains(&sent, b"\x1b[?1049l"));
+        // Nothing but what the agent wrote and its terminal echoed: the only
+        // escape sequences are its own two. A rendering of the screen would
+        // bring cursor addressing and attributes the agent never sent.
+        let text = String::from_utf8_lossy(&ring)
+            .replace("\x1b[?1049h", "")
+            .replace("\x1b[?1049l", "");
+        assert!(!text.contains('\x1b'), "{text:?}");
+    }
+
+    /// What `--hold-output` buys: the agent prints the credential as the
+    /// very first thing it does, before the mirror can have attached, and it
+    /// still reaches the session from its first byte - masked, and with
+    /// nothing of pairmux's ahead of it.
+    #[test]
+    fn a_secret_printed_before_the_mirror_attaches_is_masked_and_nothing_is_lost() {
+        let secret = long_secret();
+        let Some(running) = agent(
+            "claude-SCRUBFRST1",
+            "printf 'first:%s:end\\n' \"$ALC_TEST_KEY\"; sleep 30",
+            &secret,
+            80,
+            24,
+        ) else {
+            return;
+        };
+        let session = &running.session;
+        let mask = "*".repeat(secret.len());
+        let expected = format!("first:{mask}:end\r\n").into_bytes();
+        assert!(replayed(session, |seen| seen.len() >= expected.len()));
+        let ring = replay(session);
+        assert!(
+            ring.starts_with(&expected),
+            "{:?}",
+            String::from_utf8_lossy(&ring)
+        );
+        assert_masked("the replay buffer", &ring, &secret);
+        assert_masked("the snapshot", session.snapshot().as_bytes(), &secret);
+        // A dump compresses runs (`CSI n b`), so the mask is not spelled out.
+        let snapshot = session.snapshot();
+        assert!(
+            snapshot.contains("first:*") && snapshot.contains(":end"),
+            "{snapshot:?}"
+        );
+    }
+
+    /// Lossless under load: the agent writes well over the 4 MiB pairmux
+    /// will queue for a client, as fast as it can, with the credential every
+    /// 64th line. Every line reaches a viewer, in order, once, and every
+    /// copy of the credential is masked - where an ordinary attach would
+    /// have had its backlog thrown away and been sent a rendering instead.
+    #[test]
+    fn a_flood_arrives_whole_in_order_and_masked() {
+        const LINES: usize = 90_000;
+        let secret = long_secret();
+        let filler = "x".repeat(100);
+        let Some(running) = agent(
+            "claude-SCRUBFLOD1",
+            &format!(
+                "read go; awk -v k=\"$ALC_TEST_KEY\" 'BEGIN {{ \
+                 for (i = 0; i < {LINES}; i++) {{ \
+                 if (i % 64 == 0) printf \"L%07d %s\\n\", i, k; \
+                 else printf \"L%07d {filler}\\n\", i }} \
+                 print \"FLOOD-END\" }}'; sleep 30"
+            ),
+            &secret,
+            80,
+            24,
+        ) else {
+            return;
+        };
+        let session = &running.session;
+        let viewer = session.subscribe();
+        let handle = Arc::clone(&viewer.handle);
+        let reader = thread::spawn(move || {
+            let mut seen = Vec::new();
+            let deadline = std::time::Instant::now() + Duration::from_secs(120);
+            while std::time::Instant::now() < deadline {
+                let Ok(frame) = viewer.rx.recv_timeout(Duration::from_secs(1)) else {
+                    continue;
+                };
+                if outputs([frame], &mut seen) || contains_end(&seen) {
+                    break;
+                }
+            }
+            seen
+        });
+        session.input(b"go\r").unwrap();
+        let seen = reader.join().unwrap();
+        assert!(
+            !handle.take_lagging(),
+            "the viewer fell behind and missed frames"
+        );
+        assert!(contains_end(&seen), "FLOOD-END never arrived");
+        assert!(seen.len() > 8 * 1024 * 1024, "{} bytes", seen.len());
+        assert_masked("what a viewer was sent", &seen, &secret);
+
+        let mask = "*".repeat(secret.len());
+        let mut next = 0;
+        let mut masked = 0;
+        for line in seen.split(|&byte| byte == b'\n') {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let Some(rest) = line.strip_prefix(b"L") else {
+                continue;
+            };
+            let number: usize = std::str::from_utf8(&rest[..7]).unwrap().parse().unwrap();
+            assert_eq!(number, next, "a line was lost or reordered");
+            let body = &rest[8..];
+            match number % 64 {
+                0 => {
+                    assert_eq!(body, mask.as_bytes(), "line {number}");
+                    masked += 1;
+                }
+                _ => assert_eq!(body, filler.as_bytes(), "line {number}"),
+            }
+            next += 1;
+        }
+        assert_eq!(next, LINES);
+        assert_eq!(masked, LINES.div_ceil(64));
+    }
+
+    fn contains_end(seen: &[u8]) -> bool {
+        seen.len() >= 12 && contains(&seen[seen.len().saturating_sub(64)..], b"FLOOD-END")
+    }
+
+    /// A mirror pairmux will not attach must not leave the agent running,
+    /// held, with nothing reading it: the session refuses to start, says
+    /// why in pairmux's words, and the agent's server is gone.
+    #[test]
+    fn a_mirror_that_cannot_attach_fails_the_start_and_stops_the_agent() {
+        let Some(found) = pairmux() else { return };
+        let live = start(&found, "claude-MIRRORNO01", "sleep 60", 80, 24);
+        let mut command = live.mux.mirror_command(&found.binary);
+        // An attach pairmux refuses: a terminal that is not on the server.
+        command.args.pop();
+        command.args.push(std::ffi::OsString::from("missing"));
+        let temp = tempfile::tempdir().unwrap();
+        let started = Session::start(
+            SessionSpec {
+                id: "claude-MIRRORNO01".to_owned(),
+                name: "claude@test".to_owned(),
+                cols: 80,
+                rows: 24,
+                scrollback_bytes: 64 * 1024,
+                permission: PermState::unknown(),
+            },
+            command,
+            LaunchSpec::for_test(),
+            temp.path(),
+            SessionGuards::none(),
+            Some(MuxHost {
+                mux: live.mux.clone(),
+                binary: found.binary.clone(),
+                pid: live.pid,
+            }),
+        );
+        let Err(error) = started else {
+            panic!("a session whose mirror was refused started");
+        };
+        let error = format!("{error:#}");
+        assert!(error.contains("missing"), "{error}");
+        let pid = live.pid.unwrap();
+        // SAFETY: signal 0 tests for the process's existence and delivers
+        // nothing. The pid is one pairmux reported for the program.
+        let alive = || unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while alive() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!alive(), "the agent outlived a session that never started");
+        assert!(live.mux.probe(&found.binary).is_none());
     }
 }

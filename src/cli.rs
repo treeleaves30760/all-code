@@ -112,7 +112,7 @@ struct Cli {
     /// Without it the size is this terminal's and the page scales the
     /// agent's screen to fit its window. Only applies to a shared session:
     /// without one there is only one viewer and nothing to disagree about.
-    /// Needs pairmux 1.9.0 or newer (`uv tool install pairmux`). `--tmux` is
+    /// Needs pairmux 1.10.0 or newer (`uv tool install pairmux`). `--tmux` is
     /// its old name and still works.
     //
     // Deliberately no `env`, unlike `--share`. This flag refuses a launch
