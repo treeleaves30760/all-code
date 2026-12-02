@@ -17,7 +17,7 @@
 //! terminal attaches to it as a second, independent one. (Until 3.2 this was
 //! tmux, and the flag was `--tmux`; that spelling still works.)
 //!
-//! The two clients are not equals, and `mirror_argv`/`terminal_argv` are
+//! The two clients are not equals, and `mirror_command`/`terminal_argv` are
 //! where that is decided: the mirror is a *sizing* client (a plain
 //! `pairmux attach`) and the terminal is not (`--ignore-size`). Whose size
 //! the mirror then carries is alc's decision, not pairmux's, and it is the
@@ -36,11 +36,11 @@
 //! pairmux serves an `--ignore-size` client by rendering the screen into it
 //! at its own size, from its own emulator, as a diff of changed rows - not
 //! the program's byte stream. A sizing client gets the program's own
-//! (filtered) output after one full redraw. Two things depend on the mirror
-//! being the second kind: the secret scrubber matches contiguous bytes, so a
-//! credential re-rendered across a row boundary would reach the page
-//! unmasked, and the permission probe reads the last rows of a grid that has
-//! to be the agent's own. Between alc's own two clients the mirror is always
+//! (filtered) output - except for the rendered screens listed under "Known
+//! limits" below. Two things depend on the mirror being the second kind: the
+//! secret scrubber matches contiguous bytes, so a credential re-rendered
+//! across a row boundary would reach the page unmasked, and the permission
+//! probe reads the last rows of a grid that has to be the agent's own. Between alc's own two clients the mirror is always
 //! the terminal's size, so the rendered client is the user's own terminal -
 //! the one client alc neither scrubs nor probes. While a page holds the size
 //! that terminal shows whatever of the screen fits, anchored top-left:
@@ -48,7 +48,7 @@
 //! `alc attach` both say so; once it takes the size back the screen is its
 //! size and it fits exactly.
 //!
-//! What is weaker than tmux was, and stays that way:
+//! Known limits (the first three are where pairmux is weaker than tmux was):
 //!
 //! * A clipped terminal cannot pan. tmux could move the visible corner
 //!   (`refresh-client -L/-R/-U/-D`); pairmux has no command prompt and no
@@ -61,6 +61,23 @@
 //!   agent's output was never the interesting target.
 //! * `pairmux kill` records no exit, so a session alc had to stop by force
 //!   shows no status. alc signals the agent first (`hangup`), which does.
+//! * Even the mirror, a sizing client, is sometimes sent a rendered screen
+//!   instead of the stream: pairmux discards the client's backlog and sends
+//!   one full redraw of its own emulator's screen, row by row with a cursor
+//!   move before each row (`vt.Screen.Render`). That happens (pairmux 1.9.0,
+//!   `internal/muxd`) when the mirror attaches (`attach_server.go`, `attach`
+//!   calling `requestRedraw`); whenever the terminal's size changes while it
+//!   is attached (`server.go`, `resizeLocked` redraws every client) - which
+//!   under `--mux` is every resize alc makes: a page taking the size or being
+//!   resized while it holds it, a phone rotating, the user's terminal being
+//!   resized or `alc attach` taking the size back; and when more than 4 MiB
+//!   of output is queued for it (`push`, `clientBacklog`). In such a frame a
+//!   credential the agent printed earlier that is still on screen and wraps
+//!   across a row boundary is not contiguous, so the scrubber cannot match
+//!   it and it reaches the page, the replay buffer and the hub's emulator
+//!   unmasked. Resizes are routine, so this is not a corner case in timing;
+//!   what limits it is that the credential has to be on screen, and split
+//!   across rows, at the moment of the redraw.
 //!
 //! # Why a private server per session
 //!

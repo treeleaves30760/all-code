@@ -494,7 +494,10 @@ alc --share --mux --codex claude    # or -t
 
 That last row matters: with `--mux` your terminal shows what the agent
 actually printed, including a key it echoes. The browser still sees those
-masked.
+masked, with one known gap: whenever the session is resized (and once as it
+starts), pairmux sends the page a redrawn copy of the screen row by row, and
+a key that is on screen at that moment and wraps onto a second row can then
+reach the page unmasked.
 
 Needs pairmux 1.9.0 or newer and applies only to a shared session. Install it
 with `uv tool install pairmux` (on macOS also
