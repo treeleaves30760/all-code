@@ -428,9 +428,6 @@ session 的大小（檔案面板按鈕旁的按鈕也一樣，而設定或工作
 
 ![手機上的一般 session，附上建議改用 --mux 的提示](/img/remote/size-note.png)
 
-（這張截圖是改名前拍的，所以畫面上的指令還是舊寫法 `--tmux`；現在提示提供的是
-`alc share --mux <agent>`，兩種寫法都能用。）
-
 `--mux` 是給「你真正要用的其實是頁面那一邊」準備的。它讓 agent 跑在終端機多工器
 [pairmux](https://pairmux.treeleaves30760.com) 裡，於是你的終端機和 hub 各自以獨立的 client 連上 —— 而這一次，頁面一打開就拿走
 agent 的尺寸。調整你終端機的大小，或用 `alc attach` 接上一個，它就把尺寸拿回去；

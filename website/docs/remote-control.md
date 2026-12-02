@@ -471,9 +471,6 @@ terminal's size as soon as that terminal is resized, or when the page lets go
 
 ![A plain session on a phone, with the note that offers --mux](/img/remote/size-note.png)
 
-(The screenshot predates the rename and shows the command's old spelling,
-`--tmux`; the note now offers `alc share --mux <agent>`, and both work.)
-
 `--mux` is for when the page is the side you will actually use. It runs the
 agent inside [pairmux](https://pairmux.treeleaves30760.com), a terminal
 multiplexer, so your terminal and the hub each attach as their own client — and
