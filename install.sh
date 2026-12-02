@@ -32,125 +32,76 @@ download() {
   fi
 }
 
-tmux_ready() {
-  tmux_reason='tmux is not on PATH'
-  command_exists tmux || return 1
-  if ! tmux_version=$(tmux -V </dev/null 2>/dev/null); then
-    tmux_reason='tmux -V failed for the first tmux on PATH'
+# Matches alc's runtime check: major.minor.patch from the first line of
+# `pairmux version`, with a pre-release (1.9.0-rc.1) older than its release.
+pairmux_ready() {
+  pairmux_reason='pairmux is not on PATH'
+  command_exists pairmux || return 1
+  if ! pairmux_version=$(pairmux version </dev/null 2>/dev/null); then
+    pairmux_reason='pairmux version failed for the first pairmux on PATH'
     return 1
   fi
-  # Like alc, read major.minor from the first line, ignoring patch suffixes.
-  if printf '%s\n' "$tmux_version" | awk '
+  if printf '%s\n' "$pairmux_version" | awk '
     NR == 1 {
       sub(/^[^0-9]*/, "")
-      if (!match($0, /^[0-9]+\.[0-9]+/)) exit 1
+      if (!match($0, /^[0-9]+\.[0-9]+\.[0-9]+/)) exit 1
+      rest = substr($0, RLENGTH + 1)
       split(substr($0, 1, RLENGTH), v, ".")
-      exit !(v[1] <= 4294967295 && v[2] <= 4294967295 &&
-             (v[1] > 3 || (v[1] == 3 && v[2] >= 2)))
-    }'; then
+      if (rest != "" && rest !~ /^[-+ \t]/) exit 1
+      if (v[1] > 4294967295 || v[2] > 4294967295 || v[3] > 4294967295) exit 1
+      if (v[1] != 1) exit !(v[1] > 1)
+      if (v[2] != 9) exit !(v[2] > 9)
+      if (v[3] != 0) exit 0
+      exit (substr(rest, 1, 1) == "-")
+    }
+    END { if (NR == 0) exit 1 }'; then
     return 0
   fi
-  tmux_reason='the first tmux on PATH is older than 3.2 or its version cannot be parsed'
+  pairmux_reason='the first pairmux on PATH is older than 1.9.0 or its version cannot be parsed'
   return 1
 }
 
-tmux_warning() {
-  printf 'alc installer: warning: %s. alc is installed; only --tmux needs tmux 3.2+.\n' "$1" >&2
-  printf 'Install or upgrade manually, then check PATH and tmux -V:\n  %s\n' "$tmux_manual" >&2
-}
-
-tmux_package() {
-  # Never let a package command read a piped install script or prompt for sudo.
-  if [ "$tmux_use_sudo" = yes ]; then
-    sudo -n "$@" </dev/null
-  else
-    "$@" </dev/null
-  fi
-}
-
-install_tmux() {
-  if [ "${ALC_NO_TMUX_INSTALL:-0}" = 1 ]; then
-    printf 'Skipping tmux dependency setup (ALC_NO_TMUX_INSTALL=1).\n'
-    return
-  fi
-  if tmux_ready; then
-    printf 'tmux is ready for --tmux (3.2 or newer).\n'
-    return
-  fi
-
-  tmux_use_sudo=no
+pairmux_warning() {
+  printf 'alc installer: warning: %s. alc is installed; only alc --share --mux needs pairmux 1.9.0+ (sharing works without it).\n' "$1" >&2
+  printf 'Install or upgrade it manually, then check PATH and pairmux version:\n' >&2
+  printf '  uv tool install pairmux   (or: uv tool upgrade pairmux; get uv at https://docs.astral.sh/uv/)\n' >&2
   if [ "$os" = darwin ]; then
-    tmux_manual='brew install tmux'
-    if ! command_exists brew; then
-      tmux_warning "$tmux_reason; Homebrew is not installed (not installed automatically)"
-      return
-    fi
-    if brew list --versions tmux </dev/null >/dev/null 2>&1; then
-      tmux_manual='brew upgrade tmux'
-      set -- brew upgrade tmux
-    else
-      set -- brew install tmux
-    fi
-  else
-    tmux_manager=''
-    for candidate in apt-get dnf yum pacman zypper apk; do
-      if command_exists "$candidate"; then
-        tmux_manager=$candidate
-        break
-      fi
-    done
-    case "$tmux_manager" in
-      apt-get) set -- apt-get install -y tmux; tmux_manual='sudo apt-get update && sudo apt-get install -y tmux' ;;
-      dnf) set -- dnf install -y tmux; tmux_manual='sudo dnf install -y tmux' ;;
-      yum) set -- yum install -y tmux; tmux_manual='sudo yum install -y tmux' ;;
-      pacman) set -- pacman -S --needed --noconfirm tmux; tmux_manual='sudo pacman -S --needed tmux' ;;
-      zypper) set -- zypper --non-interactive install tmux; tmux_manual='sudo zypper install tmux' ;;
-      apk) set -- apk add --upgrade tmux; tmux_manual='sudo apk add --upgrade tmux' ;;
-      *)
-        tmux_manual='Install tmux 3.2+ with your package manager (e.g. sudo apt-get update && sudo apt-get install -y tmux).'
-        tmux_warning "$tmux_reason; no supported package manager was found"
-        return
-        ;;
-    esac
-    if [ "$(id -u)" != 0 ]; then
-      if ! command_exists sudo; then
-        tmux_warning "$tmux_reason; root privileges or sudo are required"
-        return
-      fi
-      if sudo -n -v </dev/null 2>/dev/null; then
-        tmux_use_sudo=yes
-      elif { [ -t 1 ] || [ -t 2 ]; } && ( : </dev/tty ) 2>/dev/null; then
-        # A controlling terminal is separate from the curl | sh script input.
-        if sudo -v </dev/tty; then
-          tmux_use_sudo=yes
-        else
-          tmux_warning "$tmux_reason; sudo authentication failed"
-          return
-        fi
-      else
-        tmux_warning "$tmux_reason; sudo credentials are unavailable without an interactive terminal"
-        return
-      fi
-    fi
-    if [ "$tmux_manager" = apt-get ]; then
-      if ! tmux_package apt-get update; then
-        tmux_warning 'tmux package index update failed'
-        return
-      fi
-    fi
+    printf '  brew install --cask treeleaves30760/pairmux/pairmux\n' >&2
+  fi
+  printf '  or the installer at https://pairmux.treeleaves30760.com\n' >&2
+}
+
+install_pairmux() {
+  if [ "${ALC_NO_PAIRMUX_INSTALL:-0}" = 1 ]; then
+    printf 'Skipping pairmux dependency setup (ALC_NO_PAIRMUX_INSTALL=1).\n'
+    return
+  fi
+  # ALC_NO_TMUX_INSTALL is the opt-out from when --mux used tmux; keep honouring it.
+  if [ "${ALC_NO_TMUX_INSTALL:-0}" = 1 ]; then
+    printf 'Skipping pairmux dependency setup (ALC_NO_TMUX_INSTALL=1).\n'
+    return
+  fi
+  if pairmux_ready; then
+    printf 'pairmux is ready for --mux (1.9.0 or newer).\n'
+    return
+  fi
+  if ! command_exists uv; then
+    pairmux_warning "$pairmux_reason; uv is not installed (not installed automatically)"
+    return
   fi
 
-  printf 'Installing or upgrading optional tmux using %s...\n' "$1"
-  if ! tmux_package "$@"; then
-    tmux_warning 'tmux package installation failed'
+  printf 'Installing or upgrading optional pairmux using uv...\n'
+  # Never let uv read a piped install script; it needs no sudo.
+  if ! uv tool install --upgrade pairmux </dev/null; then
+    pairmux_warning 'pairmux installation with uv failed'
   fi
   # Forget cached executable locations and verify the version alc will see,
-  # including when the manager installed tmux before reporting a later failure.
+  # including when uv installed pairmux before reporting a later failure.
   hash -r 2>/dev/null || :
-  if tmux_ready; then
-    printf 'tmux is ready for --tmux (3.2 or newer).\n'
+  if pairmux_ready; then
+    printf 'pairmux is ready for --mux (1.9.0 or newer).\n'
   else
-    tmux_warning "$tmux_reason after package installation; an older PATH entry may be hiding it"
+    pairmux_warning "$pairmux_reason after uv tool install; uv's tool directory (uv tool dir --bin) may not be on PATH yet (run: uv tool update-shell), or an older PATH entry may be hiding it"
   fi
 }
 
@@ -295,4 +246,4 @@ case "$path_status" in
     ;;
 esac
 
-install_tmux
+install_pairmux

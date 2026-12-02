@@ -72,95 +72,84 @@ function Get-AlcWindowsArchitecture {
     }
 }
 
-function Get-AlcTmuxStatus {
-    # Match alc's runtime: skip other ports, but stop at the first native port
-    # even if its version is old/unparseable. Aliases and functions do not count.
-    # Get-Command's PATH search skips quoted directories, unlike which_all.
-    # Resolve each entry explicitly, in order, without changing the session PATH.
-    # Windows split_paths treats semicolons inside quotes as part of the path,
-    # and removes quotes (even when they surround only part of an entry).
-    $pathEntries = @(
-        $entry = ''
-        $quoted = $false
-        foreach ($character in ([string]$env:Path).ToCharArray()) {
-            if ($character -eq '"') { $quoted = -not $quoted }
-            elseif ($character -eq ';' -and -not $quoted) {
-                if ($entry) { $entry }
-                $entry = ''
-            } else { $entry += $character }
-        }
-        if ($entry) { $entry }
-    )
-    $candidates = @(foreach ($entry in $pathEntries) {
-        try {
-            $name = [IO.Path]::Combine($entry, 'tmux')
-        } catch { continue }
-        Get-Command -Name ([Management.Automation.WildcardPattern]::Escape($name)) `
-            -All -CommandType Application -ErrorAction SilentlyContinue
-    })
-    $reason = 'No native Windows tmux was found on PATH'
-    foreach ($candidate in $candidates) {
-        $process = New-Object System.Diagnostics.Process
-        try {
-            $process.StartInfo.FileName = $candidate.Source
-            $process.StartInfo.Arguments = '-V'
-            $process.StartInfo.UseShellExecute = $false
-            $process.StartInfo.CreateNoWindow = $true
-            $process.StartInfo.RedirectStandardInput = $true
-            $process.StartInfo.RedirectStandardOutput = $true
-            $process.StartInfo.RedirectStandardError = $true
-            # Windows PowerShell writes the console input encoding's byte-order
-            # mark into a redirected stdin the moment the process starts, so on
-            # a UTF-8 console (code page 65001) tmux would get three bytes
-            # instead of the empty stdin alc's own probe gives it. Start it
-            # under an encoding with no preamble and put the console's back.
-            $savedInputEncoding = $null
-            try {
-                if ([Console]::InputEncoding.GetPreamble().Length -gt 0) {
-                    $savedInputEncoding = [Console]::InputEncoding
-                    [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
-                }
-            } catch { $savedInputEncoding = $null }
-            try {
-                $null = $process.Start()
-            } finally {
-                if ($null -ne $savedInputEncoding) {
-                    try { [Console]::InputEncoding = $savedInputEncoding } catch { }
-                }
-            }
-            $process.StandardInput.Close()
-            # Drain stderr concurrently so a diagnostic cannot fill the pipe.
-            $stderr = $process.StandardError.ReadToEndAsync()
-            $text = $process.StandardOutput.ReadToEnd()
-            $process.WaitForExit()
-            $null = $stderr.GetAwaiter().GetResult()
-        } catch {
-            return [pscustomobject]@{ Ready = $false; Reason = "Could not run $($candidate.Source) -V: $($_.Exception.Message)" }
-        } finally {
-            $process.Dispose()
-        }
-
-        # Runtime reads stdout even when -V exits nonzero. psmux identifies
-        # itself on its second line; -win32 must occur on the first line.
-        $firstLine = ($text -split "`n")[0].Trim()
-        if ($text.ToLowerInvariant().Contains('psmux') -or $firstLine -notmatch '-win32') {
-            $reason = 'Only psmux or non-native tmux builds were found on PATH'
-            continue
-        }
-        $match = [regex]::Match($firstLine, '^[^0-9]*([0-9]+)\.([0-9]+)')
+function Get-AlcPairmuxVersionReady {
+    # Mirrors alc's runtime check: major.minor.patch from the first word that
+    # starts with a digit; a pre-release (1.9.0-rc.1) is older than its release.
+    param([AllowNull()][string]$Text)
+    foreach ($word in @(([string]$Text) -split '\s+')) {
+        $word = $word.TrimStart('v')
+        if ($word -notmatch '^[0-9]') { continue }
+        $match = [regex]::Match($word, '^([0-9]+)\.([0-9]+)\.([0-9]+)(?:$|([-+])(.*)$)')
         [uint32]$major = 0
         [uint32]$minor = 0
+        [uint32]$patch = 0
         if (-not $match.Success -or
             -not [uint32]::TryParse($match.Groups[1].Value, [ref]$major) -or
-            -not [uint32]::TryParse($match.Groups[2].Value, [ref]$minor)) {
-            return [pscustomobject]@{ Ready = $false; Reason = "Cannot parse the first native tmux version on PATH ($($candidate.Source))" }
+            -not [uint32]::TryParse($match.Groups[2].Value, [ref]$minor) -or
+            -not [uint32]::TryParse($match.Groups[3].Value, [ref]$patch)) {
+            return $false
         }
-        if ($major -lt 3 -or ($major -eq 3 -and $minor -lt 2)) {
-            return [pscustomobject]@{ Ready = $false; Reason = "The first native tmux on PATH ($($candidate.Source)) is older than 3.2" }
-        }
-        return [pscustomobject]@{ Ready = $true; Reason = '' }
+        if ($major -ne 1) { return ($major -gt 1) }
+        if ($minor -ne 9) { return ($minor -gt 9) }
+        if ($patch -ne 0) { return $true }
+        $preRelease = $match.Groups[4].Value -eq '-' -and $match.Groups[5].Value.Length -gt 0
+        return (-not $preRelease)
     }
-    return [pscustomobject]@{ Ready = $false; Reason = $reason }
+    return $false
+}
+
+function Get-AlcPairmuxStatus {
+    # Only a real executable counts; shell aliases and functions do not.
+    $candidate = Get-Command -Name pairmux -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if (-not $candidate) {
+        return [pscustomobject]@{ Ready = $false; Reason = 'pairmux is not on PATH' }
+    }
+    $process = New-Object System.Diagnostics.Process
+    try {
+        $process.StartInfo.FileName = $candidate.Source
+        $process.StartInfo.Arguments = 'version'
+        $process.StartInfo.UseShellExecute = $false
+        $process.StartInfo.CreateNoWindow = $true
+        $process.StartInfo.RedirectStandardInput = $true
+        $process.StartInfo.RedirectStandardOutput = $true
+        $process.StartInfo.RedirectStandardError = $true
+        # Windows PowerShell writes the console input encoding's byte-order
+        # mark into a redirected stdin the moment the process starts. Start it
+        # under an encoding with no preamble and put the console's back.
+        $savedInputEncoding = $null
+        try {
+            if ([Console]::InputEncoding.GetPreamble().Length -gt 0) {
+                $savedInputEncoding = [Console]::InputEncoding
+                [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
+            }
+        } catch { $savedInputEncoding = $null }
+        try {
+            $null = $process.Start()
+        } finally {
+            if ($null -ne $savedInputEncoding) {
+                try { [Console]::InputEncoding = $savedInputEncoding } catch { }
+            }
+        }
+        $process.StandardInput.Close()
+        # Drain stderr concurrently so a diagnostic cannot fill the pipe.
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $text = $process.StandardOutput.ReadToEnd()
+        $process.WaitForExit()
+        $null = $stderr.GetAwaiter().GetResult()
+        $exitCode = $process.ExitCode
+    } catch {
+        return [pscustomobject]@{ Ready = $false; Reason = "Could not run $($candidate.Source) version: $($_.Exception.Message)" }
+    } finally {
+        $process.Dispose()
+    }
+    if ($exitCode -ne 0) {
+        return [pscustomobject]@{ Ready = $false; Reason = "pairmux version failed for the first pairmux on PATH ($($candidate.Source))" }
+    }
+    if (-not (Get-AlcPairmuxVersionReady $text)) {
+        return [pscustomobject]@{ Ready = $false; Reason = "The first pairmux on PATH ($($candidate.Source)) is older than 1.9.0 or its version cannot be parsed" }
+    }
+    return [pscustomobject]@{ Ready = $true; Reason = '' }
 }
 
 function Update-AlcSessionPath {
@@ -182,68 +171,79 @@ function Update-AlcSessionPath {
     }
 }
 
-function Install-AlcTmux {
+function Write-AlcPairmuxManual {
+    Write-Host 'alc is installed; only alc --share --mux needs pairmux 1.9.0+ (sharing works without it). Install/upgrade manually:'
+    Write-Host '  uv tool install pairmux   (or: uv tool upgrade pairmux; get uv at https://docs.astral.sh/uv/)'
+    Write-Host '  or the installer at https://pairmux.treeleaves30760.com'
+    Write-Host 'Then restart your terminal and check PATH and pairmux version.'
+}
+
+function Install-AlcPairmux {
+    if ($env:ALC_NO_PAIRMUX_INSTALL -eq '1') {
+        Write-Host 'Skipping pairmux dependency setup (ALC_NO_PAIRMUX_INSTALL=1).'
+        return
+    }
+    # ALC_NO_TMUX_INSTALL is the opt-out from when --mux used tmux; keep honouring it.
     if ($env:ALC_NO_TMUX_INSTALL -eq '1') {
-        Write-Host 'Skipping tmux dependency setup (ALC_NO_TMUX_INSTALL=1).'
+        Write-Host 'Skipping pairmux dependency setup (ALC_NO_TMUX_INSTALL=1).'
         return
     }
     $previousExitCode = Get-Variable -Name LASTEXITCODE -Scope Global -ValueOnly -ErrorAction SilentlyContinue
     try {
-        $status = Get-AlcTmuxStatus
+        $status = Get-AlcPairmuxStatus
         if ($status.Ready) {
-            Write-Host 'Native Windows tmux is ready for --tmux (3.2 or newer).'
+            Write-Host 'pairmux is ready for --mux (1.9.0 or newer).'
             return
         }
-        $winget = Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue |
+        $uv = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue |
             Select-Object -First 1
-        if (-not $winget) {
-            Write-Warning "$($status.Reason); WinGet is not installed (not installed automatically)."
+        if (-not $uv) {
+            Write-Warning "$($status.Reason); uv is not installed (not installed automatically)."
         } else {
-            Write-Host 'Installing or upgrading optional native tmux with WinGet (accepting package/source agreements)...'
+            Write-Host 'Installing or upgrading optional pairmux using uv...'
             # PowerShell 7 can turn nonzero native exits into errors. Record the
-            # actual WinGet result before any PATH refresh or version probe.
+            # actual uv result before any PATH refresh or version probe.
             $PSNativeCommandUseErrorActionPreference = $false
+            $uvExitCode = $null
             try {
                 $savedErrorActionPreference = $ErrorActionPreference
                 try {
                     # PS5.1 treats redirected native stderr as an error record.
                     $ErrorActionPreference = 'Continue'
-                    & $winget.Source install --id arndawg.tmux-windows --exact --source winget --scope user --accept-package-agreements --accept-source-agreements --disable-interactivity
-                    $wingetExitCode = $LASTEXITCODE
+                    & $uv.Source tool install --upgrade pairmux
+                    $uvExitCode = $LASTEXITCODE
                 } finally {
                     $ErrorActionPreference = $savedErrorActionPreference
                 }
-                if ($null -eq $wingetExitCode) {
-                    Write-Warning 'WinGet did not complete.'
-                } elseif ($wingetExitCode -ne 0) {
-                    Write-Warning "WinGet exited with code $wingetExitCode; installation/upgrade may have failed or this architecture may be unsupported."
+                if ($null -eq $uvExitCode) {
+                    Write-Warning 'uv did not complete.'
+                } elseif ($uvExitCode -ne 0) {
+                    Write-Warning "uv exited with code $uvExitCode; pairmux installation/upgrade may have failed."
                 }
             } catch {
-                Write-Warning "Could not run WinGet: $($_.Exception.Message)"
+                Write-Warning "Could not run uv: $($_.Exception.Message)"
             }
             try { Update-AlcSessionPath } catch {
                 Write-Warning "Could not refresh session PATH: $($_.Exception.Message)"
             }
             if ($env:ALC_NO_PATH_UPDATE -eq '1') {
-                Write-Host 'ALC_NO_PATH_UPDATE=1: session PATH was not refreshed. Restart your terminal to pick up any WinGet PATH changes.'
+                Write-Host 'ALC_NO_PATH_UPDATE=1: session PATH was not refreshed. Restart your terminal to pick up any uv PATH changes.'
             }
-            $status = Get-AlcTmuxStatus
+            $status = Get-AlcPairmuxStatus
             if ($status.Ready) {
-                Write-Host 'Native Windows tmux is ready for --tmux (3.2 or newer).'
+                Write-Host 'pairmux is ready for --mux (1.9.0 or newer).'
                 return
             }
-            Write-Warning "$($status.Reason) after WinGet; an older PATH entry may be hiding the installed port."
+            Write-Warning "$($status.Reason) after uv tool install; uv's tool directory (uv tool dir --bin) may not be on PATH yet (run: uv tool update-shell), or an older PATH entry may be hiding it."
         }
     } catch {
-        Write-Warning "Optional tmux setup failed: $($_.Exception.Message)"
+        Write-Warning "Optional pairmux setup failed: $($_.Exception.Message)"
     } finally {
         # A best-effort dependency failure must not become the installer exit
         # status in callers (including CI) that forward LASTEXITCODE.
         $global:LASTEXITCODE = $previousExitCode
     }
-    Write-Host 'alc is installed; only --tmux needs native Windows tmux 3.2+. Install/upgrade manually:'
-    Write-Host '  winget install --id arndawg.tmux-windows --exact'
-    Write-Host 'Then restart your terminal and check PATH and tmux -V. Ordinary alc and --share work without tmux.'
+    Write-AlcPairmuxManual
 }
 
 $arch = Get-AlcWindowsArchitecture
@@ -382,7 +382,7 @@ try {
         Write-Host 'Then restart PowerShell, run codex login, and: alc --codex claude'
     }
 
-    Install-AlcTmux
+    Install-AlcPairmux
 } finally {
     $resolvedTemp = [IO.Path]::GetFullPath($tempDir)
     if ($resolvedTemp.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and

@@ -72,6 +72,18 @@ jobs:
           rustflags: -D warnings
           build-warnings: warn
       - uses: Swatinem/rust-cache@v2
+      # The live --mux tests drive a real pairmux. They skip themselves when
+      # pairmux is missing or older than 1.9.0, so its install is best effort.
+      - uses: astral-sh/setup-uv@v7
+      - name: Install pairmux for the live multiplexer tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          uv tool install pairmux || true
+          uv tool dir --bin >> "$GITHUB_PATH"
+      - name: Show the pairmux version
+        shell: bash
+        run: pairmux version || true
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Link a distinct same-version host generation
         if: runner.os != 'Windows'
@@ -140,12 +152,12 @@ jobs:
           $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText((Join-Path $fixture 'checksums.txt'), "$digest  $asset`n", [Text.UTF8Encoding]::new($false))
           "ALC_TEST_RELEASE_DIR=$fixture" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Test tmux setup offline with Windows PowerShell 5.1
+      - name: Test pairmux setup offline with Windows PowerShell 5.1
         shell: powershell
-        run: ./tests/install-tmux-windows.ps1
-      - name: Test tmux setup offline with PowerShell 7
+        run: ./tests/install-pairmux-windows.ps1
+      - name: Test pairmux setup offline with PowerShell 7
         shell: pwsh
-        run: ./tests/install-tmux-windows.ps1
+        run: ./tests/install-pairmux-windows.ps1
       - name: Test installer with Windows PowerShell 5.1
         shell: powershell
         run: ./tests/install-windows.ps1
