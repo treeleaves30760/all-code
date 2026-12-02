@@ -36,7 +36,7 @@ pub(crate) use preview::settings_preview;
 use process::agent_binary_override;
 pub(crate) use process::run_session_command;
 pub use session::execute;
-pub(crate) use session::{Prepared, SessionGuards, prepare};
+pub(crate) use session::{SessionGuards, prepare};
 pub use spec::{BridgeApi, BridgePlan, FileSetup, LaunchOverrides, LaunchSpec};
 
 /// Bearer auth for a profile whose kind authenticates nothing by default but

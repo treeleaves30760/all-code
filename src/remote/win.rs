@@ -4,12 +4,8 @@
 //! Each item here exists because of something measured on a real Windows
 //! machine rather than read in documentation, and says so.
 
-use std::ffi::OsString;
 use std::io;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -18,18 +14,12 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
     SetHandleInformation,
 };
-use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows_sys::Win32::System::Console::{
     CONSOLE_MODE, CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
     CTRL_SHUTDOWN_EVENT, DISABLE_NEWLINE_AUTO_RETURN, ENABLE_VIRTUAL_TERMINAL_INPUT,
     ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, ReadConsoleW,
     STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
     SetConsoleMode,
-};
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
@@ -50,7 +40,7 @@ use windows_sys::Win32::System::Threading::{
 ///   The std handles are made non-inheritable for the length of the spawn,
 ///   so the hub gets the NUL handles std opened for it and nothing else.
 /// * `DETACHED_PROCESS` leaves the hub with no console at all, and then every
-///   console program it runs - a tmux probe, twice a second - opens a new
+///   console program it runs - a pairmux probe, twice a second - opens a new
 ///   visible console window of its own. `CREATE_NO_WINDOW` gives the hub a
 ///   console nobody can see, which those children share instead.
 ///
@@ -317,89 +307,16 @@ fn set_mode(id: STD_HANDLE, mode: CONSOLE_MODE) {
     }
 }
 
-/// The 8.3 form of `path`, which Windows keeps in plain ASCII.
-///
-/// Fails where the volume has short names turned off, which is a setting
-/// rather than an error, so the caller says what to do instead.
-pub(crate) fn short_path(path: &Path) -> io::Result<PathBuf> {
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let mut buffer = vec![0_u16; 260];
-    loop {
-        // SAFETY: `wide` is NUL-terminated and `buffer` is as long as the
-        // length passed; the call writes at most that many units.
-        let written =
-            unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) }
-                as usize;
-        if written == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // Too small: the return value is the size needed, terminator
-        // included.
-        if written >= buffer.len() {
-            buffer.resize(written, 0);
-            continue;
-        }
-        return Ok(PathBuf::from(OsString::from_wide(&buffer[..written])));
-    }
-}
-
-/// Ties `child` to this process, so that if this process ends first -
-/// however it ends - the child ends with it.
-///
-/// For the tmux pane launcher, whose pid is the one tmux reports for the
-/// pane. Something that stops that process must not leave the agent running
-/// in a pane that tmux already reports as dead. `SILENT_BREAKAWAY_OK` keeps
-/// the agent's own children out of the job, so they live and die by the
-/// ordinary console rules exactly as they would without `--tmux`; only the
-/// agent is bound to the launcher.
-///
-/// Best-effort: a process already in a job that forbids nesting refuses the
-/// assignment, and the agent then simply runs unbound.
-pub(crate) fn bind_to_this_process(child: &Child) -> Option<OwnedHandle> {
-    // SAFETY: `CreateJobObjectW` with no name and no security attributes
-    // returns a fresh handle or null; ownership passes to `OwnedHandle`,
-    // which closes it exactly once.
-    let job = unsafe {
-        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if raw.is_null() {
-            return None;
-        }
-        OwnedHandle::from_raw_handle(raw)
-    };
-    // SAFETY: a zeroed limit block is the documented "no limits" value, and
-    // only the flags field is then set.
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    limits.BasicLimitInformation.LimitFlags =
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
-    // SAFETY: both handles are open for the length of these calls, and the
-    // limit block is the type and size the information class names.
-    unsafe {
-        if SetInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            (&raw const limits).cast(),
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        ) == 0
-        {
-            return None;
-        }
-        if AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) == 0 {
-            return None;
-        }
-    }
-    Some(job)
-}
-
 /// Keeps Ctrl+C and Ctrl+Break from ending this process.
 ///
-/// Every process attached to a console receives its control events - the
-/// pane launcher and the agent it started alike. The agent decides what
-/// Ctrl+C means (most of them interrupt a turn, not exit), and the launcher
-/// dying of it instead would mark the pane dead with the agent still in it.
+/// Every process attached to a console receives its control events - this
+/// one and every child sharing its console alike. A child decides what
+/// Ctrl+C means for itself, and this process dying of it instead would leave
+/// that child running with nothing watching it (see `tunnel`).
 ///
 /// A handler routine rather than `SetConsoleCtrlHandler(NULL, TRUE)`, because
 /// the NULL form is inherited by child processes and would switch Ctrl+C off
-/// for the agent too; a routine is this process's alone.
+/// for them too; a routine is this process's alone.
 pub(crate) fn ignore_console_interrupts() {
     unsafe extern "system" fn handler(event: u32) -> windows_sys::core::BOOL {
         windows_sys::core::BOOL::from(event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT)

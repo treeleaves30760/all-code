@@ -567,7 +567,7 @@ body[data-pane="page"] #view {
    * only while app.js says a press is being answered. Left on for good, it
    * also played when a folded page was widened past 900px or a tablet turned
    * to landscape: nobody had asked for anything, a strip of bare page showed
-   * where the rail had been, and tmux was refitted through all of it. An
+   * where the rail had been, and pairmux was refitted through all of it. An
    * attach with the rail already folded lands at its final width the same
    * way. */
   body[data-pane="view"][data-rail-moving] #view {
@@ -1225,7 +1225,7 @@ body[data-pane="page"] #view {
  * is on screen.
  *
  * While this page holds the session's size ("Fit to this page", which a
- * `--tmux` page does as it opens) this box is a measurement: the fit addon
+ * `--mux` page does as it opens) this box is a measurement: the fit addon
  * reads it and the agent is told the answer. Otherwise the size is a
  * terminal's or another page's, so this box is a frame - the grid is drawn
  * at its real cols x rows, as large as the font size can make it, and
@@ -1775,8 +1775,8 @@ body[data-sizing="browser"] #terminal > .xterm {
 /* ---- file panel ----
  *
  * Beside the terminal on a wide screen, over it on a phone. No slide: on a
- * `--tmux` session the panel's width is taken from the agent's, and an
- * animated width would have tmux refitted on every frame of it. */
+ * `--mux` session the panel's width is taken from the agent's, and an
+ * animated width would have pairmux refitted on every frame of it. */
 
 .icon.small {
   width: 30px;

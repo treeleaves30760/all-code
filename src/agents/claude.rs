@@ -620,7 +620,7 @@ pub(crate) fn decide_default_model(
 ///
 /// Held by `launch::SessionGuards`, so it fires wherever a session ends -
 /// `launch::execute` reaping the child, or the hub's pump thread reaching the
-/// pty's EOF, tmux sessions included. It is a `Drop`, so `kill -9` or a lost
+/// pty's EOF, `--mux` sessions included. It is a `Drop`, so `kill -9` or a lost
 /// power supply skips it - which is why the snapshot is not only held here
 /// but also written to disk as a record (`HeldRecord`) for the length of the
 /// session. A record whose owner is gone is completed by the next alc

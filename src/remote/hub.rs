@@ -51,14 +51,13 @@ use anyhow::{Context, Result, bail};
 use crate::config::{Agent, ProviderKind, ReasoningEffort};
 use crate::launch::{self, LaunchSpec};
 use crate::remote::ctl::{
-    self, CreateRequest, CtlReply, CtlRequest, CtlStream, HubRecord, Inbound, WireSpec,
+    self, CreateRequest, CtlReply, CtlRequest, CtlStream, HubRecord, WireSpec,
 };
-use crate::remote::pane::PendingLaunches;
 use crate::remote::pty::PtyCommand;
 use crate::remote::server::{HostControl, Registry, Server};
-use crate::remote::session::{Session, SessionSpec, TmuxHost};
+use crate::remote::session::{MuxHost, Session, SessionSpec};
 use crate::remote::settings::{RemoteSettings, Secrets};
-use crate::remote::{id, tmux, wire};
+use crate::remote::{id, mux, wire};
 
 /// How long a client waits for a hub it just started to publish itself.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -76,7 +75,7 @@ const VIEWER_TICK: Duration = Duration::from_millis(250);
 const ENVELOPE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a draining hub waits for its agents to end before it stops
-/// their tmux servers itself. Well inside the ten seconds `alc hub stop`
+/// their pairmux terminals itself. Well inside the ten seconds `alc hub stop`
 /// waits for its answer.
 const DRAIN_GRACE: Duration = Duration::from_secs(3);
 
@@ -101,12 +100,6 @@ pub(crate) struct Hub {
     /// the reason the comment said `set_var`.)
     spawning: Mutex<()>,
     stop: AtomicBool,
-    /// Launches waiting for a tmux pane's launcher to collect them. Only
-    /// ever filled on Windows; see `pane`.
-    panes: PendingLaunches,
-    /// The loopback port a pane's launcher reaches this hub on.
-    #[cfg(not(unix))]
-    ctl_port: u16,
     /// Changes the names the page answers to while the hub runs.
     hosts: HostControl,
     /// Exact hostnames live tunnels are holding, one entry per hold, so two
@@ -172,9 +165,6 @@ impl Hub {
             port,
             spawning: Mutex::new(()),
             stop: AtomicBool::new(false),
-            panes: PendingLaunches::default(),
-            #[cfg(not(unix))]
-            ctl_port,
             hosts,
             held: Mutex::new(Vec::new()),
         });
@@ -219,14 +209,10 @@ impl Hub {
         // person stays attached.
         let _ = peer.set_read_timeout(Some(ENVELOPE_TIMEOUT));
         let mut reader = BufReader::new(stream);
-        let inbound = ctl::read_inbound(&mut reader, &self.secrets.ctl);
+        let inbound = ctl::read_request(&mut reader, &self.secrets.ctl);
         let _ = peer.set_read_timeout(None);
         let request = match inbound {
-            Ok(Inbound::Request(request)) => request,
-            Ok(Inbound::Pane { token }) => {
-                let _ = reply(&peer, &self.panes.answer(&token));
-                return;
-            }
+            Ok(request) => request,
             Err(error) => {
                 let _ = reply(
                     &peer,
@@ -372,14 +358,14 @@ impl Hub {
                 for session in &sessions {
                     let _ = session.kill();
                 }
-                // `kill` only asks, and for a `--tmux` session it is the
-                // session's watcher that stops the tmux server once the pane
-                // has died. This process is about to exit and take that
-                // watcher with it, so without this every drained `--tmux`
-                // session left its server behind for good: a dead pane held
-                // by `remain-on-exit`, with nothing left to end it. The
-                // agents get a moment to go the polite way first, then the
-                // servers are stopped here whether or not they did.
+                // `kill` only asks, and for a `--mux` session it is the
+                // session's watcher that stops the terminal once the agent
+                // has gone. This process is about to exit and take that
+                // watcher with it, so without this a drained `--mux` session
+                // whose agent ignored the hangup would be left running with
+                // nothing watching it. The agents get a moment to go the
+                // polite way first, then the terminals are stopped here
+                // whether or not they did.
                 let deadline = Instant::now() + DRAIN_GRACE;
                 while Instant::now() < deadline
                     && sessions.iter().any(|session| !session.has_exited())
@@ -387,7 +373,7 @@ impl Hub {
                     thread::sleep(Duration::from_millis(50));
                 }
                 for session in &sessions {
-                    session.end_tmux();
+                    session.end_mux();
                 }
                 let _ = reply(&peer, &CtlReply::Ok);
                 self.stop.store(true, Ordering::Relaxed);
@@ -583,7 +569,7 @@ impl Hub {
             rows,
             scrollback_bytes,
             permission,
-            tmux: wants_tmux,
+            mux: wants_mux,
         } = request;
         validate_create_identity(crate::runtime::scope(), generation.as_deref(), protocol)?;
         // The release check still protects the explicitly selected legacy
@@ -657,69 +643,57 @@ impl Hub {
         record.write(&self.config_dir).ok();
 
         // The agent is started here, not by `Session::start`, when it runs
-        // in tmux: the pty then hosts a `tmux attach-session` client, and the
-        // agent lives in a pane on the other side of the server.
+        // in pairmux: the pty then hosts a `pairmux attach` client, and the
+        // agent lives in a terminal on the other side of the server.
         //
-        // `prepared.spec` is what reaches the pane, untouched - the same
+        // `prepared.spec` is what reaches the agent, untouched - the same
         // argv, the same environment, the permission flag
         // `permission::arm_at_launch` put at the front of it. Only the socket
-        // and session names reach the attach client. Getting that backwards
-        // would arm the gate on tmux and leave the agent running in whatever
-        // mode it defaults to, while the card reported the rung the user
-        // asked for at the highest confidence alc has.
-        // Kept alongside `tmux` because `Session::start` takes ownership of
+        // and terminal names reach the attach client. Getting that backwards
+        // would arm the gate on pairmux and leave the agent running in
+        // whatever mode it defaults to, while the card reported the rung the
+        // user asked for at the highest confidence alc has.
+        //
+        // Kept alongside `mux` because `Session::start` takes ownership of
         // it, and the failure path below still has to reach the server.
-        let mut orphan: Option<(tmux::Tmux, PathBuf)> = None;
-        // The launch a Windows pane has yet to collect, forgotten on every
-        // failure below: it holds the provider key.
-        let mut uncollected: Option<String> = None;
-        let (command, tmux) = match wants_tmux {
+        let mut orphan: Option<(mux::Mux, PathBuf)> = None;
+        let (command, mux) = match wants_mux {
             true => {
-                let found = tmux::find_for(&self.config_dir)?;
-                let mut session = tmux::Tmux::for_session(&id)?;
-                let (pane, token) = self.pane_command(&found, &prepared, &cwd)?;
-                uncollected = token.clone();
-                // A failed `create` can still have left a server running -
-                // it refuses a launch whose credentials it could not take
-                // back out of that server's environment, which is a check
-                // made after the agent has started.
-                session
-                    .create(&found.binary, &pane, &prepared.spec, &cwd, cols, rows)
+                let found = mux::find()?;
+                let session = mux::Mux::for_session(&id, &Secrets::run_dir(&self.config_dir))?;
+                let launch = mux::Launch::agent(&prepared.program, &prepared.spec)?;
+                // A program pairmux cannot start leaves nothing behind, but
+                // any other failure may have left a server or the agent
+                // running, so the session is stopped either way.
+                let created = session
+                    .create(&found.binary, &launch, &cwd, cols, rows)
                     .inspect_err(|_| {
                         let _ = session.stop(&found.binary);
-                        if let Some(token) = &token {
-                            self.panes.forget(token);
-                        }
                     })?;
-                let command = PtyCommand {
-                    program: found.binary.clone(),
-                    // The mirror votes on the window size, and it is the
-                    // only client that does: this pty is how whoever holds
-                    // the size - a page's resize frame, or the user's
-                    // terminal taking it back - reaches tmux.
-                    args: session.mirror_argv(),
-                    // Deliberately not the launch's environment. The attach
-                    // client only needs to talk to a socket, and giving it
-                    // the provider key would put that key in a second
-                    // process for no reason at all.
-                    env: BTreeMap::new(),
-                    env_remove: vec![OsString::from("TMUX"), OsString::from("TMUX_PANE")],
-                };
+                // The mirror is the one sizing client: this pty is how
+                // whoever holds the size - a page's resize frame, or the
+                // user's terminal taking it back - reaches pairmux. Its
+                // environment is alc's own, not the launch's: the attach
+                // client only needs to talk to a socket, and giving it the
+                // provider key would put that key in a second process for no
+                // reason at all.
+                let command = session.mirror_command(&found.binary);
                 orphan = Some((session.clone(), found.binary.clone()));
-                let host = TmuxHost {
-                    tmux: session,
+                let host = MuxHost {
+                    mux: session,
                     binary: found.binary,
+                    pid: created.pid,
                 };
                 (command, Some(host))
             }
             false => (PtyCommand::agent(&prepared.program, &prepared.spec), None),
         };
 
-        // A failure from here on has to take the tmux server with it. The
-        // agent is already running in a pane at this point, with the
-        // launch's credentials in its environment, and nothing else knows
-        // the socket: the session that would have carried it never existed,
-        // so `Session::kill` cannot reach it, `alc sessions` cannot list it,
+        // A failure from here on has to take the pairmux terminal with it.
+        // The agent is already running at this point, with the launch's
+        // credentials in its environment, and nothing else knows the socket:
+        // the session that would have carried it never existed, so
+        // `Session::kill` cannot reach it, `alc sessions` cannot list it,
         // and `reap_orphans` would delete the temporary config it is still
         // reading while the agent itself carried on.
         let session = Session::start(
@@ -735,53 +709,15 @@ impl Hub {
             prepared.spec,
             &cwd,
             prepared.guards,
-            tmux,
+            mux,
         )
         .inspect_err(|_| {
             if let Some(host) = &orphan {
                 let _ = host.0.stop(&host.1);
             }
-            if let Some(token) = &uncollected {
-                self.panes.forget(token);
-            }
         })?;
         self.registry.insert(session);
         Ok(id)
-    }
-
-    /// What a `--tmux` session's pane runs, and the pane token it was given
-    /// if the launch is waiting here to be collected.
-    ///
-    /// On unix that is the agent itself, under the one-line shell that takes
-    /// tmux's address back out of its environment. On Windows it is alc's own
-    /// pane launcher, and the launch is held here until the launcher asks for
-    /// it: tmux for Windows cannot carry the agent's arguments, environment
-    /// or working directory intact (see `pane`).
-    fn pane_command(
-        &self,
-        found: &tmux::Found,
-        prepared: &launch::Prepared,
-        cwd: &Path,
-    ) -> Result<(tmux::PaneCommand, Option<String>)> {
-        #[cfg(unix)]
-        {
-            let _ = (found, cwd);
-            Ok((
-                tmux::PaneCommand::agent(&prepared.program, &prepared.spec),
-                None,
-            ))
-        }
-        #[cfg(not(unix))]
-        {
-            let launch =
-                crate::remote::pane::PaneLaunch::resolve(&prepared.program, &prepared.spec, cwd)?;
-            let token = self.panes.hold(launch)?;
-            let launcher = found.materialized_launcher(&self.config_dir)?;
-            Ok((
-                tmux::PaneCommand::launcher(&launcher, self.ctl_port, &token),
-                Some(token),
-            ))
-        }
     }
 
     /// Removes exited sessions once their cards have had time to be read,
@@ -790,9 +726,6 @@ impl Hub {
         let mut exited: BTreeMap<String, Instant> = BTreeMap::new();
         while !self.stop.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_secs(1));
-            // A pane launch expires on a clock, not only when the next one
-            // is held or taken: it carries the provider key.
-            self.panes.expire();
             for card in self.registry.cards() {
                 if card.state != wire::SessionState::Exited {
                     continue;

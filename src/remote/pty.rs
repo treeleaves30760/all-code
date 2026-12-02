@@ -30,31 +30,97 @@ use crate::remote::wire::ExitInfo;
 /// What to run under the pty.
 ///
 /// Separate from `LaunchSpec` because the two stopped being the same thing
-/// when `--tmux` landed: an ordinary session runs the agent here, but a tmux
-/// session runs a `tmux attach-session` client, and the agent - with the
-/// launch's environment, credentials included - lives in a pane on the other
-/// side of the tmux server. Handing the attach client the agent's
-/// environment would put the provider key in a process that has no use for
-/// it, so the two are built separately and this is what they have in common.
+/// when `--mux` landed: an ordinary session runs the agent here, but a
+/// `--mux` session runs a `pairmux attach` client, and the agent - with the
+/// launch's environment, credentials included - lives in a pairmux terminal
+/// on the other side of a pairmux server. Handing the attach client the
+/// agent's environment would put the provider key in a process that has no
+/// use for it, so the two are built separately and this is what they have
+/// in common.
 #[derive(Debug, Clone)]
 pub(crate) struct PtyCommand {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub env: BTreeMap<OsString, OsString>,
     pub env_remove: Vec<OsString>,
+    /// Start from an empty environment rather than this process's own.
+    ///
+    /// Set for the mirror's `pairmux attach` client, whose environment alc
+    /// builds from nothing (`mux::Mux::environment`): the hub inherited the
+    /// environment of whichever shell shared first, provider keys and all,
+    /// and nothing of that belongs in a multiplexer client.
+    pub clear_env: bool,
 }
 
 impl PtyCommand {
     /// The agent itself, run directly - what every session did before
-    /// `--tmux`, and what one still does without it.
+    /// `--mux`, and what one still does without it.
     pub(crate) fn agent(program: &Path, spec: &LaunchSpec) -> Self {
         Self {
             program: program.to_path_buf(),
             args: spec.args.clone(),
             env: spec.env.clone(),
             env_remove: spec.env_remove.clone(),
+            clear_env: false,
         }
     }
+
+    /// The complete environment `PtyHost::spawn` starts this command with.
+    ///
+    /// Read off the very builder `spawn` uses, so the two cannot drift: the
+    /// base environment portable-pty starts from (this process's, plus
+    /// `SHELL` on unix and the registry's user and system variables on
+    /// Windows), the command's own variables over it, its removals, the
+    /// `TERM`/`COLORTERM` defaults, and `TMUX` taken away. This is what a
+    /// `--mux` session hands its agent on `pairmux new --env-stdin`, so the
+    /// agent's environment is the one a plain shared session gives it.
+    ///
+    /// Entries that are not valid Unicode are left out - portable-pty does
+    /// not list them - where `spawn` would pass them through on unix.
+    pub(crate) fn environment(&self) -> Vec<(String, String)> {
+        builder(self, Path::new("."))
+            .iter_full_env_as_str()
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect()
+    }
+}
+
+/// The portable-pty command for `command`, environment and all.
+///
+/// One function for both `PtyHost::spawn` and `PtyCommand::environment`, so
+/// what a plain session's agent is started with and what a `--mux` session's
+/// agent is handed are the same thing by construction.
+fn builder(command: &PtyCommand, cwd: &Path) -> CommandBuilder {
+    let mut builder = CommandBuilder::new(&command.program);
+    builder.args(&command.args);
+    if command.clear_env {
+        builder.env_clear();
+    }
+    for (name, value) in &command.env {
+        builder.env(name, value);
+    }
+    for name in &command.env_remove {
+        builder.env_remove(name);
+    }
+    builder.cwd(cwd);
+    // Agents ask the terminal what it can do before they draw. Without
+    // these they fall back to a monochrome, seven-bit rendering that
+    // looks broken next to the same agent run directly.
+    if !command.env.contains_key(OsStr::new("TERM")) {
+        builder.env("TERM", "xterm-256color");
+    }
+    if !command.env.contains_key(OsStr::new("COLORTERM")) {
+        builder.env("COLORTERM", "truecolor");
+    }
+    // The pty is nobody's tmux pane, whatever the hub or the launching
+    // shell was started inside. Claude Code reads `TMUX` as "a
+    // multiplexer that may drop 24-bit colour" and falls back to the
+    // 256-colour palette, which shifts every colour it draws - its
+    // orange becomes a salmon pink and its greys turn warm - on a page
+    // that renders 24-bit colour perfectly well.
+    builder.env_remove("TMUX");
+    builder.env_remove("TMUX_PANE");
+    builder
 }
 
 /// A live agent process and its pty master.
@@ -96,32 +162,7 @@ impl PtyHost {
             })
             .context("failed to open a pseudo-terminal for the session")?;
 
-        let mut builder = CommandBuilder::new(program);
-        builder.args(&command.args);
-        for (name, value) in &command.env {
-            builder.env(name, value);
-        }
-        for name in &command.env_remove {
-            builder.env_remove(name);
-        }
-        builder.cwd(cwd);
-        // Agents ask the terminal what it can do before they draw. Without
-        // these they fall back to a monochrome, seven-bit rendering that
-        // looks broken next to the same agent run directly.
-        if !command.env.contains_key(OsStr::new("TERM")) {
-            builder.env("TERM", "xterm-256color");
-        }
-        if !command.env.contains_key(OsStr::new("COLORTERM")) {
-            builder.env("COLORTERM", "truecolor");
-        }
-        // The pty is nobody's tmux pane, whatever the hub or the launching
-        // shell was started inside. Claude Code reads `TMUX` as "a
-        // multiplexer that may drop 24-bit colour" and falls back to the
-        // 256-colour palette, which shifts every colour it draws - its
-        // orange becomes a salmon pink and its greys turn warm - on a page
-        // that renders 24-bit colour perfectly well.
-        builder.env_remove("TMUX");
-        builder.env_remove("TMUX_PANE");
+        let builder = builder(command, cwd);
 
         let child = pair
             .slave
@@ -255,8 +296,8 @@ const EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 /// itself is closed, and portable-pty closes it only when the master is
 /// dropped - which the session holds for as long as it runs. So an agent
 /// that exited left its session reading for ever - measured: `Running` on
-/// the card, the terminal still attached, a `--tmux` mirror's pump stuck
-/// after its tmux client had gone. Dropping the master here closes it;
+/// the card, the terminal still attached, a multiplexed session's mirror
+/// pump stuck after its attach client had gone. Dropping the master here closes it;
 /// conhost then sends whatever it had not yet drawn and closes the pipe, and
 /// `Session::pump` finishes the session the same way it does everywhere
 /// else.
@@ -301,9 +342,9 @@ fn close_when_the_child_exits(
 /// makes conhost start by asking the terminal on the other end where the
 /// cursor is (`ESC [ 6 n`) and hold back all output until it hears. The hub
 /// is not a terminal and nothing in it answered, so a session was stuck until
-/// some viewer's own terminal happened to reply - measured: a `--tmux`
-/// mirror's pty printed those four bytes and nothing else, for ever, and its
-/// tmux client never attached. A plain session was freed by whichever
+/// some viewer's own terminal happened to reply - measured: a multiplexed
+/// session's mirror pty printed those four bytes and nothing else, for ever,
+/// and its attach client never attached. A plain session was freed by whichever
 /// terminal answered first, with that terminal's cursor rather than the
 /// session's, and a second viewer's answer then arrived at the agent as
 /// typed text.
@@ -315,8 +356,8 @@ fn close_when_the_child_exits(
 /// mode (`?9001h`) and focus reports (`?1004h`) - and those are declined by
 /// being kept from the viewers too. Both are requests to the terminal
 /// hosting conhost, which is the hub, and a viewer that honoured them would
-/// answer the wrong party: under `--tmux` a viewer's keystrokes go to the
-/// agent's pane rather than back through this conhost, so the page's focus
+/// answer the wrong party: under `--mux` a viewer's keystrokes go to the
+/// agent's terminal rather than back through this conhost, so the page's focus
 /// reports would reach the agent as typed text, and the mode scanner would
 /// take `?1004h` for the agent asking. conhost works without either.
 ///

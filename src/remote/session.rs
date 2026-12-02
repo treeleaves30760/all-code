@@ -26,12 +26,12 @@ use crate::config::Agent;
 use crate::launch::{LaunchSpec, SessionGuards};
 use crate::remote::caps::{Confidence, caps};
 use crate::remote::fanout::{Fanout, Frame, Subscription};
+use crate::remote::mux::Mux;
 use crate::remote::permission::{PermState, probe};
 use crate::remote::pty::{PtyCommand, PtyHost};
 use crate::remote::ring::SeqRing;
 use crate::remote::screen::{ModeScanner, semicolon_colours};
 use crate::remote::scrub::SecretScrubber;
-use crate::remote::tmux::Tmux;
 use crate::remote::utf8::Utf8Chunker;
 use crate::remote::wire::{
     ExitInfo, NoticeLevel, OP_OUTPUT, OP_SNAPSHOT, ServerFrame, SessionCard, SessionState,
@@ -47,28 +47,41 @@ const SCROLLBACK_LINES: usize = 1_000;
 /// agent is drained in one syscall rather than several.
 const READ_CHUNK: usize = 8 * 1024;
 
-/// How often a tmux-hosted session is asked whether its agent is still
-/// alive. A poll rather than a hook: it is one short-lived tmux client
-/// twice a second against a socket on the same machine, and a hook would
-/// mean a shell command tmux runs on alc's behalf with no way to report a
-/// failure back.
-const TMUX_POLL: Duration = Duration::from_millis(500);
+/// How often a `--mux` session is asked whether its agent is still alive.
+/// A poll rather than a hook: it is one short-lived `pairmux peek` - a few
+/// milliseconds - twice a second against a socket on the same machine.
+const MUX_POLL: Duration = Duration::from_millis(500);
 
-/// How many unanswered probes in a row mean the tmux server is really gone.
+/// How long an agent `kill` sent a hangup has to end before its terminal is
+/// stopped by force.
+const HANGUP_GRACE: Duration = Duration::from_secs(2);
+
+/// How many unanswered probes in a row mean the session's terminal is really
+/// gone.
 const UNANSWERED_PROBES: u32 = 3;
 
-/// The tmux session an agent runs in, and the binary to talk to it with.
+/// How long the pump waits, once the mirror has ended, for pairmux to list
+/// the agent as dead. The mirror's attach client ends when the program
+/// does, and can get there a moment before the server has said so.
+const EXIT_SETTLE: Duration = Duration::from_secs(2);
+
+/// The pairmux terminal an agent runs in, and the binary to talk to it with.
 ///
 /// Once this is present, four things stop coming from the pty and start
-/// coming from tmux, because the pty's child is now a `tmux attach-session`
+/// coming from pairmux, because the pty's child is now a `pairmux attach`
 /// client rather than the agent: how the agent exited (a client exits 0
-/// whatever the agent did), how to stop it (signalling the client only
-/// detaches the mirror and leaves the agent running unwatched), which pid to
-/// show on the card, and how a viewer's keystrokes are delivered (bytes
-/// written to a tmux client are parsed as keys first - see `Session::input`).
-pub(crate) struct TmuxHost {
-    pub tmux: Tmux,
+/// whatever the agent did), how to stop it (signalling the client only ends
+/// the mirror and leaves the agent running unwatched), which pid to show on
+/// the card, and how a viewer's keystrokes are delivered (bytes written to
+/// an attach client go through its prefix handling first - see
+/// `Session::input`).
+pub(crate) struct MuxHost {
+    pub mux: Mux,
     pub binary: PathBuf,
+    /// The agent's pid as `pairmux new` reported it, so the card - and
+    /// `kill`'s hangup - have it from the first moment, before the watcher
+    /// has polled once.
+    pub pid: Option<u32>,
 }
 
 /// Everything about a session that is decided before it starts.
@@ -89,14 +102,14 @@ pub(crate) struct SessionSpec {
 /// wins. A page acts by asking to `take` it, a terminal by being resized or
 /// by `alc attach` putting it on the session. What differs between the two
 /// kinds is only which side acts first by default - the page decides that
-/// (`wantsFit` in `app.js`): a `--tmux` page takes the size as it opens, a
+/// (`wantsFit` in `app.js`): a `--mux` page takes the size as it opens, a
 /// plain one waits to be asked - so nothing here branches on the kind except
 /// what a page going away means (`Session::viewer_left`).
 struct Fit {
     /// The page viewer holding it, or `None` while the terminal does.
     ///
-    /// Under `--tmux` this can name a page that has since disconnected: its
-    /// leaving does not move the window (see `viewer_left`), so the size is
+    /// Under `--mux` this can name a page that has since disconnected: its
+    /// leaving does not move the terminal (see `viewer_left`), so the size is
     /// still the one that page set, and saying so is the honest answer until
     /// somebody else acts.
     holder: Option<u64>,
@@ -133,20 +146,21 @@ pub(crate) struct Session {
     /// terminal taking it back cannot interleave into a pty at the page's
     /// size with nobody holding it.
     fit: Mutex<Fit>,
-    /// The tmux session hosting the agent, when the launch asked for one.
-    tmux: Option<TmuxHost>,
-    /// The agent pid tmux last reported, refreshed by the watcher.
+    /// The pairmux terminal hosting the agent, when the launch asked for one.
+    mux: Option<MuxHost>,
+    /// The agent pid pairmux last reported, refreshed by the watcher.
     ///
     /// Cached rather than asked for on demand because it is read on every
     /// card - which is every session list, every notice and every viewer
     /// joining - and `Registry::cards` builds those while holding the
-    /// registry's own lock. Forking a tmux client per session in there would
-    /// put a process spawn per session behind that lock on every page
+    /// registry's own lock. Running a pairmux client per session in there
+    /// would put a process spawn per session behind that lock on every page
     /// refresh.
-    tmux_pid: Mutex<Option<u32>>,
-    /// Set by `kill`, so the watcher escalates from asking the agent to stop
-    /// to stopping the server it runs in.
-    killing: AtomicBool,
+    mux_pid: Mutex<Option<u32>>,
+    /// When `kill` asked the agent to stop, so the watcher escalates from
+    /// asking to stopping the terminal it runs in once the agent has had
+    /// `HANGUP_GRACE` to go.
+    killing: Mutex<Option<std::time::Instant>>,
     seq: AtomicU64,
     warned_clipboard: AtomicBool,
 
@@ -186,7 +200,7 @@ impl Session {
         spec: LaunchSpec,
         cwd: &Path,
         guards: SessionGuards,
-        tmux: Option<TmuxHost>,
+        mux: Option<MuxHost>,
     ) -> Result<Arc<Self>> {
         let SessionSpec {
             id,
@@ -232,13 +246,15 @@ impl Session {
             // Seeded from creation rather than left for the watcher's first
             // poll: a card built in the half second before that would
             // otherwise report a session with no pid at all.
-            tmux_pid: Mutex::new(
-                tmux.as_ref()
-                    .and_then(|host| host.tmux.probe(&host.binary))
-                    .and_then(|snapshot| snapshot.pane_pid),
-            ),
-            tmux,
-            killing: AtomicBool::new(false),
+            mux_pid: Mutex::new(mux.as_ref().and_then(|host| {
+                host.pid.or_else(|| {
+                    host.mux
+                        .probe(&host.binary)
+                        .and_then(|snapshot| snapshot.pid)
+                })
+            })),
+            mux,
+            killing: Mutex::new(None),
             seq: AtomicU64::new(0),
             warned_clipboard: AtomicBool::new(false),
             exit: Mutex::new(None),
@@ -251,75 +267,88 @@ impl Session {
             .spawn(move || pump.pump(reader))
             .context("failed to start the session's output thread")?;
 
-        if session.tmux.is_some() {
+        if session.mux.is_some() {
             let watcher = Arc::clone(&session);
             thread::Builder::new()
-                .name(format!("alc-tmux-{}", session.id))
-                .spawn(move || watcher.watch_tmux())
-                .context("failed to start the session's tmux watcher")?;
+                .name(format!("alc-mux-{}", session.id))
+                .spawn(move || watcher.watch_mux())
+                .context("failed to start the session's pairmux watcher")?;
         }
 
         Ok(session)
     }
 
-    /// Watches the tmux session, because the pty can no longer be the thing
-    /// that says when the agent is gone.
+    /// Watches the pairmux terminal, because the pty can no longer be the
+    /// thing that says how the agent ended.
     ///
-    /// With `remain-on-exit` on, a dead agent leaves its pane in place, so
-    /// nothing closes and no client sees EOF. This is what notices, records
-    /// the agent's real exit status, and then stops the server - which is
-    /// what finally gives every client its EOF and lets `pump` finish the
+    /// The mirror's attach client exits 0 when the agent does, whatever the
+    /// agent did, so the pty's own exit says nothing. This is what reads the
+    /// agent's real exit status from pairmux, records it, and then stops the
+    /// session - which ends every client still attached (the user's
+    /// terminal returns to its shell here) and lets `pump` finish the
     /// session the same way it always has.
     ///
     /// It also records the agent's pid, which the card shows.
-    fn watch_tmux(self: Arc<Self>) {
-        let Some(host) = self.tmux.as_ref() else {
+    fn watch_mux(self: Arc<Self>) {
+        let Some(host) = self.mux.as_ref() else {
             return;
         };
-        // One unanswered probe is not proof of anything: tmux can refuse a
-        // client under fd pressure, and a watcher that gave up on the first
-        // one would leave the session reported as Running for ever, with
-        // nothing left to notice the agent had gone.
+        // One unanswered probe is not proof of anything: a client can fail
+        // under fd pressure, and a watcher that gave up on the first one
+        // would leave the session reported as Running for ever, with nothing
+        // left to notice the agent had gone.
         let mut unanswered = 0;
         loop {
-            match host.tmux.probe(&host.binary) {
+            match host.mux.probe_ended(&host.binary) {
                 Some(snapshot) => {
                     unanswered = 0;
-                    if let Ok(mut pid) = self.tmux_pid.lock() {
-                        *pid = snapshot.pane_pid.or(*pid);
+                    if let Ok(mut pid) = self.mux_pid.lock() {
+                        *pid = snapshot.pid.or(*pid);
                     }
-                    if let Some(exit) = snapshot.exit {
-                        self.record_exit(exit);
-                        // Ends the session, which detaches every client and
-                        // stops the server. The user's own terminal, attached
-                        // as its own tmux client, returns to their shell here.
-                        let _ = host.tmux.stop(&host.binary);
+                    if snapshot.dead {
+                        // No exit record means `pairmux kill` ended it - by
+                        // hand, or by `stop` below - which leaves nothing to
+                        // say about how.
+                        self.record_exit(snapshot.exit.unwrap_or(ExitInfo {
+                            code: None,
+                            signal: None,
+                        }));
+                        let _ = host.mux.stop(&host.binary);
                         return;
                     }
-                    // `kill` asked the agent to stop and it is still here.
-                    // Waiting longer would mean `alc kill`, `alc hub stop
-                    // --drain` and the page's stop button each reporting they
-                    // stopped something that carried on running.
-                    if self.killing.load(Ordering::Acquire) {
-                        let _ = host.tmux.stop(&host.binary);
+                    // `kill` asked the agent to stop and it is still here
+                    // after its grace. Waiting longer would mean `alc kill`,
+                    // `alc hub stop --drain` and the page's stop button each
+                    // reporting they stopped something that carried on
+                    // running. Not before the grace: escalating the moment
+                    // the hangup was sent would race it, and `pairmux kill`
+                    // getting there first records no exit at all.
+                    if self.kill_requested_for(HANGUP_GRACE) {
+                        let _ = host.mux.stop(&host.binary);
                         return;
                     }
                 }
                 None => {
                     // A stop that was asked for and cannot be confirmed is
-                    // still a stop: the pane may be gone with the server
-                    // behind it, or tmux may simply not be answering, and
-                    // either way leaving the agent running is the one
-                    // outcome `kill` must not produce.
-                    if self.killing.load(Ordering::Acquire) {
-                        let _ = host.tmux.stop(&host.binary);
+                    // still a stop: the terminal may be gone with its state,
+                    // or pairmux may simply not be answering, and either way
+                    // leaving the agent running is the one outcome `kill`
+                    // must not produce. Not on the first miss, though: a
+                    // probe can fail for a moment under load, and stopping
+                    // the terminal then would beat the hangup to it.
+                    unanswered += 1;
+                    if self.kill_requested_for(HANGUP_GRACE)
+                        || (unanswered >= UNANSWERED_PROBES
+                            && self.kill_requested_for(Duration::ZERO))
+                    {
+                        let _ = host.mux.stop(&host.binary);
                         return;
                     }
-                    unanswered += 1;
                     if unanswered >= UNANSWERED_PROBES {
-                        // The server is gone - `alc kill`, or someone
-                        // reaching for tmux directly. `pump` has its EOF
-                        // already; there is nothing left to watch.
+                        // The terminal and its state are gone - `alc kill`,
+                        // or someone reaching for pairmux directly. `pump`
+                        // has its EOF already; there is nothing left to
+                        // watch.
                         return;
                     }
                 }
@@ -327,16 +356,16 @@ impl Session {
             if self.has_exited() {
                 return;
             }
-            thread::sleep(TMUX_POLL);
+            thread::sleep(MUX_POLL);
         }
     }
 
     /// Records how the agent ended, unless something already has.
     ///
-    /// Two threads can reach this: the tmux watcher, which has the agent's
-    /// own status, and `pump`, which only has the tmux client's. First write
-    /// wins, and the watcher always gets there first because it is what
-    /// stops the server that gives `pump` its EOF.
+    /// Two threads can reach this: the pairmux watcher and `pump`, each with
+    /// the status pairmux recorded - `pump` reads it too once the mirror has
+    /// ended, and the pty's own status is only the attach client's. First
+    /// write wins, and both write the same answer.
     fn record_exit(&self, exit: ExitInfo) {
         if let Ok(mut slot) = self.exit.lock()
             && slot.is_none()
@@ -446,28 +475,14 @@ impl Session {
             }
         }
 
-        // A tmux session's pty child is a `tmux attach-session` client, and a
+        // A `--mux` session's pty child is a `pairmux attach` client, and a
         // client's exit status says nothing about the agent: it is 0 whether
-        // the agent finished, failed, or was stopped from the page. The
-        // watcher has already recorded the real one - and if EOF arrived for
-        // any other reason, this is where alc finds out the agent is still
-        // running with nobody left watching it.
-        if let Some(host) = self.tmux.as_ref() {
-            if let Some(snapshot) = host.tmux.probe(&host.binary) {
-                match snapshot.exit {
-                    Some(exit) => self.record_exit(exit),
-                    // Something detached the mirror without ending the
-                    // session - `tmux detach-client`, or a stray kill of that
-                    // one process. Leaving it would strand the agent: the
-                    // guards below tear down the Codex adapter and delete the
-                    // temporary config it is still using, and the card is
-                    // about to say the session ended. Stopping it is the only
-                    // answer that keeps those two stories the same.
-                    None => {
-                        let _ = host.tmux.stop(&host.binary);
-                    }
-                }
-            }
+        // the agent finished, failed, or was stopped from the page. pairmux
+        // has the real one - and if EOF arrived for any other reason, this
+        // is where alc finds out the agent is still running with nobody
+        // left watching it.
+        if let Some(host) = self.mux.as_ref() {
+            self.settle_mux_exit(host);
             self.record_exit(ExitInfo {
                 code: None,
                 signal: None,
@@ -507,6 +522,50 @@ impl Session {
         drop(guards);
     }
 
+    /// Whether `kill` asked the agent to stop at least `grace` ago.
+    fn kill_requested_for(&self, grace: Duration) -> bool {
+        self.killing
+            .lock()
+            .ok()
+            .and_then(|killing| *killing)
+            .is_some_and(|since| since.elapsed() >= grace)
+    }
+
+    /// Reads how a `--mux` session's agent ended, once the mirror is gone.
+    ///
+    /// The mirror's attach client ends when the program does, and may get
+    /// there a moment before pairmux lists the program dead, so a terminal
+    /// still reported alive is asked again for a short while before it is
+    /// believed. One that stays alive had its mirror detached some other way
+    /// (a stray kill of that one process, say) and is stopped: the guards
+    /// `pump` drops next tear down the Codex adapter and delete the
+    /// temporary config the agent is still using, and the card is about to
+    /// say the session ended. Stopping it is the only answer that keeps
+    /// those two stories the same.
+    fn settle_mux_exit(&self, host: &MuxHost) {
+        let deadline = std::time::Instant::now() + EXIT_SETTLE;
+        loop {
+            match host.mux.probe_ended(&host.binary) {
+                Some(snapshot) if snapshot.dead => {
+                    self.record_exit(snapshot.exit.unwrap_or(ExitInfo {
+                        code: None,
+                        signal: None,
+                    }));
+                    let _ = host.mux.stop(&host.binary);
+                    return;
+                }
+                // Gone along with its state: the watcher, or `kill`, has
+                // already finished with it.
+                None => return,
+                Some(_) if std::time::Instant::now() >= deadline => {
+                    let _ = host.mux.stop(&host.binary);
+                    return;
+                }
+                Some(_) => thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
+
     /// The folder the agent was started in, which is the root of what the
     /// page's file panel can open.
     pub(crate) fn cwd(&self) -> &Path {
@@ -541,16 +600,16 @@ impl Session {
         let caps = caps(self.agent);
         // `probe` reads the last lines, where an agent renders its mode
         // line, and the emulator's last lines are the bottom of the screen
-        // in both modes now. Under `--tmux` that holds because the mirror is
-        // the client that votes on the window size, so the grid alc is
-        // feeding is the window - there is no band of tmux padding along the
-        // bottom to read instead.
+        // in both modes now. Under `--mux` that holds because the mirror is
+        // the client that sizes the terminal, so the grid alc is feeding is
+        // the agent's own screen - not one pairmux re-rendered for another
+        // size.
         //
         // This used to be trimmed to the window's row count, and that trim
         // was wrong: `avt::Vt::text()` returns the scrollback as well as the
         // screen, oldest line first, so keeping the first N lines of it read
         // the top of the scrollback rather than the bottom of the screen.
-        // Any tmux session with more than a screenful of output behind it
+        // Any multiplexed session with more than a screenful of output behind it
         // probed a mode line that had scrolled away minutes ago. Nothing
         // needs it now, so it is gone rather than fixed.
         let screen = self.vt.lock().map(|vt| vt.text()).unwrap_or_default();
@@ -598,8 +657,8 @@ impl Session {
             model: self.model.clone(),
             effort: self.effort.clone(),
             cwd: self.cwd.clone(),
-            // The agent's pid, which under `--tmux` is the pane's rather
-            // than the pty child's - the pty child is only the mirror.
+            // The agent's pid, which under `--mux` is the program pairmux
+            // started rather than the pty child - that is only the mirror.
             pid: self.agent_pid(),
             state: if exit.is_some() {
                 SessionState::Exited
@@ -613,7 +672,7 @@ impl Session {
             started_at: self.started_at,
             unsandboxed: !caps(self.agent).sandboxed,
             permission: self.permission(),
-            tmux: self.tmux.as_ref().map(|host| host.tmux.clone()),
+            mux: self.mux.as_ref().map(|host| host.mux.clone()),
             fitted: self.page_fitted(),
         }
     }
@@ -627,12 +686,12 @@ impl Session {
     ///
     /// Read from what the watcher last saw rather than asked for here: this
     /// runs inside `Registry::cards`, which holds the registry's lock while
-    /// it builds every card, and a tmux client forked per session in there
+    /// it builds every card, and a pairmux client run per session in there
     /// would put a process spawn per session behind that lock on every page
     /// refresh.
     fn agent_pid(&self) -> Option<u32> {
-        match self.tmux.is_some() {
-            true => self.tmux_pid.lock().ok().and_then(|pid| *pid),
+        match self.mux.is_some() {
+            true => self.mux_pid.lock().ok().and_then(|pid| *pid),
             false => self.pty.process_id(),
         }
     }
@@ -669,19 +728,18 @@ impl Session {
 
     /// Delivers a viewer's keystrokes to the agent.
     ///
-    /// A tmux session's pty belongs to the mirror's tmux *client*, and bytes
-    /// written to a tmux client are parsed as keys before they are anything
-    /// else. A viewer who sent the prefix would get tmux's command prompt,
-    /// and `:run-shell` from there is a shell that alc's permission ceiling
-    /// and its escalation gate never see - a browser holding the operator
-    /// link is deliberately less trusted than that. `Tmux::send` hands the
-    /// bytes to the pane instead, where the prefix is only a byte again.
+    /// A `--mux` session's pty belongs to the mirror's `pairmux attach`
+    /// *client*, and bytes written to it go through its prefix handling
+    /// before they are anything else: a viewer's Ctrl-b would be swallowed
+    /// with the key after it, and Ctrl-b `d` would detach the mirror - which
+    /// would end the session for every viewer. `Mux::send` hands the bytes
+    /// to the program instead, where the prefix is only a byte again.
     ///
     /// Every write that carries a viewer's bytes goes through here,
     /// `permission::apply`'s mode changes included.
     pub(crate) fn input(&self, data: &[u8]) -> Result<()> {
-        match self.tmux.as_ref() {
-            Some(host) => host.tmux.send(&host.binary, data),
+        match self.mux.as_ref() {
+            Some(host) => host.mux.send(&host.binary, data),
             None => self.pty.write(data),
         }
     }
@@ -713,21 +771,20 @@ impl Session {
     /// took it back, or another page took it - draws the session's real grid
     /// framed instead of moving it. A frame without `take` from such a page
     /// is ignored; only the holder's own resizes, or a deliberate take ("Fit
-    /// to this page", which `--tmux` pages do as they open), move the grid.
+    /// to this page", which `--mux` pages do as they open), move the grid.
     ///
-    /// Under `--tmux` resizing this pty is the whole mechanism. The pty's
-    /// child is the mirror's `tmux attach-session` client, so the kernel
-    /// raises SIGWINCH in it, the client reports its new size, and
-    /// `window-size smallest` with the mirror as the only voter makes the
-    /// window exactly this - which keeps the mirror the window's size, the
-    /// property the scrubber and the permission probe rely on (see `tmux`).
+    /// Under `--mux` resizing this pty is the whole mechanism. The pty's
+    /// child is the mirror's `pairmux attach` client, so it sees the new
+    /// size, reports it, and as the only sizing client makes the terminal
+    /// exactly this - which keeps the mirror the terminal's size, the
+    /// property the scrubber and the permission probe rely on (see `mux`).
     ///
     /// Several operator pages on one session take turns the same way: the
     /// page that took the size last holds it, and the one it took it from is
     /// told (`Size::holder`) and draws framed until it takes it back.
     ///
-    /// The clamps match `tmux::create`'s `-x`/`-y`, so a phone cannot ask
-    /// for a window narrower than the pane can hold.
+    /// The clamps match `Mux::create`'s `--size`, so a phone cannot ask for
+    /// a terminal narrower than the agent can draw in.
     pub(crate) fn resize_from_viewer(
         &self,
         viewer: Option<u64>,
@@ -753,7 +810,7 @@ impl Session {
     /// `None`, any page) was holding it: "Give the size back".
     ///
     /// The size handed back is the one a terminal last stated. Under
-    /// `--tmux` that terminal may have detached since; the window then sits
+    /// `--mux` that terminal may have detached since; the terminal then sits
     /// at the size it last had, which is still the most useful answer
     /// available, and the next terminal to attach or resize states its own.
     pub(crate) fn release_viewer(&self, viewer: Option<u64>) -> Result<()> {
@@ -777,15 +834,15 @@ impl Session {
     /// pty, and leaving it at the size of a page nobody is looking at would
     /// leave it wrapped for nothing.
     ///
-    /// Under `--tmux` it moves nothing. The page is what somebody asking for
-    /// `--tmux` is using, and a connection that blinked is not a decision:
+    /// Under `--mux` it moves nothing. The page is what somebody asking for
+    /// `--mux` is using, and a connection that blinked is not a decision:
     /// resizing the agent because a phone locked its screen would make it
     /// redraw twice for a reconnect that takes it straight back. The holder
-    /// is left naming the page too, since the window is still the size it
+    /// is left naming the page too, since the terminal is still the size it
     /// set. Only an explicit "Give the size back" or a terminal acting moves
     /// it.
     pub(crate) fn viewer_left(&self, viewer: u64) -> Result<()> {
-        if self.tmux.is_some() {
+        if self.mux.is_some() {
             return Ok(());
         }
         self.release_viewer(Some(viewer))
@@ -802,11 +859,12 @@ impl Session {
     /// at the call sites and named here. A terminal does not ask to take the
     /// size; stating one is acting on it, so it always takes.
     ///
-    /// For a plain session this is the relay's terminal. Under `--tmux` it
-    /// is a terminal attached as its own tmux client (`attach_tmux`), which
-    /// keeps `ignore-size` and so gets no vote of its own: the hub resizes
-    /// the *mirror* to it instead, which keeps the mirror the only voter and
-    /// exactly the window's size, and the terminal then simply fits.
+    /// For a plain session this is the relay's terminal. Under `--mux` it is
+    /// a terminal attached as its own pairmux client (`attach_mux`), which
+    /// keeps `--ignore-size` and so never sizes anything itself: the hub
+    /// resizes the *mirror* to it instead, which keeps the mirror the only
+    /// sizing client and exactly the terminal's size, and the user's
+    /// terminal then simply fits.
     pub(crate) fn resize_from_terminal(&self, cols: u16, rows: u16) -> Result<()> {
         let Ok(mut fit) = self.fit.lock() else {
             return Ok(());
@@ -857,45 +915,54 @@ impl Session {
 
     /// Stops the agent.
     ///
-    /// For a tmux session this must go through tmux. `PtyHost::kill` signals
-    /// the pty's direct child, which under `--tmux` is the mirror's own
-    /// `tmux attach-session` client: signalling it detaches the mirror,
-    /// reports success, and leaves the agent running unattended - which
-    /// would turn `alc kill`, `alc hub stop --drain` and the page's stop
-    /// button into three controls that say they stopped something and did
-    /// not.
+    /// For a `--mux` session this must go through pairmux. `PtyHost::kill`
+    /// signals the pty's direct child, which under `--mux` is the mirror's
+    /// own `pairmux attach` client: signalling it ends the mirror, reports
+    /// success, and leaves the agent running unattended - which would turn
+    /// `alc kill`, `alc hub stop --drain` and the page's stop button into
+    /// three controls that say they stopped something and did not.
     ///
-    /// Two steps, and the order is the point. Ending the agent's pane leaves
-    /// `remain-on-exit` holding how it died, so the card can say the session
-    /// was stopped rather than shrugging at it. Stopping the server outright
-    /// would destroy that answer along with the session. The watcher takes it
-    /// from here: it reads the status and stops the server - either because
-    /// the pane is now dead, or because `killing` says an agent that ignored
-    /// the first request has had its turn.
+    /// Two steps, and the order is the point. A hangup to the agent's own
+    /// process lets it die on its own terms, and pairmux records that it was
+    /// signalled, so the card can say the session was stopped rather than
+    /// shrugging at it. `pairmux kill` outright would record nothing. The
+    /// watcher takes it from here: it reads the status and stops the session,
+    /// either because the agent is now dead, or because `killing` says an
+    /// agent that ignored the first request has had its turn. Windows has no
+    /// hangup to send, so it goes straight to the second step.
     pub(crate) fn kill(&self) -> Result<()> {
-        let Some(host) = self.tmux.as_ref() else {
+        let Some(host) = self.mux.as_ref() else {
             return self.pty.kill();
         };
-        self.killing.store(true, Ordering::Release);
+        if let Ok(mut killing) = self.killing.lock() {
+            killing.get_or_insert_with(std::time::Instant::now);
+        }
+        // Asked for when it is not known yet: `pairmux kill` in its place
+        // would stop the agent just as well and leave the card no answer.
         #[cfg(unix)]
-        if let Some(pid) = self.tmux_pid.lock().ok().and_then(|pid| *pid)
-            && host.tmux.hangup(pid).is_ok()
+        if let Some(pid) = self
+            .mux_pid
+            .lock()
+            .ok()
+            .and_then(|pid| *pid)
+            .or_else(|| host.mux.probe(&host.binary).and_then(|snap| snap.pid))
+            && host.mux.hangup(pid).is_ok()
         {
             return Ok(());
         }
-        host.tmux.stop(&host.binary)
+        host.mux.stop(&host.binary)
     }
 
-    /// Stops a `--tmux` session's server now, without waiting for the
+    /// Stops a `--mux` session's terminal now, without waiting for the
     /// watcher to get to it.
     ///
     /// Only for a hub that is shutting down: the watcher is the one that
     /// normally does this, after reading how the agent died, and it will not
-    /// outlive the process. Stopping a server that has already gone is an
+    /// outlive the process. Stopping a terminal that has already gone is an
     /// error nobody needs to hear about.
-    pub(crate) fn end_tmux(&self) {
-        if let Some(host) = self.tmux.as_ref() {
-            let _ = host.tmux.stop(&host.binary);
+    pub(crate) fn end_mux(&self) {
+        if let Some(host) = self.mux.as_ref() {
+            let _ = host.mux.stop(&host.binary);
         }
     }
 
@@ -922,54 +989,34 @@ impl Session {
     }
 }
 
-/// The size handover on a `--tmux` session, against a real tmux.
+/// The size handover on a `--mux` session, against a real pairmux.
 ///
-/// Skipped where tmux is missing, like the live tests in `tmux`. These are
+/// Skipped where pairmux is missing, like the live tests in `mux`. These are
 /// the claims the handover makes that only a real server can check: that
-/// whichever side holds the size, the mirror - and so the window - is
+/// whichever side holds the size, the mirror - and so the terminal - is
 /// exactly that size, and that the holder changes only when somebody acts.
 #[cfg(all(test, unix))]
-mod tmux_handover {
+mod mux_handover {
     use super::*;
-    use crate::remote::tmux::{PaneCommand, find};
-    use std::collections::BTreeMap;
-    use std::ffi::OsString;
-    use std::time::Instant;
+    use crate::remote::mux::live::{Live, pairmux, start, window};
 
-    struct Live {
+    struct Running {
         session: Arc<Session>,
+        live: Live,
     }
 
-    impl Drop for Live {
+    impl Drop for Running {
         fn drop(&mut self) {
-            if let Some(host) = self.session.tmux.as_ref() {
-                let _ = host.tmux.stop(&host.binary);
-            }
+            self.session.end_mux();
         }
     }
 
-    /// A tmux-backed session wired the way `Hub::create` wires one.
-    fn start(id: &str, cols: u16, rows: u16) -> Option<Live> {
-        let found = find().ok()?;
-        let mut tmux = Tmux::for_session(id).unwrap();
-        let mut spec = LaunchSpec::for_test();
-        spec.args = vec![OsString::from("-c"), OsString::from("sleep 60")];
+    /// A pairmux-backed session wired the way `Hub::create` wires one.
+    fn session(id: &str, cols: u16, rows: u16) -> Option<Running> {
+        let found = pairmux()?;
+        let live = start(&found, id, "sleep 60", cols, rows);
+        let command = live.mux.mirror_command(&found.binary);
         let temp = tempfile::tempdir().unwrap();
-        tmux.create(
-            &found.binary,
-            &PaneCommand::agent(Path::new("/bin/sh"), &spec),
-            &spec,
-            temp.path(),
-            cols,
-            rows,
-        )
-        .unwrap();
-        let command = PtyCommand {
-            program: found.binary.clone(),
-            args: tmux.mirror_argv(),
-            env: BTreeMap::new(),
-            env_remove: vec![OsString::from("TMUX"), OsString::from("TMUX_PANE")],
-        };
         let session = Session::start(
             SessionSpec {
                 id: id.to_owned(),
@@ -980,33 +1027,17 @@ mod tmux_handover {
                 permission: PermState::unknown(),
             },
             command,
-            spec,
+            LaunchSpec::for_test(),
             temp.path(),
             SessionGuards::none(),
-            Some(TmuxHost {
-                tmux,
+            Some(MuxHost {
+                mux: live.mux.clone(),
                 binary: found.binary,
+                pid: live.pid,
             }),
         )
         .unwrap();
-        Some(Live { session })
-    }
-
-    /// The window once tmux has settled on `expected`, or whatever it last
-    /// reported - a resize is TIOCSWINSZ, SIGWINCH and a message to the
-    /// server, so this polls rather than sleeping a guess.
-    fn window(live: &Live, expected: (u16, u16)) -> Option<(u16, u16)> {
-        let host = live.session.tmux.as_ref().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut last = None;
-        while Instant::now() < deadline {
-            last = host.tmux.probe(&host.binary).and_then(|snap| snap.window);
-            if last == Some(expected) {
-                return last;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        last
+        Some(Running { session, live })
     }
 
     /// Size frames told so far, as `(cols, rows, fitted, holder)`.
@@ -1029,70 +1060,101 @@ mod tmux_handover {
         told
     }
 
-    fn held(live: &Live) -> (u16, u16, bool) {
-        let card = live.session.card();
+    fn held(running: &Running) -> (u16, u16, bool) {
+        let card = running.session.card();
         (card.cols, card.rows, card.fitted)
     }
 
     #[test]
-    fn the_size_changes_hands_and_the_window_is_always_the_holders() {
-        let Some(live) = start("claude-HANDOVER01", 100, 30) else {
+    fn the_size_changes_hands_and_the_terminal_is_always_the_holders() {
+        let Some(running) = session("claude-HANDOVER01", 100, 30) else {
             return;
         };
-        let session = &live.session;
+        let live = &running.live;
+        let session = &running.session;
         let watcher = session.subscribe();
-        assert_eq!(window(&live, (100, 30)), Some((100, 30)));
+        assert_eq!(window(live, (100, 30)), Some((100, 30)));
         assert_eq!(
-            held(&live),
+            held(&running),
             (100, 30, false),
             "created at the terminal's size"
         );
+        assert!(session.card().mux.is_some());
+        assert_eq!(session.card().pid, live.pid);
 
-        // A page opening takes the size, as a `--tmux` page does.
+        // A page opening takes the size, as a `--mux` page does.
         session.resize_from_viewer(Some(7), 132, 40, true).unwrap();
-        assert_eq!(window(&live, (132, 40)), Some((132, 40)));
-        assert_eq!(held(&live), (132, 40, true));
+        assert_eq!(window(live, (132, 40)), Some((132, 40)));
+        assert_eq!(held(&running), (132, 40, true));
         assert_eq!(sizes(&watcher), vec![(132, 40, true, Some(7))]);
         // Its own later resizes move it without asking again.
         session.resize_from_viewer(Some(7), 120, 36, false).unwrap();
-        assert_eq!(window(&live, (120, 36)), Some((120, 36)));
+        assert_eq!(window(live, (120, 36)), Some((120, 36)));
 
-        // The page's connection going away moves nothing under `--tmux`.
+        // The page's connection going away moves nothing under `--mux`.
         session.viewer_left(7).unwrap();
-        assert_eq!(held(&live), (120, 36, true));
-        assert_eq!(window(&live, (120, 36)), Some((120, 36)));
+        assert_eq!(held(&running), (120, 36, true));
+        assert_eq!(window(live, (120, 36)), Some((120, 36)));
 
         // The terminal is resized: it takes the size, and the mirror carries
-        // it - the window is the terminal's, and the page is told it no
+        // it - the terminal is the user's size, and the page is told it no
         // longer holds it.
         sizes(&watcher);
         session.resize_from_terminal(90, 25).unwrap();
-        assert_eq!(window(&live, (90, 25)), Some((90, 25)));
-        assert_eq!(held(&live), (90, 25, false));
+        assert_eq!(window(live, (90, 25)), Some((90, 25)));
+        assert_eq!(held(&running), (90, 25, false));
         assert_eq!(sizes(&watcher), vec![(90, 25, false, None)]);
 
         // A page that is not holding the size cannot move it by resizing.
         session.resize_from_viewer(Some(8), 150, 50, false).unwrap();
-        assert_eq!(held(&live), (90, 25, false));
-        assert_eq!(window(&live, (90, 25)), Some((90, 25)));
+        assert_eq!(held(&running), (90, 25, false));
+        assert_eq!(window(live, (90, 25)), Some((90, 25)));
 
         // It takes it back by asking; a second page then takes it from the
         // first, which is told who has it now.
         session.resize_from_viewer(Some(8), 150, 50, true).unwrap();
-        assert_eq!(window(&live, (150, 50)), Some((150, 50)));
+        assert_eq!(window(live, (150, 50)), Some((150, 50)));
         sizes(&watcher);
         session.resize_from_viewer(Some(9), 110, 32, true).unwrap();
-        assert_eq!(window(&live, (110, 32)), Some((110, 32)));
+        assert_eq!(window(live, (110, 32)), Some((110, 32)));
         assert_eq!(sizes(&watcher), vec![(110, 32, true, Some(9))]);
         // The page that lost it resizing does nothing.
         session.resize_from_viewer(Some(8), 160, 48, false).unwrap();
-        assert_eq!(held(&live), (110, 32, true));
+        assert_eq!(held(&running), (110, 32, true));
 
-        // "Give the size back" hands the window to the terminal's size.
+        // "Give the size back" hands the terminal to the user's size.
         session.release_viewer(Some(8)).unwrap();
-        assert_eq!(held(&live), (110, 32, true), "only the holder can let go");
+        assert_eq!(
+            held(&running),
+            (110, 32, true),
+            "only the holder can let go"
+        );
         session.release_viewer(Some(9)).unwrap();
-        assert_eq!(window(&live, (90, 25)), Some((90, 25)));
-        assert_eq!(held(&live), (90, 25, false));
+        assert_eq!(window(live, (90, 25)), Some((90, 25)));
+        assert_eq!(held(&running), (90, 25, false));
+    }
+
+    /// The card's exit is the agent's, read from pairmux, and stopping the
+    /// session from the page leaves the reason behind.
+    #[test]
+    fn stopping_a_session_records_the_hangup_and_leaves_no_state() {
+        let Some(running) = session("claude-HANDOVER02", 80, 24) else {
+            return;
+        };
+        let session = &running.session;
+        session.kill().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !session.has_exited() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let exit = session.card().exit.expect("the session never ended");
+        assert_eq!(exit.signal.as_deref(), Some("hup"), "{exit:?}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while Path::new(&running.live.mux.state_dir).exists()
+            && std::time::Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!Path::new(&running.live.mux.state_dir).exists());
     }
 }

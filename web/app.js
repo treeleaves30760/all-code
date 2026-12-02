@@ -441,9 +441,9 @@
     setText(node.avatar.firstChild, String(card.agent || '?').slice(0, 2));
     node.avatar.style.setProperty('--hue', agentHue(card.agent));
     // The agent is the monogram; the line says what it is running on.
-    setText(node.meta, described.slice(1).filter((bit) => bit !== 'tmux').join(' · ') || card.agent);
+    setText(node.meta, described.slice(1).filter((bit) => bit !== 'pairmux').join(' · ') || card.agent);
     const chips = [];
-    if (card.tmux) chips.push('tmux');
+    if (card.mux) chips.push('pairmux');
     if (card.viewers > 0) chips.push(`${card.viewers} ${T.viewers}`);
     for (const decorate of chipDecorators) {
       try {
@@ -976,7 +976,7 @@
 
   /* Whether this page is the side that decides how large the session is.
    *
-   * When it holds the size: "Fit to this page", which a `--tmux` page does
+   * When it holds the size: "Fit to this page", which a `--mux` page does
    * as it opens and a plain one when asked (`core.wantsFit`). Otherwise the
    * size is a terminal's, or another page's, and this page draws the real
    * grid framed rather than sending sizes that would take it back on every
@@ -991,9 +991,9 @@
   /* "Fit to this page": the page asks the hub for the session's size, and
    * holds it until a terminal on the session is resized or attached (which
    * takes it straight back), another page takes it, or the page lets go.
-   * A plain page disconnecting also hands it back; a `--tmux` one leaves
-   * the window as it was. Remembered per session for this visit; for a
-   * plain session the settings switch is the default, and a `--tmux`
+   * A plain page disconnecting also hands it back; a `--mux` one leaves
+   * the size as it was. Remembered per session for this visit; for a
+   * plain session the settings switch is the default, and a `--mux`
    * session is fitted unless this page gave the size back. */
   let fitPlainDefault = false;
   const fitChoice = new Map();
@@ -1075,7 +1075,7 @@
     if (!el.sizeNote.hidden) el.sizeNote.hidden = true;
     // The framed mode leaves a font size and a transform behind, and there
     // is one terminal for every session on the page: attaching to a plain
-    // session and then to a `--tmux` one would otherwise fit this window
+    // session and then to a `--mux` one would otherwise fit this window
     // while still drawing it shrunk.
     term.element.style.transform = '';
     if (term.options.fontSize !== baseFontSize) {
@@ -1173,7 +1173,7 @@
       // is one a search for it finds.
       const text = { sizeFramed: T.sizeFramed, sizeFramedFit: T.sizeFramedFit, sizeFramedPage: T.sizeFramedPage }[note.text];
       setText(el.sizeNoteText, core.fill(text, { c: card.cols, r: card.rows }));
-      commandText(el.sizeNoteCommand, core.tmuxCommand(card));
+      commandText(el.sizeNoteCommand, core.muxCommand(card));
     }
     if (el.sizeNote.hidden === !show) return;
     el.sizeNote.hidden = !show;
@@ -1900,7 +1900,7 @@
    * `usage`, `settings`, or `page` (a mod's tab). A session open in `view`
    * is left first - its socket is closed rather than kept running behind a
    * pane that hides it, because a hidden terminal measures as zero and
-   * would tell a `--tmux` session to shrink to nothing. */
+   * would tell a `--mux` session to shrink to nothing. */
   function showPane(pane, pageId) {
     if (attached.value) detach();
     clearInterval(usageTimer);
@@ -2198,9 +2198,9 @@
   /* The session rail, folded away on a wide screen.
    *
    * The fold exists to give the terminal the rail's width, which for a
-   * `--tmux` session is the agent's width too, so the terminal is fitted
+   * `--mux` session is the agent's width too, so the terminal is fitted
    * once, where it comes to rest: a fit partway through the slide would tell
-   * tmux a width it keeps for a fifth of a second, and the agent would
+   * pairmux a width it keeps for a fifth of a second, and the agent would
    * redraw twice. With a ResizeObserver every frame of the slide restarts the
    * debounce anyway. Without one, nothing is scheduled until the slide says
    * it is over - a timer started at the press would go off halfway through
@@ -2209,7 +2209,7 @@
    *
    * Remembered per viewer, and written only when pressed, never at boot. No
    * keyboard shortcut: every chord on this page belongs to the terminal, and
-   * Ctrl+B is tmux's own prefix. */
+   * Ctrl+B is pairmux's own prefix. */
   const preferences = storageArea('localStorage');
   const railFolded = core.signal(core.loadRailFolded(preferences));
 

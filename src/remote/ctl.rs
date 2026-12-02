@@ -25,7 +25,12 @@ use serde::{Deserialize, Serialize};
 use crate::remote::wire::SessionCard;
 
 /// The generation-aware launch contract, independent of the release version.
-pub(crate) const PROTOCOL: u32 = 1;
+///
+/// 2: `--mux` (pairmux) replaced `--tmux`, so `CreateRequest::mux` and the
+/// card's `mux` mean something a protocol-1 hub never heard of. A client
+/// asking for `--mux` refuses a hub that answers with anything older
+/// (`remote::share`) rather than have the flag dropped in silence.
+pub(crate) const PROTOCOL: u32 = 2;
 pub(crate) const REQUEST_METRICS_CAPABILITY: &str = "request-metrics-v3";
 
 /// A control connection, whatever it is made of on this platform.
@@ -66,8 +71,8 @@ pub(crate) enum CtlRequest {
     /// A local terminal's size, which takes the session's size from a page
     /// holding it (`Session::resize_from_terminal`). Out of band, because the
     /// relay itself carries only terminal bytes and a size change is not
-    /// one - and because a `--tmux` terminal has no relay at all: it is its
-    /// own tmux client, and this is how it still reaches the mirror.
+    /// one - and because a `--mux` terminal has no relay at all: it is its
+    /// own pairmux client, and this is how it still reaches the mirror.
     Resize {
         id: String,
         cols: u16,
@@ -130,14 +135,14 @@ pub(crate) struct CreateRequest {
     pub scrollback_bytes: usize,
     /// What alc believes it launched the agent in, if anything.
     pub permission: crate::remote::permission::PermState,
-    /// Whether the agent should run inside tmux, so this terminal and the
+    /// Whether the agent should run inside pairmux, so this terminal and the
     /// browser can hold different sizes.
     ///
-    /// A flag rather than a resolved [`Tmux`](crate::remote::tmux::Tmux):
-    /// the socket is named after the session id, and the id does not exist
-    /// until the hub has minted one.
+    /// A flag rather than a resolved [`Mux`](crate::remote::mux::Mux): the
+    /// socket is named after the session id, and the id does not exist until
+    /// the hub has minted one.
     #[serde(default)]
-    pub tmux: bool,
+    pub mux: bool,
 }
 
 /// A `LaunchSpec` in a form that survives a socket.
@@ -236,10 +241,6 @@ pub(crate) enum CtlReply {
     Ok,
     Error {
         message: String,
-    },
-    /// The launch a tmux pane's launcher came to collect. See `pane`.
-    PaneLaunch {
-        launch: Box<crate::remote::pane::PaneLaunch>,
     },
 }
 
@@ -416,23 +417,9 @@ pub(crate) fn listen(_config_dir: &Path) -> Result<CtlListener> {
 /// ample room while still bounding what a stranger can make the hub hold.
 const MAX_ENVELOPE: u64 = 4 * 1024 * 1024;
 
-/// Who is on the other end of a control connection, once they have shown
-/// what they hold.
-#[derive(Debug)]
-pub(crate) enum Inbound {
-    /// An `alc` command, holding the control secret.
-    Request(CtlRequest),
-    /// A tmux pane's launcher, holding the one-time token it was started
-    /// with and nothing else. The hub hands over the one launch that token
-    /// stands for and nothing more, so the secret that creates processes is
-    /// never on a pane's command line. See `pane`.
-    Pane { token: String },
-}
-
-/// Reads one message off a connection: a pane collecting its launch, or a
-/// request that is checked against the secret before anything else in it is
-/// looked at.
-pub(crate) fn read_inbound<R: BufRead>(reader: &mut R, secret: &str) -> Result<Inbound> {
+/// Reads one request off a connection, checking the secret before anything
+/// else is looked at.
+pub(crate) fn read_request<R: BufRead>(reader: &mut R, secret: &str) -> Result<CtlRequest> {
     let mut line = String::new();
     // Capped, because nothing on this line has been authenticated yet: on
     // Windows this is a loopback port any local account can connect to, and
@@ -448,22 +435,7 @@ pub(crate) fn read_inbound<R: BufRead>(reader: &mut R, secret: &str) -> Result<I
     }
     let envelope: serde_json::Value =
         serde_json::from_str(line.trim()).context("a control request was not valid JSON")?;
-    if let Some(token) = envelope.get("pane").and_then(serde_json::Value::as_str) {
-        return Ok(Inbound::Pane {
-            token: token.to_owned(),
-        });
-    }
-    read_envelope(&envelope, secret).map(Inbound::Request)
-}
-
-/// Reads one request off a connection, checking the secret before anything
-/// else is looked at.
-#[cfg(test)]
-pub(crate) fn read_request<R: BufRead>(reader: &mut R, secret: &str) -> Result<CtlRequest> {
-    match read_inbound(reader, secret)? {
-        Inbound::Request(request) => Ok(request),
-        Inbound::Pane { .. } => bail!("a pane token is not a control request"),
-    }
+    read_envelope(&envelope, secret)
 }
 
 fn read_envelope(envelope: &serde_json::Value, secret: &str) -> Result<CtlRequest> {
@@ -534,21 +506,8 @@ mod tests {
     fn an_endless_request_is_refused_before_it_is_read_whole() {
         let endless = std::io::repeat(b'x');
         let mut reader = BufReader::new(endless);
-        let error = read_inbound(&mut reader, "s").unwrap_err();
+        let error = read_request(&mut reader, "s").unwrap_err();
         assert!(error.to_string().contains("longer"), "{error}");
-    }
-
-    #[test]
-    fn a_pane_token_is_its_own_credential_and_nothing_else() {
-        let line = r#"{"pane":"00ff"}"#.to_owned() + "\n";
-        assert!(matches!(
-            read_inbound(&mut line.as_bytes(), "s").unwrap(),
-            Inbound::Pane { token } if token == "00ff"
-        ));
-        // A pane token opens no request: the request is still refused
-        // without the secret, whatever else the line carries.
-        let both = r#"{"request":{"op":"list"}}"#.to_owned() + "\n";
-        assert!(read_inbound(&mut both.as_bytes(), "s").is_err());
     }
 
     #[test]

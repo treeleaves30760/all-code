@@ -81,9 +81,9 @@ flate2 = "1.1"
 libc = "0.2"
 
 # The handful of Win32 calls remote control needs on Windows: keeping the
-# hub from inheriting its caller's handles, console modes for the local
-# terminal, and the tmux pane launcher's job object. Already in the lock file
-# through tokio and portable-pty, so it costs no new crate.
+# hub from inheriting its caller's handles, and console modes for the local
+# terminal. Already in the lock file through tokio and portable-pty, so it
+# costs no new crate.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -91,7 +91,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
-    "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
 

@@ -361,7 +361,7 @@ pub(crate) struct TerminalSettings {
     pub cursor_blink: bool,
     pub scrollback: u32,
     /// Plain sessions are fitted to the page that opens them, the way a
-    /// `--tmux` one is by default, until a terminal on them is resized.
+    /// `--mux` one is by default, until a terminal on them is resized.
     pub fit_plain: bool,
 }
 

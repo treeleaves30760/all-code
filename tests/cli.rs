@@ -629,19 +629,19 @@ fn the_share_subcommand_takes_the_agent_as_an_argument() {
         .stdout(predicate::str::contains("agent: opencode"));
 }
 
-/// `--tmux` exists to stop this terminal and the browser page fighting over
+/// `--mux` exists to stop this terminal and the browser page fighting over
 /// one pty size. Without a mirror there is only one viewer, so the flag has
 /// nothing to fix - and letting it through would mean a second code path
 /// whose answer to "what happens to a detached agent whose Codex adapter
 /// died with alc" is worse than a refusal.
 #[test]
-fn tmux_without_a_shared_session_is_refused_with_the_fix_named() {
+fn mux_without_a_shared_session_is_refused_with_the_fix_named() {
     let temp = tempfile::tempdir().unwrap();
     alc(&temp)
         .env("OPENROUTER_API_KEY", "key-for-this-test-only")
         .args([
             "--openrouter",
-            "--tmux",
+            "--mux",
             "--no-share",
             "--dry-run",
             "opencode",
@@ -652,45 +652,71 @@ fn tmux_without_a_shared_session_is_refused_with_the_fix_named() {
         .stderr(predicate::str::contains("--share"));
 }
 
-/// The short spelling is the one the flag was asked for by name, so it has
-/// to reach the same place the long one does.
+/// `--tmux` is the flag's old name and `-t` its short one; both have to
+/// reach the same place `--mux` does.
 #[test]
-fn the_short_tmux_flag_is_the_same_flag() {
+fn the_old_and_short_mux_flags_are_the_same_flag() {
     let temp = tempfile::tempdir().unwrap();
-    alc(&temp)
-        .env("OPENROUTER_API_KEY", "key-for-this-test-only")
-        .args(["--openrouter", "-t", "--no-share", "--dry-run", "opencode"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("only applies to a shared session"));
+    for flag in ["-t", "--tmux"] {
+        alc(&temp)
+            .env("OPENROUTER_API_KEY", "key-for-this-test-only")
+            .args(["--openrouter", flag, "--no-share", "--dry-run", "opencode"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("only applies to a shared session"));
+    }
 }
 
 /// A dry run reports what a real run would do, which includes admitting that
 /// the launch it is describing would be refused - the same promise the
 /// adapter check makes.
 #[test]
-fn a_dry_run_says_whether_tmux_would_work_here() {
+fn a_dry_run_says_whether_mux_would_work_here() {
     let temp = tempfile::tempdir().unwrap();
     alc(&temp)
         .env("OPENROUTER_API_KEY", "key-for-this-test-only")
-        .args(["--openrouter", "--share", "--tmux", "--dry-run", "opencode"])
+        .args(["--openrouter", "--share", "--mux", "--dry-run", "opencode"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("tmux:"))
+        .stdout(predicate::str::contains("mux:"))
         .stdout(
             // Either outcome is correct; which one depends on the machine.
-            predicate::str::contains("would run the agent under tmux")
+            predicate::str::contains("would run the agent under pairmux")
                 .or(predicate::str::contains("WOULD FAIL")),
         );
 }
 
-/// `trailing_var_arg` hands everything after the first agent argument to the
-/// agent, so `alc claude "review this" --tmux` would otherwise send the flag
-/// to the model as prompt text. Both spellings are alc's own.
+/// With no pairmux to be found, the refusal names what is missing, how to
+/// get it, and that dropping the flag still shares.
 #[test]
-fn a_tmux_flag_after_the_agents_arguments_is_rejected_with_guidance() {
+fn a_dry_run_without_pairmux_names_the_install() {
     let temp = tempfile::tempdir().unwrap();
-    for flag in ["--tmux", "-t"] {
+    alc(&temp)
+        .env("OPENROUTER_API_KEY", "key-for-this-test-only")
+        .env("ALC_PAIRMUX", temp.path().join("no-pairmux-here"))
+        .args(["--openrouter", "--share", "--mux", "--dry-run", "opencode"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("mux: WOULD FAIL"))
+        .stdout(predicate::str::contains("ALC_PAIRMUX"));
+    alc(&temp)
+        .env("OPENROUTER_API_KEY", "key-for-this-test-only")
+        .env("PATH", temp.path())
+        .env_remove("ALC_PAIRMUX")
+        .args(["--openrouter", "--share", "--mux", "--dry-run", "opencode"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("uv tool install pairmux"))
+        .stdout(predicate::str::contains("drop the flag"));
+}
+
+/// `trailing_var_arg` hands everything after the first agent argument to the
+/// agent, so `alc claude "review this" --mux` would otherwise send the flag
+/// to the model as prompt text. Every spelling is alc's own.
+#[test]
+fn a_mux_flag_after_the_agents_arguments_is_rejected_with_guidance() {
+    let temp = tempfile::tempdir().unwrap();
+    for flag in ["--mux", "--tmux", "-t"] {
         alc(&temp)
             .env("OPENROUTER_API_KEY", "key-for-this-test-only")
             .args(["--openrouter", "claude", "review this", flag])
@@ -715,20 +741,20 @@ fn a_dash_p_meant_for_the_agent_is_explained() {
         .stderr(predicate::str::contains("alc --codex claude -- -p"));
 }
 
-/// A row, never an issue: a user who never types `--tmux` must not start
+/// A row, never an issue: a user who never types `--mux` must not start
 /// failing `alc doctor` because the feature exists.
 #[test]
-fn doctor_reports_tmux_without_failing_over_it() {
+fn doctor_reports_pairmux_without_failing_over_it() {
     let temp = tempfile::tempdir().unwrap();
     alc(&temp)
         .args(["doctor"])
         .assert()
-        .stdout(predicate::str::contains("tmux"))
-        .stdout(predicate::str::contains("tmux").and(
-            // Whatever it says about tmux, it is not one of the two things
-            // `alc doctor` treats as a problem.
-            predicate::str::contains("tmux  →").not(),
-        ));
+        .stdout(predicate::str::contains("pairmux"))
+        .stdout(
+            // Whatever it says about pairmux, it is not one of the two
+            // things `alc doctor` treats as a problem.
+            predicate::str::contains("pairmux  →").not(),
+        );
 }
 
 #[test]

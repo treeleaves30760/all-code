@@ -92,8 +92,8 @@ Every field is optional. The settings page writes this same file.
   below), so a page holding an old copy never turns a mod back on.
 - `modSettings`: each mod's own saved state, keyed by mod id. Use
   `mod.save()` rather than editing it by hand while the page is open.
-- `terminal.fitPlain`: `true` fits sessions started without `--tmux` to the
-  page that opens them, as `--tmux` ones always are (see "Who holds the
+- `terminal.fitPlain`: `true` fits sessions started without `--mux` to the
+  page that opens them, as `--mux` ones always are (see "Who holds the
   size" below).
 - `layout.slots`: slot name → widgets in order. Slots: `bar` (header),
   `list.top`, `list.bottom` (around the session list), `card` (inside every
@@ -303,12 +303,12 @@ element behind everything; return a function that stops it. `ctx.active()`,
 
 The last side to act on a session's size holds it. An operator page takes it
 with "Fit to this page" (the header, the size note, the palette, or
-`terminal.fitPlain` for every plain session); a `--tmux` session is taken by
+`terminal.fitPlain` for every plain session); a `--mux` session is taken by
 the page as it opens. While a page holds it the terminal refits to whatever
 room the file panel and docks leave. A terminal on the session takes it back
 as soon as it is resized or attached, another page takes it by fitting, and
 "Give the size back" returns it; a page that lost it draws the real grid
-framed. A plain session's page disconnecting also hands it back; a `--tmux`
+framed. A plain session's page disconnecting also hands it back; a `--mux`
 one leaves it where it is.
 
 `icon` is a built-in name (`spark`, `note`, `bolt`, `grid`, `chart`, `clock`,
@@ -331,8 +331,9 @@ Events for `alc.on`:
 
 Session card fields: `id`, `name`, `agent`, `provider`, `model`, `effort`, `cwd`,
 `state`, `started_at` (unix
-seconds), `exit` (null while running), `viewers`, `cols`, `rows`, `tmux`,
-`permission`.
+seconds), `exit` (null while running), `viewers`, `cols`, `rows`, `mux`
+(an object with `socket`, `terminal`, `runtime_dir`, `state_dir` for a session
+started with `--mux`; null for a plain one), `permission`.
 
 ### Routes for `alc.api`
 
