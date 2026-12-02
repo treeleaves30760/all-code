@@ -426,6 +426,9 @@ session 的大小（檔案面板按鈕旁的按鈕也一樣，而設定或工作
 
 ![手機上的一般 session，附上建議改用 --mux 的提示](/img/remote/size-note.png)
 
+（這張截圖是改名前拍的，所以畫面上的指令還是舊寫法 `--tmux`；現在提示提供的是
+`alc share --mux <agent>`，兩種寫法都能用。）
+
 `--mux` 是給「你真正要用的其實是頁面那一邊」準備的。它讓 agent 跑在終端機多工器
 [pairmux](https://pairmux.treeleaves30760.com) 裡，於是你的終端機和 hub 各自以獨立的 client 連上 —— 而這一次，頁面一打開就拿走
 agent 的尺寸。調整你終端機的大小，或用 `alc attach` 接上一個，它就把尺寸拿回去；
@@ -472,8 +475,10 @@ pairmux 是瀏覽器與 agent 之間的界線，不是 alc 與 agent 之間的�
 
 session 卡片上的結束狀態或訊號來自 pairmux。`alc kill` 或頁面上的停止按鈕會先送給
 agent 一個 hangup（卡片顯示 `signal hup`），它不理會的話再強制停掉；強制停止不會
-留下結束狀態，而 Windows 沒有 hangup 訊號，所以一律是這種停法。收尾時會移除這個
-session 的 pairmux 狀態，它的私有 server 大約 30 秒後會自己結束。
+留下結束狀態，而 Windows 沒有 hangup 訊號，所以一律是這種停法。收尾時會停掉這個
+session 的私有 pairmux server（不留下任何程序、socket 或 lock 檔案），並移除它的
+pairmux 狀態。如果 hub 在還有 `--mux` session 時意外結束，下一個在同一個 runtime
+啟動的 hub 會清掉 agent 已經結束的那些 session 留下的東西，仍在執行的 agent 則不去動它。
 
 ## 它做不到的事
 

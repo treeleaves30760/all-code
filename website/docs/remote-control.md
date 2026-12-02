@@ -468,6 +468,9 @@ terminal's size as soon as that terminal is resized, or when the page lets go
 
 ![A plain session on a phone, with the note that offers --mux](/img/remote/size-note.png)
 
+(The screenshot predates the rename and shows the command's old spelling,
+`--tmux`; the note now offers `alc share --mux <agent>`, and both work.)
+
 `--mux` is for when the page is the side you will actually use. It runs the
 agent inside [pairmux](https://pairmux.treeleaves30760.com), a terminal
 multiplexer, so your terminal and the hub each attach as their own client — and
@@ -525,8 +528,10 @@ The session card's exit status or signal comes from pairmux. `alc kill`, or the
 page's stop button, sends the agent a hangup (the card shows `signal hup`), then
 stops it by force if it ignores that; a forced stop records no exit status, and
 Windows, which has no hangup signal, always stops it that way. On teardown the
-session's pairmux state is removed, and its private server exits on its own
-about 30 seconds later.
+session's private pairmux server is stopped - no process, socket or lock file
+is left behind - and its pairmux state is removed. If a hub dies with `--mux`
+sessions still open, the next hub to start in that runtime removes what is
+left of the ones whose agent has ended, and leaves a still-running agent alone.
 
 ## What this does not do
 
