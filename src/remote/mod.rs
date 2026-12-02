@@ -499,7 +499,7 @@ fn attach_mux(
     // and for the agent ending alike. pairmux is asked first - the attach
     // client can end a moment before the hub has noticed anything - and
     // the card after it, for a session the hub has already finished with.
-    match host.probe_ended(&found.binary) {
+    match host.probe(&found.binary) {
         Some(snapshot) if !snapshot.dead => {
             if status.success() {
                 println!("detached; the session is still running.");

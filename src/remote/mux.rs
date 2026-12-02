@@ -81,10 +81,10 @@
 //!   (`PAIRMUX_TMPDIR`) and a state directory (`PAIRMUX_STATE_DIR`) of
 //!   alc's own, and an empty configuration directory (`XDG_CONFIG_HOME`,
 //!   which is where pairmux looks for an approval policy).
-//! * **Teardown.** `alc kill` ends with one `pairmux kill` on a server
-//!   nothing else is using, and the session's state directory is removed
-//!   with it. The server itself exits on its own about 30 seconds after its
-//!   last terminal is gone, taking its socket, lock and log with it.
+//! * **Teardown.** Ending a session is one `pairmux kill --all --server` on
+//!   a server nothing else is using: it ends the agent's process tree and
+//!   returns once the server is gone, with no process, socket, lock or log
+//!   left behind, and the session's state directory is removed after it.
 //!
 //! # Where the credentials go
 //!
@@ -163,10 +163,6 @@ const TERMINAL: &str = "agent";
 /// limit, and an ordinary keystroke is one call.
 const SEND_CHUNK: usize = 4096;
 
-/// How long a terminal pairmux lists dead is given for its exit record to
-/// appear (see `Mux::probe_ended`).
-const EXIT_RECORD_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
-
 /// The longest socket path pairmux accepts (`internal/rundir`), counted the
 /// way it counts. A runtime directory that cannot fit a socket under this
 /// makes every command fail, so `runtime_dir` checks before choosing one.
@@ -220,6 +216,18 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    /// Whether a `kill --all --server` envelope says the server is gone:
+    /// stopped by it, or not running in the first place.
+    fn stopped(stdout: &[u8]) -> bool {
+        serde_json::from_slice::<serde_json::Value>(stdout).is_ok_and(|value| {
+            value.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
+                && matches!(
+                    value.get("server").and_then(serde_json::Value::as_str),
+                    Some("stopped" | "not_running")
+                )
+        })
+    }
+
     /// Reads a `pairmux --json peek` envelope. `None` for anything that is
     /// not a successful answer about a terminal - no terminal, no state, a
     /// server that is not answering - which the watcher counts as unanswered
@@ -505,14 +513,13 @@ impl Launch {
 
     /// `--env-stdin`'s records: `KEY=VALUE`, each followed by a NUL.
     ///
-    /// A name that cannot be a record is left out: empty, or with an `=` in
-    /// it - which on Windows is the hidden per-drive `=C:` directory
-    /// variables, an artefact of `cmd.exe` no agent reads.
+    /// Only a variable pairmux would refuse is left out (`record_name`), so
+    /// the agent gets the environment a plain session's pty would give it -
+    /// Windows' per-drive `=C:` directory variables included.
     fn records(&self) -> Vec<u8> {
         let mut records = Vec::new();
         for (name, value) in &self.env {
-            if name.is_empty() || name.contains('=') || name.contains('\0') || value.contains('\0')
-            {
+            if !record_name(name) || value.contains('\0') {
                 continue;
             }
             records.extend_from_slice(name.as_bytes());
@@ -522,6 +529,19 @@ impl Launch {
         }
         records
     }
+}
+
+/// Whether `name` survives as an `--env-stdin` record name.
+///
+/// pairmux reads a record's name up to its first `=`, after one leading `=`
+/// that is part of the name - Windows keeps a hidden variable per drive,
+/// `=C:`, holding that drive's current directory. So a name is valid when it
+/// is non-empty, has no NUL, and has no `=` past its first character, and
+/// that first `=` is not all there is. `=`, `=v=…` read as `=v` plus a value
+/// for `=v=`, so a second `=` anywhere is refused here rather than split.
+fn record_name(name: &str) -> bool {
+    let rest = name.strip_prefix('=').unwrap_or(name);
+    !rest.is_empty() && !rest.contains('=') && !name.contains('\0')
 }
 
 impl Mux {
@@ -678,38 +698,12 @@ impl Mux {
     /// One `peek` rather than one call per field because this is polled: a
     /// few milliseconds twice a second, for a session that is doing nothing.
     /// It answers from the state directory once the server has gone, so a
-    /// recorded exit can still be read after the server exits.
+    /// recorded exit can still be read after the server exits. A terminal is
+    /// listed dead only once its exit record is written (pairmux 1.9.0), so
+    /// a dead terminal without one really was ended by `pairmux kill`.
     pub(crate) fn probe(&self, binary: &Path) -> Option<Snapshot> {
         let output = self.run(binary, &["peek", &self.terminal]).ok()?;
         Snapshot::parse(&String::from_utf8_lossy(&output.stdout))
-    }
-
-    /// `probe`, but a terminal reported dead without an exit record is asked
-    /// again for a moment before that answer is believed.
-    ///
-    /// pairmux 1.9.0 promises the record is written before the terminal is
-    /// listed dead, and its server does write it first - but the pane leaves
-    /// the server's list from a second goroutine that does not wait for the
-    /// record, so under load a `peek` can see the terminal gone before the
-    /// record lands. Measured in alc's own suite: a hangup reported as a
-    /// session that simply stopped. A terminal `pairmux kill` ended never
-    /// gets a record, so this costs that case `EXIT_RECORD_WAIT` and nothing
-    /// else.
-    pub(crate) fn probe_ended(&self, binary: &Path) -> Option<Snapshot> {
-        let first = self.probe(binary)?;
-        if !first.dead || first.exit.is_some() {
-            return Some(first);
-        }
-        let deadline = std::time::Instant::now() + EXIT_RECORD_WAIT;
-        while std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            match self.probe(binary) {
-                Some(again) if again.exit.is_some() => return Some(again),
-                Some(_) => {}
-                None => break,
-            }
-        }
-        Some(first)
     }
 
     /// Delivers a viewer's keystrokes to the agent.
@@ -824,21 +818,110 @@ impl Mux {
 
     /// Stops everything alc started to host this session.
     ///
-    /// `kill` ends the terminal's whole process tree (a hang-up, then a hard
-    /// kill after a grace period), every attached client with it, and the
-    /// session's state goes after it. The server has nothing left and exits
-    /// on its own shortly after. Safe to call more than once, and on a
-    /// session whose terminal has already ended.
+    /// `kill --all --server` ends the terminal's whole process tree (a
+    /// hang-up, then a hard kill after a grace period), every attached client
+    /// with it, and then the server itself, returning only once the server is
+    /// gone - no process, socket, lock or log left. A terminal whose program
+    /// had already ended keeps its exit record. No server running is
+    /// success, so this is safe to call more than once and on a session that
+    /// has already ended.
+    ///
+    /// The session's state goes afterwards whatever pairmux answered: a
+    /// failed or timed-out stop is reported, but leaving the state behind
+    /// would only add a second leftover to the first.
     pub(crate) fn stop(&self, binary: &Path) -> Result<()> {
-        let killed = self.run(binary, &["kill", &self.terminal]);
+        let killed = self
+            .run(binary, &["kill", "--all", "--server"])
+            .and_then(|output| match Snapshot::stopped(&output.stdout) {
+                true => Ok(()),
+                false => bail!(
+                    "pairmux could not stop the session's server: {}",
+                    failure(&String::from_utf8_lossy(&output.stdout), &output.stderr)
+                ),
+            });
         let removed = match std::fs::remove_dir_all(&self.state_dir) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 Err(error).with_context(|| format!("failed to remove {}", self.state_dir))
             }
             _ => Ok(()),
         };
-        killed.map(|_| ()).and(removed)
+        killed.and(removed)
     }
+}
+
+/// What `reap_orphans` did with one session's leftovers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Reaped {
+    /// The agent had ended: its server (if still up) was stopped and its
+    /// state removed.
+    Ended,
+    /// pairmux knows no terminal there - a create that failed, or state a
+    /// server never wrote to: only the directory was removed.
+    StateOnly,
+    /// The agent is still running with no hub to watch it, and was left
+    /// alone, as a tmux session's server was before: the user may still be
+    /// working in it from a terminal attached to it directly.
+    LeftRunning,
+}
+
+/// Cleans up after `--mux` sessions a previous hub in this runtime died
+/// without finishing - called once by a starting hub, which owns the
+/// runtime alone, so every session directory found here is an orphan.
+///
+/// The same line the tmux-era cleanup drew: a still-running agent is not
+/// killed (its server is left, as a tmux server was). What is new is that
+/// the session's pairmux state no longer outlives an agent that has
+/// ended. Without a usable pairmux nothing here can be told apart, so
+/// nothing is touched.
+pub(crate) fn reap_orphans(run_dir: &Path) -> Vec<(String, Reaped)> {
+    let Ok(entries) = std::fs::read_dir(run_dir.join("mux-state")) else {
+        return Vec::new();
+    };
+    let entries: Vec<_> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .collect();
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let Ok(found) = find() else {
+        return Vec::new();
+    };
+    let mut reaped = Vec::new();
+    for entry in entries {
+        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        // Only a directory alc itself would have named for this session.
+        let Ok(mux) = Mux::for_session(&id, run_dir) else {
+            continue;
+        };
+        if Path::new(&mux.state_dir) != entry.path() {
+            continue;
+        }
+        // A probe can fail for a moment; three misses mean pairmux has
+        // nothing there.
+        let snapshot = (0..3).find_map(|attempt| {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            mux.probe(&found.binary)
+        });
+        let outcome = match snapshot {
+            Some(snapshot) if !snapshot.dead => Reaped::LeftRunning,
+            Some(_) => {
+                let _ = mux.stop(&found.binary);
+                Reaped::Ended
+            }
+            // No terminal to stop, so no server is touched either.
+            None => {
+                let _ = std::fs::remove_dir_all(&mux.state_dir);
+                Reaped::StateOnly
+            }
+        };
+        reaped.push((id, outcome));
+    }
+    reaped
 }
 
 /// Where a runtime's pairmux servers keep their sockets: `<run_dir>/mux`,
@@ -1104,12 +1187,48 @@ mod tests {
             env: vec![
                 ("PROVIDER_KEY".to_owned(), "sk = value".to_owned()),
                 ("EMPTY".to_owned(), String::new()),
-                // Windows' per-drive directory variables cannot be records.
+                // Windows' per-drive directory variable travels like any.
                 ("=C:".to_owned(), "C:\\work".to_owned()),
+                // What pairmux would refuse does not.
                 (String::new(), "x".to_owned()),
+                ("=".to_owned(), "x".to_owned()),
+                ("A=B".to_owned(), "x".to_owned()),
             ],
         };
-        assert_eq!(launch.records(), b"PROVIDER_KEY=sk = value\0EMPTY=\0");
+        assert_eq!(
+            launch.records(),
+            b"PROVIDER_KEY=sk = value\0EMPTY=\0=C:=C:\\work\0"
+        );
+    }
+
+    /// pairmux's rule for a record name, from its side: `=C:` is accepted;
+    /// `=`, `=v=`-style and empty names are not, nor is a record with no
+    /// `=` at all - which a name alc writes can never produce.
+    #[test]
+    fn a_record_name_follows_pairmuxs_rule() {
+        for valid in ["PATH", "=C:", "=ExitCode", "a b", "x_1"] {
+            assert!(record_name(valid), "{valid}");
+        }
+        // As records these would be `=`, `==v`, `=v=` read back wrong, or
+        // an empty name.
+        for invalid in ["", "=", "==", "=v=", "A=B", "a\0b"] {
+            assert!(!record_name(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_is_done_when_the_server_is_gone_or_was_never_there() {
+        assert!(Snapshot::stopped(
+            br#"{"ok":true,"status":"killed","server":"stopped"}"#
+        ));
+        assert!(Snapshot::stopped(
+            br#"{"ok":true,"status":"killed","server":"not_running"}"#
+        ));
+        assert!(!Snapshot::stopped(br#"{"ok":true,"status":"killed"}"#));
+        assert!(!Snapshot::stopped(
+            br#"{"ok":false,"error":{"message":"x"}}"#
+        ));
+        assert!(!Snapshot::stopped(b""));
     }
 
     #[test]
@@ -1696,6 +1815,87 @@ pub(crate) mod live {
         assert!(format!("{error:#}").contains("policy"), "{error:#}");
     }
 
+    /// What a starting hub does with a dead hub's `--mux` leftovers: an
+    /// ended agent's server and state go, a running agent is left as it
+    /// is, and state pairmux knows nothing about is removed.
+    #[test]
+    fn orphans_are_reaped_only_where_the_agent_has_ended() {
+        let Some(found) = pairmux() else { return };
+        let run = run_dir();
+        let shell = launch_shell("sleep 0.2; exit 3", &[]);
+        let ended = Mux::for_session("claude-ORPHANEND1", run.path()).unwrap();
+        ended
+            .create(&found.binary, &shell, Path::new("/"), 80, 24)
+            .unwrap();
+        let running = Mux::for_session("claude-ORPHANRUN1", run.path()).unwrap();
+        let alive = running
+            .create(
+                &found.binary,
+                &launch_shell("sleep 60", &[]),
+                Path::new("/"),
+                80,
+                24,
+            )
+            .unwrap();
+        let stray = Mux::for_session("claude-ORPHANNONE", run.path()).unwrap();
+        std::fs::create_dir_all(&stray.state_dir).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ended.probe(&found.binary).is_some_and(|snap| snap.dead) && Instant::now() < deadline
+        {
+            sleep(Duration::from_millis(50));
+        }
+
+        let mut reaped = reap_orphans(run.path());
+        reaped.sort();
+        assert_eq!(
+            reaped,
+            [
+                ("claude-orphanend1".to_owned(), Reaped::Ended),
+                ("claude-orphannone".to_owned(), Reaped::StateOnly),
+                ("claude-orphanrun1".to_owned(), Reaped::LeftRunning),
+            ]
+        );
+        assert!(!Path::new(&ended.state_dir).exists());
+        assert!(!Path::new(&stray.state_dir).exists());
+        assert!(
+            !socket_files(&ended)
+                .iter()
+                .any(|name| name.contains("orphanend1"))
+        );
+        let still = running.probe(&found.binary).unwrap();
+        assert!(!still.dead);
+        assert_eq!(still.pid, alive.pid);
+        running.stop(&found.binary).unwrap();
+    }
+
+    /// The files in a runtime directory's socket directory.
+    fn socket_files(mux: &Mux) -> Vec<String> {
+        std::fs::read_dir(Path::new(&mux.runtime_dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|dir| {
+                std::fs::read_dir(dir.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+            })
+            .map(|file| file.file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// `stop` leaves nothing of the server behind, at once, and can be
+    /// called again on what is left.
+    #[test]
+    fn stopping_leaves_no_server_and_can_be_repeated() {
+        let Some(found) = pairmux() else { return };
+        let live = start(&found, "claude-LIVESTOP01", "sleep 60", 80, 24);
+        assert!(!socket_files(&live.mux).is_empty());
+        live.mux.stop(&found.binary).unwrap();
+        assert_eq!(socket_files(&live.mux), Vec::<String>::new());
+        live.mux.stop(&found.binary).unwrap();
+    }
+
     #[test]
     fn a_program_that_cannot_start_fails_the_create_and_leaves_nothing() {
         let Some(found) = pairmux() else { return };
@@ -1790,7 +1990,7 @@ mod live_windows {
     fn wait_for_end(live: &Live) -> Option<Snapshot> {
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
-            if let Some(snapshot) = live.mux.probe_ended(&live.binary).filter(|snap| snap.dead) {
+            if let Some(snapshot) = live.mux.probe(&live.binary).filter(|snap| snap.dead) {
                 return Some(snapshot);
             }
             sleep(Duration::from_millis(100));

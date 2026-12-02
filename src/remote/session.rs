@@ -299,7 +299,7 @@ impl Session {
         // left to notice the agent had gone.
         let mut unanswered = 0;
         loop {
-            match host.mux.probe_ended(&host.binary) {
+            match host.mux.probe(&host.binary) {
                 Some(snapshot) => {
                     unanswered = 0;
                     if let Ok(mut pid) = self.mux_pid.lock() {
@@ -545,7 +545,7 @@ impl Session {
     fn settle_mux_exit(&self, host: &MuxHost) {
         let deadline = std::time::Instant::now() + EXIT_SETTLE;
         loop {
-            match host.mux.probe_ended(&host.binary) {
+            match host.mux.probe(&host.binary) {
                 Some(snapshot) if snapshot.dead => {
                     self.record_exit(snapshot.exit.unwrap_or(ExitInfo {
                         code: None,

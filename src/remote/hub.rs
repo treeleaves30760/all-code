@@ -128,6 +128,9 @@ impl Hub {
             .to_owned();
 
         reap_orphans(config_dir);
+        // Before the first session of this hub exists, so every `--mux`
+        // session directory in the runtime belongs to a hub that is gone.
+        mux::reap_orphans(&Secrets::run_dir(config_dir));
 
         let server = Server::bind(config_dir, &settings, &secrets, bind_lan)?;
         let server_address = server.address();
