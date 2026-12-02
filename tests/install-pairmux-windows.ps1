@@ -36,10 +36,10 @@ $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('alc-pairmux-test-' + [guid]::N
 $passed = 0
 try {
     # Version parsing needs no fixture executables.
-    foreach ($version in @('1.9.0', '1.9.1', '1.10.0', '2.0.0', '10.0.0', 'pairmux 1.9.0', 'v1.9.2', '1.9.0+build.5', '1.9.1-rc.1', "1.9.0`r`n")) {
+    foreach ($version in @('1.10.0', '1.10.1', '1.11.0', '2.0.0', '10.0.0', 'pairmux 1.10.0', 'v1.10.2', '1.10.0+build.5', '1.10.1-rc.1', "1.10.0`r`n")) {
         Assert-True (Get-AlcPairmuxVersionReady $version) "Compatible version was refused: $version"
     }
-    foreach ($version in @('1.8.9', '1.9.0-rc.1', '1.9.0-alpha', '0.99.99', '1.9', 'pairmux unknown', '', '1.9.0.1', '1.9.0rc1', '4294967296.0.0')) {
+    foreach ($version in @('1.9.0', '1.9.9', '1.8.9', '1.10.0-rc.1', '1.10.0-alpha', '0.99.99', '1.10', 'pairmux unknown', '', '1.10.0.1', '1.10.0rc1', '4294967296.0.0')) {
         Assert-True (-not (Get-AlcPairmuxVersionReady $version)) "Old or unparseable version was accepted: $version"
     }
     $passed++
@@ -103,7 +103,7 @@ class InstallerFixture {
             [IO.File]::WriteAllText((Join-Path $script:fixture $file), '')
         }
         [IO.File]::WriteAllText((Join-Path $script:fixture 'uv-exit'), '0')
-        [IO.File]::WriteAllText((Join-Path $script:fixture 'after-version'), '1.9.0')
+        [IO.File]::WriteAllText((Join-Path $script:fixture 'after-version'), '1.10.0')
         Copy-Item -LiteralPath $fixtureExe -Destination (Join-Path $script:fixture 'source.exe')
     }
     function Add-Pairmux {
@@ -150,7 +150,7 @@ class InstallerFixture {
     Assert-True ($output -match $ready) "No verified success message. $output"
     Pass
 
-    foreach ($version in @('1.9.0', '1.10.0', '2.0.0', 'pairmux 1.9.1')) {
+    foreach ($version in @('1.10.0', '1.11.0', '2.0.0', 'pairmux 1.10.1')) {
         New-Case "compatible-$version"
         $null = Add-Pairmux 'existing' $version
         Add-Uv
@@ -160,7 +160,7 @@ class InstallerFixture {
         Pass
     }
 
-    foreach ($version in @('1.8.9', '1.9.0-rc.1', 'pairmux unknown')) {
+    foreach ($version in @('1.9.0', '1.9.9', '1.10.0-rc.1', 'pairmux unknown')) {
         New-Case "upgrade-$version"
         $old = Add-Pairmux 'existing' $version
         Add-Uv -Destination $old
@@ -171,7 +171,7 @@ class InstallerFixture {
     }
 
     New-Case 'failed-version-command'
-    $old = Add-Pairmux 'existing' '1.9.0' 7
+    $old = Add-Pairmux 'existing' '1.10.0' 7
     Add-Uv -Destination $old
     Test-Install
     Assert-Calls $installArgs
@@ -190,7 +190,7 @@ class InstallerFixture {
     Pass
 
     New-Case 'old-path-still-shadows-installed-pairmux'
-    $null = Add-Pairmux 'old' '1.8.0'
+    $null = Add-Pairmux 'old' '1.9.0'
     $destination = Join-Path $fixture 'installed'
     Add-Uv -Destination $destination
     $userPath = $destination
@@ -256,7 +256,7 @@ class InstallerFixture {
     New-Case 'still-prerelease-after-install'
     $destination = Join-Path $fixture 'installed'
     Add-Uv -Destination $destination
-    [IO.File]::WriteAllText((Join-Path $fixture 'after-version'), '1.9.0-rc.2')
+    [IO.File]::WriteAllText((Join-Path $fixture 'after-version'), '1.10.0-rc.2')
     $userPath = $destination
     Test-Install
     Assert-Calls $installArgs

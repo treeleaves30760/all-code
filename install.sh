@@ -33,7 +33,7 @@ download() {
 }
 
 # Matches alc's runtime check: major.minor.patch from the first line of
-# `pairmux version`, with a pre-release (1.9.0-rc.1) older than its release.
+# `pairmux version`, with a pre-release (1.10.0-rc.1) older than its release.
 pairmux_ready() {
   pairmux_reason='pairmux is not on PATH'
   command_exists pairmux || return 1
@@ -50,19 +50,19 @@ pairmux_ready() {
       if (rest != "" && rest !~ /^[-+ \t]/) exit 1
       if (v[1] > 4294967295 || v[2] > 4294967295 || v[3] > 4294967295) exit 1
       if (v[1] != 1) exit !(v[1] > 1)
-      if (v[2] != 9) exit !(v[2] > 9)
+      if (v[2] != 10) exit !(v[2] > 10)
       if (v[3] != 0) exit 0
       exit (substr(rest, 1, 1) == "-")
     }
     END { if (NR == 0) exit 1 }'; then
     return 0
   fi
-  pairmux_reason='the first pairmux on PATH is older than 1.9.0 or its version cannot be parsed'
+  pairmux_reason='the first pairmux on PATH is older than 1.10.0 or its version cannot be parsed'
   return 1
 }
 
 pairmux_warning() {
-  printf 'alc installer: warning: %s. alc is installed; only alc --share --mux needs pairmux 1.9.0+ (sharing works without it).\n' "$1" >&2
+  printf 'alc installer: warning: %s. alc is installed; only alc --share --mux needs pairmux 1.10.0+ (sharing works without it).\n' "$1" >&2
   printf 'Install or upgrade it manually, then check PATH and pairmux version:\n' >&2
   printf '  uv tool install pairmux   (or: uv tool upgrade pairmux; get uv at https://docs.astral.sh/uv/)\n' >&2
   if [ "$os" = darwin ]; then
@@ -82,7 +82,7 @@ install_pairmux() {
     return
   fi
   if pairmux_ready; then
-    printf 'pairmux is ready for --mux (1.9.0 or newer).\n'
+    printf 'pairmux is ready for --mux (1.10.0 or newer).\n'
     return
   fi
   if ! command_exists uv; then
@@ -99,7 +99,7 @@ install_pairmux() {
   # including when uv installed pairmux before reporting a later failure.
   hash -r 2>/dev/null || :
   if pairmux_ready; then
-    printf 'pairmux is ready for --mux (1.9.0 or newer).\n'
+    printf 'pairmux is ready for --mux (1.10.0 or newer).\n'
   else
     pairmux_warning "$pairmux_reason after uv tool install; uv's tool directory (uv tool dir --bin) may not be on PATH yet (run: uv tool update-shell), or an older PATH entry may be hiding it"
   fi

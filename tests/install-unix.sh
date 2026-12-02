@@ -66,7 +66,7 @@ new_case() {
   mkdir -p "$fixture/bin" "$fixture/home" "$fixture/tmp"
   cp "$test_dir/utilities/"* "$fixture/bin/"
   : > "$fixture/calls"
-  os=Linux uv_exit=0 after_version='1.9.0'
+  os=Linux uv_exit=0 after_version='1.10.0'
   no_pairmux=0 no_tmux=0 no_path=1 bad_checksum=0
   install_exit=0
   printf '#!%s\n' "$shell" > "$fixture/bin/uname"
@@ -149,7 +149,7 @@ assert_calls "$uv_install"
 assert_output "$ready"
 pass
 
-for version in '1.9.0' '1.9.1' '1.10.0' '2.0.0' '10.0.0' 'pairmux 1.9.0' 'v1.9.2' '1.9.0+build.5' '1.9.1-rc.1'; do
+for version in '1.10.0' '1.10.1' '1.11.0' '2.0.0' '10.0.0' 'pairmux 1.10.0' 'v1.10.2' '1.10.0+build.5' '1.10.1-rc.1'; do
   new_case "compatible-$(printf '%s' "$version" | tr ' +' '--')"
   with_pairmux "$version"
   with_uv
@@ -159,7 +159,7 @@ for version in '1.9.0' '1.9.1' '1.10.0' '2.0.0' '10.0.0' 'pairmux 1.9.0' 'v1.9.2
   pass
 done
 
-for version in '1.8.9' '1.9.0-rc.1' '1.9.0-alpha' '0.99.99' '1.9' 'pairmux unknown' '' '1.9.0.1' '1.9.0rc1' '4294967296.0.0'; do
+for version in '1.9.0' '1.9.9' '1.8.9' '1.10.0-rc.1' '1.10.0-alpha' '0.99.99' '1.10' 'pairmux unknown' '' '1.10.0.1' '1.10.0rc1' '4294967296.0.0'; do
   new_case "upgrade-$(printf '%s' "$version" | tr ' ' '-')"
   with_pairmux "$version"
   with_uv
@@ -170,7 +170,7 @@ for version in '1.8.9' '1.9.0-rc.1' '1.9.0-alpha' '0.99.99' '1.9' 'pairmux unkno
 done
 
 new_case failed-version-command
-with_pairmux '1.9.0'
+with_pairmux '1.10.0'
 printf '1\n' > "$fixture/pairmux-exit"
 with_uv
 run_installer
@@ -210,10 +210,10 @@ assert_no_output "$ready"
 pass
 
 new_case no-uv-old-pairmux
-with_pairmux '1.8.0'
+with_pairmux '1.9.0'
 run_installer
 assert_calls ''
-assert_output '[Ww]arning.*older than 1\.9\.0'
+assert_output '[Ww]arning.*older than 1\.10\.0'
 assert_output '^  uv tool install pairmux'
 assert_no_output "$ready"
 pass
@@ -280,7 +280,7 @@ pass
 
 new_case still-prerelease-after-install
 with_uv
-after_version='1.9.0-rc.2'
+after_version='1.10.0-rc.2'
 run_installer
 assert_calls "$uv_install"
 assert_output '[Ww]arning.*pairmux'

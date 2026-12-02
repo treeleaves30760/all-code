@@ -74,7 +74,7 @@ function Get-AlcWindowsArchitecture {
 
 function Get-AlcPairmuxVersionReady {
     # Mirrors alc's runtime check: major.minor.patch from the first word that
-    # starts with a digit; a pre-release (1.9.0-rc.1) is older than its release.
+    # starts with a digit; a pre-release (1.10.0-rc.1) is older than its release.
     param([AllowNull()][string]$Text)
     foreach ($word in @(([string]$Text) -split '\s+')) {
         $word = $word.TrimStart('v')
@@ -90,7 +90,7 @@ function Get-AlcPairmuxVersionReady {
             return $false
         }
         if ($major -ne 1) { return ($major -gt 1) }
-        if ($minor -ne 9) { return ($minor -gt 9) }
+        if ($minor -ne 10) { return ($minor -gt 10) }
         if ($patch -ne 0) { return $true }
         $preRelease = $match.Groups[4].Value -eq '-' -and $match.Groups[5].Value.Length -gt 0
         return (-not $preRelease)
@@ -147,7 +147,7 @@ function Get-AlcPairmuxStatus {
         return [pscustomobject]@{ Ready = $false; Reason = "pairmux version failed for the first pairmux on PATH ($($candidate.Source))" }
     }
     if (-not (Get-AlcPairmuxVersionReady $text)) {
-        return [pscustomobject]@{ Ready = $false; Reason = "The first pairmux on PATH ($($candidate.Source)) is older than 1.9.0 or its version cannot be parsed" }
+        return [pscustomobject]@{ Ready = $false; Reason = "The first pairmux on PATH ($($candidate.Source)) is older than 1.10.0 or its version cannot be parsed" }
     }
     return [pscustomobject]@{ Ready = $true; Reason = '' }
 }
@@ -172,7 +172,7 @@ function Update-AlcSessionPath {
 }
 
 function Write-AlcPairmuxManual {
-    Write-Host 'alc is installed; only alc --share --mux needs pairmux 1.9.0+ (sharing works without it). Install/upgrade manually:'
+    Write-Host 'alc is installed; only alc --share --mux needs pairmux 1.10.0+ (sharing works without it). Install/upgrade manually:'
     Write-Host '  uv tool install pairmux   (or: uv tool upgrade pairmux; get uv at https://docs.astral.sh/uv/)'
     Write-Host '  or the installer at https://pairmux.treeleaves30760.com'
     Write-Host 'Then restart your terminal and check PATH and pairmux version.'
@@ -192,7 +192,7 @@ function Install-AlcPairmux {
     try {
         $status = Get-AlcPairmuxStatus
         if ($status.Ready) {
-            Write-Host 'pairmux is ready for --mux (1.9.0 or newer).'
+            Write-Host 'pairmux is ready for --mux (1.10.0 or newer).'
             return
         }
         $uv = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue |
@@ -231,7 +231,7 @@ function Install-AlcPairmux {
             }
             $status = Get-AlcPairmuxStatus
             if ($status.Ready) {
-                Write-Host 'pairmux is ready for --mux (1.9.0 or newer).'
+                Write-Host 'pairmux is ready for --mux (1.10.0 or newer).'
                 return
             }
             Write-Warning "$($status.Reason) after uv tool install; uv's tool directory (uv tool dir --bin) may not be on PATH yet (run: uv tool update-shell), or an older PATH entry may be hiding it."
