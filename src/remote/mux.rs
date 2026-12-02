@@ -217,6 +217,41 @@ pub(crate) const MIN_VERSION: (u32, u32, u32) = (1, 10, 0);
 /// CI, and anybody with more than one installed.
 pub(crate) const OVERRIDE_ENV: &str = "ALC_PAIRMUX";
 
+/// How long a terminal that `new` reported alive but no longer held has to
+/// show itself dead before alc decides pairmux never held it.
+///
+/// An agent that exits at once releases its own hold, and pairmux lists the
+/// terminal dead only after it has reaped the process and written the exit
+/// record - a `waitpid` and one small file, milliseconds on any machine. Two
+/// seconds is that with room for a badly loaded CI runner, and it is only
+/// ever spent on the error path: a pairmux that really ignored
+/// `--hold-output`. An exiting agent ends the wait as soon as it is dead.
+const EXIT_RECORD: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Between two looks during `EXIT_RECORD`.
+const EXIT_RECORD_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Whether a just-created terminal held the agent's output, given `new`'s
+/// reply and then what pairmux says when asked again (`None` for a look that
+/// got no answer).
+///
+/// Held, or already dead, settles it at once. Alive and not held is the
+/// ambiguous reply - never held, or an agent whose exit has released the
+/// hold and is not recorded yet - and only a later look that finds the
+/// terminal dead (or, which cannot happen, held) clears it. Running out of
+/// looks with the terminal still alive and not held means it was never
+/// held. Kept apart from `create` so the decision can be shown without
+/// having to win the race it exists for.
+fn hold_was_kept(created: &Snapshot, later: impl IntoIterator<Item = Option<Snapshot>>) -> bool {
+    if created.held || created.dead {
+        return true;
+    }
+    later
+        .into_iter()
+        .flatten()
+        .any(|snapshot| snapshot.dead || snapshot.held)
+}
+
 /// The one terminal on a session's server.
 const TERMINAL: &str = "agent";
 
@@ -772,14 +807,26 @@ impl Mux {
         let _ = writer.join();
         let stdout = String::from_utf8_lossy(&output.stdout);
         if let Some(snapshot) = Snapshot::parse(&stdout) {
-            // Checked on `new`'s own reply rather than a later `peek`: this
-            // is the one answer no client can have attached before, so a live
-            // terminal that is not held here was never held - a pairmux that
+            // Checked from `new`'s own reply: it comes before any client
+            // can have attached (nothing but alc knows the socket, and the
+            // mirror is spawned after this returns), so a terminal that is
+            // alive and not held here was either never held - a pairmux that
             // accepted the flag and did not hold, and with it the mirror's
-            // first-byte guarantee gone. A later probe could not tell that
-            // from a client attaching in between. Dead is allowed: an agent
-            // that ended at once has released its own hold.
-            if !snapshot.dead && !snapshot.held {
+            // first-byte guarantee gone - or is an agent exiting this very
+            // moment, whose exit released the hold before pairmux recorded
+            // it. Only the second is listed dead moments later, so that case
+            // alone is asked again (`hold_was_kept`); a held reply, the
+            // normal one, is taken as it is.
+            let binary_again = binary.to_owned();
+            let deadline = std::time::Instant::now() + EXIT_RECORD;
+            let later = std::iter::from_fn(|| {
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(EXIT_RECORD_POLL);
+                Some(self.probe(&binary_again))
+            });
+            if !hold_was_kept(&snapshot, later) {
                 bail!(
                     "pairmux at {} started the agent without holding its output, so the browser \
                      could miss what it prints first; alc needs a pairmux that supports `new \
@@ -1382,6 +1429,55 @@ mod tests {
         assert!(!snapshot.held, "an absent field means not held");
     }
 
+    fn reading(dead: bool, held: bool) -> Snapshot {
+        Snapshot {
+            dead,
+            exit: None,
+            window: None,
+            pid: Some(1),
+            held,
+        }
+    }
+
+    /// The decision `create` makes on `new`'s reply, fed what pairmux could
+    /// answer rather than raced for: a held or dead reply needs no second
+    /// look (and takes none); alive-and-not-held is an exiting agent if a
+    /// later look finds it dead - after unanswered looks, too - and a
+    /// pairmux that did not hold if every look still finds it alive.
+    #[test]
+    fn an_unheld_reply_is_a_missing_hold_only_if_the_terminal_stays_alive() {
+        let untouched = || -> std::iter::Empty<Option<Snapshot>> { std::iter::empty() };
+        assert!(hold_was_kept(&reading(false, true), untouched()));
+        assert!(hold_was_kept(&reading(true, false), untouched()));
+        let mut looked = false;
+        assert!(hold_was_kept(
+            &reading(false, true),
+            std::iter::from_fn(|| {
+                looked = true;
+                None
+            })
+        ));
+        assert!(!looked, "a held reply was asked again");
+
+        // The race: released by the exit, recorded a moment later.
+        assert!(hold_was_kept(
+            &reading(false, false),
+            [
+                Some(reading(false, false)),
+                None,
+                Some(reading(false, false)),
+                Some(reading(true, false)),
+            ]
+        ));
+        // Never held: alive and unheld for every look, or no answer at all.
+        assert!(!hold_was_kept(
+            &reading(false, false),
+            vec![Some(reading(false, false)); 5]
+        ));
+        assert!(!hold_was_kept(&reading(false, false), [None, None]));
+        assert!(!hold_was_kept(&reading(false, false), untouched()));
+    }
+
     #[test]
     fn a_held_terminal_says_so_until_a_sizing_client_attaches() {
         let held = Snapshot::parse(
@@ -1905,6 +2001,18 @@ pub(crate) mod live {
     fn a_failing_agent_is_reported_with_its_own_status() {
         let Some(found) = pairmux() else { return };
         let live = start(&found, "claude-LIVEEXIT01", "sleep 0.3; exit 42", 80, 24);
+        assert_eq!(wait_for_exit(&live).and_then(|exit| exit.code), Some(42));
+    }
+
+    /// An agent that fails the moment it starts - the shape of a bad flag or
+    /// a missing login. Its exit releases the hold, and `new` can answer in
+    /// the moment between that and the exit being recorded, when the
+    /// terminal reads alive and not held; that must not be mistaken for a
+    /// pairmux that ignored `--hold-output`.
+    #[test]
+    fn an_agent_that_exits_at_once_is_created_and_reported() {
+        let Some(found) = pairmux() else { return };
+        let live = start(&found, "claude-LIVEQUICK1", "exit 42", 80, 24);
         assert_eq!(wait_for_exit(&live).and_then(|exit| exit.code), Some(42));
     }
 

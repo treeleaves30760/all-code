@@ -316,7 +316,13 @@ impl Session {
     /// without it means the mirror is in place and gets the agent's output
     /// from its first byte. So this polls `probe` until one of:
     ///
-    /// * not held, and alive: attached.
+    /// * not held, and alive: attached - or an agent that is exiting this
+    ///   moment, whose exit released the hold before pairmux listed it dead
+    ///   (the same window `Mux::create` allows for). Both are Ok, and the
+    ///   second ends the same way as the dead case below: the mirror ends,
+    ///   or finds a dead terminal and is refused, and the pump's
+    ///   `settle_mux_exit` reads the exit once it is recorded. Telling them
+    ///   apart here would only delay a create to report the same session.
     /// * dead: the agent has already ended - one that exits at once releases
     ///   its own hold, and the mirror then finds a dead terminal. Not a
     ///   failure: the pump reads the exit from pairmux and the card shows it.
