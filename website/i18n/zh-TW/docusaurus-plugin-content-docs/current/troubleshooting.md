@@ -343,11 +343,11 @@ bundle 裡的腳本；請為此平台取得新的已驗證 bundle。驗證失敗
 在 TUI 之外，`alc remote auto-share on` 設定的是同一個東西，`alc remote status`
 會回報它。某一列顯示 `on (inactive)`，代表共享本身是關的：請執行 `alc remote on`。
 
-## `--mux needs pairmux 1.9.0 or newer`
+## `--mux needs pairmux 1.10.0 or newer`
 
-`--mux` 讓 agent 跑在 pairmux 裡，需要 PATH 上有 **1.9.0 以上**的 pairmux，或
+`--mux` 讓 agent 跑在 pairmux 裡，需要 PATH 上有 **1.10.0 以上**的 pairmux，或
 `ALC_PAIRMUX` 指定的執行檔。完全找不到時，alc 會直接說，並附上安裝指令；找到的版本
-太舊時，它會說 `` pairmux X.Y.Z is at … but `--mux` needs 1.9.0 or newer ``。照當初
+太舊時，它會說 `` pairmux X.Y.Z is at … but `--mux` needs 1.10.0 or newer ``。照當初
 安裝的方式安裝或升級，然後開一個新的終端機：
 
 ```sh

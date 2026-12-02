@@ -52,7 +52,7 @@ PATH，Windows 則會。支援 Windows PowerShell 5.1 與 PowerShell 7，包含
 ### 選用的 pairmux 補裝
 
 下載 alc、通過 SHA-256 驗證並完成安裝後，安裝器會用 `pairmux version` 檢查是否為
-**1.9.0 以上**。已有相容版本就不更動；否則若 PATH 上有 `uv`，會執行
+**1.10.0 以上**。已有相容版本就不更動；否則若 PATH 上有 `uv`，會執行
 `uv tool install --upgrade pairmux`；沒有的話，就印出讓你自己執行的指令。安裝器
 不會自動安裝 uv。
 

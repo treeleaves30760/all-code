@@ -378,12 +378,12 @@ Outside the TUI, `alc remote auto-share on` sets the same thing and `alc remote
 status` reports it. A row reading `on (inactive)` means sharing itself is off:
 run `alc remote on`.
 
-## `--mux needs pairmux 1.9.0 or newer`
+## `--mux needs pairmux 1.10.0 or newer`
 
-`--mux` runs the agent inside pairmux, and needs **1.9.0 or newer** on PATH, or
+`--mux` runs the agent inside pairmux, and needs **1.10.0 or newer** on PATH, or
 the binary named by `ALC_PAIRMUX`. When there is none, alc says so and names the
 install command; when the one it finds is older, it says
-`` pairmux X.Y.Z is at … but `--mux` needs 1.9.0 or newer ``. Install or upgrade
+`` pairmux X.Y.Z is at … but `--mux` needs 1.10.0 or newer ``. Install or upgrade
 it the way it was installed, then open a new terminal:
 
 ```sh

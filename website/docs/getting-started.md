@@ -52,7 +52,7 @@ adjacent `.alc` directory with the entry point.
 ### Optional pairmux setup
 
 After alc is downloaded, SHA-256 verified, and installed, the installer checks
-`pairmux version` for **1.9.0 or newer**. A compatible version is left alone.
+`pairmux version` for **1.10.0 or newer**. A compatible version is left alone.
 Otherwise, if `uv` is on PATH, it runs `uv tool install --upgrade pairmux`; if
 not, it prints the commands to run yourself. uv itself is never installed.
 

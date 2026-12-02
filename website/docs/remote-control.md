@@ -335,8 +335,11 @@ A page that types into a coding agent is remote code execution on your machine.
 - **Host and Origin are checked**, down to the port, and tokens are compared in
   constant time.
 - **A shared session is screen sharing.** alc masks the API keys it put into
-  the environment, in every view including your own terminal. Anything else the
-  agent prints, a viewer sees.
+  the environment, in every view including your own terminal (under `--mux`,
+  every view but your own terminal; see below). It recognises a key the agent
+  printed in one piece, however the screen wraps it; one the agent itself
+  splits up - a full-screen agent laying it out across rows - is not
+  recognised. Anything else the agent prints, a viewer sees.
 - **The file panel stays in the session's folder.** A link that can type can
   read files under the folder the agent started in — paths that climb out of it
   or symlinks that point out of it are refused, `.git` is not listed, files are
@@ -494,12 +497,18 @@ alc --share --mux --codex claude    # or -t
 
 That last row matters: with `--mux` your terminal shows what the agent
 actually printed, including a key it echoes. The browser still sees those
-masked, with one known gap: whenever the session is resized (and once as it
-starts), pairmux sends the page a redrawn copy of the screen row by row, and
-a key that is on screen at that moment and wraps onto a second row can then
+masked: the hub is sent the agent's output exactly as the agent wrote it, from
+its very first byte, and never a redrawn copy of the screen - not as the
+session starts, not when it is resized - so a key is masked as it would be
+without `--mux`. On Windows the console (ConPTY) redraws the agent's output
+before pairmux sees it, so there a long key can arrive split across rows and
 reach the page unmasked.
 
-Needs pairmux 1.9.0 or newer and applies only to a shared session. Install it
+As without `--mux`, the page keeps scrollback for an agent that draws on the
+normal screen, and after a resize the page shows what the agent repaints at the
+new size, rather than a copy pairmux redrew.
+
+Needs pairmux 1.10.0 or newer and applies only to a shared session. Install it
 with `uv tool install pairmux` (on macOS also
 `brew install --cask treeleaves30760/pairmux/pairmux`), or with the installer
 at [pairmux.treeleaves30760.com](https://pairmux.treeleaves30760.com); the alc
@@ -513,9 +522,13 @@ alc starts a private pairmux server per session — its own socket and
 directories under alc's run directory, the built-in backend, none of your
 pairmux configuration — so your own pairmux is never touched and the session
 does not appear in your `pairmux ls`. The hub holds the client that feeds the
-browser, and it is the only client that sets the agent's terminal size; your
-terminal attaches as a second client that never does
-(`pairmux attach --ignore-size`). The agent gets its arguments, working folder
+browser (`pairmux attach --stream`, which is sent the agent's output rather
+than redrawn copies of the screen), and it is the only client that sets the
+agent's terminal size; the agent's output waits for it to attach
+(`pairmux new --hold-output`), so nothing the agent prints first is lost. Your
+terminal attaches as a second client that never sets the size
+(`pairmux attach --ignore-size`), and cannot start the agent's output early.
+The agent gets its arguments, working folder
 and environment exactly as in a plain `--share` session: the environment is
 handed over on stdin, never in an argument list, a file or pairmux's own
 environment, pairmux writes nothing the agent prints to disk, and the agent is

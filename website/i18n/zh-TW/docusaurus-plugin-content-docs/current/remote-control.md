@@ -311,8 +311,10 @@ alc --no-share claude        # opt one launch out
   請把它當成密碼看待。
 - **Host 與 Origin 都會檢查**，連 port 都算，而 token 是以固定時間比對的。
 - **分享出去的 session 就是分享螢幕。** alc 會遮蔽它自己放進環境裡的 API
-  key，每一個畫面都遮，包括你自己的終端機。除此之外 agent 印出來的東西，
-  看的人都看得到。
+  key，每一個畫面都遮，包括你自己的終端機（用了 `--mux` 時，除了你自己的終端機
+  以外的畫面都遮，見下文）。agent 一次完整印出的金鑰，不管畫面怎麼折行都認得出來；
+  agent 自己把它拆開印的 —— 例如全螢幕的 agent 把它排在好幾列上 —— 就認不出來。
+  除此之外 agent 印出來的東西，看的人都看得到。
 - **檔案面板只看得到 session 的資料夾。** 能打字的連結可以讀 agent 啟動時所在
   資料夾裡的檔案 —— 往上爬的路徑、指向外面的 symlink 都會被拒絕，`.git` 不會列出，
   檔案上限 512 KB，alc 放進去的 API key 在這裡一樣會被遮蔽。唯讀連結完全拿不到檔案。
@@ -448,11 +450,16 @@ alc --share --mux --codex claude    # or -t
 | 你終端機上看到的 | 經由 hub 鏡射，金鑰已遮蔽 | 一個直接的 pairmux client，未遮蔽 |
 
 最後一列很重要：用了 `--mux`，你的終端機顯示的是 agent 真正印出來的東西，
-包括它自己回顯的金鑰。瀏覽器那邊看到的仍然是遮蔽過的，但有一個已知的缺口：每次 session
-調整大小（以及 session 剛啟動）時，pairmux 會把整個畫面逐列重新畫一次送給頁面，這時如果畫面上
-有金鑰剛好折行到下一列，它就可能未經遮蔽地出現在頁面上。
+包括它自己回顯的金鑰。瀏覽器那邊看到的仍然是遮蔽過的：hub 收到的是 agent 原原本本
+寫出來的輸出，從第一個位元組開始，pairmux 從不改送一份重新畫過的畫面 —— session
+啟動時不會，調整大小時也不會 —— 所以金鑰的遮蔽和不用 `--mux` 時一樣。在 Windows 上，
+主控台（ConPTY）會先把 agent 的輸出重新畫過，pairmux 才拿得到，所以在那裡較長的金鑰
+可能被拆在好幾列上送來，因而未經遮蔽地出現在頁面上。
 
-需要 pairmux 1.9.0 以上，而且只對分享出去的 session 有作用。可以用
+和不用 `--mux` 時一樣，agent 畫在一般畫面上時，頁面會保留捲動紀錄；調整大小後，
+看到的是 agent 自己以新尺寸重畫的內容，而不是 pairmux 重畫的副本。
+
+需要 pairmux 1.10.0 以上，而且只對分享出去的 session 有作用。可以用
 `uv tool install pairmux` 安裝（macOS 也可以用
 `brew install --cask treeleaves30760/pairmux/pairmux`），或用
 [pairmux.treeleaves30760.com](https://pairmux.treeleaves30760.com) 上的安裝器；
@@ -464,8 +471,11 @@ pairmux 那一列會告訴你找到了什麼，`alc --dry-run --share --mux <age
 alc 會為每個 session 啟動一個私有的 pairmux server —— 有自己的 socket，目錄放在
 alc 的 run 目錄底下，用內建 backend，不讀你任何 pairmux 設定 —— 所以你自己的
 pairmux 完全不會被動到，這個 session 也不會出現在你的 `pairmux ls` 裡。餵畫面給
-瀏覽器的那個 client 由 hub 拿著，而且只有它會設定 agent 終端機的尺寸；你的終端機
-是以第二個 client 接上，從不設定尺寸（`pairmux attach --ignore-size`）。agent 拿到的
+瀏覽器的那個 client 由 hub 拿著（`pairmux attach --stream`，它收到的是 agent 的
+輸出，而不是重新畫過的畫面），而且只有它會設定 agent 終端機的尺寸；agent 的輸出會
+等它接上才開始送（`pairmux new --hold-output`），所以 agent 最先印出的東西不會遺失。
+你的終端機是以第二個 client 接上，從不設定尺寸（`pairmux attach --ignore-size`），
+也沒辦法讓 agent 的輸出提早開始送。agent 拿到的
 參數、工作資料夾與環境變數，和一般 `--share` session 完全一樣：環境變數經由 stdin
 交給它，不會出現在參數列、檔案或 pairmux 自己的環境裡；pairmux 不會把 agent 印出
 的任何東西寫到磁碟上；agent 也不會被告知它跑在 pairmux 裡。

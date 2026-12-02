@@ -180,7 +180,7 @@ irm https://raw.githubusercontent.com/treeleaves30760/all-code/main/install.ps1 
 ```
 
 安裝器會驗證下載內容，把 `alc` 放進 `~/.local/bin`（Windows：
-`%USERPROFILE%\.local\bin`）並加進 PATH。缺少 pairmux 1.9.0 以上時，它也會幫你
+`%USERPROFILE%\.local\bin`）並加進 PATH。缺少 pairmux 1.10.0 以上時，它也會幫你
 補裝（有 `uv` 時）—— 不過只有 `--mux` 需要它；`ALC_NO_PAIRMUX_INSTALL=1` 與 `ALC_NO_PATH_UPDATE=1`
 可以停用這些處理。你打算用的 agent 請自己安裝。
 
