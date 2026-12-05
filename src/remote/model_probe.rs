@@ -16,9 +16,10 @@
 //!
 //! # Where the patterns come from
 //!
-//! None of these has been matched against a live agent's *screen* - alc's
-//! tests may not run a real agent. Each was taken from the agent's own
-//! installed build, and the comment on each says which string it rests on.
+//! alc's tests may not run a real agent. Each pattern was taken from the
+//! agent's own installed build or, for Codex 0.171's status line and its
+//! `Model changed to` line, from a live screen held by alc's hub; the
+//! comment on each says which.
 //! Claude Code's `Set model to` line has also been checked against the exact
 //! text real `/model` runs recorded as the command's output in Claude Code's
 //! own transcripts (`RECORDED` in the tests). That is the markdown the
@@ -58,6 +59,10 @@ struct Pattern {
     /// same words in a reply.
     needle: &'static str,
     parse: fn(&str) -> Option<ModelReading>,
+    /// Looked for only among the last this many non-blank rows: for a line
+    /// the agent draws in its own footer, so a reply that happens to have
+    /// its shape is not read.
+    footer: Option<usize>,
 }
 
 /// Claude Code (checked against the strings in the 2026-12 native build, and
@@ -75,10 +80,12 @@ const CLAUDE: &[Pattern] = &[
     Pattern {
         needle: "Set model to ",
         parse: claude_set_model,
+        footer: None,
     },
     Pattern {
         needle: "Set effort level to ",
         parse: claude_set_effort,
+        footer: None,
     },
 ];
 
@@ -93,16 +100,44 @@ const CLAUDE: &[Pattern] = &[
 ///   The binary has `/model to change` next to the effort words; the
 ///   `model:` label in front of it is the header's layout as Codex has drawn
 ///   it for many releases, and is the part not seen in this build.
+///
+/// Codex 0.171.0 (seen on a live screen through alc's own hub, 2026-12-05)
+/// no longer draws that header: its welcome box names only the version and
+/// the folder. What names the model from the start is the status line under
+/// the input box, `GPT-6.2-Sol low fast · D:\…\project` - the model's
+/// display name, the effort, a speed tier, then the folder, and after a
+/// turn ` · ` and the thread's title. It is read only in the footer (the
+/// last `CODEX_FOOTER` non-blank rows), only with a model-shaped first word
+/// and a path after the first ` · ` (`codex_status`).
+///
+/// One model, one spelling: the status line says `GPT-6.2-Sol` where
+/// `Model changed to` says `gpt-6.2-sol`, and Codex's own config says the
+/// latter; likewise `GPT-6.1 Terra` and `gpt-6.1-terra` (both seen live
+/// after a session-only `/model`, the status line updated with the
+/// confirmation above it). Every Codex reading is lowercased, the words of
+/// a display name joined with `-` (`codex_status`, `codex_name`), so the
+/// card does not flip between the two as the screen changes.
 const CODEX: &[Pattern] = &[
     Pattern {
         needle: "Model changed to ",
         parse: codex_changed,
+        footer: None,
     },
     Pattern {
         needle: "/model to change",
         parse: codex_header,
+        footer: None,
+    },
+    Pattern {
+        needle: " · ",
+        parse: codex_status,
+        footer: Some(CODEX_FOOTER),
     },
 ];
+
+/// How many of the last non-blank rows hold Codex's footer: the input box's
+/// last row, the status line, and the hint row under it, with one to spare.
+const CODEX_FOOTER: usize = 4;
 
 /// The patterns for an agent. Empty for the agents nobody has found a line
 /// for; their card keeps the launch model, as it always did.
@@ -133,9 +168,22 @@ pub(crate) fn read(agent: Agent, rows: &[String]) -> Option<(ModelReading, Strin
     if patterns.is_empty() {
         return None;
     }
+    // Where each footer begins: the index of the n-th non-blank row from
+    // the bottom.
+    let footer_from = |size: usize| {
+        rows.iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, row)| !row.trim().is_empty())
+            .nth(size.saturating_sub(1))
+            .map_or(0, |(at, _)| at)
+    };
     for (at, row) in rows.iter().enumerate().rev() {
         for pattern in patterns {
             if !row.contains(pattern.needle) {
+                continue;
+            }
+            if pattern.footer.is_some_and(|size| at < footer_from(size)) {
                 continue;
             }
             let line = row.trim().to_owned();
@@ -264,16 +312,70 @@ fn slug_and_effort(text: &str) -> Option<ModelReading> {
     })
 }
 
+/// A Codex reading with its model in the one spelling the card uses (see
+/// the note on `CODEX`).
+fn codex_name(reading: ModelReading) -> ModelReading {
+    ModelReading {
+        model: reading.model.map(|model| model.to_lowercase()),
+        effort: reading.effort,
+    }
+}
+
 fn codex_changed(line: &str) -> Option<ModelReading> {
     let (_, rest) = line.split_once("Model changed to ")?;
     let rest = rest.split(" for ").next().unwrap_or(rest);
-    slug_and_effort(rest.trim_end_matches(['│', '|', ' ']))
+    slug_and_effort(rest.trim_end_matches(['│', '|', ' '])).map(codex_name)
 }
 
 fn codex_header(line: &str) -> Option<ModelReading> {
     let (before, _) = line.split_once("/model to change")?;
     let (_, value) = before.rsplit_once("model:")?;
-    slug_and_effort(value)
+    slug_and_effort(value).map(codex_name)
+}
+
+/// Codex 0.171's status line: `GPT-6.2-Sol low fast · D:\…\project`, maybe
+/// followed by ` · ` and a thread title. Nothing but blanks before the
+/// model; after it at most two lowercase words (the effort, then the speed
+/// tier) before the first ` · `; after that a path. A model without an
+/// effort shows none, and a word that is not an effort is not taken for one.
+fn codex_status(line: &str) -> Option<ModelReading> {
+    let (head, rest) = line.split_once(" · ")?;
+    let place = rest.split(" · ").next().unwrap_or(rest).trim();
+    let is_path = place.starts_with('~') || place.contains('\\') || place.contains('/');
+    if !is_path {
+        return None;
+    }
+    let words: Vec<&str> = head.split_whitespace().collect();
+    let first = slug(words.first()?)?;
+    // A display name can go on in capitalised words (`GPT-6.1 Terra`, the
+    // id `gpt-6.1-terra`); a capitalised effort word is not one of them.
+    let named = 1 + words[1..].iter().take_while(|word| name_word(word)).count();
+    if named > 3 {
+        return None;
+    }
+    let after = &words[named..];
+    let plain = |word: &&str| word.chars().all(|c| c.is_ascii_lowercase());
+    if after.len() > 2 || !after.iter().all(plain) {
+        return None;
+    }
+    let mut model = first;
+    for word in &words[1..named] {
+        model.push('-');
+        model.push_str(word);
+    }
+    Some(codex_name(ModelReading {
+        model: Some(model),
+        effort: after.first().and_then(|word| effort_word(word)),
+    }))
+}
+
+/// A further word of a Codex display name: a capital, then lowercase
+/// letters or digits, and not an effort word (`Low`).
+fn name_word(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && effort_word(word).is_none()
 }
 
 #[cfg(test)]
@@ -435,6 +537,148 @@ mod tests {
         assert_eq!(
             model_of(Agent::Codex, &lines),
             Some(reading(Some("gpt-5.1-codex-max"), Some("xhigh")))
+        );
+    }
+
+    /// Codex 0.171.0's start-up screen, 120x30, as alc's hub held it on
+    /// 2026-12-05 (`-c model_reasoning_effort="low"`, config model
+    /// `gpt-6.2-sol`): no header row, the model only in the status line.
+    const CODEX_171_START: &[&str] = &[
+        "╭─╮",
+        "│ ✨ Update available! 0.171.0 -> 0.174.0 │",
+        "│ See https://github.com/openai/codex for installation options. │",
+        "│ │",
+        "│ See full release notes: │",
+        "│ https://github.com/openai/codex/releases/latest │",
+        "╰─╯",
+        "",
+        "",
+        "  >_ OpenAI Codex (v0.171.0)",
+        "     D:\\Github\\all-code-program\\alc-codex-test",
+        "",
+        "  To get started, describe a task or try one of these commands:",
+        "",
+        "  /init - create an AGENTS.md file with instructions for Codex",
+        "  /status - show current session configuration",
+        "  /permissions - choose what Codex is allowed to do",
+        "  /model - choose what model and reasoning effort to use",
+        "  /review - review any changes and find issues",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "› Ask Codex to do anything",
+        "",
+        "  GPT-6.2-Sol low fast · D:\\Github\\all-code-program\\alc-codex-test",
+        "  ← for agents · ? for shortcuts ⚠ 1 warning · f2 to view",
+    ];
+
+    #[test]
+    fn codex_171_start_up_names_the_model_in_its_status_line() {
+        assert_eq!(
+            model_of(Agent::Codex, CODEX_171_START),
+            Some(reading(Some("gpt-6.2-sol"), Some("low")))
+        );
+    }
+
+    #[test]
+    fn codex_171_status_line_after_a_turn_carries_the_thread_title() {
+        let lines = [
+            "› Reply with the single word ALPHA",
+            "",
+            "• ALPHA",
+            "",
+            "› Ask Codex to do anything",
+            "",
+            "  GPT-6.2-Sol low fast · D:\\Github\\all-code-program\\alc-codex-test · Reply with ALPHA",
+            "  ← for agents · ? for shortcuts ⚠ 1 warning · f2 to view",
+        ];
+        assert_eq!(
+            model_of(Agent::Codex, &lines),
+            Some(reading(Some("gpt-6.2-sol"), Some("low")))
+        );
+        // A Unix home, no speed tier, no effort.
+        assert_eq!(
+            model_of(Agent::Codex, &["› hi", "", "  gpt-6-mini · ~/src/alc", ""]),
+            Some(reading(Some("gpt-6-mini"), None))
+        );
+        assert_eq!(
+            model_of(Agent::Codex, &["› hi", "  GPT-6.2-Sol fast · /home/me/alc"]),
+            Some(reading(Some("gpt-6.2-sol"), None))
+        );
+    }
+
+    /// After `/model`: the confirmation names the id, the status line the
+    /// display name. Both read as one spelling, so the card does not flip.
+    #[test]
+    fn codex_171_change_and_status_line_agree_on_one_spelling() {
+        let changed = ["• Model changed to gpt-6.1-sol low for this session only"];
+        let both = [
+            "• Model changed to gpt-6.1-sol low for this session only",
+            "",
+            "› Ask Codex to do anything",
+            "",
+            "  GPT-6.1-Sol low fast · D:\\work\\alc",
+            "  ← for agents · ? for shortcuts",
+        ];
+        let want = Some(reading(Some("gpt-6.1-sol"), Some("low")));
+        assert_eq!(model_of(Agent::Codex, &changed), want);
+        assert_eq!(model_of(Agent::Codex, &both), want);
+        assert_eq!(
+            model_of(Agent::Codex, &["• Model changed to GPT-5.5 high"]),
+            Some(reading(Some("gpt-5.5"), Some("high")))
+        );
+        // Seen live: a display name with a space in it.
+        let terra = [
+            "• Model changed to gpt-6.1-terra low for this session only",
+            "",
+            "› Ask Codex to do anything",
+            "",
+            "  GPT-6.1 Terra low fast · D:\\Github\\all-code-program\\alc-codex-test · Reply with ALPHA",
+            "  ← for agents · ? for shortcuts ⚠ 1 warning · f2 to view",
+        ];
+        assert_eq!(
+            model_of(Agent::Codex, &terra),
+            Some(reading(Some("gpt-6.1-terra"), Some("low")))
+        );
+        assert_eq!(
+            model_of(Agent::Codex, &terra[2..]),
+            Some(reading(Some("gpt-6.1-terra"), Some("low")))
+        );
+    }
+
+    /// The status line's shape elsewhere on the screen - a reply, a quoted
+    /// line, a list - is not a reading, nor is the hint row under it.
+    #[test]
+    fn codex_status_shapes_outside_the_footer_or_off_shape_are_not_read() {
+        let reply_above = [
+            "• The footer reads like this:",
+            "  GPT-6.2-Sol low fast · D:\\elsewhere",
+            "",
+            "  and more",
+            "  text",
+            "  here",
+            "› Ask Codex to do anything",
+            "  ← for agents · ? for shortcuts",
+        ];
+        assert_eq!(model_of(Agent::Codex, &reply_above), None);
+        for line in [
+            "  ← for agents · ? for shortcuts ⚠ 1 warning · f2 to view",
+            "  GPT-6.2-Sol low fast · not a path",
+            "  Use GPT-6.2-Sol low · D:\\work",
+            "  GPT-6.2-Sol is the best model · D:\\work",
+            "  GPT-6.2-Sol Low Fast · D:\\work",
+            "  - gpt-6.2-sol · ~/notes",
+        ] {
+            assert_eq!(model_of(Agent::Codex, &["› hi", line]), None, "{line:?}");
+        }
+        // Claude Code has no status-line pattern.
+        assert_eq!(
+            model_of(Agent::Claude, &["  GPT-6.2-Sol low fast · D:\\work"]),
+            None
         );
     }
 
