@@ -610,11 +610,7 @@ impl Budget {
 
     /// Takes an ordinary slot, unless they are all in use.
     fn admit(&self) -> bool {
-        self.connections
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |open| {
-                (open < self.max).then_some(open + 1)
-            })
-            .is_ok()
+        take_slot(&self.connections, self.max)
     }
 
     fn release(&self) {
@@ -632,14 +628,27 @@ impl Budget {
     /// returned guard lives. `None` when every list slot is taken; the
     /// connection then keeps its ordinary slot until it is closed.
     fn take_list(&self) -> Option<ListSlot<'_>> {
-        self.lists
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |open| {
-                (open < self.max).then_some(open + 1)
-            })
-            .ok()?;
+        if !take_slot(&self.lists, self.max) {
+            return None;
+        }
         self.release();
         Some(ListSlot(self))
     }
+}
+
+/// Counts one more slot in `open` if fewer than `max` are taken, and says
+/// whether it did. A plain compare-and-swap loop: `fetch_update` is deprecated
+/// on newer Rust and its replacement, `try_update`, is newer than the MSRV.
+fn take_slot(open: &AtomicUsize, max: usize) -> bool {
+    let mut current = open.load(Ordering::Acquire);
+    while current < max {
+        match open.compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+    false
 }
 
 /// A list socket's slot in `Budget`. Dropping it hands the ordinary slot back,
@@ -2542,6 +2551,33 @@ mod tests {
         let config = tempfile::tempdir().unwrap();
         let server = Server::bind(config.path(), &settings, &secrets, lan_requested).unwrap();
         (config, server)
+    }
+
+    #[test]
+    fn a_slot_is_taken_below_the_limit_and_refused_at_it() {
+        let open = AtomicUsize::new(0);
+        assert!(take_slot(&open, 2));
+        assert!(take_slot(&open, 2));
+        assert_eq!(open.load(Ordering::Acquire), 2);
+        assert!(!take_slot(&open, 2), "a third slot was taken");
+        assert_eq!(
+            open.load(Ordering::Acquire),
+            2,
+            "a refusal changed the count"
+        );
+        assert!(!take_slot(&AtomicUsize::new(0), 0));
+
+        let budget = Budget::new(1);
+        assert!(budget.admit());
+        assert!(!budget.admit(), "admitted past the limit");
+        let slot = budget.take_list().expect("the list budget is empty");
+        assert_eq!(budget.connections.load(Ordering::Acquire), 0);
+        assert!(budget.admit(), "the ordinary slot was not handed over");
+        assert!(budget.take_list().is_none(), "a second list slot was taken");
+        assert_eq!(budget.connections.load(Ordering::Acquire), 1);
+        drop(slot);
+        assert_eq!(budget.connections.load(Ordering::Acquire), 2);
+        assert_eq!(budget.lists.load(Ordering::Acquire), 0);
     }
 
     #[test]
