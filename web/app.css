@@ -627,8 +627,12 @@ body[data-pane="page"] #view {
 
 /* The rail is a single column of denser rows. */
 @media (min-width: 900px) {
+  /* minmax(0, 1fr), not 1fr: a bare 1fr's minimum is the cards' min-content
+   * width, which is a card's whole name and meta line however they are
+   * ellipsised - a long name or folder made the column wider than the rail,
+   * the rail scrolled sideways and each card's age was cut off at its edge. */
   body[data-pane="view"] #sessions {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
 
@@ -4438,16 +4442,36 @@ body.dragging-x .splitter::after {
 /* `#list > *` centres the list's children at full width; the splitter is
  * the one child that must stay a 9px handle on the edge, or it lies over
  * every card in the rail and eats their clicks. */
+/* Inside the rail's own edge, not straddling it like the other splitters:
+ * #list scrolls, and a handle reaching 5px past its edge made the rail
+ * 5px wider than itself - a horizontal scroll bar under the session list.
+ * The line it lights up sits on the rail's border all the same. */
 #list > .splitter {
-  right: -5px;
+  right: 0;
   width: 9px;
   max-width: none;
   margin: 0;
 }
 
+#list > .splitter::after,
+#list > .splitter:hover::after,
+#list > .splitter:focus-visible::after,
+body.dragging-x #list > .splitter::after {
+  left: auto;
+  right: 0;
+}
+
 body[data-rail-side="right"] #list > .splitter {
   right: auto;
-  left: -5px;
+  left: 0;
+}
+
+body[data-rail-side="right"] #list > .splitter::after,
+body[data-rail-side="right"] #list > .splitter:hover::after,
+body[data-rail-side="right"] #list > .splitter:focus-visible::after,
+body[data-rail-side="right"].dragging-x #list > .splitter::after {
+  right: auto;
+  left: 0;
 }
 
 #files > .splitter {
