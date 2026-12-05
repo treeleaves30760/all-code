@@ -24,6 +24,7 @@ Baselines and the harness live in `scripts/bench/`.
 
 | 11 | What work package 10 and the list below left: page-side flow control for terminal output (11a); process identity for the hub's records, `apiKeyHelper` with no shell of ours in between, one pairmux version check, the relink kept out of helper calls (11b) | 11b integrated in this tree (a recycled PID is no longer taken for the hub; a helper call after an update reads 2.4 KB instead of copying and hashing the executable). 11a integrated in this tree: the page hands xterm at most 256 KiB it has not parsed, and when it falls behind it stops parsing and shows the hub's screen (a new `{"t":"screen"}` request) at most every 150 ms until output slows, leaving one marker line in the scrollback for the whole stretch. With Chrome throttled 4x: a hidden flood no longer reaches xterm's 50 MB discard limit (0 MB held, current 31 ms after return, 26.8 s before); a visible flood leaves 1 marker; the full-screen repaint case echoes a key in 72 ms median (1.68 s before) and the page's screen equals the hub's. Unthrottled nothing changes: no screen is asked for, a 3000-line burst arrives whole, echo 14 ms under a flood |
 | 12 | What an independent read of the whole uncommitted tree against `origin/main` found (three read-only reviewers; `../changelogs/2026-12-05.md`): a failed relink that blocks its own repair, update and rollback for 24 h; a hub or bridge start that fails at once in a race the old code waited out; the verification cache and the pairmux version cache trusting stamps some file systems cannot back (12a). `alc hub sessions` printing a different table; the list socket taking a slot ordinary requests need; a missed wake-up in the list push; the page's list state surviving a hub restart; the hub's usage report up to 5 min old where it was 60 s; two builds wiping each other's usage cache; cache entries never aged out (12b) | integrated in this tree. Usage output re-checked byte for byte against `origin/main` after it (16 cases, 6 cache states). `alc sessions` prints `origin/main`'s table again; a report older than 60 s is never served (at 61 s `/api/usage` 2 ms and the 30-day history 150-210 ms on the 2.9 GB synthetic set, no accounts) |
+| 13 | The usage pane asks nothing while the tab is hidden, says how current its figures are, and is current again as fast as the hub can build | in branch `wp/usage-when-hidden`, not yet merged. No usage request while hidden (base: one report and one history a minute). Back to visible, measured with `usage-return.mjs` (debug builds, a stand-in vendor answering in 800 ms, simulated hiding, spawn 16.7 ms median): the old figures marked "Not current" in 0.5 ms (base never marked them); fresh figures 809 ms median after a return past the hub's minute (the vendor's 800 ms; base 1.3-815 ms, depending on whether its hidden poll had kept the hub warm), 6.5 ms after a short one (base 1-2 ms, unmarked). The history is now asked beside the report rather than after its answer |
 
 Each item ships with the test or benchmark that would catch it regressing.
 
@@ -93,10 +94,19 @@ cached: 5.82 s → 1.71 s → 849 ms. The hub's usage history with nothing in me
   keypress echo. The DOM renderer would stay as the fallback. Since WP11a the page falls back
   to showing the hub's screen every 150 ms in that case (echo 72 ms median, 311 ms p95), so the
   slow machine is usable without it; WebGL would give it smooth repaints instead of 6.7 a second.
-- **Page timers left as they were:** the usage report is fetched every 60 s in a hidden tab too
-  (a mod may notify from it; the hub caches it for 60 s) - pause it when hidden if no mod needs
-  it. `/api/web` is still polled every 4 s while the tab is seen; pushing it needs the hub to
-  watch the folder.
+- **Page timers left as they were:** `/api/web` is still polled every 4 s while the tab is
+  seen; pushing it needs the hub to watch the folder. (The usage report no longer is fetched in
+  a hidden tab: work package 13.)
+- **Left by work package 13 (usage when hidden):** a hidden tab was simulated in headless
+  Chrome (`document.hidden` redefined, `visibilitychange` dispatched; `usage-return.mjs`), not
+  seen with a real minimised window or a phone's background tab. A cold return still waits one
+  full rebuild for fresh figures - on a real machine the slowest vendor's answer - because the
+  hub builds nothing while no page asks; what the page shows meanwhile is the hub's newest
+  report, marked "Not current". Mods get the `usage` event only from the ordinary answer, so a
+  mod sees nothing until that rebuild lands. The quota-meter example reads `generated_at` by
+  the browser's clock (`alc.api` hides the `x-alc-age` header); give mods the age if a second
+  one needs it. Account cards' "resets in" countdowns are still drawn only when figures
+  arrive, not on the marker's one-second clock.
 - **The list push has only been measured in headless Chrome and operated in one headed Chrome on
   the development machine.** Not seen: a phone, another browser, and the 50 s dead-socket rule
   after a real sleep and resume (unit-tested only).
