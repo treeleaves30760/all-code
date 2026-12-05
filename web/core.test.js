@@ -2015,3 +2015,276 @@ test('flow: the bounds are a few MB, well under the 50 MB at which xterm discard
   assert.ok(core.FLOW_HARD + core.FLOW_INFLIGHT < 50e6 / 4);
   assert.ok(core.FLOW_SCREEN_MS >= 100 && core.FLOW_SCREEN_MS <= 200);
 });
+
+/* ------------------------------------------------------ usage freshness */
+
+/* A clock a test moves by hand, with timers on it. */
+function fakeTimers() {
+  let now = 0;
+  let next = 1;
+  const timers = new Map();
+  return {
+    setTimer(fn, ms) {
+      const id = next++;
+      timers.set(id, { at: now + ms, fn });
+      return id;
+    },
+    clearTimer(id) {
+      timers.delete(id);
+    },
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        const due = [...timers.entries()].filter(([, timer]) => timer.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+      }
+      now = end;
+    },
+    get pending() {
+      return timers.size;
+    },
+    get now() {
+      return now;
+    },
+  };
+}
+
+function usageRig() {
+  const clock = fakeTimers();
+  let hidden = false;
+  const runs = [];
+  const schedule = core.createUsageSchedule({
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    hidden: () => hidden,
+    run: (kind) => runs.push({ kind, at: clock.now }),
+  });
+  return {
+    clock,
+    runs,
+    schedule,
+    hide(value) {
+      hidden = value;
+      schedule.visibility();
+    },
+  };
+}
+
+test('usage: on screen and seen, asked at once and then once a minute', () => {
+  const rig = usageRig();
+  rig.schedule.show();
+  assert.deepEqual(rig.runs, [{ kind: 'catchup', at: 0 }]);
+  rig.clock.advance(core.USAGE_EVERY_MS * 3);
+  assert.deepEqual(rig.runs.map((run) => run.at), [0, 60000, 120000, 180000]);
+  assert.deepEqual(rig.runs.slice(1).map((run) => run.kind), ['tick', 'tick', 'tick']);
+  assert.equal(core.USAGE_EVERY_MS, 60000);
+});
+
+test('usage: a hidden tab asks for nothing, however long it stays hidden', () => {
+  const rig = usageRig();
+  rig.schedule.show();
+  rig.clock.advance(10000);
+  rig.hide(true);
+  assert.equal(rig.schedule.armed, false, 'the clock is stopped, not just ignored');
+  assert.equal(rig.clock.pending, 0);
+  rig.clock.advance(core.USAGE_EVERY_MS * 30);
+  assert.equal(rig.runs.length, 1, 'only the first ask, before it was hidden');
+  // A pane opened while hidden (a mod's alc.open) asks nothing either.
+  const other = usageRig();
+  other.hide(true);
+  other.schedule.show();
+  other.clock.advance(core.USAGE_EVERY_MS * 5);
+  assert.deepEqual(other.runs, []);
+});
+
+test('usage: seen again, asked at once - not at the next tick - and the clock restarts from then', () => {
+  const rig = usageRig();
+  rig.schedule.show();
+  rig.clock.advance(45000);
+  rig.hide(true);
+  rig.clock.advance(300000);
+  const back = rig.clock.now; // 345 s
+  rig.hide(false);
+  assert.equal(rig.runs.length, 2);
+  assert.deepEqual(rig.runs[1], { kind: 'catchup', at: back }, 'one request, at the moment it is seen');
+  // The next is a full minute from the return, not from the old schedule.
+  rig.clock.advance(core.USAGE_EVERY_MS - 1);
+  assert.equal(rig.runs.length, 2);
+  rig.clock.advance(1);
+  assert.deepEqual(rig.runs[2], { kind: 'tick', at: back + core.USAGE_EVERY_MS });
+  // Seen again twice in a row (focus juggling) is two catch-ups, never a pile
+  // of clocks: one timer at a time.
+  rig.hide(false);
+  rig.hide(false);
+  assert.equal(rig.clock.pending, 1);
+});
+
+test('usage: leaving the pane stops the clock; a tick that fires hidden asks nothing', () => {
+  const rig = usageRig();
+  rig.schedule.show();
+  rig.schedule.leave();
+  rig.clock.advance(core.USAGE_EVERY_MS * 3);
+  assert.equal(rig.runs.length, 1);
+  // Seen again on another pane: nothing to catch up on.
+  rig.hide(true);
+  rig.hide(false);
+  assert.equal(rig.runs.length, 1);
+
+  // A browser that thawed the page before saying it was visible.
+  const clock = fakeTimers();
+  let hidden = false;
+  const runs = [];
+  const schedule = core.createUsageSchedule({
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    hidden: () => hidden,
+    run: (kind) => runs.push(kind),
+  });
+  schedule.show();
+  hidden = true; // no visibilitychange yet
+  clock.advance(core.USAGE_EVERY_MS);
+  assert.deepEqual(runs, ['catchup']);
+  assert.equal(schedule.armed, false);
+  hidden = false;
+  schedule.visibility();
+  assert.deepEqual(runs, ['catchup', 'catchup']);
+});
+
+test('usage: an answer is dated by the hub\'s own clock', () => {
+  const at = 1_700_000_000_000;
+  assert.equal(core.usageBuiltAt('12000', 1, at), at - 12000);
+  assert.equal(core.usageBuiltAt('0', 1, at), at);
+  // An older hub sends no age: its generated_at, never later than arrival.
+  assert.equal(core.usageBuiltAt(null, (at - 5000) / 1000, at), at - 5000);
+  assert.equal(core.usageBuiltAt(null, (at + 90000) / 1000, at), at);
+  assert.equal(core.usageBuiltAt('', undefined, at), at);
+  assert.equal(core.usageBuiltAt('nonsense', undefined, at), at);
+});
+
+test('usage freshness: current, stale, refreshing and failed, in words', () => {
+  const T = core.strings('en');
+  const fresh = core.createUsageFreshness();
+  const say = (now) => core.describeFreshness(fresh.view(now), T, 'en');
+  const t0 = 1_700_000_000_000;
+
+  // Nothing yet: loading, then the first answer.
+  assert.equal(say(t0), '');
+  fresh.asked('report');
+  assert.equal(fresh.view(t0).state, 'none');
+  assert.equal(say(t0), 'Loading…');
+  assert.equal(fresh.answered('report', t0 - 2000, true), true);
+  assert.equal(fresh.view(t0).state, 'current');
+  assert.equal(say(t0), 'Updated 2 s ago');
+  // The age keeps counting.
+  assert.equal(say(t0 + 10000), 'Updated 12 s ago');
+  assert.equal(say(t0 + 125000), 'Updated 2 min ago');
+  // Refreshing on the clock: still current while asked.
+  fresh.asked('report');
+  assert.deepEqual([fresh.view(t0 + 58000).state, fresh.view(t0 + 58000).refreshing], ['current', true]);
+  assert.equal(say(t0 + 58000), 'Updated 1 min ago · refreshing…');
+  fresh.answered('report', t0 + 58000, true);
+  assert.equal(say(t0 + 58000), 'Updated 0 s ago');
+
+  // Hidden: what is on screen stops being current at once.
+  fresh.paused();
+  assert.equal(fresh.view(t0 + 60000).state, 'stale');
+  // Back: the stale answer comes first, then the fresh one.
+  const back = t0 + 400000;
+  fresh.asked('report'); // stale=1
+  fresh.asked('report'); // the ordinary request
+  assert.equal(say(back), 'Not current · updated 5 min ago · refreshing…');
+  assert.equal(fresh.answered('report', t0 + 58000, false), true);
+  assert.equal(fresh.view(back).state, 'stale');
+  assert.equal(fresh.answered('report', back - 300, true), true);
+  assert.equal(say(back), 'Updated 0 s ago');
+  // A stale answer landing after the fresh one does not put old figures
+  // back, nor the marker back to stale.
+  fresh.asked('report');
+  assert.equal(fresh.answered('report', t0 + 58000, false), false);
+  assert.equal(fresh.view(back).state, 'current');
+
+  // Past the bound, stale with no event at all (a laptop that slept).
+  assert.equal(fresh.view(back - 300 + core.USAGE_STALE_AFTER_MS + 1).state, 'stale');
+  assert.ok(core.USAGE_STALE_AFTER_MS >= 2 * core.USAGE_EVERY_MS, 'never stale in the ordinary cycle');
+
+  // A failed refresh, with figures on screen: said, and with their age.
+  fresh.asked('report');
+  fresh.failed('report');
+  assert.equal(fresh.view(back + 60000).state, 'failed');
+  assert.equal(say(back + 60000), 'Could not refresh · updated 1 min ago');
+  fresh.asked('report');
+  assert.equal(say(back + 60000), 'Could not refresh · updated 1 min ago · refreshing…');
+  fresh.answered('report', back + 61000, true);
+  assert.equal(fresh.view(back + 61000).state, 'current');
+
+  // Nothing ever loaded, and the hub unreachable.
+  const none = core.createUsageFreshness();
+  none.asked('report');
+  none.failed('report');
+  assert.equal(core.describeFreshness(none.view(t0), T, 'en'), T.usageFailed);
+  // A stale=1 answer with nothing in it settles without a state of its own.
+  const empty = core.createUsageFreshness();
+  empty.asked('report');
+  empty.settled('report');
+  assert.deepEqual(empty.view(t0), { state: 'none', refreshing: false, builtAt: null, age: null });
+});
+
+test('usage freshness: the oldest figures on screen are what the marker is about', () => {
+  const fresh = core.createUsageFreshness();
+  const t0 = 1_700_000_000_000;
+  fresh.asked('report');
+  fresh.asked('history');
+  fresh.answered('report', t0, true);
+  // The history is still loading: current figures, and refreshing.
+  assert.deepEqual([fresh.view(t0).state, fresh.view(t0).refreshing], ['current', true]);
+  fresh.answered('history', t0 - 50000, true);
+  assert.equal(fresh.view(t0).age, 50000);
+  // One stale source makes the pane stale.
+  fresh.asked('history');
+  fresh.answered('history', t0 - 400000, false);
+  assert.equal(fresh.view(t0).state, 'current', 'older than shown: not taken');
+  fresh.paused();
+  fresh.asked('report');
+  fresh.answered('report', t0 + 1000, true);
+  assert.equal(fresh.view(t0 + 1000).state, 'stale', 'the history has not been asked again yet');
+  // Another range: the next history is taken whatever its age, and a
+  // request already out still counts as out.
+  fresh.asked('history');
+  fresh.discard('history');
+  assert.equal(fresh.view(t0 + 1000).refreshing, true);
+  assert.equal(fresh.answered('history', t0 - 900000, true), true);
+  assert.equal(fresh.view(t0 + 1000).age, 901000);
+  fresh.reset();
+  assert.equal(fresh.view(t0).state, 'none');
+});
+
+test('usage freshness: past an hour the time is given, in both languages', () => {
+  const built = Date.UTC(2026, 11, 5, 6, 7);
+  const view = { state: 'stale', refreshing: true, builtAt: built, age: 2 * 3600 * 1000 };
+  const en = core.describeFreshness(view, core.strings('en'), 'en');
+  assert.match(en, /^Not current · updated at \d{2}:\d{2}( [AP]M)? · refreshing…$/);
+  const zh = core.describeFreshness(view, core.strings('zh-TW'), 'zh-TW');
+  assert.match(zh, /^非最新 · .*\d{2}:\d{2} 更新 · 更新中…$/);
+  const current = core.describeFreshness({ state: 'current', refreshing: false, builtAt: built, age: 12000 }, core.strings('zh-TW'), 'zh-TW');
+  assert.equal(current, '12 秒前更新');
+});
+
+/* The page's own wiring, read from its source: no usage clock of its own
+ * that a hidden tab would keep running, and the visibility change handed to
+ * the schedule. */
+test('usage: the page asks for usage only through the schedule', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const app = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const dashboard = fs.readFileSync(path.join(__dirname, 'dashboard.js'), 'utf8');
+  assert.doesNotMatch(app, /setInterval\(\s*refreshUsage/);
+  assert.match(app, /core\.createUsageSchedule\(/);
+  const handler = app.slice(app.indexOf("addEventListener('visibilitychange'"));
+  assert.match(handler.slice(0, 2000), /usageSchedule\.visibility\(\)/);
+  // The history follows the same clock, not the report's answer.
+  assert.doesNotMatch(dashboard, /shell\.on\('usage'/);
+  assert.match(dashboard, /shell\.followUsage\(/);
+});

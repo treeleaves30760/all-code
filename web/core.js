@@ -107,6 +107,14 @@
       usageEmpty: 'No accounts to show',
       usageEmptyHow: 'Add a provider with',
       usageEmptyCommand: 'alc config',
+      freshCurrent: 'Updated {a}',
+      freshStale: 'Not current · updated {a}',
+      freshFailed: 'Could not refresh · updated {a}',
+      freshRefreshing: 'refreshing…',
+      freshLoading: 'Loading…',
+      freshSeconds: '{n} s ago',
+      freshMinutes: '{n} min ago',
+      freshAt: 'at {t}',
       left: '{p}% left',
       resetsIn: 'resets in {t}',
       hubNote: 'Found through this machine’s environment. Set codex_home or claude_config_dir on the profile to pin an account.',
@@ -189,6 +197,14 @@
       usageEmpty: '沒有可顯示的帳號',
       usageEmptyHow: '用這個指令新增 provider',
       usageEmptyCommand: 'alc config',
+      freshCurrent: '{a}更新',
+      freshStale: '非最新 · {a}更新',
+      freshFailed: '無法更新 · {a}更新',
+      freshRefreshing: '更新中…',
+      freshLoading: '載入中…',
+      freshSeconds: '{n} 秒前',
+      freshMinutes: '{n} 分鐘前',
+      freshAt: '{t} ',
       left: '剩 {p}%',
       resetsIn: '{t} 後重置',
       hubNote: '這些帳號來自本機的環境變數。在 profile 設定 codex_home 或 claude_config_dir 可固定帳號。',
@@ -1448,6 +1464,200 @@
     const ceiling = cap === undefined ? 8000 : cap;
     if (attempt <= 0) return 0;
     return Math.min(ceiling, step * 2 ** (attempt - 1));
+  }
+
+  /* ------------------------------------------------------ usage freshness */
+
+  /* How often the usage pane asks for the account report and the history,
+   * while it is on screen in a tab that is seen - never while hidden. Behind
+   * the report the hub asks vendors what is left, so a minute, as the Codex
+   * CLI uses for the same numbers. */
+  const USAGE_EVERY_MS = 60000;
+
+  /* Older than this, what the usage pane shows is stale whatever else is
+   * true. The hub serves a report up to a minute old (USAGE_TTL in
+   * server.rs) and the page asks once a minute, so figures up to two minutes
+   * old are as current as the page ever promised; the rest is room for a
+   * slow answer. It catches what no event announces: a laptop that slept
+   * with the tab open, a timer the browser held back. */
+  const USAGE_STALE_AFTER_MS = 135000;
+
+  /* The usage pane's clock.
+   *
+   * `show()` when the pane comes on screen, `leave()` when it goes,
+   * `visibility()` on every visibilitychange. While the pane is on screen and
+   * the tab is seen, `run('tick')` every `every` ms. Hidden, the clock is
+   * stopped and nothing is asked: not deferred, not throttled, not asked.
+   * Seen again - or the pane opened - `run('catchup')` at once, with no
+   * waiting for a tick, and the clock restarts from that moment. A tick that
+   * still fires in a hidden tab (a browser that froze the page and thawed it
+   * before saying it was visible) asks nothing and stops the clock; the
+   * visibilitychange that follows starts it.
+   *
+   * io: { setTimer(fn, ms), clearTimer(id), hidden(), run(kind), every } */
+  function createUsageSchedule(io) {
+    const every = io.every || USAGE_EVERY_MS;
+    let shown = false;
+    let timer = 0;
+    function stop() {
+      if (timer) io.clearTimer(timer);
+      timer = 0;
+    }
+    function kick(kind) {
+      stop();
+      // Armed before asking, so an ask that throws does not stop the clock.
+      timer = io.setTimer(tick, every);
+      io.run(kind);
+    }
+    function tick() {
+      timer = 0;
+      if (!shown || io.hidden()) return;
+      kick('tick');
+    }
+    return {
+      show() {
+        shown = true;
+        if (io.hidden()) stop();
+        else kick('catchup');
+      },
+      leave() {
+        shown = false;
+        stop();
+      },
+      visibility() {
+        if (io.hidden()) stop();
+        else if (shown) kick('catchup');
+      },
+      get shown() {
+        return shown;
+      },
+      get armed() {
+        return timer !== 0;
+      },
+    };
+  }
+
+  /* When a usage answer was built, on this page's clock.
+   *
+   * The hub says how old its answer is (`x-alc-age`, milliseconds, by its
+   * own clock), so a phone whose clock is off still reads the right age. A
+   * hub from before that header gives only `generated_at`, in seconds by
+   * its clock: taken as it is, but never as later than the answer arrived. */
+  function usageBuiltAt(ageHeader, generatedAtSeconds, receivedAt) {
+    if (ageHeader !== null && ageHeader !== undefined && String(ageHeader).trim() !== '') {
+      const age = Number(ageHeader);
+      if (Number.isFinite(age) && age >= 0) return receivedAt - age;
+    }
+    const generated = Number(generatedAtSeconds) * 1000;
+    if (Number.isFinite(generated) && generated > 0) return Math.min(receivedAt, generated);
+    return receivedAt;
+  }
+
+  /* What the usage pane knows about how current its figures are.
+   *
+   * One entry per source (`report`, `history`): when what is on screen was
+   * built, whether it counts as current, how many requests for it are out,
+   * and whether the last ordinary request failed. A source is current once an
+   * ordinary answer lands (the hub never gives one older than a minute), or a
+   * `stale=1` answer the hub says is its newest; it stops being current the
+   * moment the page stops asking for it (`paused`: the tab hidden, the pane
+   * left), and the view also calls it stale past USAGE_STALE_AFTER_MS.
+   *
+   * `answered` says whether the answer is at least as new as what is on
+   * screen, which is whether to draw it: a `stale=1` answer landing after the
+   * fresh one must not put older figures back. */
+  function createUsageFreshness() {
+    const sources = new Map();
+    function of(name) {
+      if (!sources.has(name)) sources.set(name, { builtAt: null, current: false, asking: 0, failed: false });
+      return sources.get(name);
+    }
+    function done(entry) {
+      entry.asking = Math.max(0, entry.asking - 1);
+    }
+    return {
+      asked(name) {
+        of(name).asking += 1;
+      },
+      answered(name, builtAt, current) {
+        const entry = of(name);
+        done(entry);
+        const newer = entry.builtAt === null || builtAt >= entry.builtAt;
+        if (newer) entry.builtAt = builtAt;
+        if (current) {
+          entry.current = true;
+          entry.failed = false;
+        }
+        return newer;
+      },
+      /* A request that ended with nothing to show and nothing to report: a
+       * `stale=1` answer before the hub's first build, or one that failed
+       * (the ordinary request beside it says whether the hub is there). */
+      settled(name) {
+        done(of(name));
+      },
+      failed(name) {
+        const entry = of(name);
+        done(entry);
+        entry.failed = true;
+      },
+      paused() {
+        for (const entry of sources.values()) entry.current = false;
+      },
+      /* What is on screen for `name` no longer stands for what will be asked
+       * (the history's range changed): the next answer is taken whatever its
+       * age. Requests already out still count as out. */
+      discard(name) {
+        Object.assign(of(name), { builtAt: null, current: false, failed: false });
+      },
+      reset() {
+        sources.clear();
+      },
+      view(now) {
+        const list = [...sources.values()];
+        const refreshing = list.some((entry) => entry.asking > 0);
+        const failed = list.some((entry) => entry.failed);
+        const held = list.filter((entry) => entry.builtAt !== null);
+        if (!held.length) return { state: failed ? 'failed' : 'none', refreshing, builtAt: null, age: null };
+        // The oldest figures on screen are what the marker is about.
+        const builtAt = Math.min(...held.map((entry) => entry.builtAt));
+        const age = Math.max(0, now - builtAt);
+        const stale = held.some((entry) => !entry.current) || age > USAGE_STALE_AFTER_MS;
+        return { state: failed ? 'failed' : stale ? 'stale' : 'current', refreshing, builtAt, age };
+      },
+    };
+  }
+
+  /* "12 s ago", "4 min ago", then the clock time: the count keeps moving
+   * while the pane is on screen, and past an hour a time reads better than
+   * a large number. */
+  function freshAge(view, t, locale) {
+    const seconds = Math.floor(view.age / 1000);
+    if (seconds < 60) return fill(t.freshSeconds, { n: seconds });
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return fill(t.freshMinutes, { n: minutes });
+    const options = { hour: '2-digit', minute: '2-digit' };
+    if (view.age >= 20 * 3600 * 1000) Object.assign(options, { month: 'short', day: 'numeric' });
+    let time;
+    try {
+      time = new Intl.DateTimeFormat(locale || 'en', options).format(new Date(view.builtAt));
+    } catch {
+      time = new Date(view.builtAt).toISOString().slice(11, 16);
+    }
+    return fill(t.freshAt, { t: time });
+  }
+
+  /* The marker's words for a `createUsageFreshness().view()`. Empty when
+   * there is nothing to say (nothing shown, nothing asked). The state is in
+   * the words, never in the colour alone. */
+  function describeFreshness(view, t, locale) {
+    if (!view || view.builtAt === null) {
+      if (view && view.state === 'failed') return t.usageFailed;
+      return view && view.refreshing ? t.freshLoading : '';
+    }
+    const template = view.state === 'failed' ? t.freshFailed : view.state === 'stale' ? t.freshStale : t.freshCurrent;
+    const base = fill(template, { a: freshAge(view, t, locale) });
+    return view.refreshing ? `${base} · ${t.freshRefreshing}` : base;
   }
 
   /* ------------------------------------------------------- page strings */
@@ -2787,6 +2997,12 @@
     accountWindows,
     accountNote,
     normalizeUsage,
+    USAGE_EVERY_MS,
+    USAGE_STALE_AFTER_MS,
+    createUsageSchedule,
+    usageBuiltAt,
+    createUsageFreshness,
+    describeFreshness,
     ledgerCells,
     ledgerNeedsCaveat,
     FIT_MIN_FONT,

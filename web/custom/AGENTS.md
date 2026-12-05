@@ -326,7 +326,7 @@ Events for `alc.on`:
 | `attach` | the card of the session just opened |
 | `detach` | — |
 | `page` | the page id now on screen |
-| `usage` | the account report, when the usage page loads it |
+| `usage` | the account report, when the usage page loads it: at once when the page opens or the tab is seen again, then every minute while it is on screen in a tab that is seen - never while the tab is hidden |
 | `settings` | the settings object, after any change |
 
 Session card fields: `id`, `name`, `agent`, `provider`, `model`, `effort`, `cwd`,
@@ -344,6 +344,8 @@ started with `--mux`; null for a plain one), `permission`.
 | `/api/usage/history?days=30&tz=Asia/Taipei` | daily tokens and cost, hours, providers, agents, models |
 | `/api/web` | settings, themes, mods, hub version |
 | `/api/caps` | what alc can drive on each agent |
+
+Both usage routes say how old their answer is in an `x-alc-age` header (milliseconds, by the hub's clock; on a `304` too). With `&stale=1` (`?stale=1` on `/api/usage`) they answer at once with whatever the hub holds, however old - `null` before its first build - and `x-alc-refreshing: 1` when a newer answer is being built (ask again without `stale=1` to wait for it). `alc.api` returns the body only, so a mod reads the age from `generated_at`/`generatedAt` (unix seconds, the hub's clock).
 
 ### Style hooks for mod.css
 
