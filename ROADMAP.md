@@ -24,8 +24,7 @@ Baselines and the harness live in `scripts/bench/`.
 
 | 11 | What work package 10 and the list below left: page-side flow control for terminal output (11a); process identity for the hub's records, `apiKeyHelper` with no shell of ours in between, one pairmux version check, the relink kept out of helper calls (11b) | 11b integrated in this tree (a recycled PID is no longer taken for the hub; a helper call after an update reads 2.4 KB instead of copying and hashing the executable). 11a integrated in this tree: the page hands xterm at most 256 KiB it has not parsed, and when it falls behind it stops parsing and shows the hub's screen (a new `{"t":"screen"}` request) at most every 150 ms until output slows, leaving one marker line in the scrollback for the whole stretch. With Chrome throttled 4x: a hidden flood no longer reaches xterm's 50 MB discard limit (0 MB held, current 31 ms after return, 26.8 s before); a visible flood leaves 1 marker; the full-screen repaint case echoes a key in 72 ms median (1.68 s before) and the page's screen equals the hub's. Unthrottled nothing changes: no screen is asked for, a 3000-line burst arrives whole, echo 14 ms under a flood |
 | 12 | What an independent read of the whole uncommitted tree against `origin/main` found (three read-only reviewers; `../changelogs/2026-12-05.md`): a failed relink that blocks its own repair, update and rollback for 24 h; a hub or bridge start that fails at once in a race the old code waited out; the verification cache and the pairmux version cache trusting stamps some file systems cannot back (12a). `alc hub sessions` printing a different table; the list socket taking a slot ordinary requests need; a missed wake-up in the list push; the page's list state surviving a hub restart; the hub's usage report up to 5 min old where it was 60 s; two builds wiping each other's usage cache; cache entries never aged out (12b) | integrated in this tree. Usage output re-checked byte for byte against `origin/main` after it (16 cases, 6 cache states). `alc sessions` prints `origin/main`'s table again; a report older than 60 s is never served (at 61 s `/api/usage` 2 ms and the 30-day history 150-210 ms on the 2.9 GB synthetic set, no accounts) |
-| 13 | The usage pane asks nothing while the tab is hidden, says how current its figures are, and is current again as fast as the hub can build | in branch `wp/usage-when-hidden`, not yet merged. No usage request while hidden (base: one report and one history a minute). Back to visible, measured with `usage-return.mjs` (debug builds, a stand-in vendor answering in 800 ms, simulated hiding, spawn 16.7 ms median): the old figures marked "Not current" in 0.5 ms (base never marked them); fresh figures 809 ms median after a return past the hub's minute (the vendor's 800 ms; base 1.3-815 ms, depending on whether its hidden poll had kept the hub warm), 6.5 ms after a short one (base 1-2 ms, unmarked). The history is now asked beside the report rather than after its answer |
-
+| 13 | The usage pane asks nothing while the tab is hidden, says how current its figures are, and is current again as fast as the hub can build | merged into this tree with 14, not yet accepted. No usage request while hidden (base: one report and one history a minute). Back to visible, measured with `usage-return.mjs` (debug builds, a stand-in vendor answering in 800 ms, simulated hiding, spawn 16.7 ms median): the old figures marked "Not current" in 0.5 ms (base never marked them); fresh figures 809 ms median after a return past the hub's minute (the vendor's 800 ms; base 1.3-815 ms, depending on whether its hidden poll had kept the hub warm), 6.5 ms after a short one (base 1-2 ms, unmarked). The history is now asked beside the report rather than after its answer |
 | 14 | What the reviewer found operating the page against the real Codex CLI 0.171.0 (blocks the release): the send button never pressed Enter, and an Enter right behind a paste is a line break to Codex; a Codex session showed no model until `/model` (0.171 dropped the header line alc read); the session rail scrolled sideways; a plain session's framed grid could be drawn taller than its frame, the last row cut in half | in this tree, not yet accepted. Send: the hub presses Enter once the agent has the text (its echo and a 30 ms pause, or 150 ms of quiet, at most 1 s after the text); with the real Codex the Enter went about 30 ms after the echo, 170-200 ms after the click, plain and `--mux`. Model: read from Codex 0.171's status line from the start, one spelling for id and display name. Rail: the column and the rail's splitter no longer overflow it. Fit: a fit remembers the font sizes that fitted and overflowed, so whole-pixel cells can no longer make it oscillate |
 
 Each item ships with the test or benchmark that would catch it regressing.
@@ -60,13 +59,6 @@ cached: 5.82 s → 1.71 s → 849 ms. The hub's usage history with nothing in me
 
 ## Next
 
-- **Left by work package 14:** the send button's Enter was checked with the real Codex 0.171.0
-  (plain and `--mux`) and a Codex-like stand-in; Claude Code and the other agents were not run
-  (an Enter 30-150 ms after a paste is what they get from a person, but it is unseen). The
-  bounds (30 ms after the echo, 150 ms of quiet, 1 s at most) rest on one Codex build's ~100 ms
-  burst window: re-check them when Codex changes its paste handling. The status-line model
-  reading rests on 0.171's layout; 0.174 is out and was not looked at. A framed fit was
-  measured in headless Chrome only (the reviewer's harness, six window sizes).
 - **Left by work package 12, for the owner to confirm or undo:** an empty `HOME`/`APPDATA`
   counts as unset; the permission label follows what the screen shows even when alc set the
   mode at launch; the hub's "fell behind" repair keeps the scrollback. And what it could not
@@ -116,6 +108,13 @@ cached: 5.82 s → 1.71 s → 849 ms. The hub's usage history with nothing in me
   the browser's clock (`alc.api` hides the `x-alc-age` header); give mods the age if a second
   one needs it. Account cards' "resets in" countdowns are still drawn only when figures
   arrive, not on the marker's one-second clock.
+- **Left by work package 14:** the send button's Enter was checked with the real Codex 0.171.0
+  (plain and `--mux`) and a Codex-like stand-in; Claude Code and the other agents were not run
+  (an Enter 30-150 ms after a paste is what they get from a person, but it is unseen). The
+  bounds (30 ms after the echo, 150 ms of quiet, 1 s at most) rest on one Codex build's ~100 ms
+  burst window: re-check them when Codex changes its paste handling. The status-line model
+  reading rests on 0.171's layout; 0.174 is out and was not looked at. A framed fit was
+  measured in headless Chrome only (the reviewer's harness, six window sizes).
 - **The list push has only been measured in headless Chrome and operated in one headed Chrome on
   the development machine.** Not seen: a phone, another browser, and the 50 s dead-socket rule
   after a real sleep and resume (unit-tested only).
