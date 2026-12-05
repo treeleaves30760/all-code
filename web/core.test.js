@@ -937,6 +937,70 @@ test('a converged fit asks for no further change', () => {
  * never converges - applying `scale` to the grid it was measured from always
  * fits the frame. That is what makes app.js's pass limit safe rather than a
  * silent crop of the agent's top and bottom rows. */
+/* Cell heights as Chrome drew them at a device pixel ratio of 1.5 with the
+ * page's font (measured 2026-12-05): no 35 px cell exists, a font of 29.8
+ * gives 34 and 29.9 or more gives 36. A 120x30 grid in a 1052 px frame. */
+function steppedCell(fontSize) {
+  return { width: fontSize * 0.6, height: fontSize < 29.85 ? 34 : 36 };
+}
+
+function runFit(step, seen, passes) {
+  const box = { width: 2400, height: 1052 };
+  let fontSize = 13;
+  const tried = [];
+  for (let pass = 0; pass <= passes; pass++) {
+    const cell = fontSize === 13 ? { width: 7.8, height: 15.33 } : steppedCell(fontSize);
+    const placed = step({ fontSize, cell, cols: 120, rows: 30 }, box, seen);
+    tried.push({ fontSize, high: cell.height * 30, next: placed.fontSize, scale: placed.scale });
+    if (placed.fontSize === fontSize) return { settled: true, fontSize, scale: placed.scale, tried };
+    fontSize = placed.fontSize;
+  }
+  return { settled: false, fontSize, tried };
+}
+
+test('a framed fit settles on a size that fits when cells come in whole device pixels', () => {
+  // The defect: fitGrid alone steps between a size that fits and one that
+  // does not and never settles.
+  const alone = runFit((view, box) => core.fitGrid(view, box), null, 6);
+  assert.equal(alone.settled, false, JSON.stringify(alone.tried));
+
+  assert.equal(typeof core.fitStep, 'function');
+  const seen = {};
+  const fitted = runFit(core.fitStep, seen, 6);
+  assert.equal(fitted.settled, true, JSON.stringify(fitted.tried));
+  assert.equal(fitted.scale, 1, JSON.stringify(fitted.tried));
+  assert.ok(steppedCell(fitted.fontSize).height * 30 <= 1052, JSON.stringify(fitted.tried));
+  // A refit of the same frame starts where it ended and stays there.
+  const again = core.fitStep({ fontSize: fitted.fontSize, cell: steppedCell(fitted.fontSize), cols: 120, rows: 30 }, { width: 2400, height: 1052 }, seen);
+  assert.equal(again.fontSize, fitted.fontSize);
+});
+
+test('a fit memory is dropped for another frame or when a measurement contradicts it', () => {
+  const seen = {};
+  runFit(core.fitStep, seen, 6);
+  // A smaller frame: what fitted before is not taken for granted.
+  const smaller = core.fitStep({ fontSize: 29.8, cell: steppedCell(29.8), cols: 120, rows: 30 }, { width: 2400, height: 1004 }, seen);
+  assert.ok(smaller.fontSize < 29.8 && smaller.scale < 1, JSON.stringify(smaller));
+  // The same frame, but the font finished loading and its cells grew.
+  const loaded = {};
+  runFit(core.fitStep, loaded, 6);
+  const grown = core.fitStep({ fontSize: 29.8, cell: { width: 18, height: 37 }, cols: 120, rows: 30 }, { width: 2400, height: 1052 }, loaded);
+  assert.ok(grown.fontSize < 29.8, JSON.stringify(grown));
+});
+
+/* A fit's later passes go on while the card is replaced by a fresh copy of
+ * the same session (the list push, a viewer joining, a model reading), and
+ * stop only for another session. Comparing card objects dropped the pass and
+ * left the grid drawn taller than its frame, the last row cut in half. */
+test('a fit pass carries on through a fresh copy of the same card', () => {
+  assert.equal(typeof core.sameSession, 'function');
+  const card = { id: 'codex-A6429DKEXC', cols: 120, rows: 30, viewers: 1 };
+  assert.equal(core.sameSession({ ...card, viewers: 2, model: 'gpt-6.2-sol' }, card), true);
+  assert.equal(core.sameSession({ ...card, id: 'codex-9T0J0F5YVC' }, card), false);
+  assert.equal(core.sameSession(null, card), false);
+  assert.equal(core.sameSession(card, undefined), false);
+});
+
 test('the scale always makes the measured grid fit, converged or not', () => {
   for (const cols of [2, 40, 80, 137, 300]) {
     for (const rows of [2, 24, 60, 200]) {

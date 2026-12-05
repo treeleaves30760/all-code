@@ -1266,12 +1266,17 @@
     scheduleRelayout();
   }
 
+  /* The font sizes a framed fit has measured to fit and to overflow in its
+   * frame (core.fitStep, frameGrid). */
+  let fitSeen = {};
+
   /* xterm measures a cell when its font option changes, not when the font
    * behind an unchanged name finishes loading; nudging the option makes it
    * measure again with the real glyphs. */
   function remeasureTerminal() {
     if (!term) return;
     const family = term.options.fontFamily;
+    fitSeen = {};
     term.options.fontFamily = 'monospace';
     term.options.fontFamily = family;
     scheduleRelayout();
@@ -1449,7 +1454,7 @@
    * cell the previous font size actually produced. Passes are separated by a
    * frame, because that is when the renderer has re-measured and re-laid out
    * the grid, rather than assuming it did so on assignment. */
-  const FIT_PASSES = 3;
+  const FIT_PASSES = 6;
   /* What the vendored fit addon reserves for the overview ruler when there is
    * scrollback, which is where this number comes from. */
   const SCROLLBAR_RESERVE = 14;
@@ -1471,9 +1476,20 @@
       height: el.terminal.clientHeight,
     };
 
-    const placed = core.fitGrid(
-      { fontSize: term.options.fontSize, cell, cols: term.cols, rows: term.rows },
-      box
+    // What earlier passes measured is kept for as long as the frame, the
+    // grid, the font and the pixel ratio are the same (core.fitStep says why
+    // a cell needs that), so a refit of an unchanged frame does not step
+    // through an overflowing size again.
+    const placed = core.fitStep(
+      {
+        fontSize: term.options.fontSize,
+        cell,
+        cols: term.cols,
+        rows: term.rows,
+        look: `${term.options.fontFamily}|${term.options.lineHeight}|${window.devicePixelRatio}`,
+      },
+      box,
+      fitSeen
     );
     if (placed.fontSize !== term.options.fontSize && pass < FIT_PASSES) {
       // Another pass. The transform is left as it is rather than guessed at
@@ -1484,8 +1500,14 @@
         // The mode or the session can change inside a frame, and this pass
         // would then be measuring the wrong one.
         if (document.body.dataset.sizing !== 'session') return;
-        if (attached.value !== card) return;
-        frameGrid(card, pass + 1);
+        // The same session, not the same object: the card is replaced by a
+        // fresh copy whenever anything on it changes (the list push, a
+        // viewer joining, a model reading). Comparing objects dropped the
+        // pass, which left the new font size drawn under the old pass's
+        // transform - a grid taller than its frame, the bottom row cut.
+        const now = attached.value;
+        if (!core.sameSession(now, card)) return;
+        frameGrid(now, pass + 1);
       });
       return;
     }

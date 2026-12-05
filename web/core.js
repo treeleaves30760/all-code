@@ -1038,6 +1038,59 @@
     return { fontSize: next, scale: Math.min(1, want) };
   }
 
+  /* `fitGrid` with a memory of the font sizes already tried in this frame.
+   *
+   * A cell is drawn in whole device pixels, so its height does not follow the
+   * font size smoothly: at a device pixel ratio of 1.5, measured in Chrome,
+   * a font of 29.9 gave a 34 px cell and 30.6 a 36 px one, and a 30-row grid
+   * in a 1052 px frame fits at the first and not the second. `fitGrid` alone
+   * then goes 29.8 -> 30.7 -> 29.9 -> ... and never settles; the passes ran
+   * out on the size that overflows, the transform that rescued it showed the
+   * size note, the note took 48 px from the frame, and the whole fit ran
+   * again, for ever - with, between two of its steps, the grid drawn taller
+   * than its frame and the last row cut in half.
+   *
+   * `seen` (the caller's; reset here whenever the frame, the grid or
+   * `view.look` - what else decides a cell - differs) keeps the largest size
+   * that fitted and the smallest that did not, and the next size is never
+   * one already known to overflow: the largest known to fit is taken
+   * instead. So the steps close in from both sides and stop. */
+  function fitStep(view, box, seen, limits) {
+    const placed = fitGrid(view, box, limits);
+    if (!seen || !view || !box || !(view.fontSize > 0)) return placed;
+    // What was learnt holds for one frame and one grid only.
+    const key = `${box.width}x${box.height}:${view.cols}x${view.rows}:${view.look || ''}`;
+    if (seen.key !== key) {
+      seen.key = key;
+      delete seen.fits;
+      delete seen.over;
+    }
+    // A measurement that contradicts the memory (the font behind the name
+    // finished loading, say) means the memory is out of date.
+    const fits = placed.scale >= 1;
+    if ((!fits && view.fontSize <= seen.fits) || (fits && view.fontSize >= seen.over)) {
+      delete seen.fits;
+      delete seen.over;
+    }
+    if (placed.fontSize === view.fontSize) return placed;
+    if (placed.scale >= 1) seen.fits = Math.max(seen.fits || 0, view.fontSize);
+    else seen.over = Math.min(seen.over || Infinity, view.fontSize);
+    let fontSize = placed.fontSize;
+    if (seen.over !== undefined && fontSize >= seen.over) {
+      fontSize = seen.fits !== undefined ? seen.fits : Math.round((seen.over - FIT_STEP) * 10) / 10;
+    }
+    if (seen.fits !== undefined && fontSize < seen.fits) fontSize = seen.fits;
+    return { fontSize, scale: placed.scale };
+  }
+
+  /* Whether two cards are the same session. A fit's later passes check the
+   * session is still the one they measured; the page replaces the card
+   * object whenever anything on it changes, so that is a question about
+   * ids, never about objects. */
+  function sameSession(a, b) {
+    return !!a && !!b && a.id === b.id;
+  }
+
   /* ------------------------------------------------------------ protocol */
 
   const OP_OUTPUT = 0x01;
@@ -2747,6 +2800,8 @@
     QUICK_ACTIONS,
     createQuickGate,
     promptFrame,
+    fitStep,
+    sameSession,
     dictationSupport,
     dictationLang,
     mergeDictation,
