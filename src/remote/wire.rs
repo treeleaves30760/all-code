@@ -62,6 +62,18 @@ pub(crate) enum ClientFrame {
     /// Hand the session's size back to the terminal that last stated one.
     Release,
     Pong,
+    /// On the list socket: compare the list now with what this page was last
+    /// sent, and send it if they differ. The page's slow safety check; a
+    /// session socket ignores it.
+    List,
+    /// Send this connection the whole screen now (an `OP_SNAPSHOT`), as a
+    /// viewer that fell behind the hub's own queue is sent it. A page whose
+    /// terminal cannot parse output as fast as it arrives asks for this
+    /// rather than parse a backlog (`createFlow` in `web/core.js`). Only
+    /// this connection is answered; the session and its other viewers see
+    /// nothing. Either grade may ask. New after 3.2.0: an older hub rejects
+    /// the unknown tag and ignores the frame.
+    Screen,
 }
 
 /// JSON text frames the server sends. Terminal bytes go out as binary
@@ -93,6 +105,23 @@ pub(crate) enum ServerFrame {
         /// Which page holds it (the `viewer` its hello carried), so a page
         /// learns when another page took it.
         holder: Option<u64>,
+    },
+    /// The session's card changed while this viewer was attached: the model
+    /// or effort the agent reports, its name, or its permission mode. Carries
+    /// the whole card, as `hello` does, so a page replaces what it drew
+    /// rather than merging fields it has to know the names of.
+    ///
+    /// New after 3.2.0. A page from 3.2.0 or before ignores a `t` it does
+    /// not know (`onControl`'s default), and a newer page against an older
+    /// hub simply never receives one and keeps its five-second poll, which
+    /// now carries the same fields (`refresh` in `app.js`).
+    Card {
+        session: Box<SessionCard>,
+        /// The session list's generation this change took (`listing`), so a
+        /// page can tell a list frame built before it from one built after.
+        /// Zero for a session no list watches.
+        #[serde(rename = "gen")]
+        generation: u64,
     },
     Ping,
 }
@@ -223,6 +252,60 @@ mod tests {
     fn a_server_frame_carries_its_tag() {
         let rendered = serde_json::to_string(&ServerFrame::Ping).unwrap();
         assert_eq!(rendered, r#"{"t":"ping"}"#);
+    }
+
+    #[test]
+    fn a_card_frame_carries_the_whole_card_under_session() {
+        let card = SessionCard {
+            id: "claude-ABCDEFGHJK".to_owned(),
+            name: "claude@work".to_owned(),
+            agent: "claude".to_owned(),
+            provider: "anthropic".to_owned(),
+            provider_kind: "anthropic".to_owned(),
+            model: Some("Opus 4.1".to_owned()),
+            effort: Some("high".to_owned()),
+            cwd: "/work".to_owned(),
+            pid: Some(42),
+            state: SessionState::Running,
+            exit: None,
+            cols: 80,
+            rows: 24,
+            viewers: 1,
+            started_at: 1,
+            unsandboxed: false,
+            permission: crate::remote::permission::PermState::unknown(),
+            mux: None,
+            fitted: false,
+        };
+        let rendered = serde_json::to_string(&ServerFrame::Card {
+            session: Box::new(card),
+            generation: 7,
+        })
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(value["t"], "card");
+        assert_eq!(value["gen"], 7);
+        assert_eq!(value["session"]["id"], "claude-ABCDEFGHJK");
+        assert_eq!(value["session"]["model"], "Opus 4.1");
+        assert_eq!(value["session"]["effort"], "high");
+        assert_eq!(value["session"]["permission"]["confidence"], "assumed");
+        // The same shape as a hello's card, so one reader handles both.
+        let back: SessionCard = serde_json::from_value(value["session"].clone()).unwrap();
+        assert_eq!(back.name, "claude@work");
+        // `t`, `session` and `gen`, nothing else.
+        assert_eq!(value.as_object().unwrap().len(), 3, "{rendered}");
+    }
+
+    #[test]
+    fn the_list_sockets_check_is_a_client_frame() {
+        let frame: ClientFrame = serde_json::from_str(r#"{"t":"list"}"#).unwrap();
+        assert!(matches!(frame, ClientFrame::List));
+    }
+
+    #[test]
+    fn a_page_can_ask_for_the_whole_screen() {
+        let frame: ClientFrame = serde_json::from_str(r#"{"t":"screen"}"#).unwrap();
+        assert!(matches!(frame, ClientFrame::Screen));
     }
 
     #[test]

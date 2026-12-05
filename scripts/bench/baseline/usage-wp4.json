@@ -1,0 +1,45 @@
+{
+  "what": "alc usage --offline --no-tui: before (origin/main 85d2ead, v3.2.0) vs after WP4 (native parse cache, parallel cold read, indexed prices, one ledger read)",
+  "reproduce": "powershell -File scripts/bench/usage-wp4.ps1 -Before <origin/main alc.exe> -After <WP4 alc.exe> -Scratch <temp dir>  (release builds; throwaway --config-dir; see the script header)",
+  "date": "2026-12-04",
+  "machine": {
+    "cpu": "Intel Core i7-13700 (24 logical processors)",
+    "ram_gb": 64,
+    "disk": "NVMe SSD (Kingston KC3000)",
+    "os": "Windows 11 Pro 10.0.26200",
+    "note": "Other agents were compiling in sibling worktrees during these runs. Most history files were probably in the OS page cache (64 GB RAM), so 'cold' means no alc parse cache, not a cold disk."
+  },
+  "spawn_baseline": {
+    "command": "alc --version",
+    "wall_s": [1.30, 0.18, 0.13, 0.15, 1.41],
+    "lifetime_s": [0.02, 0.02, 0.02, 0.02, 0.02],
+    "note": "Process creation on this machine is slow and erratic (earlier probes in the same session: 0.17 to 5.55 s wall for alc --version). wall = parent's view including process creation; lifetime = kernel process start to exit. Compare lifetimes; wall times carry 0.1 to 8 s of spawn noise."
+  },
+  "data": {
+    "claude": {"files": 5866, "gib": 14.8},
+    "codex": {"files": 6099, "gib": 26.7},
+    "ledger_mb": 8.6,
+    "records_in_report": 340076,
+    "cache_bytes": {"usage-claude.v1.bin": 42324970, "usage-codex.v1.bin": 4151611}
+  },
+  "real_histories": {
+    "note": "The owner's live ~/.claude and ~/.codex, read-only; files were being appended to between runs, so these outputs are not compared.",
+    "before_cold": {"wall_s": 185.85, "lifetime_s": 184.09, "cpu_s": 63.86},
+    "after_cold": {"wall_s": 21.02, "lifetime_s": 15.61, "cpu_s": 90.05},
+    "after_warm": [
+      {"wall_s": 5.45, "lifetime_s": 3.72, "cpu_s": 5.27},
+      {"wall_s": 8.19, "lifetime_s": 3.49, "cpu_s": 4.52},
+      {"wall_s": 7.13, "lifetime_s": 3.89, "cpu_s": 5.31}
+    ],
+    "speedup_by_lifetime": {"cold": 11.8, "warm": "47-53"},
+    "speedup_by_wall": {"cold": 8.8, "warm": "23-34"}
+  },
+  "frozen_snapshot": {
+    "note": "A read-only copy of the same histories (CLAUDE_CONFIG_DIR / CODEX_HOME pointed at it), so outputs can be compared exactly. Wall times only (cmd.exe-captured output).",
+    "before_wall_s": [210.11, 187.97, 197.75, 195.06],
+    "after_cold_wall_s": [22.18, 27.88],
+    "after_no_cache_wall_s": [19.85, 17.96],
+    "after_warm_wall_s": [5.10, 5.11, 5.17, 10.25, 10.27, 9.74],
+    "after_warm_lifetime_s": [3.51, 3.49, 3.59, 3.62, 3.47, 3.37, 3.56]
+  }
+}

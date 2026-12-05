@@ -9,8 +9,8 @@
  * without knowing where anyone will want it.
  *
  * Every slot is redrawn only when what it holds changed, so a widget keeps
- * its own state (a running timer, a half-typed note) across the five-second
- * polls and the settings saves that do not concern it. The view's slots are
+ * its own state (a running timer, a half-typed note) across the session
+ * list's updates and the settings saves that do not concern it. The view's slots are
  * redrawn on each attach, because a widget there is usually about the
  * session on screen and the simplest contract is "render runs again for the
  * next one".

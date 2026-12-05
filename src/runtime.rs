@@ -19,6 +19,12 @@ use sha2::{Digest, Sha256};
 
 use crate::file_lock::{FileLock, canonical_path};
 
+#[cfg(windows)]
+pub(crate) mod front;
+pub(crate) mod verified;
+
+use verified::Check;
+
 pub(crate) const FORMAT_VERSION: u32 = 1;
 pub(crate) const METADATA_LIMIT: u64 = 64 * 1024;
 pub(crate) const BINARY_LIMIT: u64 = 512 * 1024 * 1024;
@@ -137,39 +143,242 @@ pub fn discover_scopes(config_dir: &Path) -> Result<Vec<RuntimeScope>> {
     Ok(scopes)
 }
 
-#[derive(Debug, Clone)]
+/// Which executable this process is, for everything that names or spawns
+/// "this alc". Usually the running file. A Windows front that runs a command
+/// in-process as the active generation (see `front.rs`) is that generation's
+/// immutable `generations/<digest>/alc.exe` here, never the front path.
+#[derive(Debug)]
 struct ExecutableIdentity {
     path: PathBuf,
-    digest: String,
+    /// Computed on first use: most commands never need it, and a generation's
+    /// is its verified directory name rather than a fresh hash.
+    digest: OnceLock<std::result::Result<String, String>>,
 }
 
 static EXECUTABLE_IDENTITY: OnceLock<std::result::Result<ExecutableIdentity, String>> =
     OnceLock::new();
+/// The front file a recognised in-process front is running from.
+static IN_PROCESS_FRONT: OnceLock<PathBuf> = OnceLock::new();
+
+fn running_exe() -> Result<PathBuf> {
+    let path = env::current_exe().context("could not locate the running alc executable")?;
+    fs::canonicalize(path).context("could not resolve the running alc executable")
+}
 
 fn executable_identity() -> Result<&'static ExecutableIdentity> {
     EXECUTABLE_IDENTITY
         .get_or_init(|| {
-            let result = (|| -> Result<ExecutableIdentity> {
-                let path =
-                    env::current_exe().context("could not locate the running alc executable")?;
-                let path = fs::canonicalize(path)
-                    .context("could not resolve the running alc executable")?;
-                let digest = file_digest(&path)?;
-                Ok(ExecutableIdentity { path, digest })
-            })();
-            result.map_err(|error| format!("{error:#}"))
+            running_exe()
+                .map(|path| ExecutableIdentity {
+                    path,
+                    digest: OnceLock::new(),
+                })
+                .map_err(|error| format!("{error:#}"))
         })
         .as_ref()
         .map_err(|error| anyhow::anyhow!(error.clone()))
 }
 
+/// Fixes the identity before anything reads it; `digest` only when it has
+/// already been verified.
+fn set_identity(path: PathBuf, digest: Option<&str>) {
+    let identity = ExecutableIdentity {
+        path,
+        digest: OnceLock::new(),
+    };
+    if let Some(digest) = digest {
+        let _ = identity.digest.set(Ok(digest.to_owned()));
+    }
+    let _ = EXECUTABLE_IDENTITY.set(Ok(identity));
+}
+
+/// The executable that is "this alc" for anything recorded or started to
+/// outlive this command: a generation's immutable path when installed.
+pub(crate) fn self_exe() -> Result<PathBuf> {
+    Ok(executable_identity()?.path.clone())
+}
+
 pub(crate) fn running_digest() -> Result<&'static str> {
-    Ok(executable_identity()?.digest.as_str())
+    let identity = executable_identity()?;
+    identity
+        .digest
+        .get_or_init(|| {
+            let result = (|| -> Result<String> {
+                if let Some(root) = generation_root(&identity.path) {
+                    let digest = generation_digest(&identity.path)?;
+                    read_generation_with(&root, digest, Check::Cached)?;
+                    return Ok(digest.to_owned());
+                }
+                // A development build or a payload outside any install: its
+                // own hash, once per process and never remembered on disk.
+                verified::digest(None, &identity.path, Check::Cached)
+            })();
+            result.map_err(|error| format!("{error:#}"))
+        })
+        .as_ref()
+        .map(String::as_str)
+        .map_err(|error| anyhow::anyhow!(error.clone()))
+}
+
+fn generation_digest(executable: &Path) -> Result<&str> {
+    executable
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .context("generation executable has no digest")
+}
+
+/// What `alc doctor`'s full check of the running executable found.
+#[derive(Debug)]
+pub enum Integrity {
+    /// Not an installed generation (a development build): nothing to check.
+    NotInstalled,
+    /// The generation, and the front this command ran in-process from, hash
+    /// to the digest they are installed under.
+    Verified(PathBuf),
+    /// A file that does not; `fix` says what to do about it.
+    Failed { problem: String, fix: String },
+}
+
+/// For `alc doctor`: hash the running generation (and the in-process front)
+/// in full, as every command once did, refreshing their stamp records - so a
+/// mismatch found here also makes every later start refuse the file, as a
+/// per-start hash would have. Reported, not raised: this is the routine full
+/// check, and doctor shows it as a failing row with what to do.
+pub fn verify_running() -> Integrity {
+    let identity = match executable_identity() {
+        Ok(identity) => identity,
+        Err(error) => {
+            return Integrity::Failed {
+                problem: format!("{error:#}"),
+                fix: "reinstall alc with its installer".to_owned(),
+            };
+        }
+    };
+    let Some(root) = generation_root(&identity.path) else {
+        return Integrity::NotInstalled;
+    };
+    let generation = &identity.path;
+    let directory = generation.parent().unwrap_or(generation);
+    let digest = match generation_digest(generation) {
+        Ok(digest) => digest,
+        Err(error) => {
+            return Integrity::Failed {
+                problem: format!("{error:#}"),
+                fix: "reinstall alc with its installer".to_owned(),
+            };
+        }
+    };
+    if let Err(error) = read_generation_with(&root, digest, Check::Full) {
+        return Integrity::Failed {
+            problem: format!("{}: {error:#}", generation.display()),
+            fix: format!(
+                "the installed alc was damaged or changed after it was installed, and alc now \
+                 refuses to start from it; delete {} and reinstall alc with its installer",
+                directory.display()
+            ),
+        };
+    }
+    if let Some(front) = IN_PROCESS_FRONT.get() {
+        match verified::digest(Some(&root), front, Check::Full) {
+            Ok(actual) if actual == digest => {}
+            Ok(_) => {
+                return Integrity::Failed {
+                    problem: format!(
+                        "{}: stable front checksum mismatch; it is not a copy of {}",
+                        front.display(),
+                        generation.display()
+                    ),
+                    fix: "run any alc command: it starts the installed generation, which puts a \
+                          fresh copy in its place"
+                        .to_owned(),
+                };
+            }
+            Err(error) => {
+                return Integrity::Failed {
+                    problem: format!("{}: {error:#}", front.display()),
+                    fix: "run any alc command: it starts the installed generation, which puts a \
+                          fresh copy in its place"
+                        .to_owned(),
+                };
+            }
+        }
+    }
+    Integrity::Verified(generation.clone())
+}
+
+/// One thing `alc doctor` says about the install's front (`front.rs`).
+#[derive(Debug)]
+pub struct FrontNote {
+    /// The front is not there at all: a failing row. Otherwise a warning -
+    /// commands still work, through a second process.
+    pub bad: bool,
+    pub problem: String,
+    pub fix: String,
+}
+
+/// For `alc doctor`: whether the front of the install this generation
+/// belongs to is missing, not yet the active generation's copy, or failing
+/// to be replaced. Windows only, where the front is kept such a copy.
+pub fn front_notes() -> Vec<FrontNote> {
+    #[cfg(windows)]
+    {
+        let Ok(identity) = executable_identity() else {
+            return Vec::new();
+        };
+        let Some(root) = generation_root(&identity.path) else {
+            return Vec::new();
+        };
+        match read_active_at_with(&root, &root.join("active.json"), Check::Cached) {
+            Ok(Some(active)) => front::notes(&root, &active),
+            _ => Vec::new(),
+        }
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// Debug builds only: dispatch notes what it did, one line per decision, in
+/// the file `ALC_DISPATCH_TRACE` names, so tests can tell an in-process run
+/// from a spawn. Release builds ignore the variable.
+pub(crate) fn trace(event: &str) {
+    #[cfg(debug_assertions)]
+    if let Some(path) = env::var_os("ALC_DISPATCH_TRACE") {
+        use std::io::Write as _;
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{} {event}", std::process::id());
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = event;
+}
+
+/// Debug builds only: a test stops a front here, before it has looked at
+/// anything, to change the install under it. `ALC_DISPATCH_PAUSE` names a
+/// file this process creates; it then waits for `<file>.go`. Only the first
+/// process to create the file waits, so a generation it starts goes on.
+/// Release builds ignore the variable.
+fn pause_for_test() {
+    #[cfg(debug_assertions)]
+    if let Some(path) = env::var_os("ALC_DISPATCH_PAUSE") {
+        use std::io::Write as _;
+        let Ok(mut file) = OpenOptions::new().write(true).create_new(true).open(&path) else {
+            return;
+        };
+        let _ = write!(file, "{}", std::process::id());
+        drop(file);
+        let mut go = path;
+        go.push(".go");
+        let started = std::time::Instant::now();
+        // The cap only bounds a test that crashed without letting it go.
+        while !Path::new(&go).exists() && started.elapsed() < std::time::Duration::from_secs(600) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
 }
 
 pub fn generation_scope() -> Result<RuntimeScope> {
-    let identity = executable_identity()?;
-    RuntimeScope::parse(&identity.digest[..SHORT_ID_LEN])
+    RuntimeScope::parse(&running_digest()?[..SHORT_ID_LEN])
 }
 
 /// Selectors may target foreign owners for management, but must not launch this
@@ -247,16 +456,14 @@ fn claim_namespace_for(config_dir: &Path, digest: &str) -> Result<()> {
 
 pub fn planned_exe(config_dir: &Path) -> Result<PathBuf> {
     let identity = executable_identity()?;
+    let digest = running_digest()?;
     if let Some(root) = generation_root(&identity.path) {
-        let record = read_generation(&root, &identity.digest)?;
-        ensure!(
-            record.digest == identity.digest,
-            "running generation digest changed"
-        );
+        let record = read_generation_with(&root, digest, Check::Cached)?;
+        ensure!(record.digest == digest, "running generation digest changed");
         return Ok(identity.path.clone());
     }
     let root = canonical_path(&config_dir.join("runtime/.alc"))?;
-    Ok(generation_exe(&root, &identity.digest))
+    Ok(generation_exe(&root, digest))
 }
 
 /// Pin a standalone/development binary only at the actual spawn boundary, never
@@ -264,8 +471,9 @@ pub fn planned_exe(config_dir: &Path) -> Result<PathBuf> {
 /// already have an immutable, verified path and require no writes.
 pub fn materialize_exe(config_dir: &Path) -> Result<PathBuf> {
     let identity = executable_identity()?;
+    let digest = running_digest()?;
     if let Some(root) = generation_root(&identity.path) {
-        read_generation(&root, &identity.digest)?;
+        read_generation_with(&root, digest, Check::Cached)?;
         return Ok(identity.path.clone());
     }
     let root = canonical_path(&config_dir.join("runtime/.alc"))?;
@@ -273,7 +481,7 @@ pub fn materialize_exe(config_dir: &Path) -> Result<PathBuf> {
     require_directory(&root)?;
     let _lock = FileLock::acquire(&root.join("publish.lock"))?;
     let record = GenerationRecord {
-        digest: identity.digest.clone(),
+        digest: digest.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         platform: platform_key()?,
     };
@@ -282,25 +490,55 @@ pub fn materialize_exe(config_dir: &Path) -> Result<PathBuf> {
 
 /// Invoke before parsing flags, including --version. The front's compiled-in
 /// version must not hide the selected future binary's version/CLI semantics.
+///
+/// The executable is verified through its stamp record (`verified.rs`), not
+/// re-hashed on every command. On Windows a front that is a verified copy of
+/// the active generation runs the command itself as that generation instead
+/// of spawning it (`front.rs`); every other front spawns, as before.
 pub fn early_dispatch() -> Result<Option<ExitCode>> {
-    let current = executable_identity()?.path.clone();
+    pause_for_test();
+    let current = running_exe()?;
     if let Some(root) = generation_root(&current) {
-        let digest = current
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
-            .context("generation executable has no digest")?;
-        read_generation(&root, digest)?;
+        let digest = generation_digest(&current)?.to_owned();
+        read_generation_with(&root, &digest, Check::Cached)?;
+        set_identity(current, Some(&digest));
+        trace("generation");
+        #[cfg(windows)]
+        front::heal(&root, &digest, front::waited_on(env::args_os()));
         return Ok(None);
     }
-    let Some(parent) = current.parent() else {
+    let root = match current.parent() {
+        Some(parent) => parent.join(".alc"),
+        None => {
+            set_identity(current, None);
+            trace("direct");
+            return Ok(None);
+        }
+    };
+    // Verifies the active generation's executable on the way.
+    let Some(active) = read_active_at_with(&root, &root.join("active.json"), Check::Cached)? else {
+        set_identity(current, None);
+        trace("direct");
         return Ok(None);
     };
-    let Some(active) = read_active(&parent.join(".alc"))? else {
+    let digest = active.current.digest.as_str();
+    let target = generation_exe(&root, digest);
+    #[cfg(windows)]
+    if front::runs_as(&root, &current, digest) {
+        // What the spawn would have removed from the generation's
+        // environment, removed from this one's: it is now the generation.
+        for key in RUNTIME_ENV {
+            // SAFETY: still single-threaded; nothing has started a thread
+            // or read the environment concurrently this early in `main`.
+            unsafe { env::remove_var(key) };
+        }
+        let _ = IN_PROCESS_FRONT.set(current);
+        set_identity(target, Some(digest));
+        trace("in-process");
+        front::sweep(&root);
         return Ok(None);
-    };
-    let target = generation_exe(&parent.join(".alc"), &active.current.digest);
-    read_generation(&parent.join(".alc"), &active.current.digest)?;
+    }
+    trace("spawn");
     let mut command = Command::new(&target);
     command.args(env::args_os().skip(1));
     scrub_runtime_env(&mut command);
@@ -320,17 +558,19 @@ pub fn early_dispatch() -> Result<Option<ExitCode>> {
     }
 }
 
+const RUNTIME_ENV: [&str; 6] = [
+    "ALC_RUNTIME_ORIGIN",
+    "ALC_RUNTIME_SELECTOR",
+    "ALC_RUNTIME_SCOPE",
+    "ALC_RUNTIME_GENERATION",
+    "ALC_RUNTIME_ID",
+    "ALC_RUNTIME_INSTALL",
+];
+
 /// Ignore/remove historical or caller-provided selectors during verification
 /// and dispatch. Only an explicit CLI --runtime selects daemon ownership.
 pub(crate) fn scrub_runtime_env(command: &mut Command) {
-    for key in [
-        "ALC_RUNTIME_ORIGIN",
-        "ALC_RUNTIME_SELECTOR",
-        "ALC_RUNTIME_SCOPE",
-        "ALC_RUNTIME_GENERATION",
-        "ALC_RUNTIME_ID",
-        "ALC_RUNTIME_INSTALL",
-    ] {
+    for key in RUNTIME_ENV {
         command.env_remove(key);
     }
 }
@@ -458,15 +698,20 @@ pub(crate) fn generation_exe(root: &Path, digest: &str) -> PathBuf {
     root.join("generations").join(digest).join(binary_name())
 }
 
+/// For update and rollback: the active generation's executable is hashed in full.
 pub(crate) fn read_active(root: &Path) -> Result<Option<ActiveManifest>> {
-    read_active_at(root, &root.join("active.json"))
+    read_active_at_with(root, &root.join("active.json"), Check::Full)
 }
 
 pub(crate) fn read_activation_marker(root: &Path) -> Result<Option<ActiveManifest>> {
-    read_active_at(root, &root.join("activation.json"))
+    read_active_at_with(root, &root.join("activation.json"), Check::Full)
 }
 
-fn read_active_at(root: &Path, path: &Path) -> Result<Option<ActiveManifest>> {
+pub(crate) fn read_active_at_with(
+    root: &Path,
+    path: &Path,
+    check: Check,
+) -> Result<Option<ActiveManifest>> {
     if !root.try_exists()? {
         return Ok(None);
     }
@@ -485,7 +730,7 @@ fn read_active_at(root: &Path, path: &Path) -> Result<Option<ActiveManifest>> {
     if let Some(previous) = &active.previous {
         previous.validate()?;
     }
-    let actual = read_generation(root, &active.current.digest)?;
+    let actual = read_generation_with(root, &active.current.digest, check)?;
     ensure!(
         actual == active.current,
         "active manifest does not match its generation"
@@ -493,7 +738,43 @@ fn read_active_at(root: &Path, path: &Path) -> Result<Option<ActiveManifest>> {
     Ok(Some(active))
 }
 
-pub(crate) fn read_front(root: &Path, front: &Path) -> Result<Option<FrontManifest>> {
+/// For update and rollback, under `publish.lock`: the front is hashed in
+/// full against its record.
+///
+/// A front whose content is the active generation's (`active`) while
+/// `front.json` names another digest is a relink that put the copy in place
+/// and could not record it (`front.rs`): the record is repaired here rather
+/// than the update refused. Any other mismatch is refused.
+pub(crate) fn read_front(
+    root: &Path,
+    front: &Path,
+    active: Option<&ActiveManifest>,
+) -> Result<Option<FrontManifest>> {
+    let Some(record) = read_front_record(root)? else {
+        return Ok(None);
+    };
+    let actual = verified::digest(Some(root), front, Check::Full)?;
+    if actual == record.digest {
+        return Ok(Some(record));
+    }
+    let Some(active) = active.filter(|active| active.current.digest == actual) else {
+        bail!("stable front checksum mismatch");
+    };
+    let repaired = FrontManifest {
+        schema: FORMAT_VERSION,
+        dispatcher: 1,
+        digest: actual,
+        version: active.current.version.clone(),
+        platform: platform_key()?,
+    };
+    write_front(root, &repaired)?;
+    #[cfg(windows)]
+    front::clear_failure(root);
+    Ok(Some(repaired))
+}
+
+/// `front.json`, validated, without checking the front file against it.
+pub(crate) fn read_front_record(root: &Path) -> Result<Option<FrontManifest>> {
     let Some(bytes) = read_optional(&root.join("front.json"), METADATA_LIMIT)? else {
         return Ok(None);
     };
@@ -509,14 +790,19 @@ pub(crate) fn read_front(root: &Path, front: &Path) -> Result<Option<FrontManife
         record.platform == platform_key()?,
         "stable front has the wrong platform"
     );
-    ensure!(
-        file_digest(front)? == record.digest,
-        "stable front checksum mismatch"
-    );
     Ok(Some(record))
 }
 
+/// For publish, update and rollback: the executable is hashed in full.
 pub(crate) fn read_generation(root: &Path, digest: &str) -> Result<GenerationRecord> {
+    read_generation_with(root, digest, Check::Full)
+}
+
+pub(crate) fn read_generation_with(
+    root: &Path,
+    digest: &str,
+    check: Check,
+) -> Result<GenerationRecord> {
     ensure!(valid_digest(digest), "invalid generation digest");
     require_directory(root)?;
     require_directory(&root.join("generations"))?;
@@ -536,7 +822,7 @@ pub(crate) fn read_generation(root: &Path, digest: &str) -> Result<GenerationRec
         "generation directory does not match its manifest digest"
     );
     ensure!(
-        file_digest(&directory.join(binary_name()))? == digest,
+        verified::digest(Some(root), &directory.join(binary_name()), check)? == digest,
         "generation executable checksum mismatch"
     );
     Ok(manifest.record)

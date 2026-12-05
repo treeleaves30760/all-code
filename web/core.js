@@ -89,6 +89,8 @@
       permOrderShow: 'Show the cycle order',
       permCycleTip: 'Move to the next mode, as ⇧Tab does in the terminal.',
       permFixedShort: 'fixed at launch',
+      permAtLaunchShort: 'at launch',
+      permAtLaunch: 'The mode alc started the agent in. It cannot be read off this agent’s screen, so it may have been changed since — in a terminal attached to the session, or from this page.',
       permUnverifiedShort: 'unverified',
       permSent: 'Sent',
       permPicker: 'The agent opened its own picker — finish it in the terminal.',
@@ -169,6 +171,8 @@
       permOrderShow: '顯示循環順序',
       permCycleTip: '切到下一個模式，等同在終端機按 ⇧Tab。',
       permFixedShort: '啟動時決定',
+      permAtLaunchShort: '啟動時',
+      permAtLaunch: '這是 alc 啟動 agent 時用的模式。這個 agent 的畫面上讀不到目前的模式，所以之後可能已被改過 —— 在接上這個 session 的終端機裡，或從這個頁面。',
       permUnverifiedShort: '未確認',
       permSent: '已送出',
       permPicker: 'agent 開啟了自己的選單 —— 請在終端機裡完成。',
@@ -484,6 +488,197 @@
     return bits.filter(Boolean);
   }
 
+  /* The card fields that can change while a session runs and that the page
+   * draws above the terminal: the name (`alc rename`), what the agent says it
+   * is running on, and its permission mode. Size is not here - it has its
+   * own frame and its own rule about who may follow it (`followSessionSize`
+   * in app.js). */
+  const HEADER_FIELDS = ['name', 'model', 'effort', 'provider', 'provider_kind'];
+
+  function sameValue(left, right) {
+    if (left === right) return true;
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+    return JSON.stringify(left) === JSON.stringify(right);
+  }
+
+  /* What a fresher copy of the open session's card - a `card` frame, or the
+   * same session in a list poll - changes about the one the page holds.
+   *
+   * Returns the card to hold next and what to redraw: `header` for the
+   * subtitle, `permission` for the mode chip. The card is the same object
+   * when nothing changed, so a signal holding it does not fire; otherwise
+   * it is a new one with only these fields taken from `fresh`, because the
+   * size the page holds is decided elsewhere and must not be overwritten by
+   * a copy that may be older than the last `size` frame. A `fresh` for a
+   * different session, or none, changes nothing. */
+  function mergeSessionCard(current, fresh) {
+    const none = { card: current, header: false, permission: false };
+    if (!current || !fresh || typeof fresh !== 'object' || fresh.id !== current.id) return none;
+    const header = HEADER_FIELDS.some((key) => key in fresh && !sameValue(current[key], fresh[key]));
+    const permission = 'permission' in fresh && !sameValue(current.permission, fresh.permission);
+    if (!header && !permission) return none;
+    const card = { ...current };
+    for (const key of HEADER_FIELDS) if (key in fresh) card[key] = fresh[key];
+    if ('permission' in fresh) card.permission = fresh.permission;
+    return { card, header, permission };
+  }
+
+  /* A polled list with the cards pushed while that poll was in flight laid
+   * over it, oldest first, so the newest push wins.
+   *
+   * A poll the hub answered before a change - a full body, or a `304` that
+   * sends the page back to the copy it keeps - can arrive after the `card`
+   * frame for that change. Taken as it is, it would put the old model, name
+   * or mode back until the next poll. Only the fields a push is about are
+   * laid over (`mergeSessionCard`): everything else in the poll is at least
+   * as fresh. A push for a session the poll does not list changes nothing.
+   * The same array when nothing changes. */
+  function overlayPushedCards(cards, pushed) {
+    const list = Array.isArray(cards) ? cards : [];
+    if (!Array.isArray(pushed) || !pushed.length) return list;
+    let next = list;
+    for (const fresh of pushed) {
+      if (!fresh || typeof fresh !== 'object' || !fresh.id) continue;
+      const at = next.findIndex((card) => card && card.id === fresh.id);
+      if (at < 0) continue;
+      const merged = mergeSessionCard(next[at], fresh);
+      if (merged.card === next[at]) continue;
+      if (next === list) next = list.slice();
+      next[at] = merged.card;
+    }
+    return next;
+  }
+
+  /* What a frame on the list socket (`/ws?list=1`) puts on screen.
+   *
+   * The hub sends the whole list there on connecting and whenever it
+   * changes, numbered with the list's generation, read before its cards were
+   * built. A `card` frame on a session's own socket carries the generation
+   * its change took. The two sockets are not ordered against each other, so
+   * a list frame can arrive after a `card` frame it is older than: those
+   * cards' fields are laid over it, as for a poll in flight
+   * (`overlayPushedCards`). `pushed` is `[{gen, card}]`, oldest first; what is
+   * returned in `pushed` is what is still newer than this frame and has to
+   * be kept for the next one. */
+  function cardsFromListFrame(frame, pushed) {
+    const generation = Number(frame && frame.gen) || 0;
+    const sessions = frame && Array.isArray(frame.sessions) ? frame.sessions : [];
+    const newer = (Array.isArray(pushed) ? pushed : []).filter((entry) => entry && entry.gen > generation);
+    return {
+      generation,
+      cards: overlayPushedCards(sessions, newer.map((entry) => entry.card)),
+      pushed: newer,
+    };
+  }
+
+  /* The order of the list socket's frames against the `card` frames of the
+   * sessions' own sockets, for one list connection at a time.
+   *
+   * A generation means something only on the hub that numbered it, and the
+   * hub's count starts again at 0 when it restarts; the page cannot tell one
+   * hub from the next except that every socket to the old one closed. So
+   * the state is per list connection: `connected()` (a new list socket is
+   * being opened) forgets the last connection's generation and every card
+   * kept for it, and the first list frame on the new one sets the
+   * generation afresh - a restarted hub's frames at 0, 1, 2 are then taken
+   * rather than ignored as older than the 500 the last hub had reached.
+   *
+   * A pushed card is kept (`card()`) only while a list socket is open, since
+   * only a list frame on it can use it, and only the newest per session - a
+   * card frame carries the whole card, so the newest has every field an older
+   * one could lay over a list - so what is kept is bounded by the sessions
+   * open, and by LIST_PUSHED_MAX whatever happens. `list(frame)` gives the
+   * cards to show for a list frame, with the kept cards newer than it laid
+   * over them (`cardsFromListFrame`), and drops those it has caught up with. */
+  const LIST_PUSHED_MAX = 256;
+
+  function createListOrder() {
+    let generation = 0;
+    let pushed = [];
+    let open = false;
+    return {
+      connected() {
+        open = true;
+        generation = 0;
+        pushed = [];
+      },
+      lost() {
+        open = false;
+        pushed = [];
+      },
+      list(frame) {
+        const taken = cardsFromListFrame(frame, pushed);
+        pushed = taken.pushed;
+        generation = taken.generation;
+        return taken.cards;
+      },
+      /* True when the card was kept for a list frame still to come. */
+      card(card, gen) {
+        const at = Number(gen) || 0;
+        if (!open || !card || typeof card !== 'object' || !card.id || at <= generation) return false;
+        pushed = pushed.filter((entry) => entry.card.id !== card.id);
+        pushed.push({ gen: at, card });
+        if (pushed.length > LIST_PUSHED_MAX) pushed.shift();
+        return true;
+      },
+      get generation() {
+        return generation;
+      },
+      get kept() {
+        return pushed.length;
+      },
+    };
+  }
+
+  /* The session list's clock. One tick every LIST_TICK_MS decides what the
+   * page does with the list.
+   *
+   * Without a pushing hub (`live` false: the socket is not up yet, it dropped
+   * and is being retried, or the hub has no list socket) the page polls
+   * `/api/sessions`, every tick, as it always has - in a hidden tab too, since
+   * a mod may be telling the user about sessions from there.
+   *
+   * With one, nothing is fetched. The ages on the rows ("4m") still move on
+   * the tick, but only where someone can see them. Every LIST_CHECK_MS the
+   * page asks the hub to compare the list with what it last sent (one small
+   * frame; an answer only if they differ): the safety net for a change the hub
+   * failed to announce, which bounds such a bug to half a minute without a
+   * single request in the ordinary case. Thirty seconds because the push is
+   * the mechanism and this only catches its failure, and because it is the
+   * same order as the hub's own keepalive (a ping every 20 s). A socket that
+   * has said nothing for LIST_SILENCE_MS - two of those pings and some - is
+   * taken for dead (a laptop that slept, a proxy that dropped it quietly): it
+   * is closed, and the page polls until a new one is up.
+   *
+   * `notify`: give mods the list (`sessions`) on this tick. The poll did, on
+   * every tick, in a hidden tab too, and a mod may be telling the user about
+   * sessions from one; with the list pushed there is no poll, so the tick
+   * hands mods the list the page holds, which the push keeps current.
+   * Nothing is fetched for it, and with no mod listening it costs nothing. */
+  const LIST_TICK_MS = 5000;
+  const LIST_CHECK_MS = 30000;
+  const LIST_SILENCE_MS = 50000;
+
+  function listTick(state, now) {
+    const s = state || {};
+    if (!s.live) return { poll: true, ask: false, drop: false, ages: false, notify: false };
+    if (now - (s.heardAt || 0) > LIST_SILENCE_MS) return { poll: true, ask: false, drop: true, ages: false, notify: false };
+    return { poll: false, ask: now - (s.askedAt || 0) >= LIST_CHECK_MS, drop: false, ages: !s.hidden, notify: true };
+  }
+
+  /* A list of cards with `fresh` in place of the card it updates. The same
+   * array when no card has its id or that card is already equal, so a caller
+   * can tell whether anything needs redrawing by identity. */
+  function patchCards(cards, fresh) {
+    const list = Array.isArray(cards) ? cards : [];
+    if (!fresh || typeof fresh !== 'object' || !fresh.id) return list;
+    const at = list.findIndex((card) => card && card.id === fresh.id);
+    if (at < 0 || sameValue(list[at], fresh)) return list;
+    const next = list.slice();
+    next[at] = fresh;
+    return next;
+  }
+
   /* Uptime at a glance. Deliberately coarse: the exact second a session
    * started is never what the reader wants, and a ticking clock would
    * redraw the list every second for no gain. */
@@ -576,6 +771,13 @@
        * this session's current mode, which is why it is not the same doubt as
        * `unverified` and must not share a marker with it. */
       assumed: state.confidence === 'assumed',
+      /* What alc launched the agent in, not what it is in now: nothing on
+       * this agent's screen says, and a person can change it without alc
+       * seeing - in their own terminal under `--mux` it never passes through
+       * alc at all. Stated as current, a chip saying `ask` could sit beside
+       * an agent switched to bypass. An agent whose mode is fixed at launch
+       * says so with its own flag instead. */
+      atLaunch: state.confidence === 'launched' && !!state.rung && set.kind !== 'relaunch-only',
     };
 
     /* `modes` says what the agent has; `set.kind` says whether alc can put it
@@ -856,6 +1058,386 @@
       seq: Number(view.getBigUint64(0)),
       payload: bytes.subarray(9),
       snapshot: opcode === OP_SNAPSHOT,
+    };
+  }
+
+  /* Flow control between a session's socket and xterm.
+   *
+   * xterm parses what it is given in 12 ms slices between frames. When output
+   * arrives faster than that - a flood on a slow machine, any busy session in
+   * a hidden tab, where the slices run on throttled timers - its write queue
+   * grows without bound, and at 50 MB xterm throws the output away: the
+   * screen is then silently wrong. Under that, a visible tab shows keystrokes
+   * seconds late, behind the backlog.
+   *
+   * So the page hands xterm at most FLOW_INFLIGHT bytes it has not parsed yet
+   * (counted back down by xterm's write callbacks) and keeps the rest itself,
+   * where it can still be dropped. In the ordinary case nothing else happens:
+   * the same frames reach xterm, whole and in order, and its queue never runs
+   * dry because each callback hands over the next frame within the same
+   * slice.
+   *
+   * The page falls behind when
+   * - visible: FLOW_HARD bytes wait, or FLOW_SOFT bytes of which the oldest
+   *   has waited FLOW_LAG_MS - so a short burst that xterm gets through in
+   *   under a second is parsed in full, as it always was;
+   * - hidden: FLOW_HARD bytes wait;
+   * - or the hub sends a screen unasked mid-stream, because this viewer's
+   *   queue on the hub overflowed (a page too slow to read its socket).
+   *
+   * Falling behind starts a STRETCH: the page stops parsing output and shows
+   * screens of the hub's (`{t:'screen'}`; `Session::screen_at`) instead, one
+   * at a time and at most one every FLOW_SCREEN_MS, so what is shown is never
+   * more than that (plus a round trip) old. While hidden nothing is asked
+   * for; the next screen is asked for when the tab is seen. In the scrollback
+   * a whole stretch is one entry, however long it lasts:
+   * - its first screen is drawn below the history already parsed, which
+   *   stays exactly as it was ('first');
+   * - each later one replaces the one before in place ('replace');
+   * - the stretch ends with the first screen after which output arrived
+   *   slower than xterm parses (FLOW_KEEP_UP of the rate it was measured to
+   *   parse at, or FLOW_SOFT a second when never measured): that screen is
+   *   drawn with one dim line above it, already in the history, giving the
+   *   whole stretch's skipped bytes ('last'), and output is parsed in full
+   *   again from its sequence on.
+   * So between what was parsed before and what is parsed after there is one
+   * marker line and nothing else: no half-screens, no repeated markers. A
+   * stretch takes at least two screens; a single resync is one that ended at
+   * its second.
+   *
+   * A connection's first screen starts the terminal again, as it always has,
+   * unless it comes during a stretch (it then serves as the stretch's next).
+   * Every output frame at or below the sequence of the screen last drawn is
+   * dropped: that screen already holds it.
+   *
+   * `io`: write(bytes, done), reset(), resync(bytes, kind, skipped, done)
+   * with kind 'first' | 'replace' | 'last' and `skipped` the stretch's total
+   * (for 'last'), request(), reconnect() (an answer that never came),
+   * schedule(fn, ms) -> cancel, now(). The page calls hello() on each
+   * connection's hello. */
+  const FLOW_INFLIGHT = 256 * 1024;
+  const FLOW_SOFT = 1024 * 1024;
+  const FLOW_HARD = 8 * 1024 * 1024;
+  const FLOW_LAG_MS = 1000;
+  const FLOW_SCREEN_MS = 150;
+  const FLOW_KEEP_UP = 0.75;
+  const FLOW_ASK_MS = 10000;
+  /* A parse rate is taken over at least this much output, so a few bytes
+   * that happened to wait for a timer do not pass for a slow parser. */
+  const FLOW_SAMPLE_BYTES = 64 * 1024;
+  const FLOW_SAMPLE_MS = 500;
+
+  function createFlow(io, limits) {
+    const lim = {
+      inflight: FLOW_INFLIGHT,
+      soft: FLOW_SOFT,
+      hard: FLOW_HARD,
+      lagMs: FLOW_LAG_MS,
+      screenMs: FLOW_SCREEN_MS,
+      keepUp: FLOW_KEEP_UP,
+      askMs: FLOW_ASK_MS,
+      sampleBytes: FLOW_SAMPLE_BYTES,
+      sampleMs: FLOW_SAMPLE_MS,
+      ...(limits || {}),
+    };
+    let epoch = 0;
+    let seq = null;
+    // 'live': output is parsed. 'behind': a stretch, output is dropped.
+    let mode = 'live';
+    let hidden = false;
+    let inflight = 0;
+    let written = []; // arrival times of what xterm holds, oldest first
+    let pending = []; // { bytes, at, seq }
+    let pendingBytes = 0;
+    let applying = false; // a stretch's screen is being drawn
+    let waiting = null; // a screen that came while one was being drawn
+    // The sequence of the last output handed to xterm (or of the last screen
+    // drawn): a later screen's sequence minus this is exactly what was never
+    // drawn, wherever it was dropped - here, or by the hub. `skipped` counts
+    // it here when that is unknown.
+    let kept = null;
+    let skipped = 0;
+    let fresh = false; // the next binary frame is a connection's first
+    // The stretch: { drawn (screens so far), total (bytes skipped),
+    // dropped (bytes since the last screen), since (that screen's time) }.
+    let stretch = null;
+    let asking = false; // a screen asked for and not come
+    let askedAt = -Infinity;
+    let cancelNext = null; // the next ask, scheduled
+    let cancelGiveUp = null; // the reconnect if the answer never comes
+    // How fast xterm parses, bytes per ms, from what it was seen to parse
+    // while it had work; null until measured.
+    let capacity = null;
+    let busySince = null;
+    let busyBytes = 0;
+    const stats = { stretches: 0, screens: 0, markers: 0, skippedBytes: 0, dropped: 0, asks: 0, maxQueued: 0 };
+
+    const queued = () => inflight + pendingBytes;
+
+    function sample(now) {
+      const span = now - busySince;
+      if (busyBytes >= lim.sampleBytes && span > 0) {
+        const rate = busyBytes / span;
+        capacity = capacity === null ? rate : 0.7 * capacity + 0.3 * rate;
+      }
+    }
+
+    function hand(bytes, at, frameSeq) {
+      const mine = epoch;
+      if (inflight === 0 && busySince === null) {
+        busySince = io.now();
+        busyBytes = 0;
+      }
+      inflight += bytes.length;
+      written.push(at);
+      if (frameSeq !== null && frameSeq !== undefined) kept = frameSeq;
+      io.write(bytes, () => {
+        if (mine !== epoch) return;
+        inflight -= bytes.length;
+        written.shift();
+        if (busySince !== null) {
+          busyBytes += bytes.length;
+          const now = io.now();
+          if (inflight === 0) {
+            sample(now);
+            busySince = null;
+          } else if (now - busySince >= lim.sampleMs) {
+            sample(now);
+            busySince = now;
+            busyBytes = 0;
+          }
+        }
+        drain();
+      });
+    }
+
+    function drain() {
+      while (!applying && pending.length && inflight < lim.inflight) {
+        const next = pending.shift();
+        pendingBytes -= next.bytes.length;
+        hand(next.bytes, next.at, next.seq);
+      }
+    }
+
+    function dropPending() {
+      skipped += pendingBytes;
+      pending = [];
+      pendingBytes = 0;
+    }
+
+    function cancelAsks() {
+      if (cancelNext) cancelNext();
+      if (cancelGiveUp) cancelGiveUp();
+      cancelNext = null;
+      cancelGiveUp = null;
+      asking = false;
+    }
+
+    function ask() {
+      cancelNext = null;
+      if (asking || hidden || mode !== 'behind') return;
+      asking = true;
+      askedAt = io.now();
+      stats.asks += 1;
+      cancelGiveUp = io.schedule(() => {
+        cancelGiveUp = null;
+        if (asking) io.reconnect();
+      }, lim.askMs);
+      io.request();
+    }
+
+    /* The next screen of a stretch, no sooner than FLOW_SCREEN_MS after the
+     * last was asked for. */
+    function askSoon() {
+      if (asking || hidden || mode !== 'behind' || cancelNext) return;
+      const wait = Math.max(0, askedAt + lim.screenMs - io.now());
+      if (wait === 0) return ask();
+      cancelNext = io.schedule(ask, wait);
+    }
+
+    function startStretch(asked) {
+      dropPending();
+      seq = null;
+      busySince = null;
+      mode = 'behind';
+      stretch = { drawn: 0, total: 0, dropped: 0, since: io.now() };
+      stats.stretches += 1;
+      // Not when a screen the hub sent unasked starts it: that is the first.
+      if (!asked) askSoon();
+    }
+
+    function check() {
+      if (mode !== 'live') return;
+      const total = queued();
+      if (total > stats.maxQueued) stats.maxQueued = total;
+      if (total >= lim.hard) return startStretch();
+      if (hidden || total < lim.soft) return;
+      const oldest = written.length ? written[0] : pending.length ? pending[0].at : null;
+      if (oldest !== null && io.now() - oldest >= lim.lagMs) startStretch();
+    }
+
+    /* Whether output since the last screen came slowly enough for xterm. */
+    function keepsUp(now) {
+      const span = Math.max(1, now - stretch.since);
+      const rate = stretch.dropped / span;
+      const can = capacity === null ? lim.soft / 1000 : lim.keepUp * capacity;
+      return rate < can;
+    }
+
+    /* A screen from the hub: a connection's first (`first`), one this page
+     * asked for, or one the hub sent because this viewer's queue there
+     * overflowed. */
+    function snapshot(frame, first) {
+      const now = io.now();
+      if (mode === 'live' && first) {
+        // A connection's first screen starts the terminal again, as always.
+        cancelAsks();
+        dropPending();
+        skipped = 0;
+        seq = frame.seq;
+        kept = frame.seq;
+        io.reset();
+        hand(frame.payload, now, null);
+        return;
+      }
+      if (mode === 'live') startStretch(true);
+      if (cancelGiveUp) cancelGiveUp();
+      cancelGiveUp = null;
+      asking = false;
+      dropPending();
+      const lost = kept !== null && frame.seq >= kept ? frame.seq - kept : skipped;
+      skipped = 0;
+      seq = frame.seq;
+      kept = frame.seq;
+      stretch.total += lost;
+      let kind;
+      if (stretch.drawn === 0) kind = 'first';
+      else if (keepsUp(now)) kind = 'last';
+      else kind = 'replace';
+      stretch.drawn += 1;
+      stretch.dropped = 0;
+      stretch.since = now;
+      const total = stretch.total;
+      stats.screens += 1;
+      if (kind === 'last') {
+        stats.markers += 1;
+        stats.skippedBytes += total;
+        mode = 'live';
+        stretch = null;
+        if (cancelNext) cancelNext();
+        cancelNext = null;
+      }
+      if (applying) {
+        // Drawn once the one before it is. A 'first' not yet drawn stays the
+        // first: the history must still be kept below it.
+        const kindNow = waiting && waiting.kind === 'first' && kind === 'replace' ? 'first' : kind;
+        waiting = { frame, kind: kindNow, total };
+        return;
+      }
+      draw(frame, kind, total);
+    }
+
+    function draw(frame, kind, total) {
+      const mine = epoch;
+      applying = true;
+      inflight += frame.payload.length;
+      written.push(io.now());
+      io.resync(frame.payload, kind, total, () => {
+        if (mine !== epoch) return;
+        applying = false;
+        inflight -= frame.payload.length;
+        written.shift();
+        if (waiting) {
+          const next = waiting;
+          waiting = null;
+          return draw(next.frame, next.kind, next.total);
+        }
+        if (mode === 'behind') askSoon();
+        drain();
+      });
+    }
+
+    return {
+      /* The session's hello: the next binary frame is the connection's
+       * first (a screen, or the output missed since `seq`). */
+      hello() {
+        fresh = true;
+      },
+      /* One decoded binary frame from the session's socket. */
+      frame(frame) {
+        if (!frame) return;
+        const first = fresh;
+        fresh = false;
+        if (frame.snapshot) return snapshot(frame, first);
+        // Held by the last screen already - in a stretch too, where frames
+        // the hub queued before its screen arrive after it. They are not
+        // new output, so they neither count towards the stretch's rate nor
+        // ask for another screen.
+        if (seq !== null && frame.seq <= seq) {
+          stats.dropped += 1;
+          return;
+        }
+        if (mode !== 'live') {
+          skipped += frame.payload.length;
+          stretch.dropped += frame.payload.length;
+          stats.dropped += 1;
+          askSoon();
+          return;
+        }
+        seq = frame.seq;
+        const at = io.now();
+        if (!applying && !pending.length && inflight < lim.inflight) hand(frame.payload, at, frame.seq);
+        else {
+          pending.push({ bytes: frame.payload, at, seq: frame.seq });
+          pendingBytes += frame.payload.length;
+        }
+        check();
+      },
+      /* The tab was hidden or shown. */
+      hidden(value) {
+        hidden = !!value;
+        if (hidden) {
+          if (cancelNext) cancelNext();
+          cancelNext = null;
+          return check();
+        }
+        if (mode === 'behind') askSoon();
+        else check();
+      },
+      /* A new attachment: nothing of the last one is drawn or counted. */
+      reset() {
+        epoch += 1;
+        cancelAsks();
+        askedAt = -Infinity;
+        seq = null;
+        mode = 'live';
+        inflight = 0;
+        written = [];
+        pending = [];
+        pendingBytes = 0;
+        applying = false;
+        waiting = null;
+        kept = null;
+        skipped = 0;
+        fresh = false;
+        stretch = null;
+        busySince = null;
+      },
+      /* What a reconnect names as `since`: null whenever what is drawn is
+       * not exactly the stream up to a sequence. */
+      get seq() {
+        return mode === 'live' ? seq : null;
+      },
+      get mode() {
+        return mode;
+      },
+      get queued() {
+        return queued();
+      },
+      get capacity() {
+        return capacity;
+      },
+      stats,
     };
   }
 
@@ -2128,6 +2710,7 @@
     dictateDenied: 'The browser did not allow the microphone.',
     dictateNoSpeech: 'Heard nothing.',
     dictateFailed: 'Dictation stopped: {e}',
+    outputSkipped: '··· {size} of output skipped: this view fell behind, and what follows is the screen as it is now ···',
   });
 
   Object.assign(STRINGS['zh-TW'], {
@@ -2141,6 +2724,7 @@
     dictateDenied: '瀏覽器不允許使用麥克風。',
     dictateNoSpeech: '沒有聽到聲音。',
     dictateFailed: '語音輸入中斷：{e}',
+    outputSkipped: '··· 略過了 {size} 的輸出：這個畫面跟不上，以下是目前的畫面 ···',
   });
 
   return {
@@ -2170,6 +2754,22 @@
     matchesQuery,
     createSessionStore,
     describeSession,
+    mergeSessionCard,
+    overlayPushedCards,
+    cardsFromListFrame,
+    createListOrder,
+    LIST_PUSHED_MAX,
+    listTick,
+    createFlow,
+    FLOW_INFLIGHT,
+    FLOW_SOFT,
+    FLOW_HARD,
+    FLOW_LAG_MS,
+    FLOW_SCREEN_MS,
+    LIST_TICK_MS,
+    LIST_CHECK_MS,
+    LIST_SILENCE_MS,
+    patchCards,
     formatAge,
     elidePath,
     formatExit,

@@ -1,0 +1,56 @@
+{
+  "alc": "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\bench-healthy\\inst-base\\alc.exe",
+  "version": "alc 3.2.0",
+  "mux": "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\wp2\\bin\\pairmux.exe",
+  "trials": 3,
+  "wait_ms": 15000,
+  "poll_ms": 10,
+  "when": "2026-12-04T05:55:07.008Z",
+  "share_pid": 12864,
+  "hub_pid": 30624,
+  "launch_model": "sonnet",
+  "final_model": "sonnet",
+  "polls": 2934,
+  "polls_not_modified": 0,
+  "etag": false,
+  "output": {
+    "n": 3,
+    "min": 44.7,
+    "median": 45.5,
+    "p90": 48.1,
+    "max": 48.1
+  },
+  "card": null,
+  "card_missing": 3,
+  "poll": null,
+  "poll_missing": 3,
+  "card_minus_output": null,
+  "rows": [
+    {
+      "trial": 1,
+      "model": "Bench 1",
+      "output_ms": 44.7,
+      "card_ms": null,
+      "poll_ms": null,
+      "card_minus_output_ms": null
+    },
+    {
+      "trial": 2,
+      "model": "Bench 2",
+      "output_ms": 48.1,
+      "card_ms": null,
+      "poll_ms": null,
+      "card_minus_output_ms": null
+    },
+    {
+      "trial": 3,
+      "model": "Bench 3",
+      "output_ms": 45.5,
+      "card_ms": null,
+      "poll_ms": null,
+      "card_minus_output_ms": null
+    }
+  ],
+  "hub_stop": "exit 0 hub stopped (runtime 5574a3ba838d)",
+  "left": []
+}

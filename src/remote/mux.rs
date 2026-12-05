@@ -188,7 +188,10 @@
 //! hands the program exactly the bytes given, with nothing in between - not
 //! the line discipline of the mirror's pty (raw only once the attach client
 //! has set it so), not ConPTY's input translation on Windows, and not an
-//! attach client that may be on its way out.
+//! attach client that may be on its way out. It is still one process per
+//! call, so the session queues a viewer's input and a worker of its own
+//! delivers it, joining everything typed while one `send` runs into the next
+//! (`input`) - the bytes and their order are exactly what was typed.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -228,8 +231,26 @@ pub(crate) const OVERRIDE_ENV: &str = "ALC_PAIRMUX";
 /// `--hold-output`. An exiting agent ends the wait as soon as it is dead.
 const EXIT_RECORD: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Between two looks during `EXIT_RECORD`.
+/// Between the first two looks during `EXIT_RECORD`; later ones are further
+/// apart (`backoff`), up to `EXIT_RECORD_POLL_MAX`.
 const EXIT_RECORD_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+const EXIT_RECORD_POLL_MAX: std::time::Duration = std::time::Duration::from_millis(320);
+
+/// How long to wait before look number `look` (from 0) at something pairmux
+/// is about to report: `first`, then twice as long each time, never more
+/// than `most`.
+///
+/// Every look is a process start. Where that is quick, the first looks come
+/// as soon as they always did; where it is slow, the answer is usually there
+/// by the second or third, and looking back to back would only queue more
+/// process starts behind the one that will see it.
+pub(crate) fn backoff(
+    look: u32,
+    first: std::time::Duration,
+    most: std::time::Duration,
+) -> std::time::Duration {
+    first.saturating_mul(1_u32 << look.min(16)).min(most)
+}
 
 /// Whether a just-created terminal held the agent's output, given `new`'s
 /// reply and then what pairmux says when asked again (`None` for a look that
@@ -252,6 +273,207 @@ fn hold_was_kept(created: &Snapshot, later: impl IntoIterator<Item = Option<Snap
         .any(|snapshot| snapshot.dead || snapshot.held)
 }
 
+/// One pairmux invocation alc waits on.
+///
+/// Every one of them is a short-lived client talking to a server over a
+/// local socket, and every one used to be waited on without a bound: a
+/// pairmux that never answered - a server that will not come up, a lock it
+/// waits on, a helper it is still unpacking - held the hub's create, and the
+/// person who ran `--share --mux` heard nothing. Each now has a ceiling,
+/// generous next to what the step takes on a slow machine, after which the
+/// client is stopped and the step fails saying which it was; and a step
+/// still running after `wait::NOTE_AFTER` leaves a line in the hub's log
+/// (`journal`) as it goes. The ceilings of one create add up to less than
+/// the five minutes `alc --share` waits for the hub's answer (`ctl`), so the
+/// person waiting is told the hub's reason rather than only their own
+/// timeout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Version,
+    New,
+    Peek,
+    Send,
+    Stop,
+}
+
+impl Step {
+    /// The command, as the person reading an error would type it.
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Self::Version => "pairmux version",
+            Self::New => "pairmux new",
+            Self::Peek => "pairmux peek",
+            Self::Send => "pairmux send",
+            Self::Stop => "pairmux kill --all --server",
+        }
+    }
+
+    fn ceiling(self) -> std::time::Duration {
+        #[cfg(test)]
+        if let Some(ceiling) = tests::ceiling() {
+            return ceiling;
+        }
+        std::time::Duration::from_secs(match self {
+            // Starts a server, which may unpack its helper first, and then
+            // the agent.
+            Self::New => 90,
+            // Waits out the agent's hangup grace before the hard kill.
+            Self::Stop => 60,
+            Self::Version | Self::Peek | Self::Send => 30,
+        })
+    }
+}
+
+/// How often a bounded step looks at whether its client is still running,
+/// when its output has not already said it is done.
+const STEP_LOOK: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Runs one pairmux client to completion, or for as long as `step` allows.
+///
+/// Waits on the client's output pipes closing, which is the client exiting,
+/// so a quick answer is read the moment it is complete - no poll in the way.
+/// `input`, when given, is written on a thread of its own, so a client that
+/// refuses before reading its stdin cannot leave this waiting to write into
+/// a full pipe. A client still running at the ceiling is stopped and the
+/// step fails; one that has exited while something it started still holds
+/// its pipes is not waited for beyond a moment.
+pub(crate) fn run_step(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    step: Step,
+    binary: &Path,
+) -> Result<std::process::Output> {
+    use std::sync::{Arc, Mutex, mpsc};
+    command
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("failed to run {}", binary.display()))?;
+    let pid = child.id();
+    let writer = match (input, child.stdin.take()) {
+        (Some(bytes), Some(mut stdin)) => Some(std::thread::spawn(move || {
+            let _ = stdin.write_all(&bytes);
+        })),
+        _ => None,
+    };
+    let (closed, pipes_closed) = mpsc::channel::<()>();
+    let stdout = Arc::new(Mutex::new(Vec::new()));
+    let stderr = Arc::new(Mutex::new(Vec::new()));
+    let mut open = 0;
+    let pipes: [(Option<Box<dyn std::io::Read + Send>>, _); 2] = [
+        (
+            child
+                .stdout
+                .take()
+                .map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
+            Arc::clone(&stdout),
+        ),
+        (
+            child
+                .stderr
+                .take()
+                .map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
+            Arc::clone(&stderr),
+        ),
+    ];
+    for (pipe, sink) in pipes {
+        let Some(mut pipe) = pipe else { continue };
+        open += 1;
+        let closed = closed.clone();
+        std::thread::spawn(move || {
+            let mut buffer = [0_u8; 8192];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        if let Ok(mut sink) = sink.lock() {
+                            sink.extend_from_slice(&buffer[..read]);
+                        }
+                    }
+                }
+            }
+            let _ = closed.send(());
+        });
+    }
+    drop(closed);
+
+    let ceiling = step.ceiling();
+    let mut remaining = open;
+    let mut wait_for_pipes = |slice: std::time::Duration| -> Option<()> {
+        while remaining > 0 {
+            match pipes_closed.recv_timeout(slice) {
+                Ok(()) => remaining -= 1,
+                Err(mpsc::RecvTimeoutError::Disconnected) => remaining = 0,
+                Err(mpsc::RecvTimeoutError::Timeout) => return None,
+            }
+        }
+        Some(())
+    };
+    let waited = crate::wait::Patience {
+        // Our own child: always known alive or gone, so only the ceiling
+        // bounds a client that is alive and never finishes.
+        unproven: ceiling,
+        ceiling,
+        note_after: crate::wait::NOTE_AFTER.min(ceiling),
+        look: std::time::Duration::ZERO,
+        poll: std::time::Duration::ZERO,
+    }
+    .wait(
+        || Ok(wait_for_pipes(STEP_LOOK)),
+        || crate::wait::Worker::child(&mut child),
+        || {
+            crate::remote::journal::line(format!(
+                "`{}` (pid {pid}) has not finished after {}s; waiting up to {}s",
+                step.words(),
+                crate::wait::NOTE_AFTER.min(ceiling).as_secs(),
+                ceiling.as_secs()
+            ));
+        },
+    )?;
+    match waited {
+        Ok(()) => {}
+        // Exited, with something it started still holding a pipe: what it
+        // wrote before exiting is in already, or arrives in a moment.
+        Err(crate::wait::GaveUp::Gone) => {
+            let _ = wait_for_pipes(std::time::Duration::from_millis(500));
+        }
+        Err(crate::wait::GaveUp::Stuck | crate::wait::GaveUp::Silent) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let message = format!(
+                "`{}` did not finish within {}s, so alc stopped it (pid {pid}); pairmux at {} \
+                 is not answering",
+                step.words(),
+                ceiling.as_secs(),
+                binary.display()
+            );
+            crate::remote::journal::line(&message);
+            bail!("{message}");
+        }
+    }
+    let status = child
+        .wait()
+        .with_context(|| format!("failed to run {}", binary.display()))?;
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    let take = |sink: &Arc<Mutex<Vec<u8>>>| {
+        sink.lock()
+            .map(|mut sink| std::mem::take(&mut *sink))
+            .unwrap_or_default()
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: take(&stdout),
+        stderr: take(&stderr),
+    })
+}
+
 /// The one terminal on a session's server.
 const TERMINAL: &str = "agent";
 
@@ -262,6 +484,11 @@ const TERMINAL: &str = "agent";
 /// 32k characters on Windows. 4 KiB is 8k characters, well inside every
 /// limit, and an ordinary keystroke is one call.
 const SEND_CHUNK: usize = 4096;
+
+/// How many bytes one `send` process carries, as `SEND_CHUNK`-sized
+/// arguments: 24k characters of hex, inside Windows' 32k with room for the
+/// binary's path and the rest of the command line.
+pub(crate) const SEND_BATCH: usize = 3 * SEND_CHUNK;
 
 /// The longest socket path pairmux accepts (`internal/rundir`), counted the
 /// way it counts. A runtime directory that cannot fit a socket under this
@@ -403,6 +630,7 @@ fn signal_name(signal: &str) -> String {
 }
 
 /// Where pairmux is and what version it is, resolved once at launch.
+#[derive(Debug, Clone)]
 pub(crate) struct Found {
     pub binary: PathBuf,
     pub version: (u32, u32, u32),
@@ -428,8 +656,192 @@ const INSTALL: &str = "Install it with `uv tool install pairmux` (on macOS also 
 ///
 /// `ALC_PAIRMUX` first, then `pairmux` on PATH. Every refusal names the
 /// thing, where alc looked, and how to get it.
+///
+/// The version check is remembered for the life of the process, keyed by the
+/// binary's path, size, modification time and file identity (`Stamp`): a hub creates many sessions,
+/// and on a loaded machine one `pairmux version` per create is a process
+/// start it can wait seconds for. An upgrade in place, or `ALC_PAIRMUX`
+/// pointing somewhere else, changes the key and is checked afresh. Only an
+/// answer that passed is remembered; a refusal is asked again next time.
 pub(crate) fn find() -> Result<Found> {
-    let binary = locate()?;
+    remembered(checked(), locate()?, check)
+}
+
+/// `check(binary)`, unless `memory` holds a passing answer for this very
+/// file (`Stamp`).
+fn remembered(
+    memory: &std::sync::Mutex<Option<(Stamp, Found)>>,
+    binary: PathBuf,
+    check: impl FnOnce(PathBuf) -> Result<Found>,
+) -> Result<Found> {
+    let stamp = Stamp::of(&binary);
+    if let Some(stamp) = &stamp
+        && let Some(found) = memory.lock().ok().and_then(|memory| {
+            memory
+                .as_ref()
+                .filter(|(seen, _)| seen == stamp)
+                .map(|(_, found)| found.clone())
+        })
+    {
+        return Ok(found);
+    }
+    let found = check(binary)?;
+    if let Some(stamp) = stamp
+        && let Ok(mut memory) = memory.lock()
+    {
+        *memory = Some((stamp, found.clone()));
+    }
+    Ok(found)
+}
+
+/// What identifies one pairmux binary for `find`'s memory of its version:
+/// its path, size and modification time, and the identity the executable
+/// record uses (`runtime::verified`): the file's id and change time, so a
+/// replacement given the same size and a copied modification time is still
+/// another file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stamp {
+    binary: PathBuf,
+    len: u64,
+    modified: std::time::SystemTime,
+    identity: FileIdentity,
+}
+
+/// The part of a stamp that `std::fs::Metadata` does not give on every
+/// platform: volume and file id, change time, and (Windows) creation time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FileIdentity {
+    volume: u64,
+    index: u64,
+    changed: u64,
+    created: u64,
+}
+
+impl Stamp {
+    /// `None` when the file cannot be read, or its identity cannot, which
+    /// `find` then never trusts a remembered answer for. Follows a link, as
+    /// running the binary does.
+    fn of(binary: &Path) -> Option<Self> {
+        let file = std::fs::File::open(binary).ok()?;
+        let metadata = file.metadata().ok()?;
+        let stamp = crate::runtime::verified::stamp_of_open(&file).ok()?;
+        Some(Self {
+            binary: binary.to_owned(),
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+            identity: FileIdentity {
+                volume: stamp.volume,
+                index: stamp.index,
+                changed: stamp.changed,
+                created: stamp.created,
+            },
+        })
+    }
+}
+
+/// The last binary `find` checked and passed.
+fn checked() -> &'static std::sync::Mutex<Option<(Stamp, Found)>> {
+    static CHECKED: std::sync::Mutex<Option<(Stamp, Found)>> = std::sync::Mutex::new(None);
+    &CHECKED
+}
+
+/// What one alc learned from `pairmux version` about one file, handed to
+/// another so it need not start the same process again: a `--mux` client
+/// sends it with its create (`ctl::CreateRequest::mux_vouch`), and the hub,
+/// which checks the pairmux it finds itself, takes it instead of running
+/// `pairmux version` when it names that very file as it is now - the same
+/// stamp (path, size, modification time and file identity) `find`'s own
+/// memory is keyed by.
+///
+/// It crosses a socket between builds that may differ. The identity is
+/// optional on the wire: a hub of this build takes no vouch without it (an
+/// older client's, which names the file by path, size and time alone) and
+/// checks the binary itself, and an older hub ignores the field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Vouch {
+    binary: PathBuf,
+    len: u64,
+    /// The modification time, as seconds and nanoseconds since 1970.
+    modified: (u64, u32),
+    version: (u32, u32, u32),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<FileIdentity>,
+}
+
+impl Vouch {
+    fn new(stamp: &Stamp, version: (u32, u32, u32)) -> Option<Self> {
+        let since = stamp.modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(Self {
+            binary: stamp.binary.clone(),
+            len: stamp.len,
+            modified: (since.as_secs(), since.subsec_nanos()),
+            version,
+            identity: Some(stamp.identity),
+        })
+    }
+
+    /// The stamp this vouches for; `None` for a vouch without an identity.
+    fn stamp(&self) -> Option<Stamp> {
+        Some(Stamp {
+            binary: self.binary.clone(),
+            len: self.len,
+            modified: std::time::UNIX_EPOCH
+                + std::time::Duration::new(self.modified.0, self.modified.1),
+            identity: self.identity?,
+        })
+    }
+}
+
+/// This process's vouch for `found`: the file as it was when this process
+/// ran `pairmux version` on it and it passed. `None` when this process did
+/// not check that binary itself.
+pub(crate) fn vouch(found: &Found) -> Option<Vouch> {
+    vouch_from(checked(), found)
+}
+
+fn vouch_from(memory: &std::sync::Mutex<Option<(Stamp, Found)>>, found: &Found) -> Option<Vouch> {
+    let memory = memory.lock().ok()?;
+    let (stamp, passed) = memory.as_ref()?;
+    if passed.binary != found.binary {
+        return None;
+    }
+    Vouch::new(stamp, passed.version)
+}
+
+/// `find`, for a hub creating a session a client has vouched for: when the
+/// pairmux this process locates is the very file the client checked,
+/// unchanged since, the client's answer is this one's too and no `pairmux
+/// version` is started. It is held to the same floor, with the same refusal.
+/// Any other binary, or a file changed since, is checked as `find` checks it.
+pub(crate) fn find_vouched(vouch: Option<&Vouch>) -> Result<Found> {
+    remembered(checked(), locate()?, |binary| {
+        accept_vouch(vouch, binary, check)
+    })
+}
+
+fn accept_vouch(
+    vouch: Option<&Vouch>,
+    binary: PathBuf,
+    check: impl FnOnce(PathBuf) -> Result<Found>,
+) -> Result<Found> {
+    match vouch {
+        Some(vouch)
+            if vouch
+                .stamp()
+                .is_some_and(|vouched| Stamp::of(&binary).is_some_and(|now| now == vouched)) =>
+        {
+            require_floor(vouch.version, &binary)?;
+            Ok(Found {
+                binary,
+                version: vouch.version,
+            })
+        }
+        _ => check(binary),
+    }
+}
+
+/// Runs `pairmux version` and holds it to the floor.
+fn check(binary: PathBuf) -> Result<Found> {
     let text = read_version(&binary)?;
     let version = parse_version(&text).with_context(|| {
         format!(
@@ -473,18 +885,140 @@ fn floor() -> String {
 
 fn require_floor(version: (u32, u32, u32), binary: &Path) -> Result<()> {
     if version < MIN_VERSION {
-        let (major, minor, patch) = version;
         bail!(
-            "pairmux {major}.{minor}.{patch} is at {} but `--mux` needs {} or newer, for the \
-             attach and launch options that let this terminal and the browser hold different \
-             sizes and keep the browser's copy of the agent's output masked. Upgrade it the way it was installed (`uv tool upgrade pairmux`, `brew \
-             upgrade --cask pairmux`), or drop the flag - the size is then this terminal's and \
-             the page scales to fit.",
-            binary.display(),
-            floor()
+            "{}",
+            too_old(version, binary, &fix_for(binary, overridden(), &env_var))
         );
     }
     Ok(())
+}
+
+/// The refusal for a pairmux older than [`MIN_VERSION`]: the version found
+/// and where, the version needed, and the one thing that fixes it.
+fn too_old(version: (u32, u32, u32), binary: &Path, fix: &Fix) -> String {
+    let (major, minor, patch) = version;
+    let named = match fix {
+        Fix::Override => format!(" (named by {OVERRIDE_ENV})"),
+        Fix::Run(_) => String::new(),
+    };
+    format!(
+        "`--mux` needs pairmux {} or newer, and the pairmux alc found is {major}.{minor}.{patch}, \
+         at {}{named}. {} Or drop the flag - sharing works without it, but the size is then this \
+         terminal's and the page scales the agent's screen to fit.",
+        floor(),
+        binary.display(),
+        fix.sentence()
+    )
+}
+
+/// What puts a new enough pairmux where alc will find it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Fix {
+    /// One command, chosen by how the pairmux found was installed.
+    Run(&'static str),
+    /// `ALC_PAIRMUX` chose the binary, so changing it is the fix: upgrading
+    /// whatever is on PATH would change nothing.
+    Override,
+}
+
+impl Fix {
+    fn sentence(&self) -> String {
+        match self {
+            Self::Run(command) => format!("Run `{command}`, then retry."),
+            Self::Override => format!(
+                "Point {OVERRIDE_ENV} at pairmux {} or newer, or unset it to use the pairmux on \
+                 PATH.",
+                floor()
+            ),
+        }
+    }
+
+    /// The same, the length of one `alc doctor` row.
+    pub(crate) fn short(&self) -> String {
+        match self {
+            Self::Run(command) => format!("run `{command}`"),
+            Self::Override => format!("point {OVERRIDE_ENV} at a newer pairmux"),
+        }
+    }
+}
+
+/// Whether `ALC_PAIRMUX` is what chose the binary, as [`locate`] decides it.
+fn overridden() -> bool {
+    std::env::var_os(OVERRIDE_ENV).is_some_and(|value| !value.is_empty())
+}
+
+fn env_var(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name).filter(|value| !value.is_empty())
+}
+
+/// The fix for a too-old pairmux at `binary`. A uv tool is upgraded with uv
+/// (`pairmux update` exists too, but only in some versions), a Homebrew cask
+/// with brew, and anything else is replaced by the install the docs lead
+/// with. `env` is the environment, a parameter so tests can stage uv's
+/// directories.
+fn fix_for(
+    binary: &Path,
+    overridden: bool,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Fix {
+    if overridden {
+        return Fix::Override;
+    }
+    let text = binary
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('\\', "/");
+    if ["/caskroom/", "/homebrew/", "/linuxbrew/"]
+        .iter()
+        .any(|part| text.contains(part))
+    {
+        return Fix::Run("brew upgrade --cask pairmux");
+    }
+    if uv_installed(binary, env) {
+        return Fix::Run("uv tool upgrade pairmux");
+    }
+    Fix::Run("uv tool install --force pairmux")
+}
+
+/// Whether `binary` is uv's install of the `pairmux` tool: uv has a receipt
+/// for it, and the binary is the one uv put in its executable directory (or
+/// the tool's own environment). A pairmux elsewhere, beside a uv install it
+/// is not, would not be changed by upgrading that.
+fn uv_installed(binary: &Path, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let home = env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let tools = env("UV_TOOL_DIR").map(PathBuf::from).or_else(|| {
+        if cfg!(windows) {
+            env("APPDATA").map(|base| PathBuf::from(base).join("uv").join("tools"))
+        } else {
+            env("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .or_else(|| home.as_ref().map(|home| home.join(".local").join("share")))
+                .map(|data| data.join("uv").join("tools"))
+        }
+    });
+    let Some(tool) = tools.map(|tools| tools.join("pairmux")) else {
+        return false;
+    };
+    if !tool.join("uv-receipt.toml").is_file() {
+        return false;
+    }
+    let bin = env("UV_TOOL_BIN_DIR")
+        .or_else(|| env("XDG_BIN_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| home.map(|home| home.join(".local").join("bin")));
+    let same = |a: &Path, b: &Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    let canonical = std::fs::canonicalize(binary).ok();
+    let in_tool = canonical.as_ref().is_some_and(|binary| {
+        std::fs::canonicalize(&tool).is_ok_and(|tool| binary.starts_with(tool))
+    });
+    let in_bin = binary
+        .parent()
+        .zip(bin.as_deref())
+        .is_some_and(|(parent, bin)| same(parent, bin));
+    in_tool || in_bin
 }
 
 /// Runs `pairmux version` and returns what it printed.
@@ -493,14 +1027,13 @@ fn require_floor(version: (u32, u32, u32), binary: &Path) -> Result<()> {
 /// with a parent terminal's hierarchy variables could otherwise answer about
 /// something else, or refuse.
 fn read_version(binary: &Path) -> Result<String> {
-    let output = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .env_clear()
         .envs(base_environment())
         .env("PAIRMUX_BACKEND", "builtin")
-        .arg("version")
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("failed to run {} version", binary.display()))?;
+        .arg("version");
+    let output = run_step(&mut command, None, Step::Version, binary)?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -729,12 +1262,8 @@ impl Mux {
         command
     }
 
-    fn run(&self, binary: &Path, args: &[&str]) -> Result<std::process::Output> {
-        self.command(binary)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .with_context(|| format!("failed to run {}", binary.display()))
+    fn run(&self, binary: &Path, step: Step, args: &[&str]) -> Result<std::process::Output> {
+        run_step(self.command(binary).args(args), None, step, binary)
     }
 
     /// Starts the server and the terminal the agent runs in.
@@ -782,29 +1311,11 @@ impl Mux {
                 "--",
             ])
             .arg(&launch.program)
-            .args(&launch.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command
-            .spawn()
-            .with_context(|| format!("failed to run {}", binary.display()))?;
-        let records = launch.records();
-        let mut stdin = child
-            .stdin
-            .take()
-            .context("pairmux's stdin was not piped")?;
-        // On a thread of its own, so a pairmux that refuses before reading
-        // its stdin cannot leave this waiting to write into a full pipe.
-        let writer = std::thread::spawn(move || {
-            let written = stdin.write_all(&records);
-            drop(stdin);
-            written
-        });
-        let output = child
-            .wait_with_output()
-            .with_context(|| format!("failed to run {}", binary.display()))?;
-        let _ = writer.join();
+            .args(&launch.args);
+        // The records go in on a thread of `run_step`'s, so a pairmux that
+        // refuses before reading its stdin cannot leave this waiting to
+        // write into a full pipe.
+        let output = run_step(&mut command, Some(launch.records()), Step::New, binary)?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         if let Some(snapshot) = Snapshot::parse(&stdout) {
             // Checked from `new`'s own reply: it comes before any client
@@ -819,11 +1330,13 @@ impl Mux {
             // normal one, is taken as it is.
             let binary_again = binary.to_owned();
             let deadline = std::time::Instant::now() + EXIT_RECORD;
+            let mut looks = 0;
             let later = std::iter::from_fn(|| {
                 if std::time::Instant::now() >= deadline {
                     return None;
                 }
-                std::thread::sleep(EXIT_RECORD_POLL);
+                std::thread::sleep(backoff(looks, EXIT_RECORD_POLL, EXIT_RECORD_POLL_MAX));
+                looks += 1;
                 Some(self.probe(&binary_again))
             });
             if !hold_was_kept(&snapshot, later) {
@@ -852,7 +1365,9 @@ impl Mux {
     /// listed dead only once its exit record is written (pairmux 1.9.0), so
     /// a dead terminal without one really was ended by `pairmux kill`.
     pub(crate) fn probe(&self, binary: &Path) -> Option<Snapshot> {
-        let output = self.run(binary, &["peek", &self.terminal]).ok()?;
+        let output = self
+            .run(binary, Step::Peek, &["peek", &self.terminal])
+            .ok()?;
         Snapshot::parse(&String::from_utf8_lossy(&output.stdout))
     }
 
@@ -865,12 +1380,22 @@ impl Mux {
     /// input translation. `send` goes to the program directly - exact bytes,
     /// no key names, no newline translation.
     ///
-    /// Bytes go in chunks, each one argument, so a pasted prompt cannot
-    /// become a command line longer than the platform takes.
+    /// Bytes go in chunks, each one argument, and at most `SEND_BATCH` of
+    /// them to one `send` - which concatenates its `--hex` arguments - so a
+    /// pasted prompt cannot become a command line longer than the platform
+    /// takes, and anything up to `SEND_BATCH` is one process.
+    ///
+    /// Callers deliver through the session's input queue (`input`), which
+    /// gathers what is typed while one `send` runs into the next.
     pub(crate) fn send(&self, binary: &Path, bytes: &[u8]) -> Result<()> {
-        for chunk in bytes.chunks(SEND_CHUNK) {
-            let hex: String = chunk.iter().map(|byte| format!("{byte:02x}")).collect();
-            let sent = self.run(binary, &["send", &self.terminal, "--hex", &hex])?;
+        for batch in bytes.chunks(SEND_BATCH) {
+            let hex: Vec<String> = batch
+                .chunks(SEND_CHUNK)
+                .map(|chunk| chunk.iter().map(|byte| format!("{byte:02x}")).collect())
+                .collect();
+            let mut args = vec!["send", self.terminal.as_str(), "--hex"];
+            args.extend(hex.iter().map(String::as_str));
+            let sent = self.run(binary, Step::Send, &args)?;
             if !sent.status.success() {
                 bail!(
                     "pairmux would not deliver input to the agent: {}",
@@ -1000,7 +1525,7 @@ impl Mux {
     /// would only add a second leftover to the first.
     pub(crate) fn stop(&self, binary: &Path) -> Result<()> {
         let killed = self
-            .run(binary, &["kill", "--all", "--server"])
+            .run(binary, Step::Stop, &["kill", "--all", "--server"])
             .and_then(|output| match Snapshot::stopped(&output.stdout) {
                 true => Ok(()),
                 false => bail!(
@@ -1157,12 +1682,30 @@ fn prepare_runtime_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether `pairmux version`'s floor is met by whatever is installed, for
-/// `alc doctor`: the version when one was found, whether or not it is new
-/// enough.
-pub(crate) fn installed_version() -> Option<(u32, u32, u32)> {
-    let binary = locate().ok()?;
-    parse_version(&read_version(&binary).ok()?)
+/// [`find`] for `alc doctor`, which also wants a pairmux too old to use, and
+/// what fixes it: `Err(Some(..))` for that one, `Err(None)` when there is
+/// none or it printed no version. `pairmux version` runs once; asking it a
+/// second time for the same answer cost doctor a process spawn.
+pub(crate) fn find_or_installed() -> std::result::Result<Found, Option<(Found, Fix)>> {
+    let binary = locate().map_err(|_| None)?;
+    let text = read_version(&binary).map_err(|_| None)?;
+    let version = parse_version(&text).ok_or(None)?;
+    if version < MIN_VERSION {
+        let fix = fix_for(&binary, overridden(), &env_var);
+        return Err(Some((Found { binary, version }, fix)));
+    }
+    Ok(Found { binary, version })
+}
+
+/// The `alc doctor` row for a pairmux too old for `--mux`.
+pub(crate) fn too_old_row(found: &Found, fix: &Fix) -> String {
+    let (major, minor, patch) = found.version;
+    format!(
+        "{major}.{minor}.{patch} at {} · `--mux` needs {} or newer · {}",
+        found.binary.display(),
+        floor(),
+        fix.short()
+    )
 }
 
 fn path_text(path: &Path) -> Result<String> {
@@ -1192,6 +1735,180 @@ fn failure(stdout: &str, stderr: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    /// Every step's ceiling for one test, by the thread running it: tests
+    /// run side by side, and only these few want short ceilings.
+    static CEILINGS: std::sync::Mutex<Vec<(std::thread::ThreadId, std::time::Duration)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn ceiling() -> Option<std::time::Duration> {
+        let me = std::thread::current().id();
+        CEILINGS
+            .lock()
+            .ok()?
+            .iter()
+            .find(|(thread, _)| *thread == me)
+            .map(|(_, ceiling)| *ceiling)
+    }
+
+    /// A pairmux that never answers, whatever it is asked: it lives about a
+    /// minute, far longer than any of these tests allows a step, so a step
+    /// that ends inside `PROMPT` was ended by its ceiling and not by the stub.
+    ///
+    /// Stopping it must leave nothing behind. On unix the step's own child is
+    /// the sleeper (`exec`). On Windows a `.cmd` runs in `cmd.exe`, which the
+    /// step stops, and what it was running is a loop of one-second waits: the
+    /// loop dies with `cmd.exe`, and the one wait in flight ends by itself
+    /// within a second. Each turn of the loop leaves a line in `ticks`, which
+    /// is how `assert_stopped` sees the loop has gone.
+    fn hanging_pairmux(dir: &Path) -> PathBuf {
+        #[cfg(windows)]
+        {
+            let stub = dir.join("pairmux.cmd");
+            std::fs::write(
+                &stub,
+                "@echo off\r\nfor /l %%i in (1,1,60) do (\r\n  echo.>>\"%~dp0ticks\"\r\n  \
+                 ping -n 2 127.0.0.1 >nul 2>nul\r\n)\r\n",
+            )
+            .unwrap();
+            stub
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let stub = dir.join("pairmux");
+            std::fs::write(&stub, "#!/bin/sh\nexec sleep 60\n").unwrap();
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            stub
+        }
+    }
+
+    /// Proves every hanging stub started in `dir` was stopped, rather than
+    /// left to run out its minute. On unix the step waited on the very
+    /// process it killed, which is proof already. On Windows the loop must
+    /// stop adding to `ticks`: watched for longer than one turn of it.
+    fn assert_stopped(dir: &Path) {
+        #[cfg(windows)]
+        {
+            let ticks = || std::fs::read(dir.join("ticks")).map_or(0, |bytes| bytes.len());
+            let before = ticks();
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            assert_eq!(ticks(), before, "a hanging stub was left running");
+        }
+        #[cfg(unix)]
+        let _ = dir;
+    }
+
+    /// Runs `f` with every step's ceiling at `ceiling`, and how long it took.
+    fn bounded<T>(ceiling: std::time::Duration, f: impl FnOnce() -> T) -> (T, std::time::Duration) {
+        let me = std::thread::current().id();
+        CEILINGS.lock().unwrap().push((me, ceiling));
+        let started = std::time::Instant::now();
+        let out = f();
+        let took = started.elapsed();
+        CEILINGS.lock().unwrap().retain(|(thread, _)| *thread != me);
+        (out, took)
+    }
+
+    const QUICK: std::time::Duration = std::time::Duration::from_millis(400);
+    /// Half the stub's own minute: a step that ends inside it was ended by
+    /// its ceiling. It also holds the spawn, which has taken seconds on a
+    /// loaded machine, and that is all the margin is for.
+    const PROMPT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    fn stub_mux(run_dir: &Path) -> Mux {
+        Mux::for_session_in(
+            "claude-HANGSTUB01",
+            &crate::runtime::RuntimeScope::Legacy,
+            run_dir,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_pairmux_that_hangs_on_version_is_given_up_on_and_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let stub = hanging_pairmux(dir.path());
+        let (checked, took) = bounded(QUICK, || check(stub.clone()));
+        let error = format!("{:#}", checked.unwrap_err());
+        assert!(
+            error.contains("`pairmux version` did not finish"),
+            "{error}"
+        );
+        assert!(took < PROMPT, "took {took:?}");
+        assert_stopped(dir.path());
+    }
+
+    #[test]
+    fn a_pairmux_that_hangs_on_new_fails_the_create_saying_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let stub = hanging_pairmux(dir.path());
+        let mux = stub_mux(dir.path());
+        let launch = Launch {
+            program: PathBuf::from("agent"),
+            args: Vec::new(),
+            env: vec![("KEY".to_owned(), "value".to_owned())],
+        };
+        let (created, took) = bounded(QUICK, || mux.create(&stub, &launch, dir.path(), 80, 24));
+        let error = format!("{:#}", created.unwrap_err());
+        assert!(error.contains("`pairmux new` did not finish"), "{error}");
+        assert!(
+            !error.contains("value"),
+            "the launch's environment leaked: {error}"
+        );
+        assert!(took < PROMPT, "took {took:?}");
+        assert_stopped(dir.path());
+    }
+
+    #[test]
+    fn a_pairmux_that_hangs_on_peek_send_or_stop_is_given_up_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let stub = hanging_pairmux(dir.path());
+        let mux = stub_mux(dir.path());
+        // A probe that gets no answer is a probe that failed, as before.
+        let (probed, took) = bounded(QUICK, || mux.probe(&stub));
+        assert!(probed.is_none());
+        assert!(took < PROMPT, "peek took {took:?}");
+
+        let (sent, took) = bounded(QUICK, || mux.send(&stub, b"x"));
+        let error = format!("{:#}", sent.unwrap_err());
+        assert!(error.contains("`pairmux send` did not finish"), "{error}");
+        assert!(took < PROMPT, "send took {took:?}");
+
+        let (stopped, took) = bounded(QUICK, || mux.stop(&stub));
+        let error = format!("{:#}", stopped.unwrap_err());
+        assert!(error.contains("`pairmux kill --all --server`"), "{error}");
+        assert!(took < PROMPT, "stop took {took:?}");
+        assert_stopped(dir.path());
+    }
+
+    /// The bound costs a quick answer nothing: it is read when the client's
+    /// output closes, not on a poll.
+    #[test]
+    fn a_quick_answer_is_read_whole_and_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let stub = {
+            #[cfg(windows)]
+            {
+                let stub = dir.path().join("pairmux.cmd");
+                std::fs::write(&stub, "@echo 1.10.0\r\n@echo complaint 1>&2\r\n").unwrap();
+                stub
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let stub = dir.path().join("pairmux");
+                std::fs::write(&stub, "#!/bin/sh\necho 1.10.0\necho complaint >&2\n").unwrap();
+                std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+                stub
+            }
+        };
+        let output = run_step(&mut Command::new(&stub), None, Step::Version, &stub).unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1.10.0");
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "complaint");
+        assert_eq!(check(stub).unwrap().version, (1, 10, 0));
+    }
+
     #[test]
     fn a_version_parses_as_semver() {
         assert_eq!(parse_version("1.10.0\n"), Some((1, 10, 0)));
@@ -1205,6 +1922,233 @@ mod tests {
         assert!(parse_version("1.10.0-rc.1").unwrap() > (1, 9, 9));
         assert!(parse_version("1.10.1-rc.1").unwrap() >= MIN_VERSION);
         assert!(parse_version("2.0.0-rc.1").unwrap() > (1, 99, 99));
+    }
+
+    /// A hub asks for pairmux on every create; the version is a process
+    /// start, so it is asked once per binary - and again when that binary
+    /// is replaced, or another one is named.
+    #[test]
+    fn a_version_check_is_remembered_until_the_binary_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("pairmux");
+        std::fs::write(&binary, "1.10.0").unwrap();
+        let memory = std::sync::Mutex::new(None);
+        let checks = std::cell::Cell::new(0);
+        let passes = |binary: PathBuf| {
+            checks.set(checks.get() + 1);
+            Ok(Found {
+                binary,
+                version: (1, 10, 0),
+            })
+        };
+        for _ in 0..3 {
+            let found = remembered(&memory, binary.clone(), passes).unwrap();
+            assert_eq!(found.binary, binary);
+        }
+        assert_eq!(checks.get(), 1);
+        // Upgraded in place: a different file at the same path.
+        std::fs::write(&binary, "1.10.1 build").unwrap();
+        remembered(&memory, binary.clone(), passes).unwrap();
+        remembered(&memory, binary.clone(), passes).unwrap();
+        assert_eq!(checks.get(), 2);
+        // Another binary named.
+        let other = temp.path().join("other-pairmux");
+        std::fs::write(&other, "1.10.0").unwrap();
+        assert_eq!(
+            remembered(&memory, other.clone(), passes).unwrap().binary,
+            other
+        );
+        assert_eq!(checks.get(), 3);
+        // A refusal is not remembered, and does not forget the last pass.
+        let old = temp.path().join("old-pairmux");
+        std::fs::write(&old, "1.9.0").unwrap();
+        let refusals = std::cell::Cell::new(0);
+        let refuses = |_: PathBuf| -> Result<Found> {
+            refusals.set(refusals.get() + 1);
+            bail!("too old")
+        };
+        assert!(remembered(&memory, old.clone(), refuses).is_err());
+        assert!(remembered(&memory, old.clone(), refuses).is_err());
+        assert_eq!(refusals.get(), 2);
+        remembered(&memory, other, passes).unwrap();
+        assert_eq!(checks.get(), 3);
+        // A binary that cannot be read is never answered from memory.
+        let gone = temp.path().join("gone");
+        remembered(&memory, gone.clone(), passes).unwrap();
+        remembered(&memory, gone, passes).unwrap();
+        assert_eq!(checks.get(), 5);
+    }
+
+    /// The client checks pairmux before asking the hub for a `--mux`
+    /// session; the hub, checking the pairmux it finds, takes the client's
+    /// answer for that very file instead of starting `pairmux version` a
+    /// second time - and only for that file, unchanged.
+    #[test]
+    fn a_hub_takes_a_clients_check_of_the_same_unchanged_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("pairmux");
+        std::fs::write(&binary, "1.10.0").unwrap();
+        // The client's check, as `find` remembers it.
+        let client = std::sync::Mutex::new(None);
+        let passes = |binary: PathBuf| {
+            Ok(Found {
+                binary,
+                version: (1, 10, 2),
+            })
+        };
+        let found = remembered(&client, binary.clone(), passes).unwrap();
+        let vouch = vouch_from(&client, &found).expect("the client checked this file");
+        // Across the socket and back.
+        let vouch: Vouch = serde_json::from_str(&serde_json::to_string(&vouch).unwrap()).unwrap();
+
+        let hub = std::sync::Mutex::new(None);
+        let checks = std::cell::Cell::new(0);
+        let hub_check = |binary: PathBuf| {
+            checks.set(checks.get() + 1);
+            Ok(Found {
+                binary,
+                version: (1, 10, 2),
+            })
+        };
+        let taken = remembered(&hub, binary.clone(), |binary| {
+            accept_vouch(Some(&vouch), binary, hub_check)
+        })
+        .unwrap();
+        assert_eq!(checks.get(), 0, "the hub started no `pairmux version`");
+        assert_eq!(taken.version, (1, 10, 2));
+        // And remembers it for its next creates, with no vouch at all.
+        remembered(&hub, binary.clone(), hub_check).unwrap();
+        assert_eq!(checks.get(), 0);
+
+        // Another file: the hub checks it itself.
+        let other = temp.path().join("other-pairmux");
+        std::fs::write(&other, "1.10.0").unwrap();
+        accept_vouch(Some(&vouch), other, hub_check).unwrap();
+        assert_eq!(checks.get(), 1);
+        // The same path, replaced since the client looked: checked again.
+        std::fs::write(&binary, "1.10.3 build").unwrap();
+        accept_vouch(Some(&vouch), binary.clone(), hub_check).unwrap();
+        assert_eq!(checks.get(), 2);
+        // No vouch, as from an older client: checked.
+        accept_vouch(None, binary, hub_check).unwrap();
+        assert_eq!(checks.get(), 3);
+        // A binary this process did not check itself is not vouched for.
+        let unchecked = Found {
+            binary: temp.path().join("elsewhere"),
+            version: (1, 10, 2),
+        };
+        assert!(vouch_from(&client, &unchecked).is_none());
+    }
+
+    /// A binary replaced by another of the same size, with the modification
+    /// time copied over, is another file: neither the hub's memory nor a
+    /// client's vouch for the old one answers for it. A vouch from an older
+    /// client names no identity and is not taken at all.
+    #[test]
+    fn a_replacement_with_the_same_size_and_time_is_checked_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("pairmux");
+        std::fs::write(&binary, "1.10.0").unwrap();
+        let modified = std::fs::metadata(&binary).unwrap().modified().unwrap();
+        let checks = std::cell::Cell::new(0);
+        let passes = |binary: PathBuf| {
+            checks.set(checks.get() + 1);
+            Ok(Found {
+                binary,
+                version: (1, 10, 2),
+            })
+        };
+        let memory = std::sync::Mutex::new(None);
+        let found = remembered(&memory, binary.clone(), passes).unwrap();
+        let vouch = vouch_from(&memory, &found).unwrap();
+        let vouch: Vouch = serde_json::from_str(&serde_json::to_string(&vouch).unwrap()).unwrap();
+        assert_eq!(checks.get(), 1);
+
+        // Another file put in its place: same size, same modification time.
+        let replacement = temp.path().join("replacement");
+        std::fs::write(&replacement, "9.99.9").unwrap();
+        let handle = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&replacement)
+            .unwrap();
+        handle.set_modified(modified).unwrap();
+        drop(handle);
+        std::fs::rename(&replacement, &binary).unwrap();
+        let after = std::fs::metadata(&binary).unwrap();
+        assert_eq!(
+            (after.len(), after.modified().unwrap()),
+            (6, modified),
+            "the stand-in matches on size and time"
+        );
+
+        remembered(&memory, binary.clone(), passes).unwrap();
+        assert_eq!(checks.get(), 2, "the hub's memory did not answer for it");
+        accept_vouch(Some(&vouch), binary.clone(), passes).unwrap();
+        assert_eq!(checks.get(), 3, "the vouch did not answer for it");
+
+        // An older client's vouch: path, size and time only. Even for the
+        // file as it is now, it is not taken.
+        let current = Stamp::of(&binary).unwrap();
+        let since = current
+            .modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let older: Vouch = serde_json::from_value(serde_json::json!({
+            "binary": binary,
+            "len": current.len,
+            "modified": [since.as_secs(), since.subsec_nanos()],
+            "version": [1, 10, 2],
+        }))
+        .unwrap();
+        accept_vouch(Some(&older), binary.clone(), passes).unwrap();
+        assert_eq!(checks.get(), 4, "an older vouch is checked");
+        // And this build's vouch carries the identity on the wire.
+        let fresh = Vouch::new(&current, (1, 10, 2)).unwrap();
+        let wire = serde_json::to_value(&fresh).unwrap();
+        assert!(wire.get("identity").is_some(), "{wire}");
+        accept_vouch(Some(&fresh), binary, |_| {
+            unreachable!("the vouch names this very file")
+        })
+        .unwrap();
+    }
+
+    /// A vouch is held to the floor as a `pairmux version` would be: a
+    /// too-old pairmux is refused with the same message either way.
+    #[test]
+    fn a_vouched_pairmux_too_old_is_refused_the_same_way() {
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("pairmux");
+        std::fs::write(&binary, "1.9.0").unwrap();
+        let stamp = Stamp::of(&binary).unwrap();
+        let vouch = Vouch::new(&stamp, (1, 9, 0)).unwrap();
+        let error = accept_vouch(Some(&vouch), binary.clone(), |_| {
+            unreachable!("the vouch names this very file")
+        })
+        .unwrap_err()
+        .to_string();
+        let direct = require_floor((1, 9, 0), &binary).unwrap_err().to_string();
+        assert_eq!(error, direct);
+        assert!(error.contains("needs pairmux 1.10.0 or newer"), "{error}");
+    }
+
+    #[test]
+    fn looks_back_off_from_quick_to_a_ceiling() {
+        let ms = std::time::Duration::from_millis;
+        let waits: Vec<_> = (0..8).map(|look| backoff(look, ms(20), ms(320))).collect();
+        assert_eq!(
+            waits,
+            [
+                ms(20),
+                ms(40),
+                ms(80),
+                ms(160),
+                ms(320),
+                ms(320),
+                ms(320),
+                ms(320)
+            ]
+        );
+        assert_eq!(backoff(u32::MAX, ms(20), ms(320)), ms(320));
     }
 
     #[test]
@@ -1235,6 +2179,74 @@ mod tests {
                 "{above}"
             );
         }
+    }
+
+    /// A machine with pairmux 1.7.0 is told what it has, where, what `--mux`
+    /// needs, and the one command that fixes it.
+    #[test]
+    fn a_pairmux_too_old_is_named_with_where_it_is_and_the_fix() {
+        let binary = Path::new("/home/someone/.local/bin/pairmux");
+        let text = too_old((1, 7, 0), binary, &Fix::Run("uv tool upgrade pairmux"));
+        assert!(text.contains("needs pairmux 1.10.0 or newer"), "{text}");
+        assert!(
+            text.contains(&format!("is 1.7.0, at {}.", binary.display())),
+            "{text}"
+        );
+        assert!(
+            text.contains("Run `uv tool upgrade pairmux`, then retry."),
+            "{text}"
+        );
+        assert!(text.contains("drop the flag"), "{text}");
+        let text = too_old((1, 9, 0), binary, &Fix::Override);
+        assert!(text.contains("(named by ALC_PAIRMUX)"), "{text}");
+        assert!(
+            text.contains("Point ALC_PAIRMUX at pairmux 1.10.0 or newer"),
+            "{text}"
+        );
+    }
+
+    /// The fix follows how the pairmux found was installed.
+    #[test]
+    fn the_fix_follows_how_pairmux_was_installed() {
+        let temp = tempfile::tempdir().unwrap();
+        let tools = temp.path().join("tools");
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(tools.join("pairmux")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let binary = bin.join("pairmux.exe");
+        std::fs::write(&binary, "").unwrap();
+        let elsewhere = temp.path().join("elsewhere.exe");
+        std::fs::write(&elsewhere, "").unwrap();
+        let env = |name: &str| match name {
+            "UV_TOOL_DIR" => Some(tools.clone().into_os_string()),
+            "UV_TOOL_BIN_DIR" => Some(bin.clone().into_os_string()),
+            _ => None,
+        };
+        // No receipt: not uv's, so the documented install replaces it.
+        assert_eq!(
+            fix_for(&binary, false, &env),
+            Fix::Run("uv tool install --force pairmux")
+        );
+        std::fs::write(tools.join("pairmux").join("uv-receipt.toml"), "").unwrap();
+        assert_eq!(
+            fix_for(&binary, false, &env),
+            Fix::Run("uv tool upgrade pairmux")
+        );
+        // uv's install exists, but the pairmux found is not it.
+        assert_eq!(
+            fix_for(&elsewhere, false, &env),
+            Fix::Run("uv tool install --force pairmux")
+        );
+        assert_eq!(
+            fix_for(
+                Path::new("/opt/homebrew/Caskroom/pairmux/1.7.0/pairmux"),
+                false,
+                &env
+            ),
+            Fix::Run("brew upgrade --cask pairmux")
+        );
+        // Named by ALC_PAIRMUX: upgrading anything else would change nothing.
+        assert_eq!(fix_for(&binary, true, &env), Fix::Override);
     }
 
     #[test]

@@ -1,0 +1,266 @@
+{
+  "alc": "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp11a-run\\bin\\after\\alc.exe",
+  "version": "alc 3.2.0",
+  "mux": "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\wp2\\bin\\pairmux.exe",
+  "trials": 20,
+  "wait_ms": 15000,
+  "poll_ms": 10,
+  "when": "2026-12-04T17:01:14.868Z",
+  "share_pid": 38184,
+  "hub_pid": 34256,
+  "launch_model": "sonnet",
+  "mux_card": {
+    "socket": "alc-3dfbb9cfed28-claude-hnahwm5z91",
+    "terminal": "agent",
+    "runtime_dir": "C:\\Users\\User\\AppData\\Local\\Temp\\alcb-y6aMkR\\alc-mux",
+    "state_dir": "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp11a-run\\ml-mux2\\config\\run/g\\3dfbb9cfed28\\mux-state\\claude-hnahwm5z91"
+  },
+  "final_model": "Bench 20",
+  "polls": 554,
+  "polls_not_modified": 533,
+  "etag": true,
+  "output": {
+    "n": 20,
+    "min": 8.5,
+    "median": 19.4,
+    "p90": 23.4,
+    "max": 34.6
+  },
+  "card": {
+    "n": 20,
+    "min": 8.6,
+    "median": 11.1,
+    "p90": 26.1,
+    "max": 39
+  },
+  "card_missing": 0,
+  "poll": {
+    "n": 20,
+    "min": 9.3,
+    "median": 24.3,
+    "p90": 38,
+    "max": 52
+  },
+  "poll_missing": 0,
+  "card_minus_output": {
+    "n": 20,
+    "min": -14.6,
+    "median": 1,
+    "p90": 4.5,
+    "max": 4.5
+  },
+  "clock_offset": {
+    "n": 20,
+    "min": -0.2,
+    "median": -0.2,
+    "p90": -0.2,
+    "max": -0.2
+  },
+  "rows": [
+    {
+      "trial": 1,
+      "model": "Bench 1",
+      "output_ms": 20.2,
+      "card_ms": 24.5,
+      "poll_ms": 37.8,
+      "card_minus_output_ms": 4.3,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.02
+    },
+    {
+      "trial": 2,
+      "model": "Bench 2",
+      "output_ms": 8.5,
+      "card_ms": 13,
+      "poll_ms": 25.1,
+      "card_minus_output_ms": 4.5,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.08
+    },
+    {
+      "trial": 3,
+      "model": "Bench 3",
+      "output_ms": 21.9,
+      "card_ms": 26.1,
+      "poll_ms": 38,
+      "card_minus_output_ms": 4.3,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.08
+    },
+    {
+      "trial": 4,
+      "model": "Bench 4",
+      "output_ms": 15.4,
+      "card_ms": 19.7,
+      "poll_ms": 31,
+      "card_minus_output_ms": 4.3,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.03
+    },
+    {
+      "trial": 5,
+      "model": "Bench 5",
+      "output_ms": 26.5,
+      "card_ms": 30.7,
+      "poll_ms": 43.6,
+      "card_minus_output_ms": 4.2,
+      "clock_offset_ms": -0.16,
+      "clock_trip_ms": 0.13
+    },
+    {
+      "trial": 6,
+      "model": "Bench 6",
+      "output_ms": 19,
+      "card_ms": 23.3,
+      "poll_ms": 36,
+      "card_minus_output_ms": 4.3,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.09
+    },
+    {
+      "trial": 7,
+      "model": "Bench 7",
+      "output_ms": 34.6,
+      "card_ms": 39,
+      "poll_ms": 52,
+      "card_minus_output_ms": 4.4,
+      "clock_offset_ms": -0.2,
+      "clock_trip_ms": 0.06
+    },
+    {
+      "trial": 8,
+      "model": "Bench 8",
+      "output_ms": 14.3,
+      "card_ms": 18.7,
+      "poll_ms": 30.1,
+      "card_minus_output_ms": 4.4,
+      "clock_offset_ms": -0.18,
+      "clock_trip_ms": 0.07
+    },
+    {
+      "trial": 9,
+      "model": "Bench 9",
+      "output_ms": 12.5,
+      "card_ms": 17,
+      "poll_ms": 28.9,
+      "card_minus_output_ms": 4.5,
+      "clock_offset_ms": -0.2,
+      "clock_trip_ms": 0.06
+    },
+    {
+      "trial": 10,
+      "model": "Bench 10",
+      "output_ms": 10.8,
+      "card_ms": 8.6,
+      "poll_ms": 9.3,
+      "card_minus_output_ms": -2.2,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.03
+    },
+    {
+      "trial": 11,
+      "model": "Bench 11",
+      "output_ms": 16.6,
+      "card_ms": 8.8,
+      "poll_ms": 17.2,
+      "card_minus_output_ms": -7.8,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.02
+    },
+    {
+      "trial": 12,
+      "model": "Bench 12",
+      "output_ms": 22.7,
+      "card_ms": 9.1,
+      "poll_ms": 23,
+      "card_minus_output_ms": -13.6,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.07
+    },
+    {
+      "trial": 13,
+      "model": "Bench 13",
+      "output_ms": 9,
+      "card_ms": 13.5,
+      "poll_ms": 24.4,
+      "card_minus_output_ms": 4.5,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.04
+    },
+    {
+      "trial": 14,
+      "model": "Bench 14",
+      "output_ms": 21.4,
+      "card_ms": 8.8,
+      "poll_ms": 22.2,
+      "card_minus_output_ms": -12.6,
+      "clock_offset_ms": -0.2,
+      "clock_trip_ms": 0.06
+    },
+    {
+      "trial": 15,
+      "model": "Bench 15",
+      "output_ms": 17,
+      "card_ms": 8.6,
+      "poll_ms": 17.4,
+      "card_minus_output_ms": -8.5,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.06
+    },
+    {
+      "trial": 16,
+      "model": "Bench 16",
+      "output_ms": 22,
+      "card_ms": 8.9,
+      "poll_ms": 22.3,
+      "card_minus_output_ms": -13.1,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.1
+    },
+    {
+      "trial": 17,
+      "model": "Bench 17",
+      "output_ms": 23.4,
+      "card_ms": 8.8,
+      "poll_ms": 24.1,
+      "card_minus_output_ms": -14.6,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.02
+    },
+    {
+      "trial": 18,
+      "model": "Bench 18",
+      "output_ms": 19.8,
+      "card_ms": 8.8,
+      "poll_ms": 20,
+      "card_minus_output_ms": -11,
+      "clock_offset_ms": -0.19,
+      "clock_trip_ms": 0.03
+    },
+    {
+      "trial": 19,
+      "model": "Bench 19",
+      "output_ms": 14.9,
+      "card_ms": 8.6,
+      "poll_ms": 9.9,
+      "card_minus_output_ms": -6.2,
+      "clock_offset_ms": -0.2,
+      "clock_trip_ms": 0.07
+    },
+    {
+      "trial": 20,
+      "model": "Bench 20",
+      "output_ms": 22,
+      "card_ms": 9,
+      "poll_ms": 22.8,
+      "card_minus_output_ms": -12.9,
+      "clock_offset_ms": -0.2,
+      "clock_trip_ms": 0.06
+    }
+  ],
+  "hub_stop": "exit 0 hub stopped (runtime 3dfbb9cfed28)",
+  "left": [],
+  "stops": [],
+  "left_after_stop": [],
+  "mux_tmp_removed": true
+}

@@ -194,11 +194,13 @@ fn entries(models: &Value) -> impl Iterator<Item = &Value> {
         .flatten()
 }
 
+/// As in `ollama`: a stopped local server is refused at once, and a remote
+/// one (an SSH tunnel's far end, a GPU box) is reached as before.
 fn agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .build();
-    ureq::Agent::new_with_config(config)
+    crate::local_net::http_agent(config)
 }
 
 fn get(url: &str, key: Option<&str>) -> Answer {

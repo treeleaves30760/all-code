@@ -4,6 +4,8 @@
 //! `Content-Encoding: gzip`, so alc ships no compressor and a phone on a
 //! slow link is not sent half a megabyte of uncompressed JavaScript.
 
+use std::sync::OnceLock;
+
 macro_rules! asset {
     ($name:literal) => {
         include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".gz"))
@@ -83,6 +85,47 @@ pub(crate) fn find(path: &str) -> Option<&'static Asset> {
     ASSETS.iter().find(|asset| asset.path == path)
 }
 
+/// The asset's validator: a hash of the bytes this binary carries, worked
+/// out once per process.
+///
+/// It is what lets the page be served `no-cache` rather than `no-store`: a
+/// browser keeps the file and asks each time whether it changed, and an alc
+/// update - new bytes, so a new tag - is answered with the new file at once.
+pub(crate) fn etag(asset: &Asset) -> &'static str {
+    static TAGS: OnceLock<Vec<String>> = OnceLock::new();
+    let tags = TAGS.get_or_init(|| {
+        ASSETS
+            .iter()
+            .map(|asset| strong_etag(&[asset.gzipped]))
+            .collect()
+    });
+    ASSETS
+        .iter()
+        .position(|known| known.path == asset.path)
+        .map_or("", |index| tags[index].as_str())
+}
+
+/// A strong entity tag over `parts`, quoted as the header carries it. Each
+/// part is length-prefixed, so two different splits of the same bytes never
+/// share a tag.
+pub(crate) fn strong_etag(parts: &[&[u8]]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
+    let digest = hasher.finalize();
+    let mut tag = String::with_capacity(34);
+    tag.push('"');
+    for byte in &digest[..16] {
+        let _ = write!(tag, "{byte:02x}");
+    }
+    tag.push('"');
+    tag
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +149,31 @@ mod tests {
         // lookup behind it, so path traversal has nothing to reach.
         assert!(find("/assets/../../etc/passwd").is_none());
         assert!(find("/etc/passwd").is_none());
+    }
+
+    #[test]
+    fn every_asset_has_its_own_stable_tag() {
+        let tags: Vec<&str> = ASSETS.iter().map(etag).collect();
+        for (asset, tag) in ASSETS.iter().zip(&tags) {
+            assert!(
+                tag.starts_with('"') && tag.ends_with('"') && tag.len() == 34,
+                "{tag}"
+            );
+            // Worked out once: the same string every time.
+            assert!(std::ptr::eq(*tag, etag(asset)), "{}", asset.path);
+        }
+        let mut unique = tags.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), tags.len(), "two assets share a tag");
+    }
+
+    #[test]
+    fn a_tag_follows_the_bytes() {
+        assert_eq!(strong_etag(&[b"abc"]), strong_etag(&[b"abc"]));
+        assert_ne!(strong_etag(&[b"abc"]), strong_etag(&[b"abd"]));
+        // Length-prefixed: a different split is a different tag.
+        assert_ne!(strong_etag(&[b"ab", b"c"]), strong_etag(&[b"a", b"bc"]));
     }
 
     #[test]

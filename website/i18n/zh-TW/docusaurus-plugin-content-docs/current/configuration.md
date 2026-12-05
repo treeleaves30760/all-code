@@ -67,7 +67,10 @@ keywords:
 `--runtime <id|legacy>` 也是管理 host 的全域 owner 選取參數，不是帳號／設定覆寫。
 
 安裝目錄是另一回事：完整執行檔的 `alc` 入口讀旁邊的 `.alc/active.json`，轉到
-`.alc/generations/<digest>/alc`（Windows 為 `alc.exe`）。世代都會保留；不要移除
+`.alc/generations/<digest>/alc`（Windows 為 `alc.exe`）；Windows 上入口保持為啟用
+世代的副本，在同一個行程內執行它。`.alc` 也存放 `front.json`、`verified.json`
+（已記錄的執行檔摘要），以及短暫存在的 `trash/`（已被替換但仍在執行的入口）。
+世代都會保留；不要移除
 背景 session 還需要的 payload 或設定。[更新](./getting-started.md#更新)說明本機
 bundle、回滾與首次遷移。
 

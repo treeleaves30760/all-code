@@ -1390,17 +1390,45 @@ fn with_agy_args(config_dir: &std::path::Path) -> Result<Vec<OsString>> {
              PATH; install it and sign in with `agy` first"
         );
     }
-    let alc = std::env::current_exe().context("could not find this alc's own path")?;
+    // The generation's own immutable path when installed: Claude Code keeps
+    // running this server for the whole session, past any update.
+    let alc = crate::runtime::self_exe().context("could not find this alc's own path")?;
+    Ok(vec![
+        "--mcp-config".into(),
+        agy_mcp_config(&alc, config_dir)?.into(),
+    ])
+}
+
+/// The `--mcp-config` document itself. Paths are spelled as the apiKeyHelper
+/// spells them: alc's own path is canonical, which on Windows is the
+/// verbatim `\\?\C:\...` form, and `cmd` - which may be what starts the
+/// server - cannot run a program by that name.
+fn agy_mcp_config(alc: &std::path::Path, config_dir: &std::path::Path) -> Result<String> {
+    let spell = |path: &std::path::Path, what: &str| -> Result<String> {
+        let path = path.to_str().with_context(|| {
+            format!("{what} is not valid UTF-8, which Claude Code's MCP config cannot carry")
+        })?;
+        if cfg!(windows) {
+            crate::agents::claude_settings::cmd_path_spelling(path)
+        } else {
+            Ok(path.to_owned())
+        }
+    };
     let config = serde_json::json!({
         "mcpServers": {
             "agy": {
                 "type": "stdio",
-                "command": alc,
-                "args": ["--config-dir", config_dir, "mcp", "agy"],
+                "command": spell(alc, "alc's own path")?,
+                "args": [
+                    "--config-dir",
+                    spell(config_dir, "alc's configuration directory")?,
+                    "mcp",
+                    "agy",
+                ],
             }
         }
     });
-    Ok(vec!["--mcp-config".into(), config.to_string().into()])
+    Ok(config.to_string())
 }
 
 /// The catalog entries the bundled bridge can actually route.
@@ -2002,6 +2030,57 @@ fn non_empty(value: String) -> Option<String> {
 mod tests {
     use super::*;
     use crate::config::ContextChoice;
+
+    /// `--with-agy` hands Claude Code alc's canonical path, which on Windows
+    /// is verbatim; `cmd` cannot start a program by that name, so the config
+    /// spells it the way the apiKeyHelper does.
+    #[cfg(windows)]
+    #[test]
+    fn the_agy_mcp_config_never_carries_a_verbatim_path() {
+        let config = agy_mcp_config(
+            std::path::Path::new(r"\\?\C:\Users\me\.alc\generations\abc\alc.exe"),
+            std::path::Path::new(r"\\?\C:\Users\me\.config\all-code"),
+        )
+        .unwrap();
+        assert!(!config.contains(r"\\?\"), "{config}");
+        assert!(!config.contains(r"\\\\?\\"), "{config}");
+        let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+        let server = &config["mcpServers"]["agy"];
+        assert_eq!(
+            server["command"],
+            r"C:\Users\me\.alc\generations\abc\alc.exe"
+        );
+        assert_eq!(
+            server["args"],
+            serde_json::json!([
+                "--config-dir",
+                r"C:\Users\me\.config\all-code",
+                "mcp",
+                "agy"
+            ])
+        );
+        // What this process would write for itself, too.
+        let own = crate::runtime::self_exe().unwrap();
+        let config = agy_mcp_config(&own, &std::env::temp_dir()).unwrap();
+        assert!(!config.contains(r"\\\\?\\"), "{config}");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_agy_mcp_config_names_alc_and_its_config_directory() {
+        let config = agy_mcp_config(
+            std::path::Path::new("/opt/alc/.alc/generations/abc/alc"),
+            std::path::Path::new("/home/me/.config/all-code"),
+        )
+        .unwrap();
+        let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+        let server = &config["mcpServers"]["agy"];
+        assert_eq!(server["command"], "/opt/alc/.alc/generations/abc/alc");
+        assert_eq!(
+            server["args"],
+            serde_json::json!(["--config-dir", "/home/me/.config/all-code", "mcp", "agy"])
+        );
+    }
 
     fn codex_provider(model: &str, effort: Option<ReasoningEffort>) -> Provider {
         let mut provider = Provider::for_kind(ProviderKind::Codex);

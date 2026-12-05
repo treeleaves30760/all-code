@@ -1,0 +1,552 @@
+//! Reading a running session's model back off its screen.
+//!
+//! The model a card shows is the one alc launched the agent with. Every
+//! agent can change it afterwards - Claude Code's and Codex's `/model`, the
+//! page's command-deck button that types `/model` - and alc is not told: the
+//! agent talks to its provider directly, or through a bridge that is shared
+//! between sessions and so cannot say which session a request came from
+//! (see the note on `Session::observe_model`). What every agent does do is
+//! say so on screen when the model changes, and this module reads that line.
+//!
+//! The same caveat as the permission probe (`permission::probe`) applies, and
+//! for the same reason: an agent restyling its confirmation silently stops a
+//! pattern matching. So a pattern only ever *reports*: nothing alc decides
+//! depends on it, and a reading that never comes leaves the card at the last
+//! model it knew, which is what it showed before this module existed.
+//!
+//! # Where the patterns come from
+//!
+//! None of these has been matched against a live agent's *screen* - alc's
+//! tests may not run a real agent. Each was taken from the agent's own
+//! installed build, and the comment on each says which string it rests on.
+//! Claude Code's `Set model to` line has also been checked against the exact
+//! text real `/model` runs recorded as the command's output in Claude Code's
+//! own transcripts (`RECORDED` in the tests). That is the markdown the
+//! screen is drawn from, not the drawn screen: whether a code span keeps
+//! its backticks, which glyph prefixes the line, and where it wraps are
+//! still unseen. The parsers accept the variants that matter (backticks or
+//! none, a glyph prefix, a wrap at a word boundary) rather than assume one.
+//!
+//! A reply that quotes a confirmation mid-sentence is not read: the agent's
+//! own line starts its row (`after_line_start`). One that starts a row with
+//! the exact sentence cannot be told apart and is read.
+
+use crate::config::Agent;
+
+/// What a line on screen says the agent is now running on. `None` in a
+/// field means the line did not say, not that the value is gone: Claude Code's
+/// `/effort` names an effort and no model, and the model stays as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ModelReading {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// The reasoning-effort words Codex prints. Its lines put the effort after
+/// the model with nothing around it, so only a word from this list is taken
+/// for one. Claude Code's lines delimit theirs (`with … effort`, `Set effort
+/// level to …:`), and there any single word is read: a closed list there
+/// would have missed `ultracode`, a real value no list here had heard of.
+const EFFORTS: &[&str] = &[
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+];
+
+/// One kind of line, and how to read it.
+struct Pattern {
+    /// Text the line must contain before `parse` is asked. Case-sensitive:
+    /// these are the agent's own words, and a looser match would pick up the
+    /// same words in a reply.
+    needle: &'static str,
+    parse: fn(&str) -> Option<ModelReading>,
+}
+
+/// Claude Code (checked against the strings in the 2026-12 native build, and
+/// against `/model` output recorded in real transcripts - see the module note).
+///
+/// * `Set model to ${name}` followed by ` for this session only` or ` and
+///   saved as your default for new sessions`, then optionally ` with ${effort}
+///   effort` or ` · ${effort} effort ...`. The name is wrapped in a markdown
+///   code span (`PA()` in the bundle), so it may or may not keep backticks
+///   once drawn. A bare `Set model to ${name}` also exists, for a cloud
+///   session's model; it has no terminator and is not read, because nothing
+///   on the row says where its name ends.
+/// * `Set effort level to ${effort}` then a `:` and a sentence.
+const CLAUDE: &[Pattern] = &[
+    Pattern {
+        needle: "Set model to ",
+        parse: claude_set_model,
+    },
+    Pattern {
+        needle: "Set effort level to ",
+        parse: claude_set_effort,
+    },
+];
+
+/// Codex (checked against the strings in `codex.exe` 0.128.0).
+///
+/// * `Model changed to ` - the rest is formatted at run time and is not in
+///   the binary as text, so `${model}` then an optional effort word is
+///   assumed from the slash command's own wording ("choose what model and
+///   reasoning effort to use"). A trailing ` for ${mode}` is dropped: the
+///   binary carries ` for Pair Programming` beside it.
+/// * The session header's `model: ${model} ${effort}  /model to change` row.
+///   The binary has `/model to change` next to the effort words; the
+///   `model:` label in front of it is the header's layout as Codex has drawn
+///   it for many releases, and is the part not seen in this build.
+const CODEX: &[Pattern] = &[
+    Pattern {
+        needle: "Model changed to ",
+        parse: codex_changed,
+    },
+    Pattern {
+        needle: "/model to change",
+        parse: codex_header,
+    },
+];
+
+/// The patterns for an agent. Empty for the agents nobody has found a line
+/// for; their card keeps the launch model, as it always did.
+fn patterns(agent: Agent) -> &'static [Pattern] {
+    match agent {
+        Agent::Claude => CLAUDE,
+        Agent::Codex => CODEX,
+        _ => &[],
+    }
+}
+
+/// Whether there is anything to read for this agent at all, so a session
+/// whose agent has no patterns never takes the screen's lock for them.
+pub(crate) fn reads(agent: Agent) -> bool {
+    !patterns(agent).is_empty()
+}
+
+/// The newest model line on `rows` - the bottom-most one that parses - and
+/// the text it was read from.
+///
+/// The text is returned so the caller can tell a new line from the same one
+/// read again: a confirmation stays on screen for as long as nothing pushes
+/// it off, and must count once. A line whose name runs past the end of its
+/// row is read together with the next row, joined at a space, since the
+/// agents wrap at word boundaries.
+pub(crate) fn read(agent: Agent, rows: &[String]) -> Option<(ModelReading, String)> {
+    let patterns = patterns(agent);
+    if patterns.is_empty() {
+        return None;
+    }
+    for (at, row) in rows.iter().enumerate().rev() {
+        for pattern in patterns {
+            if !row.contains(pattern.needle) {
+                continue;
+            }
+            let line = row.trim().to_owned();
+            if let Some(reading) = (pattern.parse)(&line) {
+                return Some((reading, line));
+            }
+            if let Some(next) = rows.get(at + 1) {
+                let joined = format!("{line} {}", next.trim());
+                if let Some(reading) = (pattern.parse)(&joined) {
+                    return Some((reading, joined));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Strips what decoration a drawn name can carry: markdown backticks, and
+/// Claude Code's `(default)` marker on the model a bare `/model` resets to.
+fn clean_name(name: &str) -> Option<String> {
+    let name = name.replace('`', "");
+    let name = name.trim();
+    let name = name.strip_suffix("(default)").unwrap_or(name).trim();
+    // A model name is a short label. Anything long is a sentence the needle
+    // happened to appear in.
+    if name.is_empty() || name.chars().count() > 64 {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+/// A word as it is drawn, without the code-span backticks or emphasis
+/// around it, lowercased.
+fn bare_word(word: &str) -> String {
+    word.trim_matches(|c: char| c == '`' || c == '*' || c.is_ascii_punctuation())
+        .to_lowercase()
+}
+
+/// An effort word from Codex's closed list (see `EFFORTS`).
+fn effort_word(word: &str) -> Option<String> {
+    let word = bare_word(word);
+    EFFORTS.contains(&word.as_str()).then_some(word)
+}
+
+/// An effort word in a place that says it is one: any single short word of
+/// letters, digits, `-` or `_`.
+fn delimited_effort(word: &str) -> Option<String> {
+    let word = bare_word(word);
+    let valid = !word.is_empty()
+        && word.len() <= 24
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    valid.then_some(word)
+}
+
+/// The effort in `with high effort` / `· high effort`: the word directly
+/// before the word `effort`.
+fn effort_before_effort(text: &str) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words
+        .windows(2)
+        .find(|pair| pair[1].trim_matches(|c: char| c.is_ascii_punctuation()) == "effort")
+        .and_then(|pair| delimited_effort(pair[0]))
+}
+
+/// The text after `needle`, if `needle` starts the line: nothing in front of
+/// it but blanks and the glyphs Claude Code draws before command output
+/// (`⎿`, `●`). This is what tells the confirmation from a reply that quotes
+/// it - `The docs say "Set model to …"` has words and a quote mark in front -
+/// and from the prompt line echoing it back (`> Set model to …`). A reply
+/// that puts the exact sentence at the very start of a line is still read;
+/// nothing on the screen tells that one apart.
+fn after_line_start<'a>(line: &'a str, needle: &str) -> Option<&'a str> {
+    let (before, rest) = line.split_once(needle)?;
+    let decoration = before
+        .chars()
+        .all(|c| !c.is_alphanumeric() && !matches!(c, '"' | '\'' | '`' | '>' | '“' | '‘' | '«'));
+    decoration.then_some(rest)
+}
+
+fn claude_set_model(line: &str) -> Option<ModelReading> {
+    let rest = after_line_start(line, "Set model to ")?;
+    const ENDS: [&str; 2] = [" for this session only", " and saved as your default"];
+    let cut = ENDS.iter().filter_map(|end| rest.find(end)).min()?;
+    let model = clean_name(&rest[..cut])?;
+    Some(ModelReading {
+        model: Some(model),
+        effort: effort_before_effort(&rest[cut..]),
+    })
+}
+
+fn claude_set_effort(line: &str) -> Option<ModelReading> {
+    let rest = after_line_start(line, "Set effort level to ")?;
+    let word = rest
+        .split(|c: char| c.is_whitespace() || c == ':')
+        .find(|word| !word.is_empty())?;
+    Some(ModelReading {
+        model: None,
+        effort: Some(delimited_effort(word)?),
+    })
+}
+
+/// A Codex model slug: one word of the characters model ids are made of,
+/// with a digit or a hyphen in it - every OpenAI slug has one (`o3`,
+/// `gpt-5.1-codex`, `codex-mini-latest`), and an English word does not.
+fn slug(word: &str) -> Option<String> {
+    let word = word.trim_matches('`');
+    let valid = !word.is_empty()
+        && word.len() <= 64
+        && word.chars().any(|c| c.is_ascii_digit() || c == '-')
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'));
+    valid.then(|| word.to_owned())
+}
+
+/// `gpt-5.1-codex high`, as both Codex lines put it: a slug, then an effort
+/// word if there is one. Anything else after the slug is left alone.
+fn slug_and_effort(text: &str) -> Option<ModelReading> {
+    let mut words = text.split_whitespace();
+    let model = slug(words.next()?)?;
+    Some(ModelReading {
+        model: Some(model),
+        effort: words.next().and_then(effort_word),
+    })
+}
+
+fn codex_changed(line: &str) -> Option<ModelReading> {
+    let (_, rest) = line.split_once("Model changed to ")?;
+    let rest = rest.split(" for ").next().unwrap_or(rest);
+    slug_and_effort(rest.trim_end_matches(['│', '|', ' ']))
+}
+
+fn codex_header(line: &str) -> Option<ModelReading> {
+    let (before, _) = line.split_once("/model to change")?;
+    let (_, value) = before.rsplit_once("model:")?;
+    slug_and_effort(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    fn reading(model: Option<&str>, effort: Option<&str>) -> ModelReading {
+        ModelReading {
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+        }
+    }
+
+    fn model_of(agent: Agent, lines: &[&str]) -> Option<ModelReading> {
+        read(agent, &rows(lines)).map(|(reading, _)| reading)
+    }
+
+    #[test]
+    fn claude_set_model_for_this_session() {
+        assert_eq!(
+            model_of(
+                Agent::Claude,
+                &[
+                    "> /model opus",
+                    "  ⎿  Set model to Opus 4.1 for this session only",
+                    ""
+                ]
+            ),
+            Some(reading(Some("Opus 4.1"), None))
+        );
+    }
+
+    #[test]
+    fn claude_set_model_keeps_or_loses_its_backticks() {
+        assert_eq!(
+            model_of(
+                Agent::Claude,
+                &["⎿ Set model to `claude-sonnet-4-5` and saved as your default for new sessions"]
+            ),
+            Some(reading(Some("claude-sonnet-4-5"), None))
+        );
+    }
+
+    #[test]
+    fn claude_set_model_drops_the_default_marker_and_reads_an_effort() {
+        assert_eq!(
+            model_of(
+                Agent::Claude,
+                &["Set model to Opus 4.7 (default) for this session only with high effort"]
+            ),
+            Some(reading(Some("Opus 4.7"), Some("high")))
+        );
+        assert_eq!(
+            model_of(
+                Agent::Claude,
+                &[
+                    "Set model to `Sonnet` and saved as your default for new sessions · `low` effort for this session only"
+                ]
+            ),
+            Some(reading(Some("Sonnet"), Some("low")))
+        );
+    }
+
+    #[test]
+    fn claude_set_model_wrapped_at_a_word_is_read_across_the_two_rows() {
+        let lines = [
+            "  ⎿  Set model to Opus 4.1",
+            "     for this session only",
+            "",
+        ];
+        assert_eq!(
+            model_of(Agent::Claude, &lines),
+            Some(reading(Some("Opus 4.1"), None))
+        );
+    }
+
+    #[test]
+    fn claude_set_model_without_a_terminator_is_not_read() {
+        // The cloud-session form: nothing says where the name ends.
+        assert_eq!(
+            model_of(Agent::Claude, &["Set model to Opus", "some other line"]),
+            None
+        );
+    }
+
+    #[test]
+    fn claude_set_effort_names_only_the_effort() {
+        assert_eq!(
+            model_of(
+                Agent::Claude,
+                &["⎿  Set effort level to high: deeper reasoning, slower replies"]
+            ),
+            Some(reading(None, Some("high")))
+        );
+        // Delimited, so not held to a list: `ultracode` is a real value.
+        assert_eq!(
+            model_of(Agent::Claude, &["Set effort level to `ultracode`: all out"]),
+            Some(reading(None, Some("ultracode")))
+        );
+        assert_eq!(
+            model_of(
+                Agent::Claude,
+                &["Try typing Set effort level to high: it will not work"]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn the_bottom_most_line_wins() {
+        let lines = [
+            "⎿  Set model to Opus 4.1 for this session only",
+            "some reply",
+            "⎿  Set model to Sonnet 4.5 for this session only",
+            "",
+        ];
+        assert_eq!(
+            read(Agent::Claude, &rows(&lines)),
+            Some((
+                reading(Some("Sonnet 4.5"), None),
+                "⎿  Set model to Sonnet 4.5 for this session only".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn codex_model_changed_with_and_without_an_effort() {
+        assert_eq!(
+            model_of(Agent::Codex, &["• Model changed to gpt-5.1-codex high"]),
+            Some(reading(Some("gpt-5.1-codex"), Some("high")))
+        );
+        assert_eq!(
+            model_of(Agent::Codex, &["• Model changed to o3"]),
+            Some(reading(Some("o3"), None))
+        );
+        assert_eq!(
+            model_of(
+                Agent::Codex,
+                &["• Model changed to gpt-5.5 medium for Pair Programming"]
+            ),
+            Some(reading(Some("gpt-5.5"), Some("medium")))
+        );
+    }
+
+    #[test]
+    fn codex_session_header() {
+        let lines = [
+            "╭──────────────────────────────────────────────╮",
+            "│ >_ OpenAI Codex (v0.128.0)                   │",
+            "│                                              │",
+            "│ model:     gpt-5.1-codex-max xhigh   /model to change │",
+            "│ directory: ~/src/alc                         │",
+            "╰──────────────────────────────────────────────╯",
+        ];
+        assert_eq!(
+            model_of(Agent::Codex, &lines),
+            Some(reading(Some("gpt-5.1-codex-max"), Some("xhigh")))
+        );
+    }
+
+    #[test]
+    fn a_later_change_beats_the_header_above_it() {
+        let lines = [
+            "│ model:     gpt-5.1-codex medium   /model to change │",
+            "",
+            "• Model changed to gpt-5.5 low",
+        ];
+        assert_eq!(
+            model_of(Agent::Codex, &lines),
+            Some(reading(Some("gpt-5.5"), Some("low")))
+        );
+    }
+
+    #[test]
+    fn prose_that_mentions_a_model_is_not_a_reading() {
+        // Lower-case, as a reply would put it, and a sentence too long to
+        // be a name.
+        assert_eq!(
+            model_of(Agent::Claude, &["you can set model to opus with /model"]),
+            None
+        );
+        let sentence = format!("Set model to {} for this session only", "word ".repeat(30));
+        assert_eq!(model_of(Agent::Claude, &[sentence.as_str()]), None);
+        assert_eq!(
+            model_of(Agent::Codex, &["Model changed to the one you asked for"]),
+            None
+        );
+    }
+
+    /// Lines Claude Code recorded as `/model`'s output in real transcripts,
+    /// with what each must read as. Recorded in markdown form; the screen
+    /// draws code spans, probably without their backticks, so each is also
+    /// checked with the backticks taken out.
+    const RECORDED: &[(&str, &str, Option<&str>)] = &[
+        (
+            "Set model to `Opus 5.5` and saved as your default for new sessions",
+            "Opus 5.5",
+            None,
+        ),
+        (
+            "Set model to `Opus 5.5` and saved as your default for new sessions with `medium` effort",
+            "Opus 5.5",
+            Some("medium"),
+        ),
+        (
+            "Set model to `Fable 5.1` and saved as your default for new sessions with `max` effort",
+            "Fable 5.1",
+            Some("max"),
+        ),
+        (
+            "Set model to `Opus 5 (1M context)` and saved as your default for new sessions with `max` effort",
+            "Opus 5 (1M context)",
+            Some("max"),
+        ),
+        (
+            "Set model to `Opus 5 (1M context)` and saved as your default for new sessions with `ultracode` effort (ultracode applies to this sess",
+            "Opus 5 (1M context)",
+            Some("ultracode"),
+        ),
+        (
+            "Set model to Sonnet 4.5 for this session only",
+            "Sonnet 4.5",
+            None,
+        ),
+        (
+            "Set model to GPT-6-Astra and saved as your default for new sessions",
+            "GPT-6-Astra",
+            None,
+        ),
+        (
+            "Set model to `GPT-5.6-Sol` and saved as your default for new sessions",
+            "GPT-5.6-Sol",
+            None,
+        ),
+    ];
+
+    #[test]
+    fn recorded_claude_model_lines_read_with_and_without_backticks() {
+        for (line, model, effort) in RECORDED {
+            for drawn in [line.to_string(), line.replace('`', "")] {
+                for screen in [drawn.clone(), format!("  ⎿  {drawn}")] {
+                    assert_eq!(
+                        model_of(Agent::Claude, &[screen.as_str(), ""]),
+                        Some(reading(Some(model), *effort)),
+                        "{screen:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_reply_quoting_the_confirmation_mid_sentence_is_not_a_reading() {
+        for quoted in [
+            "The docs say \"Set model to X for this session only\" when you switch.",
+            "  ⎿  Claude prints `Set model to Opus 5.5 and saved as your default for new sessions`",
+            "  > Set model to Opus 5.5 for this session only",
+        ] {
+            assert_eq!(model_of(Agent::Claude, &[quoted]), None, "{quoted:?}");
+        }
+    }
+
+    #[test]
+    fn an_agent_without_patterns_reads_nothing() {
+        assert!(!reads(Agent::Goose));
+        assert_eq!(
+            model_of(Agent::Goose, &["Model changed to gpt-5 high"]),
+            None
+        );
+        assert!(reads(Agent::Claude) && reads(Agent::Codex));
+    }
+}

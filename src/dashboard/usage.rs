@@ -1585,6 +1585,12 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     fn dashboard() -> Dashboard {
+        // A reload started by a key press must never read the native
+        // histories of the machine running the suite.
+        let none = std::env::temp_dir().join("alc-test-no-native-history");
+        let mut options = UsageOptions::default();
+        options.query.claude_dir = vec![none.clone()];
+        options.query.codex_dir = vec![none];
         Dashboard::new(
             Arc::new(Store {
                 dir: std::path::PathBuf::from("/nonexistent"),
@@ -1592,7 +1598,7 @@ mod tests {
                 credentials: Default::default(),
             }),
             None,
-            UsageOptions::default(),
+            options,
         )
     }
 

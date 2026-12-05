@@ -162,8 +162,9 @@ pub fn run(
 /// locked Rust transaction used by `alc update`.
 pub fn install_payload(install_to: &Path, expected_version: &str) -> Result<u8> {
     let expected = parse_release_version(expected_version)?;
-    let source = env::current_exe().context("could not locate the installer payload")?;
-    let source = fs::canonicalize(source)?;
+    // The running generation's own path when run through an installed front,
+    // which is exactly what the front's copy came from.
+    let source = runtime::self_exe().context("could not locate the installer payload")?;
     let version = packaged_version(&source)?;
     ensure!(
         version == expected,
@@ -957,7 +958,7 @@ fn recover_pending_activation(front: &Path) -> Result<bool> {
     let _lock = FileLock::acquire(&root.join("publish.lock"))?;
     let active = runtime::read_active(&root)?;
     let marker = runtime::read_activation_marker(&root)?;
-    let stable = runtime::read_front(&root, &front)?;
+    let stable = runtime::read_front(&root, &front, active.as_ref())?;
     finish_pending_activation(&root, active.as_ref(), marker.as_ref(), stable.as_ref())?;
     Ok(stable.is_none() && marker.is_some())
 }
@@ -1023,7 +1024,7 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
     // A durable marker records the intended activation before an initial front
     // rename. Recover before version comparisons, including same-version retries.
     let mut activation_marker = runtime::read_activation_marker(&root)?;
-    let front_manifest = runtime::read_front(&root, &front)?;
+    let front_manifest = runtime::read_front(&root, &front, active.as_ref())?;
     if finish_pending_activation(
         &root,
         active.as_ref(),
@@ -1087,7 +1088,7 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
         // A directly running new front is proof that this exact content has a
         // dispatcher. An installer payload must otherwise bootstrap the old
         // front using one atomic rename, not truncate/cp over a loaded image.
-        let running = fs::canonicalize(env::current_exe()?)?;
+        let running = runtime::self_exe()?;
         let front_is_running_dispatcher =
             running == front && runtime::file_digest(&front)? == runtime::running_digest()?;
         let stable = if front_is_running_dispatcher {
@@ -1113,11 +1114,28 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
 
     runtime::write_active(&root, &activation)?;
     cancel_pending_activation(&root)?;
+    relink_if_running(&root, &activation);
     println!("Activated alc {} at {}.", next.version, front.display());
     println!(
         "Existing sessions keep their pinned executables; retained generations are available for --rollback."
     );
     Ok(())
+}
+
+/// On Windows the front is kept a copy of the active generation, so commands
+/// run in one process (`runtime::front`). Only code that is itself the
+/// activated generation replaces the front: an activation of any other
+/// generation leaves it to that generation's first command, so the front is
+/// never made of code that predates running as one. Best effort and silent:
+/// the front keeps dispatching by spawn if this fails. Caller holds
+/// `publish.lock`.
+fn relink_if_running(root: &Path, activation: &ActiveManifest) {
+    #[cfg(windows)]
+    if runtime::running_digest().is_ok_and(|running| running == activation.current.digest) {
+        runtime::front::relink_locked(root, activation);
+    }
+    #[cfg(not(windows))]
+    let _ = (root, activation);
 }
 
 fn bootstrap_front(
@@ -1180,7 +1198,7 @@ fn rollback_to(front: &Path, selector: &str) -> Result<()> {
     let _lock = FileLock::acquire(&root.join("publish.lock"))?;
     let active =
         runtime::read_active(&root)?.context("no active immutable installation to roll back")?;
-    runtime::read_front(&root, &front)?
+    runtime::read_front(&root, &front, Some(&active))?
         .context("the stable front is not bootstrapped; finish installation before rollback")?;
     let next = if selector == "previous" {
         active
@@ -1218,14 +1236,13 @@ fn rollback_to(front: &Path, selector: &str) -> Result<()> {
     // Persist cancellation before changing active: a crash must not leave a
     // marker whose previous/current no longer extends the rollback generation.
     cancel_pending_activation(&root)?;
-    runtime::write_active(
-        &root,
-        &ActiveManifest {
-            schema: runtime::FORMAT_VERSION,
-            current: next.clone(),
-            previous: Some(active.current),
-        },
-    )?;
+    let activation = ActiveManifest {
+        schema: runtime::FORMAT_VERSION,
+        current: next.clone(),
+        previous: Some(active.current),
+    };
+    runtime::write_active(&root, &activation)?;
+    relink_if_running(&root, &activation);
     println!(
         "Rolled back to retained alc {}. Existing sessions were not changed.",
         next.version

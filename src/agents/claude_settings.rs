@@ -504,7 +504,7 @@ fn check_route(route: &str) -> Result<()> {
 /// cmd cannot launch Windows' canonical `\\\\?\\` executable spelling. Only
 /// ordinary drive and UNC paths have an equivalent non-verbatim spelling; do
 /// not strip arbitrary device namespaces or components Win32 would reinterpret.
-fn cmd_path_spelling(value: &str) -> Result<String> {
+pub(crate) fn cmd_path_spelling(value: &str) -> Result<String> {
     let Some(verbatim) = value.strip_prefix(r"\\?\") else {
         return Ok(value.to_owned());
     };

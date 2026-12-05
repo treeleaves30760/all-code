@@ -181,7 +181,7 @@ pub(crate) struct Timing {
     pub output_basis: OutputBasis,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct CorrelationId {
     /// messages, responses, chat, or a source-local request namespace.
     pub protocol: String,
@@ -482,22 +482,114 @@ pub(crate) struct LineCounts {
 /// Bounds a single JSONL row even when a native log contains a huge prompt.
 /// The consumer never receives an oversized row or its raw contents.
 pub(crate) fn read_lines(path: &Path, mut consumer: impl FnMut(&[u8])) -> io::Result<LineCounts> {
-    let mut reader = BufReader::new(std::fs::File::open(path)?);
-    let mut counts = LineCounts::default();
+    let reader = BufReader::new(std::fs::File::open(path)?);
+    let lines = read_lines_from(reader, 0, &mut consumer)?;
+    let mut counts = LineCounts {
+        oversized: lines.oversized,
+    };
+    match lines.fragment {
+        Fragment::None => {}
+        Fragment::Oversized => counts.oversized += 1,
+        Fragment::Line(line) => {
+            if !line.iter().all(u8::is_ascii_whitespace) {
+                consumer(&line);
+            }
+        }
+    }
+    Ok(counts)
+}
+
+/// The bytes after the last newline at end of file.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Fragment {
+    None,
+    /// Not handed to anyone: it already exceeds [`MAX_LINE_BYTES`].
+    Oversized,
+    Line(Vec<u8>),
+}
+
+#[derive(Debug)]
+pub(crate) struct ResumedLines {
+    /// Newline-terminated rows that exceeded [`MAX_LINE_BYTES`].
+    pub oversized: u64,
+    /// The file offset just past the last newline read.
+    pub committed: u64,
+    pub fragment: Fragment,
+}
+
+/// [`read_lines`] for a reader positioned at `start`, which must be the start
+/// of a row. Only newline-terminated rows reach the consumer; an unterminated
+/// last row is returned rather than consumed, so a caller can resume at
+/// `committed` once the writer has finished it.
+pub(crate) fn read_lines_from(
+    reader: impl BufRead,
+    start: u64,
+    consumer: impl FnMut(&[u8]),
+) -> io::Result<ResumedLines> {
+    read_lines_seen(reader, start, &mut (), consumer)
+}
+
+/// Who sees every byte [`read_lines_seen`] reads, in order, as it reads it.
+pub(crate) trait Seen {
+    /// Bytes that end with a newline, with none held back before them.
+    fn row(&mut self, bytes: &[u8]);
+    /// Bytes of a row whose end has not been read yet.
+    fn part(&mut self, bytes: &[u8]);
+    /// The row the parts belong to has ended: they are committed.
+    fn commit(&mut self);
+}
+
+impl Seen for () {
+    fn row(&mut self, _: &[u8]) {}
+    fn part(&mut self, _: &[u8]) {}
+    fn commit(&mut self) {}
+}
+
+/// [`read_lines_from`], also handing every byte read to `seen` while it is
+/// in the read buffer, so that a hash of what was read costs no second read.
+/// What reaches [`Seen::row`] and committed [`Seen::part`]s is exactly the
+/// bytes from `start` to the returned `committed`.
+pub(crate) fn read_lines_seen(
+    mut reader: impl BufRead,
+    start: u64,
+    seen: &mut impl Seen,
+    mut consumer: impl FnMut(&[u8]),
+) -> io::Result<ResumedLines> {
+    let mut lines = ResumedLines {
+        oversized: 0,
+        committed: start,
+        fragment: Fragment::None,
+    };
+    let mut position = start;
     let mut line = Vec::new();
     let mut oversized = false;
     loop {
         let buffer = reader.fill_buf()?;
         if buffer.is_empty() {
-            if oversized {
-                counts.oversized += 1;
-            } else if !line.iter().all(u8::is_ascii_whitespace) {
-                consumer(&line);
-            }
-            return Ok(counts);
+            lines.fragment = if oversized {
+                Fragment::Oversized
+            } else if line.is_empty() {
+                Fragment::None
+            } else {
+                Fragment::Line(line)
+            };
+            return Ok(lines);
         }
-        let end = buffer.iter().position(|byte| *byte == b'\n');
+        let end = memchr::memchr(b'\n', buffer);
         let take = end.map_or(buffer.len(), |index| index + 1);
+        if end.is_some() && line.is_empty() && !oversized && take <= MAX_LINE_BYTES {
+            // The whole row is in the buffer: hand it over without a copy.
+            let row = &buffer[..take];
+            seen.row(row);
+            if !row.iter().all(u8::is_ascii_whitespace) {
+                consumer(row);
+            }
+            reader.consume(take);
+            position += take as u64;
+            lines.committed = position;
+            continue;
+        }
+        seen.part(&buffer[..take]);
         if !oversized {
             if line.len().saturating_add(take) > MAX_LINE_BYTES {
                 line.clear();
@@ -507,14 +599,17 @@ pub(crate) fn read_lines(path: &Path, mut consumer: impl FnMut(&[u8])) -> io::Re
             }
         }
         reader.consume(take);
+        position += take as u64;
         if end.is_some() {
             if oversized {
-                counts.oversized += 1;
+                lines.oversized += 1;
             } else if !line.iter().all(u8::is_ascii_whitespace) {
                 consumer(&line);
             }
             line.clear();
             oversized = false;
+            seen.commit();
+            lines.committed = position;
         }
     }
 }

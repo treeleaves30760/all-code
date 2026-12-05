@@ -44,10 +44,9 @@ impl SessionGuards {
     /// Guards for a launch that has nothing to tear down, so tests can build
     /// a session without a bridge or a temporary file.
     ///
-    /// Unix only, matching the only tests that build a live session: those
-    /// spawn a real agent under a pty, which this fixture cannot do on
-    /// Windows.
-    #[cfg(all(test, unix))]
+    /// On every platform: the card-push tests in `remote::session` build a
+    /// live session under the platform's own shell, ConPTY included.
+    #[cfg(test)]
     pub(crate) fn none() -> Self {
         Self {
             claude_default: None,

@@ -347,7 +347,9 @@ the stable front. A locked old entry point causes an explicit error with the
 verified payload retained for retry; no new finalizer, process kill, or active
 switch is performed. Wait until the old processes exit naturally, or choose
 another `ALC_INSTALL_DIR` and invoke that side-by-side path explicitly. After
-bootstrap, updates activate a manifest without replacing the front.
+bootstrap, updates activate a manifest without replacing the front; on Windows
+the new generation then replaces the front with its own copy the first time it
+runs (see [Update](./getting-started.md#update)).
 
 ## A local update bundle fails verification
 
@@ -383,8 +385,12 @@ run `alc remote on`.
 `--mux` runs the agent inside pairmux, and needs **1.10.0 or newer** on PATH, or
 the binary named by `ALC_PAIRMUX`. When there is none, alc says so and names the
 install command; when the one it finds is older, it says
-`` pairmux X.Y.Z is at … but `--mux` needs 1.10.0 or newer ``. Install or upgrade
-it the way it was installed, then open a new terminal:
+`` `--mux` needs pairmux 1.10.0 or newer, and the pairmux alc found is X.Y.Z, at … ``
+followed by the one command that fixes it for that install: `uv tool upgrade pairmux`
+for one uv installed, `brew upgrade --cask pairmux` for a Homebrew cask,
+`uv tool install --force pairmux` for any other, and, when `ALC_PAIRMUX` named it,
+pointing `ALC_PAIRMUX` at a newer one. Install or upgrade it, then open a new
+terminal:
 
 ```sh
 uv tool install pairmux                                  # or: uv tool upgrade pairmux
@@ -392,7 +398,8 @@ brew install --cask treeleaves30760/pairmux/pairmux      # macOS (or: brew upgra
 ```
 
 or use the installer at [pairmux.treeleaves30760.com](https://pairmux.treeleaves30760.com).
-The **pairmux** row of `alc doctor` says which version it found, and
+The **pairmux** row of `alc doctor` says which version it found, where, and the
+same fix, and
 `alc --dry-run --share --mux <agent>` prints a `mux:` line that says whether the
 session would start. If you would rather not install it, drop `--mux`;
 [remote control](./remote-control.md) works without it, the size is then your
@@ -402,6 +409,21 @@ terminal's and the page scales the agent's screen to fit.
 
 The hub was started by an older alc that does not know `--mux`. Run
 `alc hub stop` once its sessions are done and retry, or drop the flag.
+
+## A `--mux` session that is slow to appear, or never does
+
+Every step of a `--mux` start waits on a pairmux command - `pairmux version`,
+`pairmux new` (which also starts the session's server), the hub's own attach,
+and `pairmux kill` when something fails - and each has a limit: 30 seconds
+for the quick ones, 90 for `pairmux new`, 60 for a stop. A step that runs out
+is stopped, and `alc --share --mux` prints which one it was instead of waiting
+on. After five seconds of waiting, alc says that it is waiting and where the
+hub's log is: `hub.log` in the runtime's run directory (the path is in the
+message). The hub writes a line there for each step of a `--mux` start with
+how long it took, for a step still running after five seconds, and for every
+start that failed and why - so a slow or stuck start can be read back
+afterwards. The log holds alc's and pairmux's own messages, never a launch's
+environment or arguments, and is kept to about half a megabyte.
 
 ## Secrets in output
 
@@ -424,6 +446,22 @@ It also checks an enabled Ollama, llama.cpp or vLLM profile against its running
 server ([Local models](./local-models.md)), the pairmux it would use for `--mux`,
 and the remote-control posture — then prints a summary of issues with a fix for
 each, and exits non-zero when it finds one.
+
+The slow checks (Codex's version and login, each local model server, pairmux)
+run at the same time and the report still prints in this order, so `doctor`
+takes about as long as its slowest check rather than all of them added up.
+A local server that is not running costs nothing to find out: on Windows a
+connection to a port on this machine that nobody listens on is normally
+refused only after two seconds of retries, and alc asks without those retries,
+so the answer comes back in about a millisecond. A server that is running but
+slow to answer still has the full timeout. The same goes for launching an agent
+on a local profile, which asks the server for its context window first.
+`doctor` also re-hashes the running alc executable in full: ordinary commands
+trust a recorded hash for at most a day, and only while the file's size, time
+stamps and identity are unchanged ([Update](./getting-started.md#update)), and
+`doctor`, like `alc update` and `--rollback`, is where a mismatch is looked for
+from scratch. A mismatch is a failing `alc` row under "Agent binaries", with
+the fix, and `doctor` exits 1.
 
 ## `provider '…' falls back to '…', which cannot be used`
 

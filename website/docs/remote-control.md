@@ -385,8 +385,19 @@ alc injects a permission flag only for agents it has confirmed against a real
 agy is confirmed, but its own default already asks, so its `ask` rung adds no
 flag: a shared agy with no `--permission` starts exactly as a bare `agy` would.
 A shared `--dry-run` prints the flag a real share would add, on every agent.
-Each card says how much alc trusts what it shows: `launched`, `reported`, or a
-`?` for a guess.
+Each card says how much alc knows about the mode it shows. A mode the agent's
+own status line names is the current one, shown plain. A mode alc only passed
+at launch is shown with an **at launch** flag (`alc sessions --json` gives
+it as `"confidence": "launched"`): it is what the agent started in, and for most agents nothing
+on screen says whether it is still so - Shift+Tab or a `/mode` command typed
+in a terminal, which under `--mux` never passes through alc, changes it
+unseen. A `?` marks a guess. As soon as the status line names a mode, the chip
+shows that one, and an open page redraws it at once. When a mode name the
+status line showed disappears - Claude Code shows none at all in its default
+mode, so this is what cycling back to `ask` looks like - the chip keeps the
+last mode it saw with a `?` rather than go on stating it. The same goes for
+the model: when Claude Code or Codex says on screen that `/model` switched it,
+the page's header and the session list show the new model without a reload.
 
 `max_permission` in `remote.toml` (default `auto-edit`) is the loosest mode the
 page can reach on its own. Tightening is always free; anything looser returns a
@@ -609,7 +620,7 @@ It is a separate file because `config.toml` refuses keys it does not recognise.
 | `allowed_hosts` | `[]` | Names to answer to besides this machine's own. |
 | `max_permission` | `"auto-edit"` | The loosest mode the page can reach alone. |
 | `scrollback_bytes` | `1048576` | How far back a reconnecting viewer is caught up. |
-| `max_connections` | `64` | Connections served at once. |
+| `max_connections` | `64` | Connections served at once. The pages' session-list sockets are counted apart, against a limit of the same size. |
 
 The page's own look and mods live apart from `remote.toml`, in `web/` beside
 it — see [Settings and themes](#settings-and-themes) and [Mods](#mods).

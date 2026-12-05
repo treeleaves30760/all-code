@@ -22,6 +22,7 @@ pub(crate) mod history;
 pub(crate) mod ledger;
 mod litellm;
 pub(crate) mod native;
+pub(crate) mod native_cache;
 pub(crate) mod observer;
 pub(crate) mod pricing;
 pub(crate) mod query;
@@ -196,30 +197,7 @@ pub(crate) fn build_report(
     env: &Env,
     stores: ClaudeStores,
 ) -> UsageReport {
-    let found = accounts::discover(store, requested, env);
-    let now_ms = now_unix().saturating_mul(1000);
-    // Two profiles can name one login. Asking the vendor twice would be rude
-    // and would count against the same rate limit twice.
-    let mut seen: HashMap<accounts::Identity, String> = HashMap::new();
-    let accounts = found
-        .iter()
-        .map(|discovered| {
-            // The entry API rather than `insert`, which would replace the
-            // stored name and leave a third profile pointing at the second
-            // rather than at the one that actually holds the numbers.
-            let duplicate = discovered
-                .identity()
-                .and_then(|identity| match seen.entry(identity) {
-                    std::collections::hash_map::Entry::Occupied(first) => Some(first.get().clone()),
-                    std::collections::hash_map::Entry::Vacant(slot) => {
-                        slot.insert(discovered.profile.clone());
-                        None
-                    }
-                });
-            account_for(discovered, duplicate, env, stores, now_ms)
-        })
-        .collect();
-
+    let accounts = fetch_accounts(store, requested, env, stores);
     UsageReport {
         schema_version: REPORT_SCHEMA_VERSION,
         generated_at: now_unix(),
@@ -227,6 +205,75 @@ pub(crate) fn build_report(
         accounts,
         ledger: ledger::summarise(&store.dir),
     }
+}
+
+/// [`build_report`] with a ledger summary the caller already has.
+fn build_report_with(
+    store: &Store,
+    requested: Option<&str>,
+    resolved_by: ResolvedBy,
+    env: &Env,
+    stores: ClaudeStores,
+    ledger: LedgerSummary,
+) -> UsageReport {
+    let accounts = fetch_accounts(store, requested, env, stores);
+    UsageReport {
+        schema_version: REPORT_SCHEMA_VERSION,
+        generated_at: now_unix(),
+        resolved_by,
+        accounts,
+        ledger,
+    }
+}
+
+fn fetch_accounts(
+    store: &Store,
+    requested: Option<&str>,
+    env: &Env,
+    stores: ClaudeStores,
+) -> Vec<Account> {
+    let found = accounts::discover(store, requested, env);
+    let now_ms = now_unix().saturating_mul(1000);
+    // Two profiles can name one login. Asking the vendor twice would be rude
+    // and would count against the same rate limit twice.
+    let mut seen: HashMap<accounts::Identity, String> = HashMap::new();
+    let duplicates: Vec<Option<String>> = found
+        .iter()
+        .map(|discovered| {
+            // The entry API rather than `insert`, which would replace the
+            // stored name and leave a third profile pointing at the second
+            // rather than at the one that actually holds the numbers.
+            discovered
+                .identity()
+                .and_then(|identity| match seen.entry(identity) {
+                    std::collections::hash_map::Entry::Occupied(first) => Some(first.get().clone()),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(discovered.profile.clone());
+                        None
+                    }
+                })
+        })
+        .collect();
+    // Each login is asked once, and the vendors are asked at the same time:
+    // the report waits for the slowest answer rather than for their sum. Every
+    // request keeps its own timeout, and the rows keep the profiles' order.
+    std::thread::scope(|scope| {
+        let pending: Vec<_> = found
+            .iter()
+            .zip(duplicates)
+            .map(|(discovered, duplicate)| {
+                scope.spawn(move || account_for(discovered, duplicate, env, stores, now_ms))
+            })
+            .collect();
+        pending
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
 }
 
 fn account_for(
@@ -399,7 +446,7 @@ pub(crate) fn run_statistics(
     {
         return crate::dashboard::usage::run(store, requested, options);
     }
-    let statistics = query::statistics(&store.dir, &store.config, options)?;
+    let mut statistics = query::statistics(&store.dir, &store.config, options)?;
     if let Some(path) = options.chart.as_deref() {
         let path = chart::destination(path, "ai-usage.png")?;
         chart::export(&statistics, &path)?;
@@ -415,21 +462,28 @@ pub(crate) fn run_statistics(
             return Ok(0);
         }
     }
+    // The statistics already parsed the ledger when they included alc's own
+    // records; its summary comes from that same read.
+    let summary = statistics
+        .ledger
+        .take()
+        .unwrap_or_else(|| ledger::summarise(&store.dir));
     let report = if options.offline {
         UsageReport {
             schema_version: REPORT_SCHEMA_VERSION,
             generated_at: now_unix(),
             resolved_by: ResolvedBy::Cli,
             accounts: Vec::new(),
-            ledger: ledger::summarise(&store.dir),
+            ledger: summary,
         }
     } else {
-        build_report(
+        build_report_with(
             store,
             requested,
             ResolvedBy::Cli,
             &Env::from_process(),
             ClaudeStores::All,
+            summary,
         )
     };
     let code = u8::from(report.needs_attention());

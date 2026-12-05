@@ -1,0 +1,85 @@
+﻿{
+    "label":  "wp3",
+    "alc":  "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\wp3\\bin-wp3\\alc.exe",
+    "alc_version":  "alc 3.2.0",
+    "when":  "2026-12-04T02:46:10.3229801+08:00",
+    "machine":  "DESKTOP-STREAM-",
+    "sessions":  10,
+    "spawn_baseline":  {
+                           "command":  "cmd.exe /c exit",
+                           "samples":  7,
+                           "median_ms":  3982.624,
+                           "max_ms":  8587.494,
+                           "min_ms":  1725.898
+                       },
+    "api_sessions":  {
+                         "full_body_bytes":  4652,
+                         "full_ms":  0.419,
+                         "etag":  true,
+                         "polls":  40,
+                         "poll_median_ms":  0.269,
+                         "poll_p90_ms":  0.333,
+                         "poll_median_body_bytes":  0,
+                         "poll_total_body_bytes":  0,
+                         "not_modified":  40,
+                         "connection_header":  "keep-alive"
+                     },
+    "api_web":  {
+                    "full_body_bytes":  8586,
+                    "full_ms":  1.317,
+                    "etag":  true,
+                    "polls":  40,
+                    "poll_median_ms":  0.903,
+                    "poll_p90_ms":  1.022,
+                    "poll_median_body_bytes":  0,
+                    "poll_total_body_bytes":  0,
+                    "not_modified":  40,
+                    "connection_header":  "keep-alive"
+                },
+    "assets":  {
+                   "assets":  11,
+                   "cache_control":  "no-cache",
+                   "first_load_ms":  7.618,
+                   "first_load_bytes":  252557,
+                   "reloads":  7,
+                   "reload_median_ms":  4.752,
+                   "reload_median_bytes":  0,
+                   "reload_not_modified":  77
+               },
+    "ws_latency":  {
+                       "stamps_sent":  80,
+                       "stamps_seen":  80,
+                       "frames":  135,
+                       "median_ms":  0.259,
+                       "p90_ms":  0.351,
+                       "max_ms":  14.163,
+                       "min_ms":  0.179
+                   },
+    "idle":  {
+                 "seconds":  29.998,
+                 "sessions":  10,
+                 "page_connections":  1,
+                 "hub_cpu_ms":  93.75,
+                 "hub_cpu_ms_per_s":  3.125,
+                 "hub_threads":  46,
+                 "hub_threads_before":  49
+             },
+    "cleanup":  {
+                    "started_pids":  [
+                                         446540,
+                                         462120,
+                                         417652,
+                                         882088,
+                                         534840,
+                                         420048,
+                                         567012,
+                                         1409244,
+                                         738156,
+                                         377824,
+                                         397940
+                                     ],
+                    "still_alive":  [
+
+                                    ]
+                }
+}

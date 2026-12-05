@@ -128,11 +128,15 @@ fn same_model(a: &str, b: &str) -> bool {
         || b.strip_suffix(":latest").is_some_and(|base| base == a)
 }
 
+/// A stopped server on this machine is refused at once rather than after
+/// `TIMEOUT`, and `localhost` reaches whichever loopback address the server
+/// listens on without first spending the budget on the other
+/// (`local_net::LoopbackFirst`).
 fn agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .build();
-    ureq::Agent::new_with_config(config)
+    crate::local_net::http_agent(config)
 }
 
 fn get_json(url: &str) -> Option<Value> {
@@ -224,5 +228,46 @@ mod tests {
             context_length_from_ps(&json!("not an object"), "gemma4:12b"),
             None
         );
+    }
+
+    /// The default profile's `localhost`, against a stand-in server on each
+    /// loopback address, one that answers slowly, and none at all.
+    #[test]
+    fn the_server_is_found_on_either_loopback_and_its_absence_is_quick() {
+        use crate::local_net::tests::{closed_port, serve};
+        use std::time::Instant;
+
+        let version = r#"{"version":"0.12.3"}"#;
+        let zero = Duration::ZERO;
+        let mut families = vec![("IPv4", serve("127.0.0.1:0", zero, version).unwrap())];
+        match serve("[::1]:0", zero, version) {
+            Some(port) => families.push(("IPv6", port)),
+            None => eprintln!("no IPv6 loopback here; the IPv6 case is skipped"),
+        }
+        for (family, port) in families {
+            let started = Instant::now();
+            assert_eq!(
+                server_version(&format!("http://localhost:{port}")).as_deref(),
+                Some("0.12.3"),
+                "{family}"
+            );
+            let took = started.elapsed();
+            assert!(took < Duration::from_millis(500), "{family}: {took:?}");
+        }
+
+        let slow = serve("127.0.0.1:0", Duration::from_millis(800), version).unwrap();
+        assert_eq!(
+            server_version(&format!("http://localhost:{slow}")).as_deref(),
+            Some("0.12.3"),
+            "slow to answer is not absent"
+        );
+
+        let started = Instant::now();
+        assert_eq!(
+            server_version(&format!("http://localhost:{}", closed_port())),
+            None
+        );
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(500), "absent after {took:?}");
     }
 }

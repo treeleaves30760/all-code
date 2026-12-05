@@ -300,17 +300,79 @@ impl LedgerSummary {
 
 /// Reads the ledger and folds it into one row per provider and agent.
 pub(crate) fn summarise(config_dir: &Path) -> LedgerSummary {
+    read_ledger(config_dir, true, false).1
+}
+
+/// Metadata-only historical records, separate from the compatibility projection.
+#[cfg(test)]
+pub(crate) fn read_records(config_dir: &Path) -> ReadResult {
+    read_ledger(config_dir, false, true).0
+}
+
+/// [`read_records`] and [`summarise`] from one read of the file: the ledger
+/// is parsed once for both.
+pub(crate) fn read_all(config_dir: &Path) -> (ReadResult, LedgerSummary) {
+    read_ledger(config_dir, true, true)
+}
+
+fn read_ledger(config_dir: &Path, summarise: bool, records: bool) -> (ReadResult, LedgerSummary) {
     let path = config_dir.join(LEDGER_FILE);
-    let mut summary = LedgerSummary::empty(&path);
+    let mut summariser = Summariser {
+        summary: LedgerSummary::empty(&path),
+        rows: BTreeMap::new(),
+    };
+    let mut reader = RecordReader {
+        result: ReadResult::default(),
+        diagnostics: SourceDiagnostics::new(Source::Alc),
+    };
     if !path.exists() {
-        return summary;
+        reader.result.diagnostics.push(reader.diagnostics);
+        return (reader.result, summariser.summary);
     }
-    let mut rows: BTreeMap<(String, Agent), LedgerRow> = BTreeMap::new();
+    reader.diagnostics.files = 1;
     let read = read_lines(&path, |line| {
-        let Ok(mut entry) = serde_json::from_slice::<Entry>(line) else {
-            summary.skipped_lines += 1;
+        let Ok(entry) = serde_json::from_slice::<Entry>(line) else {
+            summariser.summary.skipped_lines += 1;
+            reader.diagnostics.skipped_lines += 1;
             return;
         };
+        match (summarise, records) {
+            (true, true) => {
+                summariser.entry(entry.clone());
+                reader.entry(entry);
+            }
+            (true, false) => summariser.entry(entry),
+            (false, _) => reader.entry(entry),
+        }
+    });
+    match &read {
+        Ok(counts) => {
+            summariser.summary.skipped_lines += counts.oversized;
+            reader.diagnostics.skipped_lines += counts.oversized;
+        }
+        Err(error) => {
+            summariser.summary.error = Some(error.to_string());
+            reader
+                .diagnostics
+                .warnings
+                .push("could not read alc usage ledger".to_owned());
+        }
+    }
+    summariser.summary.rows = summariser.rows.into_values().collect();
+    reader.diagnostics.records = reader.result.records.len() as u64;
+    reader.result.diagnostics.push(reader.diagnostics);
+    (reader.result, summariser.summary)
+}
+
+struct Summariser {
+    summary: LedgerSummary,
+    rows: BTreeMap<(String, Agent), LedgerRow>,
+}
+
+impl Summariser {
+    fn entry(&mut self, mut entry: Entry) {
+        let summary = &mut self.summary;
+        let rows = &mut self.rows;
         if let Entry::Request { v, record } = &mut entry {
             if *v != 3 || record.source != Source::Alc {
                 summary.skipped_lines += 1;
@@ -417,30 +479,18 @@ pub(crate) fn summarise(config_dir: &Path) -> LedgerSummary {
                 };
             }
         }
-    });
-    match read {
-        Ok(counts) => summary.skipped_lines += counts.oversized,
-        Err(error) => summary.error = Some(error.to_string()),
     }
-    summary.rows = rows.into_values().collect();
-    summary
 }
 
-/// Metadata-only historical records, separate from the compatibility projection.
-pub(crate) fn read_records(config_dir: &Path) -> ReadResult {
-    let mut result = ReadResult::default();
-    let mut diagnostics = SourceDiagnostics::new(Source::Alc);
-    let path = config_dir.join(LEDGER_FILE);
-    if !path.exists() {
-        result.diagnostics.push(diagnostics);
-        return result;
-    }
-    diagnostics.files = 1;
-    let read = read_lines(&path, |line| {
-        let Ok(entry) = serde_json::from_slice::<Entry>(line) else {
-            diagnostics.skipped_lines += 1;
-            return;
-        };
+struct RecordReader {
+    result: ReadResult,
+    diagnostics: SourceDiagnostics,
+}
+
+impl RecordReader {
+    fn entry(&mut self, entry: Entry) {
+        let result = &mut self.result;
+        let diagnostics = &mut self.diagnostics;
         match entry {
             Entry::Launch { .. } => {}
             Entry::Request { v, mut record } => {
@@ -516,16 +566,7 @@ pub(crate) fn read_records(config_dir: &Path) -> ReadResult {
                 result.records.push(record);
             }
         }
-    });
-    match read {
-        Ok(counts) => diagnostics.skipped_lines += counts.oversized,
-        Err(_) => diagnostics
-            .warnings
-            .push("could not read alc usage ledger".to_owned()),
     }
-    diagnostics.records = result.records.len() as u64;
-    result.diagnostics.push(diagnostics);
-    result
 }
 
 pub(crate) fn now_unix() -> u64 {

@@ -266,7 +266,7 @@ alc.define('my-mod', (mod) => {
 `render(root, ctx)` runs whenever the widget is drawn: when it is placed or
 moved, when its options change, and - for the `view.*` slots - each time a
 session is opened. Everything registered through `ctx` is undone before it
-runs again. Keep `card` widgets cheap: they are redrawn on every poll.
+runs again. Keep `card` widgets cheap: they are redrawn whenever the list changes and every five seconds while the page is on screen.
 
 | `ctx` | What it is |
 |---|---|
@@ -322,7 +322,7 @@ Events for `alc.on`:
 
 | Event | Argument |
 |---|---|
-| `sessions` | the session cards, after each poll (every 5 s) |
+| `sessions` | the session cards: at once whenever the list changes (a session is created, renamed, switches model or permission mode, is resized, gains or loses a viewer, or ends), in a hidden tab too; and every 5 s while the page is on screen (every 5 s hidden too, while the hub cannot push the list) |
 | `attach` | the card of the session just opened |
 | `detach` | — |
 | `page` | the page id now on screen |

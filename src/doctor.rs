@@ -44,23 +44,150 @@ pub fn run(store: &Store) -> Result<bool> {
         .values()
         .any(|provider| provider.enabled && provider.kind == ProviderKind::Codex);
 
-    outln!("{}", theme.paint(Tone::Head, "alc doctor"));
-    environment(store, &theme, &mut issues);
-    binaries(store, &theme, &mut issues);
-    profiles(store, &theme, &mut issues);
-    defaults(store, &theme);
-    if codex_bridge_enabled {
-        codex_bridge(store, &theme, &mut issues);
-    }
-    antigravity(store, &theme);
-    claude_code_default_model(store, &theme, &mut issues);
-    background_sessions(store, &theme);
-    local_models(store, &theme, &mut issues);
-    openai_servers(store, &theme, &mut issues);
-    remote(store, &theme, &mut issues);
-    summary(&theme, &issues);
+    // The slow answers - other programs and local servers, each one a process
+    // spawn or a network timeout - are all asked at once, up front, and the
+    // report is still written section by section in its usual order: each
+    // section waits only for its own answers. Asked one after another they
+    // added up to most of a minute on a machine where a spawn is slow.
+    std::thread::scope(|scope| {
+        let probes = Probes::start(scope, store, codex_bridge_enabled);
+
+        outln!("{}", theme.paint(Tone::Head, "alc doctor"));
+        environment(store, &theme, &mut issues);
+        binaries(store, &theme, &mut issues, probes.codex_version);
+        profiles(store, &theme, &mut issues);
+        defaults(store, &theme);
+        if let Some(login) = probes.codex_login {
+            codex_bridge(store, &theme, &mut issues, login);
+        }
+        antigravity(store, &theme);
+        claude_code_default_model(store, &theme, &mut issues);
+        background_sessions(store, &theme);
+        local_models(&theme, &mut issues, probes.ollama);
+        openai_servers(&theme, &mut issues, probes.openai);
+        remote(&theme, &mut issues, probes.remote);
+        summary(&theme, &issues);
+    });
 
     Ok(issues.is_empty())
+}
+
+/// An answer being gathered on its own thread.
+type Pending<'scope, T> = std::thread::ScopedJoinHandle<'scope, T>;
+
+/// The answer, or the probe's panic carried on to the report, which is what a
+/// panic did when the probe ran inline.
+fn answer<T>(pending: Pending<'_, T>) -> T {
+    pending
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// What one Ollama profile's server said.
+struct OllamaAnswer {
+    root: String,
+    version: Option<String>,
+    /// Asked only once the server answered, as it always was.
+    facts: Option<ollama::ModelFacts>,
+}
+
+/// What one llama.cpp or vLLM profile's server said.
+struct OpenAiAnswer {
+    root: String,
+    key: Option<String>,
+    reach: openai_server::Reach,
+    /// Asked only once `/v1/models` answered, as it always was.
+    messages: Option<bool>,
+}
+
+/// Everything slow doctor asks, started together.
+struct Probes<'scope> {
+    /// Where Codex resolved, and the version it printed.
+    codex_version: Pending<'scope, Option<(PathBuf, Option<String>)>>,
+    /// `codex login status`, run only when a Codex profile is enabled.
+    codex_login: Option<Pending<'scope, Option<bool>>>,
+    ollama: Vec<(
+        &'scope str,
+        &'scope Provider,
+        Pending<'scope, Option<OllamaAnswer>>,
+    )>,
+    openai: Vec<(
+        &'scope str,
+        &'scope Provider,
+        Pending<'scope, Option<OpenAiAnswer>>,
+    )>,
+    remote: Pending<'scope, crate::remote::RemoteReport>,
+}
+
+impl<'scope> Probes<'scope> {
+    fn start<'env>(
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        store: &'scope Store,
+        codex_bridge_enabled: bool,
+    ) -> Self {
+        let codex_version = scope.spawn(|| {
+            let path = resolve(&binary_for(Agent::Codex))?;
+            let version = codex_version(&path);
+            Some((path, version))
+        });
+        let codex_login = codex_bridge_enabled.then(|| scope.spawn(codex_login_status));
+        let ollama = store
+            .config
+            .providers
+            .iter()
+            .filter(|(_, provider)| provider.enabled && provider.kind == ProviderKind::Ollama)
+            .map(|(name, provider)| {
+                let pending = scope.spawn(move || {
+                    let root = ollama::api_root(provider)?;
+                    let version = ollama::server_version(&root);
+                    let facts = version
+                        .is_some()
+                        .then(|| ollama::model_facts(&root, &provider.model))
+                        .flatten();
+                    Some(OllamaAnswer {
+                        root,
+                        version,
+                        facts,
+                    })
+                });
+                (name.as_str(), provider, pending)
+            })
+            .collect();
+        let openai = store
+            .config
+            .providers
+            .iter()
+            .filter(|(_, provider)| {
+                provider.enabled
+                    && matches!(provider.kind, ProviderKind::Llamacpp | ProviderKind::Vllm)
+            })
+            .map(|(name, provider)| {
+                let pending = scope.spawn(move || {
+                    let root = openai_server::root(provider)?;
+                    let key = store.credentials.key_for(name, provider);
+                    let reach = openai_server::inspect(provider, key.as_deref(), &provider.model);
+                    let messages = matches!(reach, openai_server::Reach::Answered(_))
+                        .then(|| openai_server::serves_messages(provider, key.as_deref()))
+                        .flatten();
+                    Some(OpenAiAnswer {
+                        root,
+                        key,
+                        reach,
+                        messages,
+                    })
+                });
+                (name.as_str(), provider, pending)
+            })
+            .collect();
+        let remote = scope.spawn(|| crate::remote::report(store));
+        Self {
+            codex_version,
+            codex_login,
+            ollama,
+            openai,
+            remote,
+        }
+    }
 }
 
 fn environment(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
@@ -88,9 +215,15 @@ fn environment(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
     ]);
 }
 
-fn binaries(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
+fn binaries(
+    store: &Store,
+    theme: &Theme,
+    issues: &mut Vec<Issue>,
+    codex: Pending<'_, Option<(PathBuf, Option<String>)>>,
+) {
     heading(theme, "Agent binaries");
     let mut rows = Vec::new();
+    let mut codex = Some(codex);
 
     for agent in Agent::ALL {
         let binary = binary_for(agent);
@@ -101,8 +234,13 @@ fn binaries(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
                 // model list, and not printing it anywhere is the single
                 // reason a picker silently missing GPT-6 took a day to
                 // diagnose. `doctor` can afford the spawn; a launch cannot.
+                // The spawn was started with the report; its answer is used
+                // only when it asked the same binary this row names.
                 let version = (agent == Agent::Codex)
-                    .then(|| codex_version(&path))
+                    .then(|| match codex.take().map(answer) {
+                        Some(Some((probed, version))) if probed == path => version,
+                        _ => codex_version(&path),
+                    })
                     .flatten()
                     .map(|version| theme.paint(Tone::Dim, &format!("{GUTTER}({version})")))
                     .unwrap_or_default();
@@ -136,6 +274,51 @@ fn binaries(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
                     ));
                 }
             }
+        }
+    }
+
+    // Ordinary commands trust the executable's stamp record (for a day at
+    // most); doctor hashes it in full, as every command once did. A
+    // mismatch is a failing row with what to do, not an error before the
+    // report: this is the routine full check.
+    match crate::runtime::verify_running() {
+        crate::runtime::Integrity::NotInstalled => {}
+        crate::runtime::Integrity::Verified(path) => rows.push(Row::new(
+            Status::Good,
+            "alc",
+            format!(
+                "{}{}",
+                path.display(),
+                theme.paint(Tone::Dim, &format!("{GUTTER}(checksum verified)"))
+            ),
+        )),
+        crate::runtime::Integrity::Failed { problem, fix } => {
+            rows.push(Row::new(
+                Status::Bad,
+                "alc",
+                theme.paint(Tone::Bad, &problem),
+            ));
+            issues.push(Issue::new("alc", problem, Some(fix)));
+        }
+    }
+
+    // The front on PATH (Windows keeps it a copy of the active generation):
+    // missing is a failing row; not yet replaced, or failing to be, is a
+    // warning - commands still work, through a second process.
+    for note in crate::runtime::front_notes() {
+        if note.bad {
+            rows.push(Row::new(
+                Status::Bad,
+                "alc front",
+                theme.paint(Tone::Bad, &note.problem),
+            ));
+            issues.push(Issue::new("alc front", note.problem, Some(note.fix)));
+        } else {
+            rows.push(Row::new(
+                Status::Warn,
+                "alc front",
+                theme.paint(Tone::Warn, &format!("{}; {}", note.problem, note.fix)),
+            ));
         }
     }
 
@@ -415,7 +598,12 @@ fn agent_view_switched_off() -> Option<String> {
         .then(|| format!("disableAgentView in {}", settings.display()))
 }
 
-fn codex_bridge(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
+fn codex_bridge(
+    store: &Store,
+    theme: &Theme,
+    issues: &mut Vec<Issue>,
+    login: Pending<'_, Option<bool>>,
+) {
     heading(theme, "Codex bridge");
     outln!(
         "{INDENT}{}",
@@ -484,7 +672,7 @@ fn codex_bridge(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
         ));
     }
 
-    match codex_login_status() {
+    match answer(login) {
         Some(true) => rows.push(Row::new(Status::Good, "login", "signed in".to_owned())),
         Some(false) => {
             rows.push(Row::new(
@@ -704,13 +892,11 @@ const MIN_LOCAL_CONTEXT_TOKENS: u64 = 65_536;
 /// up, is the model pulled, can the model call tools, and how much context
 /// does it really get. All three answers come from local metadata calls that
 /// give up after a moment, so a stopped server only costs a warning.
-fn local_models(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
-    let profiles: Vec<_> = store
-        .config
-        .providers
-        .iter()
-        .filter(|(_, provider)| provider.enabled && provider.kind == ProviderKind::Ollama)
-        .collect();
+fn local_models(
+    theme: &Theme,
+    issues: &mut Vec<Issue>,
+    profiles: Vec<(&str, &Provider, Pending<'_, Option<OllamaAnswer>>)>,
+) {
     if profiles.is_empty() {
         return;
     }
@@ -724,11 +910,17 @@ fn local_models(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
         )
     );
     let mut rows = Vec::new();
-    for (name, provider) in profiles {
-        let Some(root) = ollama::api_root(provider) else {
+    for (name, provider, pending) in profiles {
+        let name = name.to_owned();
+        let Some(OllamaAnswer {
+            root,
+            version,
+            facts,
+        }) = answer(pending)
+        else {
             continue;
         };
-        match ollama::server_version(&root) {
+        match version {
             Some(version) => rows.push(Row::new(
                 Status::Good,
                 name.clone(),
@@ -753,7 +945,7 @@ fn local_models(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
         }
 
         let model = provider.model.as_str();
-        let Some(facts) = ollama::model_facts(&root, model) else {
+        let Some(facts) = facts else {
             rows.push(Row::new(
                 Status::Bad,
                 model,
@@ -826,15 +1018,11 @@ fn local_models(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
 /// does one request get, and is there an Anthropic Messages route for Claude
 /// Code. The route is asked with an empty body, which the server refuses
 /// before any model reads a token, so this costs a shared server nothing.
-fn openai_servers(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
-    let profiles: Vec<_> = store
-        .config
-        .providers
-        .iter()
-        .filter(|(_, provider)| {
-            provider.enabled && matches!(provider.kind, ProviderKind::Llamacpp | ProviderKind::Vllm)
-        })
-        .collect();
+fn openai_servers(
+    theme: &Theme,
+    issues: &mut Vec<Issue>,
+    profiles: Vec<(&str, &Provider, Pending<'_, Option<OpenAiAnswer>>)>,
+) {
     if profiles.is_empty() {
         return;
     }
@@ -848,13 +1036,19 @@ fn openai_servers(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
         )
     );
     let mut rows = Vec::new();
-    for (name, provider) in profiles {
-        let Some(root) = openai_server::root(provider) else {
+    for (name, provider, pending) in profiles {
+        let name = name.to_owned();
+        let Some(OpenAiAnswer {
+            root,
+            key,
+            reach,
+            messages,
+        }) = answer(pending)
+        else {
             continue;
         };
-        let key = store.credentials.key_for(name, provider);
         let model = provider.model.as_str();
-        let facts = match openai_server::inspect(provider, key.as_deref(), model) {
+        let facts = match reach {
             openai_server::Reach::Answered(facts) => facts,
             openai_server::Reach::Refused(status @ (401 | 403)) => {
                 let (problem, fix) = if key.is_some() {
@@ -963,7 +1157,7 @@ fn openai_servers(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
             Some(tokens) => notes.push(format!("{tokens} tokens of context")),
             None => notes.push(theme.paint(Tone::Dim, "unknown context length")),
         }
-        match openai_server::serves_messages(provider, key.as_deref()) {
+        match messages {
             Some(true) => notes.push("Anthropic Messages".to_owned()),
             Some(false) => {
                 status = Status::Bad;
@@ -1054,8 +1248,12 @@ pub(crate) fn summary_text(theme: &Theme, issues: &[Issue]) -> String {
 /// Almost all of this is informational: a user who never turns sharing on
 /// should not start failing `alc doctor` because the feature exists. Only a
 /// credential another account can read is a real problem.
-fn remote(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
-    let report = crate::remote::report(store);
+fn remote(
+    theme: &Theme,
+    issues: &mut Vec<Issue>,
+    report: Pending<'_, crate::remote::RemoteReport>,
+) {
+    let report = answer(report);
     heading(theme, "Remote control");
     pairs(&report.rows);
     for (subject, problem, fix) in report.issues {

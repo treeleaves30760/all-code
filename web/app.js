@@ -155,6 +155,10 @@
    * from one with "this link can watch but not type", so a page that sends
    * them anyway warns the user about itself on every window resize. */
   const operator = core.signal(true);
+  /* Whether a hello has said what this link may do yet. Until then the mode
+   * control is not drawn from a card: an operator's control on a viewer link
+   * would offer buttons the server refuses. */
+  let gradeKnown = false;
   /* Nothing has been fetched yet, so an empty list is "not loaded" rather
    * than "no sessions" - the empty state used to claim the latter for the
    * whole first round trip, and again after every failed poll. */
@@ -168,6 +172,12 @@
 
   /* ---------------------------------------------------------------- api */
 
+  /* The last JSON answer to each GET, kept with its ETag. The hub tags every
+   * JSON answer and says 304 when the tag still matches, so a poll that finds
+   * nothing new moves no body; the page then reads the copy it holds, parsed
+   * afresh exactly as if it had just arrived. */
+  const answers = new Map();
+
   async function api(path, options) {
     const key = token.value;
     const headers = key ? { Authorization: `Bearer ${key}` } : {};
@@ -177,7 +187,11 @@
       headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(options.body);
     }
+    const conditional = !init.method && !(options && options.text);
+    const kept = conditional ? answers.get(path) : undefined;
+    if (kept) headers['If-None-Match'] = kept.etag;
     const response = await fetch(path, init);
+    if (response.status === 304 && kept) return JSON.parse(kept.text);
     if (options && options.text) {
       if (!response.ok) throw new Error(`http ${response.status}`);
       return response.text();
@@ -196,7 +210,11 @@
       throw new Error('denied');
     }
     if (!response.ok) throw new Error(`http ${response.status}`);
-    return response.json();
+    const etag = conditional && response.headers.get('etag');
+    if (!etag) return response.json();
+    const text = await response.text();
+    answers.set(path, { etag, text });
+    return JSON.parse(text);
   }
 
   /* ------------------------------------------------------- session list */
@@ -213,12 +231,22 @@
   let expiryTimer = 0;
   let lastListError = '';
 
+  /* Cards the hub pushed, numbered as they came, kept only while a list poll
+   * asked before them is still in flight (`refresh`); and where each poll in
+   * flight was in that count when it was asked. */
+  let pushCount = 0;
+  const pushedCards = [];
+  const pollsSince = [];
+
   async function refresh() {
     if (!token.value) {
       rows.value = [];
       return;
     }
     let cards;
+    const since = pushCount;
+    const framesBefore = listFrames;
+    pollsSince.push(since);
     try {
       cards = await api('/api/sessions');
       loaded = true;
@@ -232,12 +260,205 @@
         toast(message, 'error');
       }
       return;
+    } finally {
+      pollsSince.splice(pollsSince.indexOf(since), 1);
     }
+    // The list socket said something while this poll was out: what it said
+    // may be newer than this answer, and anything after this answer would
+    // have been said too. Taking the poll could only put an older list back.
+    if (listFrames !== framesBefore) return;
+    // A card pushed while this poll was in flight is newer than the poll
+    // may be - the hub could have answered it, or said 304 to the copy the
+    // page keeps, just before the change. The push stands.
+    cards = core.overlayPushedCards(
+      cards,
+      pushedCards.filter((entry) => entry.at > since).map((entry) => entry.card),
+    );
+    // A push every poll still in flight was asked after has been read by the
+    // hub into the answer it gives, so it need not be kept for them.
+    const oldest = pollsSince.length ? Math.min(...pollsSince) : pushCount;
+    while (pushedCards.length && pushedCards[0].at <= oldest) pushedCards.shift();
+    takeList(cards);
+  }
+
+  /* A list the hub gave, by poll or by push, on screen and to mods. */
+  function takeList(cards) {
     lastCards = cards;
     rows.value = store.reconcile(cards, Date.now());
     scheduleExpiry();
     followSessionSize(cards);
+    followSessionDetails(cards.find((row) => attached.value && row.id === attached.value.id));
     emit('sessions', cards);
+  }
+
+  /* ------------------------------------------------- session list socket */
+
+  /* The list, pushed. The hub sends the whole list on this socket when it
+   * opens and again whenever a session is created, renamed, switched model
+   * or mode, resized, gains or loses a viewer, or ends (`listing.rs`), so a
+   * change is on every open page within milliseconds instead of within the
+   * next five-second poll. It is held on every pane, apart from a session's
+   * own socket, which comes and goes with the session on screen.
+   *
+   * A page whose socket is not up polls as it always has (`core.listTick`),
+   * and a reconnect converges by itself: the first frame on a new socket is
+   * the whole list. */
+  let listSocket = null;
+  let listLive = false;
+  let listAttempt = 0;
+  let listGreeted = false;
+  let listRetry = 0;
+  let listHeardAt = 0;
+  let listAskedAt = 0;
+  /* List frames taken so far: a poll that saw one arrive while it was out
+   * is dropped (`refresh`). */
+  let listFrames = 0;
+  /* `card` frames newer than the last list frame, per list connection
+   * (`core.createListOrder`). */
+  const listOrder = core.createListOrder();
+
+  function connectList() {
+    if (listSocket || !token.value || !window.WebSocket) return;
+    const url = new URL('/ws', location.href);
+    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.searchParams.set('list', '1');
+    let ws;
+    try {
+      ws = new WebSocket(url);
+    } catch {
+      return;
+    }
+    listSocket = ws;
+    // A new connection, perhaps to a restarted hub whose generations start
+    // again at 0: nothing of the last one's ordering carries over.
+    listOrder.connected();
+    ws.addEventListener('open', () => {
+      if (listSocket !== ws) return ws.close();
+      ws.send(JSON.stringify({ t: 'auth', token: token.value || '' }));
+    });
+    ws.addEventListener('message', (event) => {
+      if (listSocket !== ws || typeof event.data !== 'string') return;
+      listHeardAt = Date.now();
+      let frame;
+      try {
+        frame = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (frame.t === 'ping') {
+        ws.send(JSON.stringify({ t: 'pong' }));
+        return;
+      }
+      if (frame.t !== 'sessions') return;
+      listLive = true;
+      listGreeted = true;
+      listAttempt = 0;
+      listFrames += 1;
+      loaded = true;
+      lastListError = '';
+      takeList(listOrder.list(frame));
+    });
+    ws.addEventListener('close', () => {
+      if (listSocket === ws) listLost();
+    });
+  }
+
+  /* The socket is gone, or given up on: whatever changed meanwhile is
+   * fetched now rather than at the next tick, and a new one is tried. */
+  function listLost() {
+    listSocket = null;
+    listLive = false;
+    listOrder.lost();
+    refresh();
+    listAttempt = Math.min(listAttempt + 1, 6);
+    // A hub that has never answered on this route after a few tries is one
+    // without it (or a link it refuses): the page polls, as before.
+    if (!listGreeted && listAttempt > BLIND_RETRIES) return;
+    clearTimeout(listRetry);
+    listRetry = setTimeout(connectList, core.backoffDelay(listAttempt));
+  }
+
+  /* Given up on at once, not when its close completes: a socket to a peer
+   * that has vanished can take minutes to finish closing. */
+  function dropList() {
+    const ws = listSocket;
+    if (!ws) return;
+    try {
+      ws.close();
+    } catch {
+      // Already closing.
+    }
+    listLost();
+  }
+
+  /* The list now: asked of the socket when it is up, fetched when not. */
+  function checkList() {
+    if (listLive && listSocket && listSocket.readyState === WebSocket.OPEN) {
+      listAskedAt = Date.now();
+      listSocket.send(JSON.stringify({ t: 'list' }));
+      return Promise.resolve();
+    }
+    return refresh();
+  }
+
+  function listTick() {
+    const now = Date.now();
+    const next = core.listTick(
+      { live: listLive, heardAt: listHeardAt, askedAt: listAskedAt, hidden: document.hidden },
+      now,
+    );
+    if (next.drop) dropList();
+    if (next.poll) {
+      refresh();
+      return;
+    }
+    if (next.ask) checkList();
+    if (next.ages) tickAges();
+    // Mods get the list on every tick, as each poll gave it them - in a
+    // hidden tab too, where the rows are not redrawn.
+    else if (next.notify) emit('sessions', lastCards);
+  }
+
+  /* The rows' ages ("4m") and everything drawn per card, redrawn on the
+   * list's clock as the poll used to, with no fetch behind it. */
+  function tickAges() {
+    rows.value = store.reconcile(lastCards, Date.now());
+    emit('sessions', lastCards);
+  }
+
+  /* The open session's name, model and permission mode, from a fresher copy
+   * of its card: a `card` frame the hub pushed the moment one changed, or
+   * the same session in a list poll. The poll is the backstop - a frame
+   * missed across a reconnect, or a hub from before the frame existed -
+   * so a missed change costs at most one poll. */
+  function followSessionDetails(fresh) {
+    const merged = core.mergeSessionCard(attached.value, fresh);
+    if (merged.card === attached.value) return;
+    attached.value = merged.card;
+    if (merged.header) setSubtitle(merged.card);
+    // Only once the hello has said what this link may do: the control drawn
+    // for an operator is not the one a viewer gets.
+    if (merged.permission && gradeKnown) renderPermissionKeepingNote(merged.card);
+  }
+
+  /* A card the hub pushed: its row, its palette entry and what mods read,
+   * then the header if it is the open session. */
+  function applyPushedCard(fresh, generation) {
+    if (!fresh || typeof fresh !== 'object' || !fresh.id) return;
+    // Kept for a list poll already in flight, which may have been answered
+    // before this change (`refresh`). Nothing to keep it for otherwise.
+    pushCount += 1;
+    if (pollsSince.length) pushedCards.push({ at: pushCount, card: fresh });
+    // And for a list frame built before it, which can still arrive after it
+    // on the other socket (`core.createListOrder`).
+    listOrder.card(fresh, generation);
+    const patched = core.patchCards(lastCards, fresh);
+    if (patched !== lastCards) {
+      lastCards = patched;
+      rows.value = store.reconcile(lastCards, Date.now());
+      emit('sessions', lastCards);
+    }
+    followSessionDetails(fresh);
   }
 
   /* The accounts and the ledger, on their own clock.
@@ -632,6 +853,13 @@
      * for as long as the terminal is on it. */
     el.permFlags.replaceChildren();
     if (view.ungated) el.permFlags.append(flag('i-ungated', T.unsandboxed));
+    /* Beside the mode in every form the bar takes - chip, cycle, dropdown,
+     * read-only - because each of them would otherwise read as the mode now. */
+    if (view.atLaunch) {
+      const atLaunch = flag('i-help', T.permAtLaunchShort);
+      atLaunch.title = T.permAtLaunch;
+      el.permFlags.append(atLaunch);
+    }
 
     // A viewer sees the mode and nothing to press: the same chip, still.
     if (!operator.value) {
@@ -786,13 +1014,20 @@
      * which is the more useful of the two. What no longer has to be rescued
      * is everything else: the ungated chip and the confirm command are drawn
      * from their own state and survive the re-render on their own. */
+    attached.value = fresh;
+    renderPermissionKeepingNote(fresh);
+  }
+
+  /* Redraws the mode control without losing what the bar was saying: the
+   * outcome of a change the user just made, or the `alc confirm` command
+   * they still have to run. */
+  function renderPermissionKeepingNote(card) {
     const keptNote = el.permNote.textContent;
     const keptLevel = el.permNote.className;
     const keptCommand = el.permCommand.hidden
       ? ''
       : el.permCommand.querySelector('.command-text').textContent;
-    attached.value = fresh;
-    renderPermission(fresh);
+    renderPermission(card);
     if (keptNote) {
       el.permNote.textContent = keptNote;
       el.permNote.className = keptLevel;
@@ -827,7 +1062,6 @@
    * every step of that fit is measured against where it started. */
   let baseFontSize = 13;
   let socket = null;
-  let lastSeq = null;
   let attempt = 0;
   let retryTimer = 0;
   /* Whether this attachment has ever completed a handshake. The server
@@ -840,6 +1074,111 @@
    * generation is ignored outright, which is what stops a reconnect for the
    * session you just left from reviving it over the one you are on. */
   let generation = 0;
+
+  /* Between the session's socket and xterm (`core.createFlow`): what keeps
+   * the screen true when output arrives faster than xterm parses it. It also
+   * holds the sequence a reconnect resumes from. */
+  const flow = core.createFlow({
+    write: (bytes, done) => term.write(bytes, done),
+    reset: () => term.reset(),
+    resync: drawScreen,
+    request: askForScreen,
+    reconnect: reopenSession,
+    schedule: (fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      return () => clearTimeout(timer);
+    },
+    now: () => performance.now(),
+  });
+  flow.hidden(document.hidden);
+
+  /* What puts the terminal back to a plain state before a stretch's screen
+   * is drawn (`drawScreen`): the normal buffer, no mouse
+   * or focus reporting, and DECSTR (modes, margins, pen, charsets). The
+   * screen's own prelude then turns on what the agent has on now; a full
+   * reset, which a connection's first screen gets, would also clear the
+   * scrollback this exists to keep. */
+  const PLAIN = '\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[!p';
+
+  /* Draws one screen of a stretch the page fell behind for (`flow` decides
+   * which kind; this only draws). Called with nothing else queued in xterm
+   * after it.
+   * - 'first': what xterm had parsed stays. The lines on its screen go up
+   *   into the scrollback, and the screen is drawn below them.
+   * - 'replace': the screen is drawn over the previous one, in place: the
+   *   scrollback is not touched.
+   * - 'last': the same, with one dim line just above it, already in the
+   *   scrollback, giving how much output the whole stretch skipped. */
+  function drawScreen(bytes, kind, skipped, done) {
+    const rows = term.rows;
+    if (kind !== 'first') {
+      let out = `${PLAIN}\x1b[2J\x1b[H`;
+      if (kind === 'last') {
+        const note = fitColumns(T.outputSkipped.replace('{size}', core.formatBytes(skipped)), term.cols - 1);
+        // On the cleared screen's top row, then scrolled up into the history
+        // by one line feed at the bottom.
+        out += `\x1b[2m${note}\x1b[0m\x1b[${rows};1H\n\x1b[H`;
+      }
+      term.write(out);
+      term.write(bytes, done);
+      return;
+    }
+    term.write(PLAIN, () => {
+      const buffer = term.buffer.active;
+      let last = -1;
+      for (let row = rows - 1; row >= 0; row--) {
+        const line = buffer.getLine(buffer.baseY + row);
+        if (line && line.translateToString(true).length) {
+          last = row;
+          break;
+        }
+      }
+      // Every line down to the last one written scrolls off the top into the
+      // history, which leaves a blank screen with the cursor home.
+      term.write(`\x1b[${rows};1H${'\n'.repeat(last + 1)}\x1b[H`);
+      term.write(bytes, done);
+    });
+  }
+
+  /* `text` cut to `columns` cells, counting wide (CJK) characters as two. */
+  function fitColumns(text, columns) {
+    let width = 0;
+    let out = '';
+    for (const ch of text) {
+      const w = ch.codePointAt(0) >= 0x2e80 ? 2 : 1;
+      if (width + w > columns) break;
+      width += w;
+      out += ch;
+    }
+    return out;
+  }
+
+  function askForScreen() {
+    if (send({ t: 'screen' })) return;
+    // The socket is down: its reconnect names no sequence, so it brings a
+    // screen anyway - unless the session ended, when nothing reconnects.
+    if (connection.value === 'ended') reopenSession();
+  }
+
+  /* The screen asked for never came (a hub from before `screen`), or the
+   * session ended while this page was behind: a fresh connection, which
+   * names no sequence and so is sent the screen. */
+  function reopenSession() {
+    const card = attached.value;
+    if (!card) return;
+    generation += 1;
+    const mine = generation;
+    clearTimeout(retryTimer);
+    if (socket) {
+      try {
+        socket.close();
+      } catch {
+        // Already closing.
+      }
+    }
+    socket = null;
+    connect(card, mine);
+  }
 
   /* The terminal stays dark in both page themes: it is the agent's own
    * screen, and agents draw for a dark background.
@@ -1253,7 +1592,7 @@
       // a shared `alc claude` ended up at a phone's width - on every
       // reconnect, too. Omitted, both fields default to zero and the server
       // skips the resize.
-      const frame = { t: 'auth', token: token.value || '', since: lastSeq };
+      const frame = { t: 'auth', token: token.value || '', since: flow.seq };
       if (browserOwnsSize(card)) {
         frame.cols = term ? term.cols : 80;
         frame.rows = term ? term.rows : 24;
@@ -1291,9 +1630,7 @@
   function onBinary(bytes) {
     const frame = core.decodeFrame(bytes);
     if (!frame) return;
-    if (frame.snapshot) term.reset();
-    term.write(frame.payload);
-    lastSeq = frame.seq;
+    flow.frame(frame);
     // Data flowing is the definition of connected, and it is the only
     // signal that survives a reconnect the socket itself did not notice.
     if (connection.value !== 'ended') setConnection('live');
@@ -1305,9 +1642,10 @@
       case 'hello': {
         attached.value = frame.session;
         everGreeted = true;
+        flow.hello();
         myViewer = typeof frame.viewer === 'number' ? frame.viewer : null;
         holdingSize = false;
-        // Deliberately not `lastSeq = frame.seq`: that claims bytes the
+        // Deliberately not taking `frame.seq` as drawn: that claims bytes the
         // terminal has not written, so a drop before the catch-up frame
         // would resume past them and lose that output for good. Leaving it
         // null asks for a snapshot instead, which is always safe.
@@ -1333,7 +1671,7 @@
         // rather than staying live and erroring on every keystroke.
         setTypingAllowed(false);
         toast(core.formatExit({ code: frame.code, signal: frame.signal }, T), 'warn');
-        refresh();
+        checkList();
         break;
       }
       case 'size': {
@@ -1365,6 +1703,12 @@
         relayout();
         break;
       }
+      case 'card':
+        // The card changed while this page watched: the agent switched
+        // model, the session was renamed, or its mode moved. Sent by hubs
+        // after 3.2.0; an older page ignores it below.
+        applyPushedCard(frame.session, frame.gen);
+        break;
       case 'ping':
         send({ t: 'pong' });
         break;
@@ -1374,6 +1718,7 @@
   }
 
   function setGrade(grade) {
+    gradeKnown = true;
     const canType = grade === 'operator';
     operator.value = canType;
     el.grade.hidden = false;
@@ -1403,9 +1748,16 @@
     const mine = generation;
 
     attached.value = card;
-    lastSeq = null;
+    flow.reset();
     attempt = 0;
     everGreeted = false;
+    // Drawn now from the list's card, not when the hello arrives: on a slow
+    // link the header otherwise names the session being left for as long
+    // as the socket takes to open. The hello redraws it with the hub's
+    // current card.
+    setSubtitle(card);
+    if (gradeKnown) renderPermission(card);
+    else el.perm.hidden = true;
     document.body.dataset.pane = 'view';
     coverRail();
     el.back.hidden = false;
@@ -1447,7 +1799,7 @@
       }
     }
     socket = null;
-    lastSeq = null;
+    flow.reset();
     attempt = 0;
   }
 
@@ -1482,7 +1834,7 @@
     renderFilesSwitch();
     setSubtitle(null);
     setConnection('idle');
-    refresh();
+    checkList();
     renderRows(rows.value);
     emit('detach');
     emit('page', 'sessions');
@@ -1911,7 +2263,7 @@
       refreshUsage();
       usageTimer = setInterval(refreshUsage, 60000);
     }
-    if (pane === 'list') refresh();
+    if (pane === 'list') checkList();
     emit('page', pane === 'list' ? 'sessions' : pane === 'page' ? pageId : pane);
   }
 
@@ -2282,10 +2634,17 @@
 
   document.body.dataset.pane = 'list';
   loadCaps().then(refresh);
+  connectList();
+  // A link the hub stops accepting closes the list socket too, and nothing
+  // reopens it without a token.
+  token.subscribe((value) => {
+    if (!value) dropList();
+  });
 
-  listTimer = setInterval(refresh, 5000);
+  listTimer = setInterval(listTick, core.LIST_TICK_MS);
   window.addEventListener('beforeunload', () => {
     clearInterval(listTimer);
+    clearTimeout(listRetry);
     clearInterval(usageTimer);
     clearTimeout(expiryTimer);
   });
@@ -2293,9 +2652,24 @@
   // Coming back to a backgrounded tab should show the truth immediately
   // rather than up to five seconds of stale list.
   document.addEventListener('visibilitychange', () => {
+    // The terminal stops parsing a backlog while hidden and asks for the
+    // screen when seen again (`core.createFlow`).
+    flow.hidden(document.hidden);
     if (document.hidden) return;
     if (document.body.dataset.pane === 'usage') refreshUsage();
-    else refresh();
+    // With the list socket up the fetch would only repeat what the check
+    // below asks for over the socket.
+    else if (!listLive) refresh();
+    // The list socket kept the list current while hidden; this confirms it
+    // (or, if the socket turns out not to be open, fetches the list after
+    // all), and the ages, which only move while seen, catch up.
+    if (listLive) {
+      checkList();
+      tickAges();
+    }
+    // The open file's reload skips a hidden tab: catch up now rather than
+    // at its next four-second turn.
+    if (filesOpen.value && filesAvailable() && openFile) showFile(openFile, true);
   });
 
   /* ------------------------------------------------------------- shell */

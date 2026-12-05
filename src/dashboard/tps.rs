@@ -970,11 +970,18 @@ mod tests {
     }
 
     fn dashboard() -> Dashboard {
+        // A reload must never read the native histories of the machine
+        // running the suite.
+        let none = std::env::temp_dir().join("alc-test-no-native-history");
         let mut dashboard = Dashboard::new(
             PathBuf::from("/nonexistent"),
             Config::default(),
             TpsOptions {
-                query: Default::default(),
+                query: crate::usage::query::QueryArgs {
+                    claude_dir: vec![none.clone()],
+                    codex_dir: vec![none],
+                    ..Default::default()
+                },
                 limit: 200,
                 include_unmeasured: false,
                 json: false,

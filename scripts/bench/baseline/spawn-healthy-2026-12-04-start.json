@@ -1,0 +1,25 @@
+﻿{
+    "tag":  "start",
+    "when":  "2026-12-04T13:45:42.4391406+08:00",
+    "cmd /c exit (JobRunner)":  {
+                                    "n":  30,
+                                    "min":  6.51,
+                                    "median":  6.82,
+                                    "p90":  7.22,
+                                    "max":  12.55
+                                },
+    "hostname.exe (JobRunner)":  {
+                                     "n":  30,
+                                     "min":  6.87,
+                                     "median":  7.36,
+                                     "p90":  7.94,
+                                     "max":  9.63
+                                 },
+    "cmd /c exit (Process.Start, as bench-hub)":  {
+                                                      "n":  30,
+                                                      "min":  13.8,
+                                                      "median":  14.16,
+                                                      "p90":  14.69,
+                                                      "max":  23.71
+                                                  }
+}

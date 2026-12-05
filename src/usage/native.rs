@@ -2,9 +2,13 @@
 //!
 //! Supported upstream schemas and synthetic examples live in
 //! `tests/fixtures/usage-native/README.md`. Neither reader resolves login/config
-//! directories, writes an import cache, or retains prompt/tool/message content.
+//! directories or retains prompt/tool/message content, and neither writes
+//! anything. A caller may hand them a [`SourceCache`]: the per-file usage
+//! metadata of an earlier read, which they reuse only where a file provably has
+//! not changed and update in memory; persisting it is the caller's business
+//! (see `native_cache`). Row hashes never enter that cache.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,143 +18,59 @@ use sha2::{Digest, Sha256};
 
 use crate::config::Agent;
 
+use super::native_cache::{
+    Change, Decoder, Encoder, FileDiagnostics, FileRead, LineState, SourceCache, Stamp,
+    decode_diagnostics, encode_diagnostics, parallel_map, read_fresh,
+};
 use super::records::{
     Billing, CorrelationId, Granularity, InputBasis, Outcome, ReadResult, Source,
-    SourceDiagnostics, TokenCounts, UsageRecord, read_lines,
+    SourceDiagnostics, TokenCounts, UsageRecord,
 };
 
 /// `roots` are transcript directories (normally Claude's `projects`), or explicit
 /// JSONL files. Descendant and root symlinks are deliberately not followed.
+#[cfg(test)]
 pub(crate) fn read_claude(roots: &[PathBuf]) -> ReadResult {
-    let mut diagnostics = SourceDiagnostics::new(Source::Claude);
-    let files = history_files(roots, &mut diagnostics);
-    let mut candidates = Vec::new();
-    for path in files {
-        diagnostics.files += 1;
-        read_file(&path, &mut diagnostics, |line, diagnostics| {
-            let header = match serde_json::from_slice::<NativeHeader>(line) {
-                Ok(header) => header,
-                Err(_) => {
-                    diagnostics.skipped_lines += 1;
-                    warn(diagnostics, "malformed native JSONL rows were skipped");
-                    return;
-                }
-            };
-            if header.kind != "assistant" {
-                if !matches!(
-                    header.kind.as_str(),
-                    "user"
-                        | "system"
-                        | "progress"
-                        | "summary"
-                        | "file-history-snapshot"
-                        | "queue-operation"
-                        | "attachment"
-                ) {
-                    diagnostics.unsupported_records += 1;
-                }
-                return;
-            }
-            let row = match serde_json::from_slice::<ClaudeRow>(line) {
-                Ok(row) => row,
-                Err(_) => {
-                    diagnostics.skipped_lines += 1;
-                    warn(diagnostics, "malformed native JSONL rows were skipped");
-                    return;
-                }
-            };
-            let ClaudeRow {
-                timestamp,
-                session_id,
-                request_id,
-                is_api_error_message,
-                message,
-            } = row;
+    read_claude_with(roots, &mut SourceCache::disabled())
+}
 
-            let Some(timestamp_ms) = timestamp.as_deref().and_then(timestamp_ms) else {
-                diagnostics.skipped_lines += 1;
-                warn(
-                    diagnostics,
-                    "native usage has a missing or invalid RFC3339 timestamp",
-                );
-                return;
-            };
-            let Some(message) = message else {
-                diagnostics.unsupported_records += 1;
-                return;
-            };
-            let Some(usage) = message.usage else {
-                diagnostics.unsupported_records += 1;
-                return;
-            };
-            let mut record = UsageRecord::new(Source::Claude, Agent::Claude, timestamp_ms);
-            record.session_id = metadata(session_id);
-            record.model = metadata(message.model);
-            record.billing = Billing::ApiEquivalent;
-            record.tokens = TokenCounts {
-                input_tokens: usage.input_tokens,
-                input_basis: InputBasis::Separate,
-                output_tokens: usage.output_tokens,
-                cache_read_tokens: usage.cache_read_input_tokens,
-                cache_write_tokens: usage.cache_creation_input_tokens,
-                cache_write_5m_tokens: usage
-                    .cache_creation
-                    .as_ref()
-                    .and_then(|c| c.ephemeral_5m_input_tokens),
-                cache_write_1h_tokens: usage
-                    .cache_creation
-                    .as_ref()
-                    .and_then(|c| c.ephemeral_1h_input_tokens),
-                ..TokenCounts::default()
-            };
-            record.service_tier = metadata(usage.service_tier);
-            validate_tokens(&mut record);
-            record.outcome = if is_api_error_message {
-                Outcome::Failed
-            } else {
-                match message.stop_reason.as_deref() {
-                    Some("end_turn" | "tool_use" | "stop_sequence" | "pause_turn" | "refusal") => {
-                        Outcome::Completed
-                    }
-                    Some("max_tokens") => Outcome::Truncated,
-                    Some("model_context_window_exceeded") => Outcome::Incomplete,
-                    _ => Outcome::Unknown,
-                }
-            };
-            if is_api_error_message {
-                // Claude creates these transcript placeholders locally, with a
-                // fabricated message ID and zero usage. Neither is API evidence.
-                record.tokens = TokenCounts {
-                    input_basis: InputBasis::Separate,
-                    ..TokenCounts::default()
-                };
-                record.model = None;
-                record.service_tier = None;
-                checkpoint(
-                    &mut record,
-                    "Claude API-error transcript placeholder has no measured usage",
-                );
-            }
-            candidates.push(ClaudeCandidate {
-                message_id: if is_api_error_message {
-                    None
-                } else {
-                    metadata(message.id)
-                },
-                request_id: if is_api_error_message {
-                    None
-                } else {
-                    metadata(request_id)
-                },
-                authoritative: message.stop_reason.is_some(),
-                record,
-            });
-        });
+/// [`read_claude`], reusing and updating `cache` for unchanged files.
+pub(crate) fn read_claude_with(roots: &[PathBuf], cache: &mut SourceCache) -> ReadResult {
+    let mut diagnostics = SourceDiagnostics::new(Source::Claude);
+    let (files, scanned) = history_files(roots, &mut diagnostics);
+    let reads: Vec<(FileRead<ClaudeLines>, Change)> =
+        parallel_map(&files, |(path, stamp)| cache.read(path, *stamp));
+    let mut kept = Vec::with_capacity(files.len());
+    let mut changes = Vec::with_capacity(files.len());
+    for ((path, _), (read, change)) in files.into_iter().zip(reads) {
+        kept.push(read);
+        changes.push((path, change));
+    }
+    cache.apply(changes, &scanned);
+    merge_claude(kept, diagnostics).result
+}
+
+/// The part of [`read_claude_with`] after the files are read: `reads` in
+/// path order, `diagnostics` holding whatever discovery reported. Also what a
+/// set of files that shares nothing with any other file is read with alone
+/// (`query::kept`).
+pub(crate) fn merge_claude(
+    reads: Vec<FileRead<ClaudeLines>>,
+    mut diagnostics: SourceDiagnostics,
+) -> Merged {
+    let mut candidates = Vec::new();
+    let mut file_warnings = Vec::with_capacity(reads.len());
+    for mut read in reads {
+        diagnostics.files += 1;
+        file_warnings.push(read.warning_sequence());
+        read.merge_into(&mut diagnostics);
+        candidates.append(&mut read.state.candidates);
     }
 
     // uuid identifies a transcript content block, NOT an API request. Messages
     // IDs survive forks/copies and are therefore deliberately not session-scoped.
-    let mut request_messages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // Only looked up, never iterated: a hash map gives the same answers.
+    let mut request_messages: HashMap<String, BTreeSet<String>> = HashMap::new();
     for candidate in &candidates {
         if let (Some(request), Some(message)) = (&candidate.request_id, &candidate.message_id) {
             request_messages
@@ -222,19 +142,98 @@ pub(crate) fn read_claude(roots: &[PathBuf]) -> ReadResult {
         .map(|candidate| candidate.record)
         .collect();
     records.extend(unidentified);
-    finish(records, diagnostics)
+    Merged {
+        result: finish(records, diagnostics),
+        file_warnings,
+        overlapping: Vec::new(),
+    }
 }
 
 /// `roots` normally contain Codex's `sessions` and `archived_sessions` directories.
 /// Cumulative histories are folded in full, before a caller applies date filters.
+#[cfg(test)]
 pub(crate) fn read_codex(roots: &[PathBuf]) -> ReadResult {
+    read_codex_with(roots, &mut SourceCache::disabled())
+}
+
+/// [`read_codex`], reusing and updating `cache` for unchanged files.
+pub(crate) fn read_codex_with(roots: &[PathBuf], cache: &mut SourceCache) -> ReadResult {
     let mut diagnostics = SourceDiagnostics::new(Source::Codex);
-    let paths = history_files(roots, &mut diagnostics);
+    let (files, scanned) = history_files(roots, &mut diagnostics);
+    let (reads, changes): (Vec<FileRead<CodexLines>>, Vec<Change>) =
+        parallel_map(&files, |(path, stamp)| cache.read(path, *stamp))
+            .into_iter()
+            .unzip();
+    let paths: Vec<PathBuf> = files.into_iter().map(|(path, _)| path).collect();
+    cache.apply(paths.iter().cloned().zip(changes).collect(), &scanned);
+    merge_codex(&paths, reads, diagnostics).result
+}
+
+/// A merge's result, and where each of its source-level warnings was first
+/// raised, so that warnings of separately merged sets of files can be put in
+/// the order one merge of all of them gives (`query::kept`).
+pub(crate) struct Merged {
+    pub result: ReadResult,
+    /// Each file's own warnings, in the order the merge added them, one list
+    /// per file in input order.
+    pub file_warnings: Vec<Vec<String>>,
+    /// Codex sessions whose files could not be reconciled, in the order their
+    /// warning was raised.
+    pub overlapping: Vec<String>,
+}
+
+/// The part of [`read_codex_with`] after the files are read: `reads` of
+/// `paths`, in path order, and `diagnostics` holding whatever discovery
+/// reported. Also what a set of files that shares nothing with any other
+/// file is read with alone (`query::kept`).
+pub(crate) fn merge_codex(
+    paths: &[PathBuf],
+    mut reads: Vec<FileRead<CodexLines>>,
+    mut diagnostics: SourceDiagnostics,
+) -> Merged {
+    // Copy detection compares SHA-256 hashes of every row, which are never
+    // cached. A session found in more than one file is read again in full,
+    // with hashing, so that comparison sees exactly what an uncached read does.
+    loop {
+        let mut by_session: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (index, read) in reads.iter().enumerate() {
+            if let Some(id) = read.state.session_id() {
+                by_session.entry(id).or_default().push(index);
+            }
+        }
+        let unhashed: Vec<usize> = by_session
+            .into_values()
+            .filter(|indices| indices.len() > 1)
+            .flatten()
+            .filter(|index| reads[*index].state.hashes.is_none())
+            .collect();
+        if unhashed.is_empty() {
+            break;
+        }
+        let again = parallel_map(&unhashed, |index| {
+            read_fresh(
+                &paths[*index],
+                CodexLines {
+                    hashes: Some(Vec::new()),
+                    ..CodexLines::default()
+                },
+            )
+        });
+        for (index, read) in unhashed.into_iter().zip(again) {
+            reads[index] = read;
+        }
+    }
+
     let mut sessions: BTreeMap<String, Vec<CodexFile>> = BTreeMap::new();
     let mut unidentified = Vec::new();
-    for path in paths {
+    let mut overlapping = Vec::new();
+    let mut file_warnings = Vec::with_capacity(reads.len());
+    for mut read in reads {
         diagnostics.files += 1;
-        let file = parse_codex_file(&path, &mut diagnostics);
+        file_warnings.push(read.warning_sequence());
+        read.merge_into(&mut diagnostics);
+        let complete = read.complete();
+        let file = read.state.finish(complete);
         if let Some(id) = file
             .meta
             .as_ref()
@@ -248,27 +247,30 @@ pub(crate) fn read_codex(roots: &[PathBuf]) -> ReadResult {
 
     let mut requests: BTreeMap<String, UsageRecord> = BTreeMap::new();
     let mut records = Vec::new();
-    for files in sessions.into_values() {
+    for (session, files) in sessions {
         // An archive/truncated copy is reconciled only by a complete identical
         // prefix of actual source events, not by timestamps and token values.
         let longest = files
             .iter()
             .enumerate()
-            .max_by_key(|(index, file)| (file.hashes.len(), std::cmp::Reverse(*index)))
+            .max_by_key(|(index, file)| (file.lines, std::cmp::Reverse(*index)))
             .map(|(index, _)| index)
             .unwrap_or(0);
-        let compatible = files
-            .iter()
-            .all(|file| files[longest].hashes.starts_with(&file.hashes));
+        // One file is trivially its own prefix; several were hashed above.
+        let compatible = files.len() == 1
+            || files
+                .iter()
+                .all(|file| match (&files[longest].hashes, &file.hashes) {
+                    (Some(longest), Some(hashes)) => longest.starts_with(hashes),
+                    _ => false,
+                });
         if compatible {
             if let Some(file) = files.into_iter().nth(longest) {
                 fold_codex(file, false, &mut requests, &mut records);
             }
         } else {
-            warn(
-                &mut diagnostics,
-                "Codex files for one session have unreconciled overlap; cumulative usage is checkpoint-only",
-            );
+            warn(&mut diagnostics, UNRECONCILED_SESSION);
+            overlapping.push(session);
             for file in files {
                 fold_codex(file, true, &mut requests, &mut records);
             }
@@ -278,8 +280,15 @@ pub(crate) fn read_codex(roots: &[PathBuf]) -> ReadResult {
         fold_codex(file, true, &mut requests, &mut records);
     }
     records.extend(requests.into_values());
-    finish(records, diagnostics)
+    Merged {
+        result: finish(records, diagnostics),
+        file_warnings,
+        overlapping,
+    }
 }
+
+pub(crate) const UNRECONCILED_SESSION: &str =
+    "Codex files for one session have unreconciled overlap; cumulative usage is checkpoint-only";
 
 fn finish(mut records: Vec<UsageRecord>, mut diagnostics: SourceDiagnostics) -> ReadResult {
     records.sort_by(|a, b| {
@@ -357,125 +366,582 @@ fn validate_tokens(record: &mut UsageRecord) {
     }
 }
 
-fn history_files(roots: &[PathBuf], diagnostics: &mut SourceDiagnostics) -> Vec<PathBuf> {
-    let mut files = BTreeSet::new();
+/// Every JSONL file under `roots`, by resolved path, with the stamp it was
+/// found with (`None` when it has none to give); and the resolved directory
+/// roots that were scanned.
+pub(crate) type Discovered = (Vec<(PathBuf, Option<Stamp>)>, Vec<PathBuf>);
+
+const MISSING: &str = "a native history root or entry is missing";
+const UNREADABLE: &str = "a native history root or entry could not be read";
+const SYMLINK: &str = "native history symlinks were not followed";
+
+/// The walk's findings in the order a sequential scan meets them.
+enum Walked {
+    Warning(&'static str),
+    /// A JSONL file whose metadata is read after the walk.
+    File(PathBuf),
+}
+
+fn stat_failure(error: &std::io::Error) -> &'static str {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        MISSING
+    } else {
+        UNREADABLE
+    }
+}
+
+fn history_files(roots: &[PathBuf], diagnostics: &mut SourceDiagnostics) -> Discovered {
+    let mut walked = Vec::new();
+    let mut scanned = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut pending: Vec<_> = roots
-        .iter()
-        .cloned()
-        .map(|path| (path, None::<PathBuf>))
+    let mut roots = roots.to_vec();
+    roots.sort();
+    // An entry's type comes from its directory listing, which never follows a
+    // link; only the JSONL files need their own metadata, and those are read
+    // in parallel once the walk is done.
+    let mut pending: Vec<(PathBuf, Option<PathBuf>, Option<fs::FileType>)> = roots
+        .into_iter()
+        .map(|path| (path, None::<PathBuf>, None))
         .collect();
-    pending.sort();
-    while let Some((path, boundary)) = pending.pop() {
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                warn(diagnostics, "a native history root or entry is missing");
-                continue;
-            }
-            Err(_) => {
-                warn(
-                    diagnostics,
-                    "a native history root or entry could not be read",
-                );
-                continue;
-            }
+    while let Some((path, boundary, listed)) = pending.pop() {
+        let file_type = match listed {
+            Some(file_type) => file_type,
+            None => match fs::symlink_metadata(&path) {
+                Ok(meta) => meta.file_type(),
+                Err(error) => {
+                    walked.push(Walked::Warning(stat_failure(&error)));
+                    continue;
+                }
+            },
         };
-        if meta.file_type().is_symlink() {
-            warn(diagnostics, "native history symlinks were not followed");
+        if file_type.is_symlink() {
+            walked.push(Walked::Warning(SYMLINK));
             continue;
         }
-        let canonical = match fs::canonicalize(&path) {
-            Ok(canonical) => canonical,
-            Err(_) => {
-                warn(
-                    diagnostics,
-                    "a native history root or entry could not be resolved",
-                );
-                continue;
+        // A child was listed from its parent's resolved path and is not a
+        // symlink (checked above), so it already is its resolved path; only a
+        // root needs resolving.
+        let canonical = if boundary.is_some() {
+            path
+        } else {
+            match fs::canonicalize(&path) {
+                Ok(canonical) => canonical,
+                Err(_) => {
+                    walked.push(Walked::Warning(
+                        "a native history root or entry could not be resolved",
+                    ));
+                    continue;
+                }
             }
         };
         if boundary
             .as_ref()
             .is_some_and(|boundary| !canonical.starts_with(boundary))
         {
-            warn(
-                diagnostics,
+            walked.push(Walked::Warning(
                 "a native history entry resolved outside its selected root",
-            );
+            ));
+            continue;
+        }
+        if file_type.is_file() {
+            // Deduplicated when its metadata is in, as the scan meets it.
+            if canonical
+                .extension()
+                .is_some_and(|extension| extension == "jsonl")
+            {
+                walked.push(Walked::File(canonical));
+            }
             continue;
         }
         if !seen.insert(canonical.clone()) {
             continue;
         }
-        if meta.is_file() {
-            if canonical
-                .extension()
-                .is_some_and(|extension| extension == "jsonl")
-            {
-                files.insert(canonical);
-            }
-        } else if meta.is_dir() {
-            let boundary = boundary.unwrap_or_else(|| canonical.clone());
+        if file_type.is_dir() {
+            let boundary = boundary.unwrap_or_else(|| {
+                scanned.push(canonical.clone());
+                canonical.clone()
+            });
             match fs::read_dir(canonical) {
                 Ok(entries) => {
                     let mut children = Vec::new();
                     for entry in entries {
                         match entry {
-                            Ok(entry) => children.push(entry.path()),
-                            Err(_) => warn(
-                                diagnostics,
+                            Ok(entry) => {
+                                let listed = entry.file_type().ok();
+                                children.push((entry.path(), listed));
+                            }
+                            Err(_) => walked.push(Walked::Warning(
                                 "a native history directory entry could not be read",
-                            ),
+                            )),
                         }
                     }
-                    children.sort();
+                    children.sort_by(|a, b| a.0.cmp(&b.0));
                     pending.extend(
                         children
                             .into_iter()
                             .rev()
-                            .map(|path| (path, Some(boundary.clone()))),
+                            .map(|(path, listed)| (path, Some(boundary.clone()), listed)),
                     );
                 }
-                Err(_) => warn(diagnostics, "a native history directory could not be read"),
+                Err(_) => walked.push(Walked::Warning(
+                    "a native history directory could not be read",
+                )),
             }
         }
     }
-    files.into_iter().collect()
+
+    let paths: Vec<&PathBuf> = walked
+        .iter()
+        .filter_map(|walked| match walked {
+            Walked::File(path) => Some(path),
+            Walked::Warning(_) => None,
+        })
+        .collect();
+    let mut stats = parallel_map(&paths, |path| stat(path)).into_iter();
+    let mut files = BTreeMap::new();
+    for event in walked {
+        match event {
+            Walked::Warning(warning) => warn(diagnostics, warning),
+            Walked::File(path) => match stats.next().expect("one stat per file") {
+                Err(error) => warn(diagnostics, stat_failure(&error)),
+                Ok(found) if found.symlink => warn(diagnostics, SYMLINK),
+                Ok(found) => {
+                    if seen.insert(path.clone()) && found.file {
+                        files.insert(path, found.stamp);
+                    }
+                }
+            },
+        }
+    }
+    (files.into_iter().collect(), scanned)
 }
 
-fn read_file(
-    path: &Path,
-    diagnostics: &mut SourceDiagnostics,
-    mut consumer: impl FnMut(&[u8], &mut SourceDiagnostics),
-) -> bool {
-    // Recheck after discovery. No symlink is intentionally traversed, including
-    // files renamed to symlinks between the directory scan and this read.
-    if !fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
-    {
-        warn(
-            diagnostics,
-            "a native history file disappeared or became a symlink",
-        );
-        return false;
+/// [`history_files`], public: every JSONL file under `roots` with its stamp,
+/// the scanned roots, and the warnings a scan raises, in `diagnostics`.
+pub(crate) fn discover(roots: &[PathBuf], diagnostics: &mut SourceDiagnostics) -> Discovered {
+    history_files(roots, diagnostics)
+}
+
+/// What discovery needs to know about one listed file, as
+/// `fs::symlink_metadata` would tell it.
+struct Found {
+    symlink: bool,
+    file: bool,
+    stamp: Option<Stamp>,
+}
+
+fn found(meta: &fs::Metadata) -> Found {
+    Found {
+        symlink: meta.file_type().is_symlink(),
+        file: meta.is_file(),
+        stamp: Stamp::of(meta),
     }
-    match read_lines(path, |line| consumer(line, diagnostics)) {
-        Ok(counts) => {
-            diagnostics.skipped_lines += counts.oversized;
-            if counts.oversized > 0 {
-                warn(diagnostics, "oversized native JSONL rows were skipped");
+}
+
+/// `fs::symlink_metadata`, reduced to [`Found`].
+///
+/// On Windows an ordinary file is asked with one `GetFileAttributesExW`
+/// rather than opened, queried and closed, which costs a quarter less per
+/// file here (6,000 files: 110 ms against 150 ms, one after the other) and is
+/// what bounds an unchanged report. It reports the file's current size and
+/// times even while a writer holds it open, where a directory listing does
+/// not (measured 2026-12-04: a listing said 6 bytes for a file holding 5,007
+/// through an open handle; this call said 5,007), so a growing transcript is
+/// never mistaken for an unchanged one. Anything with a reparse point, and
+/// any failure, is asked the standard way, so links and errors are judged
+/// exactly as before.
+fn stat(path: &Path) -> std::io::Result<Found> {
+    #[cfg(windows)]
+    if let Some(found) = stat_attributes(path) {
+        return Ok(found);
+    }
+    fs::symlink_metadata(path).map(|meta| found(&meta))
+}
+
+#[cfg(windows)]
+fn stat_attributes(path: &Path) -> Option<Found> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesExW,
+        GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA,
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: a zeroed WIN32_FILE_ATTRIBUTE_DATA is a valid value, `wide` is
+    // NUL-terminated, and the call writes at most one such structure.
+    let mut data: WIN32_FILE_ATTRIBUTE_DATA = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetFileAttributesExW(wide.as_ptr(), GetFileExInfoStandard, (&raw mut data).cast())
+    };
+    if ok == 0 || data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return None;
+    }
+    let time = |high: u32, low: u32| (u64::from(high) << 32) | u64::from(low);
+    let created = time(
+        data.ftCreationTime.dwHighDateTime,
+        data.ftCreationTime.dwLowDateTime,
+    );
+    let written = time(
+        data.ftLastWriteTime.dwHighDateTime,
+        data.ftLastWriteTime.dwLowDateTime,
+    );
+    // FILETIME counts 100 ns intervals from 1601; `SystemTime` before 1970
+    // has no duration since the epoch, as `Stamp::of` finds.
+    const UNIX_EPOCH_INTERVALS: u64 = 116_444_736_000_000_000;
+    let stamp = written
+        .checked_sub(UNIX_EPOCH_INTERVALS)
+        .map(|since| Stamp {
+            identity: (created, 0),
+            size: time(data.nFileSizeHigh, data.nFileSizeLow),
+            modified: (since / 10_000_000, ((since % 10_000_000) * 100) as u32),
+        });
+    Some(Found {
+        symlink: false,
+        file: data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0,
+        stamp,
+    })
+}
+
+// Files are read by `native_cache`: it rechecks after discovery that each one
+// is still a regular file, so no symlink is traversed, including a file
+// renamed to a symlink between the directory scan and its read.
+
+/// One Claude transcript's rows, as the reader extracts them.
+#[derive(Default)]
+pub(crate) struct ClaudeLines {
+    candidates: Vec<ClaudeCandidate>,
+    diagnostics: FileDiagnostics,
+}
+
+/// A stable 64-bit name for an identifier a record carries (FNV-1a), for
+/// telling which history files can affect each other's records
+/// (`query::kept`). Two different identifiers that happen to share a name
+/// only make two files be read together that need not be; nothing is ever
+/// counted differently because of it.
+pub(crate) fn identifier(kind: u8, namespace: &str, id: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |byte: u8| {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    };
+    eat(kind);
+    for byte in namespace.bytes() {
+        eat(byte);
+    }
+    eat(0xff);
+    for byte in id.bytes() {
+        eat(byte);
+    }
+    hash
+}
+
+/// [`identifier`] kinds: a correlation ID (`protocol`, `id`), which joins
+/// records across files and sources; and a session ID, which the report
+/// counts once however many files name it.
+pub(crate) const CORRELATION: u8 = 1;
+pub(crate) const SESSION: u8 = 2;
+
+impl ClaudeLines {
+    /// Every identifier through which this file's rows can meet another
+    /// file's: the message and request IDs the merge and `reconcile` join
+    /// on, and the session ID.
+    pub(crate) fn identifiers(&self, out: &mut Vec<u64>) {
+        for candidate in &self.candidates {
+            if let Some(id) = &candidate.message_id {
+                out.push(identifier(CORRELATION, "messages", id));
             }
-            counts.oversized == 0
-        }
-        Err(_) => {
-            warn(
-                diagnostics,
-                "a native history file could not be completely read",
-            );
-            false
+            if let Some(id) = &candidate.request_id {
+                out.push(identifier(CORRELATION, "claude-request", id));
+            }
+            if let Some(id) = &candidate.record.session_id {
+                out.push(identifier(SESSION, "", id));
+            }
+            for id in &candidate.record.ids {
+                out.push(identifier(CORRELATION, &id.protocol, &id.id));
+            }
         }
     }
+}
+
+impl CodexLines {
+    /// Every identifier through which this rollout's rows can meet another
+    /// file's: its session ID (files of one session are reconciled with each
+    /// other), each response ID (responses are deduplicated across files and
+    /// joined by `reconcile`), and each thread a request names.
+    pub(crate) fn identifiers(&self, out: &mut Vec<u64>) {
+        if let Some(id) = self.meta.as_ref().and_then(|meta| meta.id.as_deref()) {
+            out.push(identifier(SESSION, "", id));
+        }
+        for stamped in &self.events {
+            if let CodexEvent::Request(request) = &stamped.event {
+                if let Some(id) = &request.response_id {
+                    out.push(identifier(CORRELATION, "responses", id));
+                }
+                if let Some(id) = &request.thread_id {
+                    out.push(identifier(SESSION, "", id));
+                }
+            }
+        }
+    }
+}
+
+impl LineState for ClaudeLines {
+    fn diagnostics(&mut self) -> &mut FileDiagnostics {
+        &mut self.diagnostics
+    }
+
+    fn line(&mut self, line: &[u8]) {
+        let diagnostics = &mut self.diagnostics;
+        let header = match serde_json::from_slice::<NativeHeader>(line) {
+            Ok(header) => header,
+            Err(_) => {
+                diagnostics.skipped_lines += 1;
+                diagnostics.warn("malformed native JSONL rows were skipped");
+                return;
+            }
+        };
+        if header.kind != "assistant" {
+            if !matches!(
+                header.kind.as_str(),
+                "user"
+                    | "system"
+                    | "progress"
+                    | "summary"
+                    | "file-history-snapshot"
+                    | "queue-operation"
+                    | "attachment"
+            ) {
+                diagnostics.unsupported_records += 1;
+            }
+            return;
+        }
+        let row = match serde_json::from_slice::<ClaudeRow>(line) {
+            Ok(row) => row,
+            Err(_) => {
+                diagnostics.skipped_lines += 1;
+                diagnostics.warn("malformed native JSONL rows were skipped");
+                return;
+            }
+        };
+        let ClaudeRow {
+            timestamp,
+            session_id,
+            request_id,
+            is_api_error_message,
+            message,
+        } = row;
+
+        let Some(timestamp_ms) = timestamp.as_deref().and_then(timestamp_ms) else {
+            diagnostics.skipped_lines += 1;
+            diagnostics.warn("native usage has a missing or invalid RFC3339 timestamp");
+            return;
+        };
+        let Some(message) = message else {
+            diagnostics.unsupported_records += 1;
+            return;
+        };
+        let Some(usage) = message.usage else {
+            diagnostics.unsupported_records += 1;
+            return;
+        };
+        let mut record = UsageRecord::new(Source::Claude, Agent::Claude, timestamp_ms);
+        record.session_id = metadata(session_id);
+        record.model = metadata(message.model);
+        record.billing = Billing::ApiEquivalent;
+        record.tokens = TokenCounts {
+            input_tokens: usage.input_tokens,
+            input_basis: InputBasis::Separate,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_input_tokens,
+            cache_write_tokens: usage.cache_creation_input_tokens,
+            cache_write_5m_tokens: usage
+                .cache_creation
+                .as_ref()
+                .and_then(|c| c.ephemeral_5m_input_tokens),
+            cache_write_1h_tokens: usage
+                .cache_creation
+                .as_ref()
+                .and_then(|c| c.ephemeral_1h_input_tokens),
+            ..TokenCounts::default()
+        };
+        record.service_tier = metadata(usage.service_tier);
+        validate_tokens(&mut record);
+        record.outcome = if is_api_error_message {
+            Outcome::Failed
+        } else {
+            match message.stop_reason.as_deref() {
+                Some("end_turn" | "tool_use" | "stop_sequence" | "pause_turn" | "refusal") => {
+                    Outcome::Completed
+                }
+                Some("max_tokens") => Outcome::Truncated,
+                Some("model_context_window_exceeded") => Outcome::Incomplete,
+                _ => Outcome::Unknown,
+            }
+        };
+        if is_api_error_message {
+            // Claude creates these transcript placeholders locally, with a
+            // fabricated message ID and zero usage. Neither is API evidence.
+            record.tokens = TokenCounts {
+                input_basis: InputBasis::Separate,
+                ..TokenCounts::default()
+            };
+            record.model = None;
+            record.service_tier = None;
+            checkpoint(
+                &mut record,
+                "Claude API-error transcript placeholder has no measured usage",
+            );
+        }
+        self.candidates.push(ClaudeCandidate {
+            message_id: if is_api_error_message {
+                None
+            } else {
+                metadata(message.id)
+            },
+            request_id: if is_api_error_message {
+                None
+            } else {
+                metadata(request_id)
+            },
+            authoritative: message.stop_reason.is_some(),
+            record,
+        });
+    }
+
+    fn encode(&self) -> Option<Vec<u8>> {
+        let mut encoder = Encoder::default();
+        encode_diagnostics(&mut encoder, &self.diagnostics);
+        encoder.u64(self.candidates.len() as u64);
+        for candidate in &self.candidates {
+            let record = &candidate.record;
+            // Only what a Claude row can set is stored; anything else means
+            // the reader changed without the cache format, so do not cache.
+            if record.source != Source::Claude
+                || record.agent != Agent::Claude
+                || record.profile.is_some()
+                || record.provider.is_some()
+                || record.endpoint.is_some()
+                || record.account_id.is_some()
+                || !record.ids.is_empty()
+                || record.timing.is_some()
+                || record.failover_from.is_some()
+            {
+                return None;
+            }
+            encoder.opt_str(candidate.message_id.as_deref());
+            encoder.opt_str(candidate.request_id.as_deref());
+            encoder.bool(candidate.authoritative);
+            encoder.u64(record.timestamp_ms);
+            encoder.opt_str(record.session_id.as_deref());
+            encoder.opt_str(record.model.as_deref());
+            encoder.opt_str(record.service_tier.as_deref());
+            encode_tokens(&mut encoder, &record.tokens);
+            encoder.u64(match record.outcome {
+                Outcome::Completed => 0,
+                Outcome::Incomplete => 1,
+                Outcome::Failed => 2,
+                Outcome::Cancelled => 3,
+                Outcome::TimedOut => 4,
+                Outcome::Truncated => 5,
+                Outcome::Unknown => 6,
+            });
+            encoder.u64(match record.granularity {
+                Granularity::Request => 0,
+                Granularity::CumulativeDelta => 1,
+                Granularity::Checkpoint => 2,
+            });
+            encoder.u64(match record.billing {
+                Billing::Api => 0,
+                Billing::ApiEquivalent => 1,
+                Billing::Unknown => 2,
+            });
+            encoder.strs(&record.warnings);
+        }
+        Some(encoder.finish())
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut decoder = Decoder::new(bytes)?;
+        let diagnostics = decode_diagnostics(&mut decoder)?;
+        let count = decoder.count()?;
+        let mut candidates = Vec::with_capacity(count);
+        for _ in 0..count {
+            let message_id = decoder.opt_string()?;
+            let request_id = decoder.opt_string()?;
+            let authoritative = decoder.bool()?;
+            let mut record = UsageRecord::new(Source::Claude, Agent::Claude, decoder.u64()?);
+            record.session_id = decoder.opt_string()?;
+            record.model = decoder.opt_string()?;
+            record.service_tier = decoder.opt_string()?;
+            record.tokens = decode_tokens(&mut decoder)?;
+            record.outcome = match decoder.u64()? {
+                0 => Outcome::Completed,
+                1 => Outcome::Incomplete,
+                2 => Outcome::Failed,
+                3 => Outcome::Cancelled,
+                4 => Outcome::TimedOut,
+                5 => Outcome::Truncated,
+                6 => Outcome::Unknown,
+                _ => return None,
+            };
+            record.granularity = match decoder.u64()? {
+                0 => Granularity::Request,
+                1 => Granularity::CumulativeDelta,
+                2 => Granularity::Checkpoint,
+                _ => return None,
+            };
+            record.billing = match decoder.u64()? {
+                0 => Billing::Api,
+                1 => Billing::ApiEquivalent,
+                2 => Billing::Unknown,
+                _ => return None,
+            };
+            record.warnings = decoder.strings()?;
+            candidates.push(ClaudeCandidate {
+                message_id,
+                request_id,
+                authoritative,
+                record,
+            });
+        }
+        decoder.finished().then_some(Self {
+            candidates,
+            diagnostics,
+        })
+    }
+}
+
+fn encode_tokens(encoder: &mut Encoder, tokens: &TokenCounts) {
+    encoder.bool(tokens.input_basis == InputBasis::Separate);
+    for value in [
+        tokens.input_tokens,
+        tokens.output_tokens,
+        tokens.cache_read_tokens,
+        tokens.cache_write_tokens,
+        tokens.cache_write_5m_tokens,
+        tokens.cache_write_1h_tokens,
+        tokens.reasoning_tokens,
+        tokens.total_tokens,
+    ] {
+        encoder.opt_u64(value);
+    }
+}
+
+fn decode_tokens(decoder: &mut Decoder<'_>) -> Option<TokenCounts> {
+    Some(TokenCounts {
+        input_basis: if decoder.bool()? {
+            InputBasis::Separate
+        } else {
+            InputBasis::Inclusive
+        },
+        input_tokens: decoder.opt_u64()?,
+        output_tokens: decoder.opt_u64()?,
+        cache_read_tokens: decoder.opt_u64()?,
+        cache_write_tokens: decoder.opt_u64()?,
+        cache_write_5m_tokens: decoder.opt_u64()?,
+        cache_write_1h_tokens: decoder.opt_u64()?,
+        reasoning_tokens: decoder.opt_u64()?,
+        total_tokens: decoder.opt_u64()?,
+    })
 }
 
 // Two-pass typed parsing first chooses a schema from a tiny header, then reads
@@ -754,36 +1220,80 @@ struct StampedCodexEvent {
     event: CodexEvent,
 }
 
-#[derive(Default)]
 struct CodexFile {
     meta: Option<CodexMeta>,
     meta_conflict: bool,
-    hashes: Vec<[u8; 32]>,
+    /// Rows read; each event's index counts them.
+    lines: usize,
+    /// SHA-256 of every row, kept only when a session spans several files.
+    hashes: Option<Vec<[u8; 32]>>,
     events: Vec<StampedCodexEvent>,
     incomplete_read: bool,
 }
 
-fn parse_codex_file(path: &Path, diagnostics: &mut SourceDiagnostics) -> CodexFile {
-    let mut file = CodexFile::default();
-    let mut last_timestamp = 0;
-    let complete = read_file(path, diagnostics, |line, diagnostics| {
+/// One Codex rollout's rows, as the reader extracts them, in file order.
+#[derive(Default)]
+pub(crate) struct CodexLines {
+    meta: Option<CodexMeta>,
+    meta_conflict: bool,
+    lines: usize,
+    last_timestamp: u64,
+    /// Requested by setting `Some`; in memory only and never cached.
+    hashes: Option<Vec<[u8; 32]>>,
+    events: Vec<StampedCodexEvent>,
+    diagnostics: FileDiagnostics,
+}
+
+impl CodexLines {
+    fn session_id(&self) -> Option<String> {
+        self.meta
+            .as_ref()
+            .and_then(|meta| metadata(meta.id.clone()))
+    }
+
+    fn finish(self, complete: bool) -> CodexFile {
+        let mut events = self.events;
+        events.sort_by_key(|event| (event.timestamp_ms, event.index));
+        CodexFile {
+            meta: self.meta,
+            meta_conflict: self.meta_conflict,
+            lines: self.lines,
+            hashes: self.hashes,
+            events,
+            // Oversized or unreadable rows have no position in the bounded
+            // callback. Treat that file conservatively rather than allocate
+            // their usage to a date.
+            incomplete_read: !complete,
+        }
+    }
+}
+
+impl LineState for CodexLines {
+    fn diagnostics(&mut self) -> &mut FileDiagnostics {
+        &mut self.diagnostics
+    }
+
+    fn line(&mut self, line: &[u8]) {
         // Only opaque hashes of complete source events are kept for exact copy
         // detection. The raw row and any content fields die with this callback.
-        let row_bytes = line.strip_suffix(b"\n").unwrap_or(line);
-        let row_bytes = row_bytes.strip_suffix(b"\r").unwrap_or(row_bytes);
-        file.hashes.push(Sha256::digest(row_bytes).into());
-        let index = file.hashes.len() - 1;
+        if let Some(hashes) = &mut self.hashes {
+            let row_bytes = line.strip_suffix(b"\n").unwrap_or(line);
+            let row_bytes = row_bytes.strip_suffix(b"\r").unwrap_or(row_bytes);
+            hashes.push(Sha256::digest(row_bytes).into());
+        }
+        let index = self.lines;
+        self.lines += 1;
         let parsed = (|| -> Result<_, serde_json::Error> {
             let header: NativeHeader = serde_json::from_slice(line)?;
             let envelope = match header.kind.as_str() {
                 "session_meta" => {
                     let envelope: CodexEnvelope<CodexMeta> = serde_json::from_slice(line)?;
-                    if let Some(previous) = &file.meta {
+                    if let Some(previous) = &self.meta {
                         if previous != &envelope.payload {
-                            file.meta_conflict = true;
+                            self.meta_conflict = true;
                         }
                     } else {
-                        file.meta = Some(envelope.payload);
+                        self.meta = Some(envelope.payload);
                     }
                     return Ok(None);
                 }
@@ -798,7 +1308,7 @@ fn parse_codex_file(path: &Path, diagnostics: &mut SourceDiagnostics) -> CodexFi
                 "token_usage_record" => {
                     let envelope: CodexEnvelope<CodexRequest> = serde_json::from_slice(line)?;
                     if envelope.payload.usage.is_none() {
-                        diagnostics.unsupported_records += 1;
+                        self.diagnostics.unsupported_records += 1;
                     }
                     CodexEnvelope {
                         timestamp: envelope.timestamp,
@@ -816,7 +1326,7 @@ fn parse_codex_file(path: &Path, diagnostics: &mut SourceDiagnostics) -> CodexFi
                         return Ok(None);
                     };
                     if info.total_token_usage.is_none() {
-                        diagnostics.unsupported_records += 1;
+                        self.diagnostics.unsupported_records += 1;
                     }
                     CodexEnvelope {
                         timestamp: envelope.timestamp,
@@ -833,7 +1343,7 @@ fn parse_codex_file(path: &Path, diagnostics: &mut SourceDiagnostics) -> CodexFi
                 | "inter_agent_communication_metadata"
                 | "realtime_item" => return Ok(None),
                 _ => {
-                    diagnostics.unsupported_records += 1;
+                    self.diagnostics.unsupported_records += 1;
                     return Ok(None);
                 }
             };
@@ -843,10 +1353,11 @@ fn parse_codex_file(path: &Path, diagnostics: &mut SourceDiagnostics) -> CodexFi
             Ok(Some(envelope)) => envelope,
             Ok(None) => return,
             Err(_) => {
-                diagnostics.skipped_lines += 1;
-                warn(diagnostics, "malformed native JSONL rows were skipped");
-                file.events.push(StampedCodexEvent {
-                    timestamp_ms: last_timestamp,
+                self.diagnostics.skipped_lines += 1;
+                self.diagnostics
+                    .warn("malformed native JSONL rows were skipped");
+                self.events.push(StampedCodexEvent {
+                    timestamp_ms: self.last_timestamp,
                     ordinal: None,
                     index,
                     event: CodexEvent::Gap,
@@ -855,33 +1366,188 @@ fn parse_codex_file(path: &Path, diagnostics: &mut SourceDiagnostics) -> CodexFi
             }
         };
         let Some(timestamp) = envelope.timestamp.as_deref().and_then(timestamp_ms) else {
-            diagnostics.skipped_lines += 1;
-            warn(
-                diagnostics,
-                "native usage has a missing or invalid RFC3339 timestamp",
-            );
-            file.events.push(StampedCodexEvent {
-                timestamp_ms: last_timestamp,
+            self.diagnostics.skipped_lines += 1;
+            self.diagnostics
+                .warn("native usage has a missing or invalid RFC3339 timestamp");
+            self.events.push(StampedCodexEvent {
+                timestamp_ms: self.last_timestamp,
                 ordinal: envelope.ordinal,
                 index,
                 event: CodexEvent::Gap,
             });
             return;
         };
-        last_timestamp = timestamp;
-        file.events.push(StampedCodexEvent {
+        self.last_timestamp = timestamp;
+        self.events.push(StampedCodexEvent {
             timestamp_ms: timestamp,
             ordinal: envelope.ordinal,
             index,
             event: envelope.payload,
         });
-    });
-    // Oversized or unreadable rows have no position in the bounded callback.
-    // Treat that file conservatively rather than allocate their usage to a date.
-    file.incomplete_read = !complete;
-    file.events
-        .sort_by_key(|event| (event.timestamp_ms, event.index));
-    file
+    }
+
+    fn encode(&self) -> Option<Vec<u8>> {
+        // Row hashes are deliberately not part of a cached state.
+        let mut encoder = Encoder::default();
+        encode_diagnostics(&mut encoder, &self.diagnostics);
+        encoder.u64(self.lines as u64);
+        encoder.u64(self.last_timestamp);
+        encoder.bool(self.meta_conflict);
+        match &self.meta {
+            None => encoder.bool(false),
+            Some(meta) => {
+                encoder.bool(true);
+                encoder.opt_str(meta.id.as_deref());
+                encoder.opt_str(meta.model_provider.as_deref());
+                encoder.opt_str(meta.forked_from_id.as_deref());
+                encoder.opt_str(meta.parent_thread_id.as_deref());
+                encoder.opt_u64(meta.subagent_history_start_ordinal);
+                match &meta.history_base {
+                    None => encoder.u64(0),
+                    Some(base) => match base.end_ordinal_exclusive {
+                        None => encoder.u64(1),
+                        Some(end) => {
+                            encoder.u64(2);
+                            encoder.u64(end);
+                        }
+                    },
+                }
+            }
+        }
+        encoder.u64(self.events.len() as u64);
+        for stamped in &self.events {
+            encoder.u64(stamped.timestamp_ms);
+            encoder.opt_u64(stamped.ordinal);
+            encoder.u64(stamped.index as u64);
+            match &stamped.event {
+                CodexEvent::Gap => encoder.u64(0),
+                CodexEvent::Context(context) => {
+                    encoder.u64(1);
+                    encoder.opt_str(context.turn_id.as_deref());
+                    encoder.opt_str(context.model.as_deref());
+                }
+                CodexEvent::Request(request) => {
+                    encoder.u64(2);
+                    encoder.opt_str(request.thread_id.as_deref());
+                    encoder.opt_str(request.turn_id.as_deref());
+                    encoder.opt_str(request.response_id.as_deref());
+                    encode_usage(&mut encoder, request.usage.as_ref());
+                    encode_usage(&mut encoder, request.thread_token_usage.as_ref());
+                }
+                CodexEvent::Total(info) => {
+                    encoder.u64(3);
+                    encode_usage(&mut encoder, info.total_token_usage.as_ref());
+                    encode_usage(&mut encoder, info.last_token_usage.as_ref());
+                    encoder.opt_u64(info.model_context_window);
+                }
+            }
+        }
+        Some(encoder.finish())
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut decoder = Decoder::new(bytes)?;
+        let diagnostics = decode_diagnostics(&mut decoder)?;
+        let lines = decoder.usize()?;
+        let last_timestamp = decoder.u64()?;
+        let meta_conflict = decoder.bool()?;
+        let meta = if decoder.bool()? {
+            Some(CodexMeta {
+                id: decoder.opt_string()?,
+                model_provider: decoder.opt_string()?,
+                forked_from_id: decoder.opt_string()?,
+                parent_thread_id: decoder.opt_string()?,
+                subagent_history_start_ordinal: decoder.opt_u64()?,
+                history_base: match decoder.u64()? {
+                    0 => None,
+                    1 => Some(CodexHistoryBase {
+                        end_ordinal_exclusive: None,
+                    }),
+                    2 => Some(CodexHistoryBase {
+                        end_ordinal_exclusive: Some(decoder.u64()?),
+                    }),
+                    _ => return None,
+                },
+            })
+        } else {
+            None
+        };
+        let count = decoder.count()?;
+        let mut events = Vec::with_capacity(count);
+        for _ in 0..count {
+            let timestamp_ms = decoder.u64()?;
+            let ordinal = decoder.opt_u64()?;
+            let index = decoder.usize()?;
+            let event = match decoder.u64()? {
+                0 => CodexEvent::Gap,
+                1 => CodexEvent::Context(CodexTurnContext {
+                    turn_id: decoder.opt_string()?,
+                    model: decoder.opt_string()?,
+                }),
+                2 => CodexEvent::Request(CodexRequest {
+                    thread_id: decoder.opt_string()?,
+                    turn_id: decoder.opt_string()?,
+                    response_id: decoder.opt_string()?,
+                    usage: decode_usage(&mut decoder)?,
+                    thread_token_usage: decode_usage(&mut decoder)?,
+                }),
+                3 => CodexEvent::Total(CodexUsageInfo {
+                    total_token_usage: decode_usage(&mut decoder)?,
+                    last_token_usage: decode_usage(&mut decoder)?,
+                    model_context_window: decoder.opt_u64()?,
+                }),
+                _ => return None,
+            };
+            events.push(StampedCodexEvent {
+                timestamp_ms,
+                ordinal,
+                index,
+                event,
+            });
+        }
+        decoder.finished().then_some(Self {
+            meta,
+            meta_conflict,
+            lines,
+            last_timestamp,
+            hashes: None,
+            events,
+            diagnostics,
+        })
+    }
+}
+
+fn encode_usage(encoder: &mut Encoder, usage: Option<&CodexUsage>) {
+    match usage {
+        None => encoder.bool(false),
+        Some(usage) => {
+            encoder.bool(true);
+            for value in [
+                usage.input_tokens,
+                usage.cached_input_tokens,
+                usage.cache_write_input_tokens,
+                usage.output_tokens,
+                usage.reasoning_output_tokens,
+                usage.total_tokens,
+            ] {
+                encoder.opt_u64(value);
+            }
+        }
+    }
+}
+
+fn decode_usage(decoder: &mut Decoder<'_>) -> Option<Option<CodexUsage>> {
+    if !decoder.bool()? {
+        return Some(None);
+    }
+    Some(Some(CodexUsage {
+        input_tokens: decoder.opt_u64()?,
+        cached_input_tokens: decoder.opt_u64()?,
+        cache_write_input_tokens: decoder.opt_u64()?,
+        output_tokens: decoder.opt_u64()?,
+        reasoning_output_tokens: decoder.opt_u64()?,
+        total_tokens: decoder.opt_u64()?,
+    }))
 }
 
 fn fold_codex(
@@ -1173,6 +1839,8 @@ fn insert_codex_request(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::super::records::MAX_LINE_BYTES;
     use super::*;
 

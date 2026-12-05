@@ -18,11 +18,13 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::remote::wire::SessionCard;
+use crate::wait::{ProcessId, Worker, process_alive};
 
 /// The generation-aware launch contract, independent of the release version.
 ///
@@ -143,6 +145,13 @@ pub(crate) struct CreateRequest {
     /// the hub has minted one.
     #[serde(default)]
     pub mux: bool,
+    /// What the client's own `pairmux version` said, and about which file
+    /// (`mux::Vouch`), so a hub that finds the same unchanged file does not
+    /// start the same process again. Only ever saves a check: a hub that
+    /// finds another binary, or this one changed, checks it itself, and an
+    /// older hub ignores the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mux_vouch: Option<crate::remote::mux::Vouch>,
 }
 
 /// A `LaunchSpec` in a form that survives a socket.
@@ -268,6 +277,12 @@ pub(crate) fn hub_record_path_at(run_dir: &Path) -> PathBuf {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct HubRecord {
     pub pid: u32,
+    /// When the hub's process started (`crate::wait::ProcessId`), so a pid
+    /// the system has since given to another process is not taken for the
+    /// hub. Absent in a record written by an older alc, which is then judged
+    /// by its pid as before, and never as certainly alive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
     pub port: u16,
     pub instance: String,
     pub alc: String,
@@ -288,16 +303,77 @@ pub(crate) struct HubRecord {
     pub ctl_port: u16,
 }
 
+impl HubRecord {
+    /// The hub's process as this record names it.
+    pub(crate) fn process(&self) -> ProcessId {
+        ProcessId {
+            pid: self.pid,
+            started: self.started,
+        }
+    }
+}
+
+/// Whether the hub a record names is still running. With a start time the
+/// answer is exact: a pid now held by a process that started at another
+/// moment is a hub that is gone. A record from an older alc has only the
+/// pid: a pid nothing holds is still certainly gone, but a pid something
+/// holds may be anyone's, so it is `Unknown`, never `Alive`.
+pub(crate) fn hub_worker(hub: ProcessId) -> Worker {
+    match hub.started {
+        Some(_) => hub.look(),
+        None if process_alive(hub.pid) => Worker::Unknown,
+        None => Worker::Gone,
+    }
+}
+
 /// Sends one request and reads one reply.
 pub(crate) fn request(config_dir: &Path, secret: &str, body: &CtlRequest) -> Result<CtlReply> {
     request_at(&crate::runtime::run_dir(config_dir), secret, body)
 }
 
+/// How long any request but a create waits for its answer.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most a create waits for its answer, however alive the hub is.
+///
+/// A create is not answered until the agent is running: under `--mux` that
+/// is several process starts (the pairmux server, the agent inside it, the
+/// mirror's attach) plus the looks that confirm each, and where one process
+/// start takes seconds that is well past `REPLY_TIMEOUT`. So a create waits
+/// for as long as there is evidence the hub is still at it - the connection
+/// open and the hub's process alive (`CreateWait`) - and this only bounds a
+/// hub that is alive but stuck.
+const CREATE_CEILING: Duration = Duration::from_secs(5 * 60);
+
+/// When a create still unanswered is explained to the person waiting.
+const CREATE_NOTE_AFTER: Duration = Duration::from_secs(5);
+
+/// When it is explained if no process can be watched for it (an unreadable
+/// hub record, or an older hub's without a start time): that wait can only
+/// end at the hub's answer, a closed connection or `CREATE_CEILING`, so the
+/// person waiting hears what it is and how to stop it sooner.
+const UNWATCHED_NOTE_AFTER: Duration = Duration::from_secs(2);
+
+/// How often a waiting create checks that the hub is still alive.
+const CREATE_LOOK: Duration = Duration::from_secs(1);
+
 /// Talks to the explicit owner of a session, without changing process scope.
 pub(crate) fn request_at(run_dir: &Path, secret: &str, body: &CtlRequest) -> Result<CtlReply> {
     let mut stream = connect_at(run_dir)?;
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
-    stream.set_write_timeout(Some(std::time::Duration::from_secs(10)))?;
+    // A create, and a drain that stops every session's processes, take as
+    // long as starting and stopping processes takes; anything else is
+    // answered from the hub's memory.
+    let patient = match body {
+        CtlRequest::Create(create) => Some(Patient::Create { mux: create.mux }),
+        CtlRequest::Shutdown { .. } => Some(Patient::Shutdown),
+        _ => None,
+    };
+    stream.set_read_timeout(Some(if patient.is_some() {
+        CREATE_LOOK
+    } else {
+        REPLY_TIMEOUT
+    }))?;
+    stream.set_write_timeout(Some(REPLY_TIMEOUT))?;
     let envelope = serde_json::json!({ "secret": secret, "request": body });
     let mut line = serde_json::to_string(&envelope)?;
     line.push('\n');
@@ -307,16 +383,196 @@ pub(crate) fn request_at(run_dir: &Path, secret: &str, body: &CtlRequest) -> Res
     stream.flush().ok();
 
     let mut reader = BufReader::new(stream);
-    let mut reply = String::new();
-    reader
-        .read_line(&mut reply)
-        .context("the hub closed the connection without answering")?;
+    let reply = match patient {
+        None => {
+            let mut reply = String::new();
+            match reader.read_line(&mut reply) {
+                Ok(read) if read > 0 => reply,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    // Not the same failure as a closed connection, and saying
+                    // it was sent people looking for a crash that never was.
+                    bail!(
+                        "the hub did not answer within {}s; run `alc hub status`",
+                        REPLY_TIMEOUT.as_secs()
+                    )
+                }
+                Ok(_) => bail!("the hub closed the connection without answering"),
+                Err(error) => {
+                    return Err(error).context("the hub closed the connection without answering");
+                }
+            }
+        }
+        Some(patient) => {
+            // Read now rather than at each look: the record names the hub
+            // this connection reached, and is what says which process to
+            // watch. A hub that wrote none is judged by its connection alone.
+            let hub = read_hub_record_at(run_dir)
+                .ok()
+                .flatten()
+                .map(|hub| hub.process());
+            let wait = CreateWait {
+                ceiling: CREATE_CEILING,
+                note_after: CREATE_NOTE_AFTER,
+                unwatched_note_after: UNWATCHED_NOTE_AFTER,
+                hub,
+                look: &hub_worker,
+                note: &|pid, watched| {
+                    let doing = match patient {
+                        Patient::Create { mux: true } => "start the agent under pairmux",
+                        Patient::Create { mux: false } => "start the agent",
+                        Patient::Shutdown => "stop its sessions",
+                    };
+                    if !watched {
+                        eprintln!("{}", unwatched_note(doing, pid, CREATE_CEILING, run_dir));
+                        return;
+                    }
+                    let hub =
+                        pid.map_or_else(|| "the hub".to_owned(), |pid| format!("hub pid {pid}"));
+                    eprintln!(
+                        "alc: waiting for the hub to {doing} ({hub} is still running); \
+                         this can take a while where starting a process is slow. What it is \
+                         doing is logged in {}",
+                        crate::remote::journal::path(run_dir).display()
+                    );
+                },
+            };
+            match patient {
+                Patient::Create { .. } => wait.read(&mut reader)?,
+                // A hub asked to stop that is gone has done what it was
+                // asked, whether or not its answer got out first.
+                Patient::Shutdown => wait
+                    .read_unless_gone(&mut reader, "stopped")?
+                    .unwrap_or_else(|| "{\"reply\":\"ok\"}".to_owned()),
+            }
+        }
+    };
     let reply: CtlReply =
         serde_json::from_str(reply.trim()).context("the hub sent an answer alc cannot read")?;
     if let CtlReply::Error { message } = &reply {
         bail!("{message}");
     }
     Ok(reply)
+}
+
+/// How a create waits for its one-line answer: in `CREATE_LOOK` slices (the
+/// stream's read timeout), going on while the connection is open and the
+/// hub's process is alive, saying once after `note_after` what it is waiting
+/// for, and giving up at `ceiling`.
+struct CreateWait<'a> {
+    ceiling: Duration,
+    note_after: Duration,
+    /// `note_after` for a wait with no process to watch (`watched`).
+    unwatched_note_after: Duration,
+    /// The hub's process, when its record names one.
+    hub: Option<ProcessId>,
+    /// Whether that process is still running (`hub_worker`).
+    look: &'a dyn Fn(ProcessId) -> Worker,
+    /// Told the hub's pid, if known, and whether its process is watched.
+    note: &'a dyn Fn(Option<u32>, bool),
+}
+
+/// What a wait that watches no process says, once: what it waits for, that
+/// it can take minutes where starting a process is slow and it cannot tell
+/// a slow hub from a stuck one, and how to stop or look.
+fn unwatched_note(doing: &str, pid: Option<u32>, ceiling: Duration, run_dir: &Path) -> String {
+    let hub = pid.map_or_else(
+        || "the hub".to_owned(),
+        |pid| format!("the hub (pid {pid})"),
+    );
+    format!(
+        "alc: waiting for {hub} to {doing}; alc cannot watch the hub's process (its record \
+         names none it can check), so this waits up to {} minutes for an answer, which can take \
+         that long where starting a process is slow. Ctrl-C stops waiting; what the hub is doing \
+         is logged in {}, and `alc hub stop` then `alc hub start --foreground` shows it as it \
+         happens",
+        ceiling.as_secs() / 60,
+        crate::remote::journal::path(run_dir).display()
+    )
+}
+
+/// The requests whose answer is waited for as long as the hub is alive.
+#[derive(Debug, Clone, Copy)]
+enum Patient {
+    Create { mux: bool },
+    Shutdown,
+}
+
+impl CreateWait<'_> {
+    fn read(&self, reader: &mut impl BufRead) -> Result<String> {
+        match self.read_unless_gone(reader, "created the session")? {
+            Some(line) => Ok(line),
+            None => bail!(
+                "the hub (pid {}) exited before the session was created; run \
+                 `alc hub start --foreground` to see why",
+                self.hub.map(|hub| hub.pid).unwrap_or_default()
+            ),
+        }
+    }
+
+    /// The answer, or `None` when the hub's process exited without giving
+    /// one. `done` says what a stuck hub has not done yet.
+    fn read_unless_gone(&self, reader: &mut impl BufRead, done: &str) -> Result<Option<String>> {
+        let started = Instant::now();
+        let mut line = Vec::new();
+        // A record with a start time names a process whose life is watched;
+        // anything less (no record, or an older hub's pid alone) is not.
+        let watched = self.hub.is_some_and(|hub| hub.started.is_some());
+        let waited = crate::wait::Patience {
+            // A hub that wrote no record is judged by its connection alone.
+            unproven: self.ceiling,
+            ceiling: self.ceiling,
+            note_after: if watched {
+                self.note_after
+            } else {
+                self.unwatched_note_after
+            },
+            // Every try already waits one look, in the stream's read timeout.
+            look: Duration::ZERO,
+            poll: Duration::ZERO,
+        }
+        .wait(
+            || loop {
+                match reader.read_until(b'\n', &mut line) {
+                    // A partial line is kept in `line` across a timed-out read,
+                    // so a reply that arrives in pieces is put back together.
+                    Ok(_) if line.ends_with(b"\n") => return Ok(Some(())),
+                    Ok(_) => bail!("the hub closed the connection without answering"),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(error) => {
+                        return Err(error)
+                            .context("the hub closed the connection without answering");
+                    }
+                }
+            },
+            // Nothing yet: still worth waiting for only while the hub is.
+            || self.hub.map_or(Worker::Unknown, self.look),
+            || (self.note)(self.hub.map(|hub| hub.pid), watched),
+        )?;
+        match waited {
+            Ok(()) => String::from_utf8(line)
+                .map(Some)
+                .context("the hub sent an answer alc cannot read"),
+            Err(crate::wait::GaveUp::Gone) => Ok(None),
+            Err(crate::wait::GaveUp::Stuck | crate::wait::GaveUp::Silent) => bail!(
+                "the hub is still running but has not {done} after {}s; \
+                 run `alc hub status`, or `alc hub stop` and retry",
+                started.elapsed().as_secs()
+            ),
+        }
+    }
 }
 
 /// Asks the hub to answer to `host` and returns the connection that keeps it
@@ -377,7 +633,9 @@ pub(crate) fn connect_at(run_dir: &Path) -> Result<CtlStream> {
 pub(crate) fn connect_at(run_dir: &Path) -> Result<CtlStream> {
     let record = read_hub_record_at(run_dir)?
         .context("no hub is running; start one with `alc hub start`")?;
-    CtlStream::connect_timeout(
+    // A record left by a hub that died names a port nothing listens on; that
+    // is refused at once rather than after Windows' SYN retries (`local_net`).
+    crate::local_net::connect(
         &std::net::SocketAddr::from(([127, 0, 0, 1], record.ctl_port)),
         std::time::Duration::from_secs(2),
     )
@@ -473,6 +731,326 @@ pub(crate) fn read_hub_record_at(run_dir: &Path) -> Result<Option<HubRecord>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::collections::VecDeque;
+
+    /// A hub's side of a create, as the client's reads see it: each entry is
+    /// either a timed-out read (the hub still working) or some bytes.
+    struct Slow {
+        steps: VecDeque<Option<&'static [u8]>>,
+        /// How long each timed-out read takes, standing in for `CREATE_LOOK`.
+        look: Duration,
+    }
+
+    impl Read for Slow {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.steps.pop_front() {
+                None => Ok(0),
+                Some(None) => {
+                    std::thread::sleep(self.look);
+                    Err(std::io::Error::from(std::io::ErrorKind::TimedOut))
+                }
+                Some(Some(bytes)) => {
+                    buf[..bytes.len()].copy_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+            }
+        }
+    }
+
+    /// A hub record's process, with a start time the looks below ignore.
+    fn hub(pid: u32) -> Option<ProcessId> {
+        Some(ProcessId {
+            pid,
+            started: Some(1),
+        })
+    }
+
+    fn worker(alive: bool) -> Worker {
+        if alive { Worker::Alive } else { Worker::Gone }
+    }
+
+    fn slow(steps: impl IntoIterator<Item = Option<&'static [u8]>>) -> BufReader<Slow> {
+        BufReader::new(Slow {
+            steps: steps.into_iter().collect(),
+            look: Duration::from_millis(5),
+        })
+    }
+
+    /// The fixed ten seconds this replaced gave up on a `--mux` create while
+    /// the hub was still starting processes. Many looks with nothing to read
+    /// are fine while the hub is alive, and the person waiting is told why,
+    /// once.
+    #[test]
+    fn a_create_waits_as_long_as_the_hub_is_alive_and_says_why_once() {
+        let notes = Cell::new(0);
+        let wait = CreateWait {
+            ceiling: Duration::from_secs(60),
+            note_after: Duration::from_millis(20),
+            unwatched_note_after: Duration::from_secs(60),
+            hub: hub(4242),
+            look: &|hub| worker(hub.pid == 4242),
+            note: &|pid, _| {
+                assert_eq!(pid, Some(4242));
+                notes.set(notes.get() + 1);
+            },
+        };
+        let mut steps = vec![None; 30];
+        // A reply that arrives in pieces, with a wait in between.
+        steps.push(Some(&b"{\"reply\":\"crea"[..]));
+        steps.push(None);
+        steps.push(Some(&b"ted\",\"id\":\"x\"}\n"[..]));
+        let line = wait.read(&mut slow(steps)).unwrap();
+        assert_eq!(line, "{\"reply\":\"created\",\"id\":\"x\"}\n");
+        assert_eq!(notes.get(), 1);
+    }
+
+    #[test]
+    fn a_quick_create_says_nothing() {
+        let notes = Cell::new(0);
+        let wait = CreateWait {
+            ceiling: Duration::from_secs(60),
+            note_after: Duration::from_secs(60),
+            unwatched_note_after: Duration::from_secs(60),
+            hub: hub(1),
+            look: &|_| Worker::Alive,
+            note: &|_, _| notes.set(notes.get() + 1),
+        };
+        let line = wait
+            .read(&mut slow([None, Some(&b"{\"reply\":\"ok\"}\n"[..])]))
+            .unwrap();
+        assert_eq!(line, "{\"reply\":\"ok\"}\n");
+        assert_eq!(notes.get(), 0);
+    }
+
+    #[test]
+    fn a_hub_that_dies_while_creating_ends_the_wait_at_once() {
+        let looks = Cell::new(0);
+        let wait = CreateWait {
+            ceiling: Duration::from_secs(60),
+            note_after: Duration::from_secs(60),
+            unwatched_note_after: Duration::from_secs(60),
+            hub: hub(7),
+            look: &|_| {
+                looks.set(looks.get() + 1);
+                worker(looks.get() < 3)
+            },
+            note: &|_, _| {},
+        };
+        let error = wait.read(&mut slow(vec![None; 100])).unwrap_err();
+        assert!(error.to_string().contains("pid 7"), "{error}");
+        assert!(error.to_string().contains("exited"), "{error}");
+        assert_eq!(looks.get(), 3);
+    }
+
+    #[test]
+    fn a_closed_connection_ends_the_wait_however_alive_the_hub_is() {
+        let wait = CreateWait {
+            ceiling: Duration::from_secs(60),
+            note_after: Duration::from_secs(60),
+            unwatched_note_after: Duration::from_secs(60),
+            hub: hub(1),
+            look: &|_| Worker::Alive,
+            note: &|_, _| {},
+        };
+        let error = wait
+            .read(&mut slow([None, Some(&b"{\"reply\""[..])]))
+            .unwrap_err();
+        assert!(error.to_string().contains("closed"), "{error}");
+    }
+
+    /// A wait with no process to watch - no readable record, or an older
+    /// hub's pid without a start time - can only run to the ceiling, which
+    /// is minutes. Within seconds it says so, once, with how to stop it and
+    /// where to look; a watched hub keeps the existing note and its timing.
+    #[test]
+    fn a_wait_with_no_process_to_watch_says_so_early_and_once() {
+        let older = ProcessId {
+            pid: 77,
+            started: None,
+        };
+        for hub in [None, Some(older)] {
+            let notes = std::cell::RefCell::new(Vec::new());
+            let wait = CreateWait {
+                ceiling: Duration::from_millis(400),
+                note_after: Duration::from_secs(60),
+                unwatched_note_after: Duration::from_millis(20),
+                hub,
+                look: &|_| Worker::Unknown,
+                note: &|pid, watched| notes.borrow_mut().push((pid, watched)),
+            };
+            let error = wait.read(&mut slow(vec![None; 10_000])).unwrap_err();
+            assert!(error.to_string().contains("has not created"), "{error}");
+            assert_eq!(*notes.borrow(), [(hub.map(|hub| hub.pid), false)]);
+        }
+        // Watched: the unwatched timing does not apply.
+        let notes = Cell::new(0);
+        let wait = CreateWait {
+            ceiling: Duration::from_millis(200),
+            note_after: Duration::from_secs(60),
+            unwatched_note_after: Duration::from_millis(20),
+            hub: hub(5),
+            look: &|_| Worker::Alive,
+            note: &|_, _| notes.set(notes.get() + 1),
+        };
+        wait.read(&mut slow(vec![None; 10_000])).unwrap_err();
+        assert_eq!(notes.get(), 0);
+
+        let text = unwatched_note("start the agent", None, CREATE_CEILING, Path::new("run"));
+        assert!(
+            text.starts_with("alc: waiting for the hub to start the agent"),
+            "{text}"
+        );
+        for needed in [
+            "5 minutes",
+            "where starting a process is slow",
+            "Ctrl-C",
+            "`alc hub start --foreground`",
+        ] {
+            assert!(text.contains(needed), "{needed}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_live_hub_that_never_answers_is_given_up_on_at_the_ceiling() {
+        let wait = CreateWait {
+            ceiling: Duration::from_millis(50),
+            note_after: Duration::from_secs(60),
+            unwatched_note_after: Duration::from_secs(60),
+            // No record: judged by the connection alone, until the ceiling.
+            hub: None,
+            look: &|_| unreachable!("no pid to ask about"),
+            note: &|_, _| {},
+        };
+        let started = Instant::now();
+        let error = wait.read(&mut slow(vec![None; 10_000])).unwrap_err();
+        assert!(error.to_string().contains("has not created"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// `alc hub stop --drain` stops each `--mux` session's pairmux server, a
+    /// process start apiece; the ten seconds it used to wait ran out while
+    /// the hub was still doing that, and said the hub had closed the
+    /// connection.
+    #[test]
+    fn a_drain_is_waited_for_while_the_hub_is_alive() {
+        let wait = CreateWait {
+            ceiling: Duration::from_secs(60),
+            note_after: Duration::from_secs(60),
+            unwatched_note_after: Duration::from_secs(60),
+            hub: hub(9),
+            look: &|_| Worker::Alive,
+            note: &|_, _| {},
+        };
+        let mut steps = vec![None; 40];
+        steps.push(Some(&b"{\"reply\":\"ok\"}\n"[..]));
+        let line = wait.read_unless_gone(&mut slow(steps), "stopped").unwrap();
+        assert_eq!(line.as_deref(), Some("{\"reply\":\"ok\"}\n"));
+    }
+
+    #[test]
+    fn a_hub_that_exits_before_answering_a_stop_has_stopped() {
+        let looks = Cell::new(0);
+        let wait = CreateWait {
+            ceiling: Duration::from_secs(60),
+            note_after: Duration::from_secs(60),
+            unwatched_note_after: Duration::from_secs(60),
+            hub: hub(9),
+            look: &|_| {
+                looks.set(looks.get() + 1);
+                worker(looks.get() < 4)
+            },
+            note: &|_, _| {},
+        };
+        let line = wait
+            .read_unless_gone(&mut slow(vec![None; 100]), "stopped")
+            .unwrap();
+        assert_eq!(line, None);
+        assert_eq!(looks.get(), 4);
+    }
+
+    #[test]
+    fn this_process_is_alive_and_a_pid_nothing_holds_is_not() {
+        assert!(process_alive(std::process::id()));
+        // Past any pid either platform hands out.
+        assert!(!process_alive(0x7fff_fff0));
+    }
+
+    /// A hub record whose pid the system has since given to another, live
+    /// process - here this test's own pid with a start time it does not have
+    /// - is a hub that is gone, not one to wait five minutes on.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_recycled_pid_is_not_taken_for_the_hub() {
+        let own = ProcessId::current();
+        let started = own.started.expect("this platform reads a start time");
+        assert_eq!(hub_worker(own), Worker::Alive);
+        let stranger = ProcessId {
+            pid: own.pid,
+            started: Some(started + 1),
+        };
+        assert_eq!(hub_worker(stranger), Worker::Gone);
+
+        // Through the wait itself: the record names this process with the
+        // wrong start time, and the create ends at the first look.
+        let wait = CreateWait {
+            ceiling: Duration::from_secs(60),
+            note_after: Duration::from_secs(60),
+            unwatched_note_after: Duration::from_secs(60),
+            hub: Some(stranger),
+            look: &hub_worker,
+            note: &|_, _| {},
+        };
+        let started = Instant::now();
+        let error = wait.read(&mut slow(vec![None; 10_000])).unwrap_err();
+        assert!(error.to_string().contains("exited"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A record an older alc wrote names a pid alone. A live pid is not
+    /// proof - it may be anyone's - so it reads as no evidence (the wait goes
+    /// on by the connection, as it always did); a pid nothing holds is gone.
+    #[test]
+    fn an_older_record_without_a_start_time_is_never_certainly_alive() {
+        let old = ProcessId {
+            pid: std::process::id(),
+            started: None,
+        };
+        assert_eq!(hub_worker(old), Worker::Unknown);
+        let gone = ProcessId {
+            pid: 0x7fff_fff0,
+            started: None,
+        };
+        assert_eq!(hub_worker(gone), Worker::Gone);
+
+        let record: HubRecord = serde_json::from_str(
+            r#"{"pid":12,"port":1,"instance":"abcde","alc":"3.2.0","protocol":2}"#,
+        )
+        .unwrap();
+        assert_eq!(record.process(), old_pid(12));
+    }
+
+    fn old_pid(pid: u32) -> ProcessId {
+        ProcessId { pid, started: None }
+    }
+
+    /// The hub writes its start time; a reader gets it back.
+    #[test]
+    fn a_hub_record_carries_the_start_time() {
+        let record: HubRecord = serde_json::from_str(
+            r#"{"pid":12,"started":99,"port":1,"instance":"abcde","alc":"3.2.0","protocol":2}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            record.process(),
+            ProcessId {
+                pid: 12,
+                started: Some(99)
+            }
+        );
+        let text = serde_json::to_string(&record).unwrap();
+        assert!(text.contains("\"started\":99"), "{text}");
+    }
 
     #[test]
     fn a_request_without_the_secret_is_refused_before_it_is_looked_at() {

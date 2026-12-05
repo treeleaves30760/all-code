@@ -28,6 +28,7 @@ use crate::remote::assets;
 use crate::remote::caps::{CAPS, SafetyRung};
 use crate::remote::fanout::Frame;
 use crate::remote::files;
+use crate::remote::listing::{ListFeed, ListSignal};
 use crate::remote::permission::{self, EscalationGate};
 use crate::remote::request::{Denied, Grade, HostPattern, Method, Request, read_request};
 use crate::remote::session::Session;
@@ -44,10 +45,18 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest request head accepted, matching `request.rs`'s own bound.
 const MAX_HEAD: usize = 16 * 1024;
 
-/// How long a WebSocket thread waits for a client frame before turning back
-/// to drain its output queue. Short enough that output is not delayed
-/// perceptibly, long enough not to spin.
-const WS_TICK: Duration = Duration::from_millis(40);
+/// How long a kept-alive connection waits for its next request. Longer than
+/// the page's four- and five-second polls, so they reuse one connection.
+const KEEP_ALIVE_IDLE: Duration = Duration::from_secs(10);
+
+/// How many wake-ups may queue for a WebSocket's owning thread before the
+/// threads feeding it wait: the socket reader then stops reading (TCP pushes
+/// back on the page) and the output forwarder stops draining the viewer's
+/// queue (the fanout marks it lagging), exactly as when one thread did both.
+const WAKE_DEPTH: usize = 64;
+
+/// How many queued wake-ups are handled before the socket is flushed.
+const WAKE_BATCH: usize = 64;
 
 /// How often a viewer is pinged, and how long it may go without answering.
 ///
@@ -57,19 +66,42 @@ const WS_TICK: Duration = Duration::from_millis(40);
 const PING_EVERY: Duration = Duration::from_secs(20);
 const PONG_DEADLINE: Duration = Duration::from_secs(60);
 
+/// How long one write to a peer may make no progress before the peer is
+/// treated as gone.
+///
+/// A page that stops reading - a tab frozen by the operating system, a phone
+/// whose radio dropped without a reset - fills the socket's send buffer, and
+/// a blocking write then waits for ever: the connection's thread, its slot
+/// under `max_connections`, and a size a page was holding for a plain session
+/// all stayed with it. Writes are made in pieces of at most `WRITE_CHUNK`, so
+/// this bounds a stall rather than a slow transfer: a link that moves a piece
+/// at all within the time keeps going.
+const WRITE_STALL: Duration = Duration::from_secs(30);
+
+/// The most handed to the socket in one write. See `WRITE_STALL`.
+const WRITE_CHUNK: usize = 64 * 1024;
+
 /// Every session this server can show. One entry today, a map because the
 /// hub that outlives a terminal is the next milestone and this is the shape
 /// it needs.
 #[derive(Default)]
 pub(crate) struct Registry {
     sessions: Mutex<BTreeMap<String, Arc<Session>>>,
+    /// Moved by every change a page's session list shows (`listing`).
+    list: Arc<ListSignal>,
 }
 
 impl Registry {
     pub(crate) fn insert(&self, session: Arc<Session>) {
+        session.list_on(Arc::clone(&self.list));
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.insert(session.id().to_owned(), session);
         }
+        self.list.bump();
+    }
+
+    pub(crate) fn list_signal(&self) -> &ListSignal {
+        &self.list
     }
 
     pub(crate) fn get(&self, id: &str) -> Option<Arc<Session>> {
@@ -83,12 +115,43 @@ impl Registry {
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.remove(id);
         }
+        self.list.bump();
     }
 
     pub(crate) fn cards(&self) -> Vec<crate::remote::wire::SessionCard> {
         self.sessions
             .lock()
             .map(|sessions| sessions.values().map(|session| session.card()).collect())
+            .unwrap_or_default()
+    }
+
+    /// How many sessions there are, without building a card for each: a
+    /// card reads the screen to work out the permission mode, which is
+    /// waste when all that is wanted is a number.
+    pub(crate) fn count(&self) -> usize {
+        self.sessions.lock().map_or(0, |sessions| sessions.len())
+    }
+
+    /// Every session, for callers that act on the sessions themselves.
+    pub(crate) fn sessions(&self) -> Vec<Arc<Session>> {
+        self.sessions
+            .lock()
+            .map(|sessions| sessions.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// The ids of the sessions whose agent has exited - all the reaper
+    /// needs, read once a second without building every card.
+    pub(crate) fn exited_ids(&self) -> Vec<String> {
+        self.sessions
+            .lock()
+            .map(|sessions| {
+                sessions
+                    .values()
+                    .filter(|session| session.has_exited())
+                    .map(|session| session.id().to_owned())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
@@ -98,54 +161,230 @@ impl Registry {
 /// The page polls sessions every five seconds and would happily poll this on
 /// the same clock; a vendor call per poll would be rude to the vendor and slow
 /// for the viewer. One minute is what the Codex CLI itself uses for the same
-/// numbers.
+/// numbers. Nothing older is ever served: past it the caller waits for a
+/// rebuild, and is given that rebuild's error if it fails.
 const USAGE_TTL: Duration = Duration::from_secs(60);
+
+/// How old a kept usage report may be before a caller that is given it also
+/// starts one rebuild behind it, so that a page polling more often than once a
+/// minute - several pages, or one reopening the tab - finds a newer report
+/// before the old one expires. It never makes anything older than
+/// `USAGE_TTL` servable.
+const USAGE_REFRESH_AHEAD: Duration = Duration::from_secs(45);
 
 /// A usage report shared by every connection thread.
 ///
-/// The rebuild happens under the lock on purpose: several polls arriving at
-/// once then wait for one fetch instead of each starting their own. It never
-/// runs inside `Registry::cards()`, which holds a different lock that the
-/// whole page depends on.
+/// Kept for `USAGE_TTL`, as it always was; never served older. Several
+/// callers that find it expired wait for one build rather than each starting
+/// their own, and all of them get its error if it fails. It never runs
+/// inside `Registry::cards()`, which holds a different lock that the whole
+/// page depends on.
 struct UsageCache {
     config_dir: std::path::PathBuf,
-    state: Mutex<Option<(Instant, crate::usage::UsageReport)>>,
+    cache: StaleWhileRefresh<crate::usage::UsageReport>,
 }
 
 impl UsageCache {
     fn new(config_dir: &std::path::Path) -> Self {
         Self {
             config_dir: config_dir.to_path_buf(),
-            state: Mutex::new(None),
+            cache: StaleWhileRefresh::new(USAGE_REFRESH_AHEAD, USAGE_TTL),
         }
     }
 
     fn report(&self) -> Result<crate::usage::UsageReport> {
+        let config_dir = self.config_dir.clone();
+        self.cache.get(move || {
+            let store = crate::config::Store::load(Some(config_dir))?;
+            // The hub's own environment belongs to whichever shell started
+            // it, so discovery here reads configuration and the home
+            // directory only. A profile that pins its account directory is
+            // the way to be certain, and the page says so. The Keychain is
+            // off limits from a daemon: a background read would raise a
+            // dialog on a desktop nobody is at.
+            Ok(crate::usage::build_report(
+                &store,
+                None,
+                crate::usage::ResolvedBy::Hub,
+                &crate::usage::accounts::Env::hub_safe(),
+                crate::usage::accounts::ClaudeStores::FileOnly,
+            ))
+        })
+    }
+}
+
+/// A value that is slow to build, kept for a while, with one build at a time.
+///
+/// Younger than `refresh_after`, the kept value is simply returned. Younger
+/// than `expires_after`, it is still returned at once, and the first caller
+/// to find it that old starts one background rebuild. At `expires_after` or
+/// older it is never returned: the caller waits for a build - one already
+/// running, or its own - and is given that build's value, or its error.
+/// Callers that arrive while a build is running wait for it rather than
+/// starting another, and share its outcome. A failed build leaves no value
+/// behind it that could outlive `expires_after`.
+struct StaleWhileRefresh<T> {
+    shared: Arc<Refresh<T>>,
+    refresh_after: Duration,
+    expires_after: Duration,
+}
+
+/// The clock a cache reads; a test's can be moved by hand.
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+struct Refresh<T> {
+    state: Mutex<RefreshState<T>>,
+    built: std::sync::Condvar,
+    clock: Clock,
+}
+
+struct RefreshState<T> {
+    kept: Option<(Instant, T)>,
+    building: bool,
+    /// Builds started so far; the running one, when `building`, is this one.
+    builds: u64,
+    /// The last build that failed, and how: given to the callers that waited
+    /// for it.
+    failed: Option<(u64, Arc<String>)>,
+}
+
+/// Ends a build: clears `building` and wakes every waiter, also when the
+/// build panicked, so nobody waits for a build that will never finish.
+struct BuildGuard<T> {
+    shared: Arc<Refresh<T>>,
+    number: u64,
+    finished: bool,
+}
+
+impl<T> BuildGuard<T> {
+    fn finish(mut self, outcome: std::result::Result<T, String>) {
+        self.finished = true;
+        let now = (self.shared.clock)();
         let mut state = self
+            .shared
             .state
             .lock()
-            .map_err(|_| anyhow::anyhow!("the usage cache lock was poisoned"))?;
-        if let Some((built, report)) = state.as_ref()
-            && built.elapsed() < USAGE_TTL
-        {
-            return Ok(report.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.building = false;
+        match outcome {
+            Ok(value) => {
+                state.kept = Some((now, value));
+                state.failed = None;
+            }
+            Err(error) => state.failed = Some((self.number, Arc::new(error))),
+        }
+        drop(state);
+        self.shared.built.notify_all();
+    }
+}
+
+impl<T> Drop for BuildGuard<T> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let mut state = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.building = false;
+        drop(state);
+        self.shared.built.notify_all();
+    }
+}
+
+impl<T: Clone + Send + 'static> StaleWhileRefresh<T> {
+    fn new(refresh_after: Duration, expires_after: Duration) -> Self {
+        Self::with_clock(refresh_after, expires_after, Arc::new(Instant::now))
+    }
+
+    fn with_clock(refresh_after: Duration, expires_after: Duration, clock: Clock) -> Self {
+        Self {
+            shared: Arc::new(Refresh {
+                state: Mutex::new(RefreshState {
+                    kept: None,
+                    building: false,
+                    builds: 0,
+                    failed: None,
+                }),
+                built: std::sync::Condvar::new(),
+                clock,
+            }),
+            refresh_after,
+            expires_after,
+        }
+    }
+
+    fn get(&self, build: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+        let poisoned = || anyhow::anyhow!("the usage cache lock was poisoned");
+        let mut state = self.shared.state.lock().map_err(|_| poisoned())?;
+        // The build this caller waited for, if it waited.
+        let mut waited_for = None;
+        loop {
+            if let Some((built, value)) = state.kept.as_ref() {
+                let age = (self.shared.clock)().saturating_duration_since(*built);
+                if age < self.refresh_after {
+                    return Ok(value.clone());
+                }
+                if age < self.expires_after {
+                    let value = value.clone();
+                    if !state.building {
+                        state.building = true;
+                        state.builds += 1;
+                        let number = state.builds;
+                        drop(state);
+                        self.rebuild_behind(number, build);
+                    }
+                    return Ok(value);
+                }
+            }
+            if let Some(number) = waited_for
+                && let Some((failed, error)) = state.failed.as_ref()
+                && *failed == number
+            {
+                return Err(anyhow::anyhow!("{error}"));
+            }
+            if !state.building {
+                break;
+            }
+            waited_for = Some(state.builds);
+            state = self.shared.built.wait(state).map_err(|_| poisoned())?;
         }
 
-        let store = crate::config::Store::load(Some(self.config_dir.clone()))?;
-        // The hub's own environment belongs to whichever shell started it, so
-        // discovery here reads configuration and the home directory only. A
-        // profile that pins its account directory is the way to be certain,
-        // and the page says so. The Keychain is off limits from a daemon: a
-        // background read would raise a dialog on a desktop nobody is at.
-        let report = crate::usage::build_report(
-            &store,
-            None,
-            crate::usage::ResolvedBy::Hub,
-            &crate::usage::accounts::Env::hub_safe(),
-            crate::usage::accounts::ClaudeStores::FileOnly,
-        );
-        *state = Some((Instant::now(), report.clone()));
-        Ok(report)
+        // Nothing young enough and nobody building: this caller builds, and
+        // anyone arriving meanwhile waits for it above.
+        state.building = true;
+        state.builds += 1;
+        let number = state.builds;
+        drop(state);
+        let guard = BuildGuard {
+            shared: Arc::clone(&self.shared),
+            number,
+            finished: false,
+        };
+        let built = build();
+        guard.finish(match &built {
+            Ok(value) => Ok(value.clone()),
+            Err(error) => Err(format!("{error:#}")),
+        });
+        built
+    }
+
+    fn rebuild_behind(&self, number: u64, build: impl FnOnce() -> Result<T> + Send + 'static) {
+        let guard = BuildGuard {
+            shared: Arc::clone(&self.shared),
+            number,
+            finished: false,
+        };
+        // A thread that cannot be started drops `guard`, which clears
+        // `building`; the next caller tries again.
+        let _ = thread::Builder::new()
+            .name("alc-usage-refresh".to_owned())
+            .spawn(move || {
+                let built = build().map_err(|error| format!("{error:#}"));
+                guard.finish(built);
+            });
     }
 }
 
@@ -153,39 +392,71 @@ impl UsageCache {
 ///
 /// Reading native Claude and Codex histories is the slow part of `alc usage`,
 /// and the page asks again every time the usage tab is opened, so answers
-/// are kept for the same minute as the account report.
+/// are kept on the same terms as the account report (`StaleWhileRefresh`):
+/// for a minute and never longer, rebuilt behind the callers in the last
+/// quarter of it. Each range and zone has its own entry and its own build, so
+/// a 90-day history being read does not hold up a 7-day one - they once
+/// shared a lock held for the whole build.
 struct HistoryCache {
     config_dir: std::path::PathBuf,
-    state: Mutex<BTreeMap<(u32, String), (Instant, crate::usage::history::History)>>,
+    entries: Mutex<HistoryEntries>,
+    clock: Clock,
 }
+
+type HistoryEntries =
+    BTreeMap<(u32, String), Arc<StaleWhileRefresh<crate::usage::history::History>>>;
 
 impl HistoryCache {
     fn new(config_dir: &std::path::Path) -> Self {
+        Self::with_clock(config_dir, Arc::new(Instant::now))
+    }
+
+    fn with_clock(config_dir: &std::path::Path, clock: Clock) -> Self {
         Self {
             config_dir: config_dir.to_path_buf(),
-            state: Mutex::new(BTreeMap::new()),
+            entries: Mutex::new(BTreeMap::new()),
+            clock,
         }
     }
 
     fn history(&self, days: u32, zone: &str) -> Result<crate::usage::history::History> {
+        let config_dir = self.config_dir.clone();
+        self.history_with(days, zone, move |days, zone| {
+            let store = crate::config::Store::load(Some(config_dir))?;
+            crate::usage::history::build(&store, days, &zone)
+        })
+    }
+
+    fn history_with(
+        &self,
+        days: u32,
+        zone: &str,
+        build: impl FnOnce(u32, String) -> Result<crate::usage::history::History> + Send + 'static,
+    ) -> Result<crate::usage::history::History> {
         let days = days.clamp(1, crate::usage::history::MAX_DAYS);
         let zone = crate::usage::history::timezone(Some(zone));
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("the history cache lock was poisoned"))?;
-        state.retain(|_, (built, _)| built.elapsed() < USAGE_TTL);
-        if let Some((_, history)) = state.get(&(days, zone.clone())) {
-            return Ok(history.clone());
-        }
-        let store = crate::config::Store::load(Some(self.config_dir.clone()))?;
-        let history = crate::usage::history::build(&store, days, &zone)?;
-        // Bounded: a page cycling ranges and zones cannot grow this forever.
-        if state.len() >= 8 {
-            state.clear();
-        }
-        state.insert((days, zone), (Instant::now(), history.clone()));
-        Ok(history)
+        let entry = {
+            let mut entries = self
+                .entries
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the history cache lock was poisoned"))?;
+            let key = (days, zone.clone());
+            // Bounded: a page cycling ranges and zones cannot grow this
+            // for ever. A build already running keeps its own entry alive
+            // and finishes into it.
+            if !entries.contains_key(&key) && entries.len() >= 8 {
+                entries.clear();
+            }
+            Arc::clone(entries.entry(key).or_insert_with(|| {
+                Arc::new(StaleWhileRefresh::with_clock(
+                    USAGE_REFRESH_AHEAD,
+                    USAGE_TTL,
+                    Arc::clone(&self.clock),
+                ))
+            }))
+        };
+        // Built outside the map's lock: only this entry's callers wait.
+        entry.get(move || build(days, zone))
     }
 }
 
@@ -207,6 +478,80 @@ struct Serving {
     /// no token, so hashing every mod on each request would let anyone who
     /// can reach the port make the hub read them over and over.
     policy: Mutex<Option<(String, String)>>,
+    /// How many connections are open, and how many list sockets.
+    budget: Budget,
+}
+
+/// The connection limit (`max_connections`), with list sockets kept apart.
+///
+/// Every page holds a list socket (`/ws?list=1`) for its whole life on top of
+/// its session socket and its requests. Counted with the rest, it would take
+/// a slot the page's own requests need, and halve how many pages fit. So a
+/// list socket arrives as an ordinary connection - nothing is known about a
+/// connection before its head is read - and, once it is known to be one,
+/// moves into a budget of its own of the same size. A list socket refused for
+/// that budget leaves the page on its five-second poll.
+struct Budget {
+    /// Open connections other than list sockets, those still being read
+    /// included.
+    connections: AtomicUsize,
+    /// Open list sockets.
+    lists: AtomicUsize,
+    max: usize,
+}
+
+impl Budget {
+    fn new(max: usize) -> Self {
+        Self {
+            connections: AtomicUsize::new(0),
+            lists: AtomicUsize::new(0),
+            max,
+        }
+    }
+
+    /// Takes an ordinary slot, unless they are all in use.
+    fn admit(&self) -> bool {
+        self.connections
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |open| {
+                (open < self.max).then_some(open + 1)
+            })
+            .is_ok()
+    }
+
+    fn release(&self) {
+        self.connections.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// Whether a kept-alive connection may stay open: only while half the
+    /// ordinary slots are free.
+    fn room(&self) -> bool {
+        self.connections.load(Ordering::Acquire) <= self.max / 2
+    }
+
+    /// Moves an admitted connection that turned out to be a list socket out of
+    /// the ordinary slots and into the list budget, for as long as the
+    /// returned guard lives. `None` when every list slot is taken; the
+    /// connection then keeps its ordinary slot until it is closed.
+    fn take_list(&self) -> Option<ListSlot<'_>> {
+        self.lists
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |open| {
+                (open < self.max).then_some(open + 1)
+            })
+            .ok()?;
+        self.release();
+        Some(ListSlot(self))
+    }
+}
+
+/// A list socket's slot in `Budget`. Dropping it hands the ordinary slot back,
+/// which the connection's thread then releases as it does for any connection.
+struct ListSlot<'a>(&'a Budget);
+
+impl Drop for ListSlot<'_> {
+    fn drop(&mut self) {
+        self.0.connections.fetch_add(1, Ordering::AcqRel);
+        self.0.lists.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Serving {
@@ -229,8 +574,6 @@ impl Serving {
 pub(crate) struct Server {
     listener: TcpListener,
     context: Arc<Serving>,
-    connections: Arc<AtomicUsize>,
-    max_connections: usize,
     address: SocketAddr,
 }
 
@@ -291,9 +634,8 @@ impl Server {
                 history: HistoryCache::new(config_dir),
                 web,
                 policy: Mutex::new(None),
+                budget: Budget::new(settings.max_connections),
             }),
-            connections: Arc::new(AtomicUsize::new(0)),
-            max_connections: settings.max_connections,
             address,
         })
     }
@@ -324,7 +666,7 @@ impl Server {
             .spawn(move || {
                 for stream in self.listener.incoming() {
                     let Ok(stream) = stream else { continue };
-                    if self.connections.load(Ordering::Relaxed) >= self.max_connections {
+                    if !self.context.budget.admit() {
                         // Refusing is better than queueing: a client that
                         // waits behind a full server looks like a hang.
                         let _ = respond(
@@ -336,17 +678,21 @@ impl Server {
                         );
                         continue;
                     }
-                    self.connections.fetch_add(1, Ordering::Relaxed);
 
                     let context = Arc::clone(&self.context);
-                    let connections = Arc::clone(&self.connections);
-                    thread::Builder::new()
+                    let spawned = thread::Builder::new()
                         .name("alc-remote-conn".to_owned())
                         .spawn(move || {
-                            handle(stream, &context);
-                            connections.fetch_sub(1, Ordering::Relaxed);
-                        })
-                        .ok();
+                            // Keep-alive only while the server has room to
+                            // spare: an idle kept connection holds a slot, and
+                            // a page's WebSocket must never be refused for one.
+                            let room = || context.budget.room();
+                            handle(stream, &context, &room);
+                            context.budget.release();
+                        });
+                    if spawned.is_err() {
+                        self.context.budget.release();
+                    }
                 }
             })
             .ok();
@@ -475,22 +821,66 @@ fn lan_addresses() -> Vec<String> {
     found
 }
 
-fn handle(stream: TcpStream, context: &Serving) {
-    let _ = stream.set_read_timeout(Some(HEAD_TIMEOUT));
+/// Serves one connection: one request, or several in turn when the client
+/// asked to keep the connection open and `room` says there is room for it.
+///
+/// Only a request that was answered in full, asked for keep-alive, and left
+/// nothing behind it in the read buffer is followed by another. Anything
+/// else - an error, a refusal, a pipelined request - closes, because past
+/// that point where the next request starts is no longer known for certain.
+fn handle(stream: TcpStream, context: &Serving, room: &dyn Fn() -> bool) {
     let _ = stream.set_nodelay(true);
+    // Every answer and every WebSocket frame on this connection, the
+    // handshake included. See `WRITE_STALL`.
+    let _ = stream.set_write_timeout(Some(WRITE_STALL));
+    let mut first = true;
+    loop {
+        if !first && !await_next_request(&stream) {
+            return;
+        }
+        first = false;
+        if !handle_one(&stream, context, room) {
+            return;
+        }
+    }
+}
+
+/// Waits, at most `KEEP_ALIVE_IDLE`, for the next request on a kept
+/// connection. False when the peer closed it or stayed quiet.
+fn await_next_request(stream: &TcpStream) -> bool {
+    if stream.set_read_timeout(Some(KEEP_ALIVE_IDLE)).is_err() {
+        return false;
+    }
+    matches!(stream.peek(&mut [0_u8; 1]), Ok(read) if read > 0)
+}
+
+/// Whether the request asked for the connection to stay open. Opt-in rather
+/// than HTTP/1.1's default: every browser sends `Connection: keep-alive`, and
+/// a hand-made client that reads to the end of the stream keeps working.
+fn wants_keep_alive(request: &Request) -> bool {
+    request.header("connection").is_some_and(|value| {
+        let tokens = || value.split(',').map(str::trim);
+        tokens().any(|token| token.eq_ignore_ascii_case("keep-alive"))
+            && !tokens().any(|token| token.eq_ignore_ascii_case("close"))
+    })
+}
+
+/// Serves one request. True when the connection may carry another.
+fn handle_one(stream: &TcpStream, context: &Serving, room: &dyn Fn() -> bool) -> bool {
+    let _ = stream.set_read_timeout(Some(HEAD_TIMEOUT));
 
     // The head is PEEKED rather than read, so a WebSocket upgrade can be
     // handed to tungstenite with the handshake still sitting in the socket
     // where it expects to find it.
-    let Some(head) = peek_head(&stream) else {
+    let Some(head) = peek_head(stream) else {
         let _ = respond(
-            &stream,
+            stream,
             400,
             "text/plain; charset=utf-8",
             None,
             b"bad request",
         );
-        return;
+        return false;
     };
     // A cheap look, only to choose a branch. Both branches then parse the
     // request properly and run the same guard, so this decides nothing on
@@ -500,50 +890,57 @@ fn handle(stream: TcpStream, context: &Serving) {
         // request and can be parsed and guarded as it stands.
         let Ok(peeked) = read_request(&mut BufReader::new(Cursor::new(&head))) else {
             let _ = respond(
-                &stream,
+                stream,
                 400,
                 "text/plain; charset=utf-8",
                 None,
                 b"bad request",
             );
-            return;
+            return false;
         };
         if let Err(denied) = context.guard.check(&peeked, true) {
-            refuse(&stream, denied);
-            return;
+            refuse(stream, denied);
+            return false;
         }
-        serve_websocket(stream, &peeked, context);
-        return;
+        // The socket ends with the WebSocket either way.
+        if let Ok(owned) = stream.try_clone() {
+            serve_websocket(owned, &peeked, context);
+        }
+        return false;
     }
 
     // Everything else is read properly off the socket, body included. The
     // peek above only decided which of these two paths to take: a POST's
     // body is not in the head, and parsing the head alone would answer a
     // perfectly good request with "bad request".
-    let mut reader = BufReader::new(&stream);
+    let mut reader = BufReader::new(stream);
     let request = match read_request(&mut reader) {
         Ok(request) => request,
         Err(_) => {
             let _ = respond(
-                &stream,
+                stream,
                 400,
                 "text/plain; charset=utf-8",
                 None,
                 b"bad request",
             );
-            return;
+            return false;
         }
     };
 
     let grade = match context.guard.check(&request, is_public(&request.path)) {
         Ok(grade) => grade,
         Err(denied) => {
-            refuse(&stream, denied);
-            return;
+            refuse(stream, denied);
+            return false;
         }
     };
 
-    let _ = serve_http(&stream, &request, grade, context);
+    // Bytes already buffered past this request are a pipelined one, which
+    // this server does not serve: say `close` and mean it.
+    let keep_alive = wants_keep_alive(&request) && reader.buffer().is_empty() && room();
+    let exchange = Exchange { stream, keep_alive };
+    serve_http(&exchange, &request, grade, context).is_ok() && keep_alive
 }
 
 /// Whether the peeked head is a WebSocket handshake.
@@ -622,7 +1019,7 @@ fn find_head_end(bytes: &[u8]) -> Option<usize> {
 }
 
 fn serve_http(
-    stream: &TcpStream,
+    stream: &Exchange<'_>,
     request: &Request,
     grade: Option<Grade>,
     context: &Serving,
@@ -800,18 +1197,34 @@ fn serve_http(
         // The index carries the hash of every enabled mod's script, so the
         // page may run those exact bytes inline and nothing else. Read per
         // request: an edited mod is picked up by a reload, with no restart.
-        if asset.path == "/" {
+        //
+        // Every file is `no-cache` under a tag of its bytes: a reload asks
+        // and is told `304`, and a new alc's files have new tags. The index's
+        // tag covers its policy too, so a mod switched on or off is a new
+        // index even though the file is the same.
+        let (policy, tag) = if asset.path == "/" {
             let policy = context.policy();
-            return respond_with_policy(
-                stream,
-                200,
-                asset.content_type,
-                Some("gzip"),
-                asset.gzipped,
-                &policy,
-            );
-        }
-        return respond(stream, 200, asset.content_type, Some("gzip"), asset.gzipped);
+            let tag = assets::strong_etag(&[assets::etag(asset).as_bytes(), policy.as_bytes()]);
+            (policy, tag)
+        } else {
+            (
+                web::content_security_policy(&[]),
+                assets::etag(asset).to_owned(),
+            )
+        };
+        let not_modified = matches_tag(request, &tag);
+        return send(
+            stream,
+            &Head {
+                status: if not_modified { 304 } else { 200 },
+                content_type: asset.content_type,
+                encoding: Some("gzip"),
+                policy: &policy,
+                cache: "no-cache",
+                etag: Some(&tag),
+            },
+            if not_modified { b"" } else { asset.gzipped },
+        );
     }
 
     match request.path.as_str() {
@@ -830,13 +1243,13 @@ fn serve_http(
                 "agents": CAPS,
                 "ceiling": context.ceiling,
             }))?;
-            respond(stream, 200, "application/json; charset=utf-8", None, &body)
+            respond_json(stream, request, &body)
         }
         "/api/sessions" => {
             // Reached only with a token: `is_public` does not list it.
             debug_assert!(grade.is_some());
             let body = serde_json::to_vec(&registry.cards())?;
-            respond(stream, 200, "application/json; charset=utf-8", None, &body)
+            respond_json(stream, request, &body)
         }
         // Answered for both grades rather than refused for one: the page
         // forgets its token on any 401 or 403, so a refusal here would log a
@@ -859,7 +1272,7 @@ fn serve_http(
                     return respond(stream, 500, "application/json; charset=utf-8", None, &body);
                 }
             };
-            respond(stream, 200, "application/json; charset=utf-8", None, &body)
+            respond_json(stream, request, &body)
         }
         "/api/usage/history" => {
             debug_assert!(grade.is_some());
@@ -877,13 +1290,7 @@ fn serve_http(
             };
             let zone = request.query_param("tz").unwrap_or_default();
             match context.history.history(days, &zone) {
-                Ok(history) => respond(
-                    stream,
-                    200,
-                    "application/json; charset=utf-8",
-                    None,
-                    &serde_json::to_vec(&history)?,
-                ),
+                Ok(history) => respond_json(stream, request, &serde_json::to_vec(&history)?),
                 // Fixed text for the same reason as /api/usage: the error
                 // can quote a config file.
                 Err(_) => {
@@ -919,10 +1326,10 @@ fn serve_http(
                 "hub": {
                     "version": env!("CARGO_PKG_VERSION"),
                     "ceiling": context.ceiling,
-                    "sessions": registry.cards().len(),
+                    "sessions": registry.count(),
                 },
             }))?;
-            respond(stream, 200, "application/json; charset=utf-8", None, &body)
+            respond_json(stream, request, &body)
         }
         // A background image, for both grades: a viewer sees the page the
         // operator made. Served to `fetch` with the token and drawn from a
@@ -1028,7 +1435,7 @@ fn serve_http(
             match registry.get(id) {
                 Some(session) => {
                     let body = serde_json::to_vec(&session.card())?;
-                    respond(stream, 200, "application/json; charset=utf-8", None, &body)
+                    respond_json(stream, request, &body)
                 }
                 None => respond(
                     stream,
@@ -1043,64 +1450,165 @@ fn serve_http(
     }
 }
 
+/// Where a response goes, and whether the connection is kept open after it.
+/// A bare socket - an early refusal, a 503 - always closes.
+trait Reply {
+    fn stream(&self) -> &TcpStream;
+    fn keep_alive(&self) -> bool {
+        false
+    }
+}
+
+impl Reply for TcpStream {
+    fn stream(&self) -> &TcpStream {
+        self
+    }
+}
+
+/// One request's answer on a connection that may carry another request.
+struct Exchange<'a> {
+    stream: &'a TcpStream,
+    keep_alive: bool,
+}
+
+impl Reply for Exchange<'_> {
+    fn stream(&self) -> &TcpStream {
+        self.stream
+    }
+    fn keep_alive(&self) -> bool {
+        self.keep_alive
+    }
+}
+
+/// Everything about a response but its body.
+struct Head<'a> {
+    status: u16,
+    content_type: &'a str,
+    encoding: Option<&'a str>,
+    policy: &'a str,
+    /// `no-store` for every answer that needed a token, so none of them is
+    /// written to a browser's disk; `no-cache` for the public page files,
+    /// which a browser keeps and revalidates against `etag`.
+    cache: &'a str,
+    etag: Option<&'a str>,
+}
+
 fn respond(
-    stream: &TcpStream,
+    out: &impl Reply,
     status: u16,
     content_type: &str,
     encoding: Option<&str>,
     body: &[u8],
 ) -> Result<()> {
-    respond_with_policy(
-        stream,
-        status,
-        content_type,
-        encoding,
+    let policy = web::content_security_policy(&[]);
+    send(
+        out,
+        &Head {
+            status,
+            content_type,
+            encoding,
+            policy: &policy,
+            cache: "no-store",
+            etag: None,
+        },
         body,
-        &web::content_security_policy(&[]),
     )
 }
 
-/// `respond`, with the page's own policy: the index is the one response
-/// whose policy names the mods' script hashes.
-fn respond_with_policy(
-    stream: &TcpStream,
-    status: u16,
-    content_type: &str,
-    encoding: Option<&str>,
-    body: &[u8],
-    policy: &str,
-) -> Result<()> {
+/// A JSON answer to a GET, tagged with a strong validator over its body.
+///
+/// The page polls several of these on a timer and the answer is usually the
+/// one it already has, so a request naming the current tag in
+/// `If-None-Match` is answered `304` with no body. Still `no-store`: the page
+/// keeps its own copy, a browser's disk keeps none.
+fn respond_json(out: &impl Reply, request: &Request, body: &[u8]) -> Result<()> {
+    let tag = assets::strong_etag(&[body]);
+    let policy = web::content_security_policy(&[]);
+    let not_modified = matches_tag(request, &tag);
+    send(
+        out,
+        &Head {
+            status: if not_modified { 304 } else { 200 },
+            content_type: "application/json; charset=utf-8",
+            encoding: None,
+            policy: &policy,
+            cache: "no-store",
+            etag: Some(&tag),
+        },
+        if not_modified { b"" } else { body },
+    )
+}
+
+/// Whether `If-None-Match` names `tag`. Compared weakly, as RFC 9110 has
+/// it for this header, so a `W/` prefix a proxy added still matches.
+fn matches_tag(request: &Request, tag: &str) -> bool {
+    request.header("if-none-match").is_some_and(|value| {
+        value.trim() == "*"
+            || value.split(',').any(|candidate| {
+                let candidate = candidate.trim();
+                candidate.strip_prefix("W/").unwrap_or(candidate) == tag
+            })
+    })
+}
+
+/// Writes a response. A `304` carries the headers a `200` would, but no
+/// body and no length.
+fn send(out: &impl Reply, head: &Head<'_>, body: &[u8]) -> Result<()> {
+    let status = head.status;
     let reason = match status {
         200 => "OK",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
         _ => "Error",
     };
-    let mut head = format!(
+    let mut text = format!(
         "HTTP/1.1 {status} {reason}\r\n\
-         content-type: {content_type}\r\n\
-         content-length: {}\r\n\
-         cache-control: no-store\r\n\
+         content-type: {}\r\n",
+        head.content_type
+    );
+    if status != 304 {
+        text.push_str(&format!("content-length: {}\r\n", body.len()));
+    }
+    text.push_str(&format!(
+        "cache-control: {}\r\n\
          referrer-policy: no-referrer\r\n\
          x-content-type-options: nosniff\r\n\
          x-frame-options: DENY\r\n\
-         content-security-policy: {policy}\r\n\
-         connection: close\r\n",
-        body.len()
-    );
-    if let Some(encoding) = encoding {
-        head.push_str(&format!("content-encoding: {encoding}\r\n"));
+         content-security-policy: {}\r\n",
+        head.cache, head.policy
+    ));
+    if let Some(tag) = head.etag {
+        text.push_str(&format!("etag: {tag}\r\n"));
     }
-    head.push_str("\r\n");
+    if out.keep_alive() {
+        text.push_str(&format!(
+            "connection: keep-alive\r\nkeep-alive: timeout={}\r\n",
+            KEEP_ALIVE_IDLE.as_secs()
+        ));
+    } else {
+        text.push_str("connection: close\r\n");
+    }
+    if let Some(encoding) = head.encoding {
+        text.push_str(&format!("content-encoding: {encoding}\r\n"));
+    }
+    text.push_str("\r\n");
 
-    let mut stream = stream;
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(body)?;
+    let mut stream = out.stream();
+    stream.write_all(text.as_bytes())?;
+    if status != 304 {
+        // In pieces, so the write timeout bounds a stalled peer and not a
+        // large answer on a slow link.
+        for piece in body.chunks(WRITE_CHUNK) {
+            stream.write_all(piece)?;
+        }
+    }
     stream.flush()?;
     Ok(())
 }
@@ -1114,6 +1622,9 @@ fn respond_with_policy(
 fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving) {
     let registry = &*context.registry;
     let guard = &context.guard;
+    if request.query_param("list").is_some() {
+        return serve_list(stream, context);
+    }
     let Some(id) = request.query_param("session") else {
         return;
     };
@@ -1121,11 +1632,12 @@ fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving) {
     // would answer "does this session exist" to an unauthenticated peer,
     // because a real id completes the upgrade and a made-up one drops the
     // connection outright.
-    let Ok(mut socket) = tungstenite::accept(stream) else {
+    let Ok(mut socket) = tungstenite::accept(WsStream::direct(stream)) else {
         return;
     };
     let _ = socket
         .get_ref()
+        .tcp
         .set_read_timeout(Some(Duration::from_secs(20)));
 
     // The token is the first frame or the connection ends. Nothing about
@@ -1198,97 +1710,469 @@ fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving) {
     }
     let _ = socket.flush();
 
-    let _ = socket.get_ref().set_read_timeout(Some(WS_TICK));
-
-    let mut last_ping = Instant::now();
-    let mut last_seen = Instant::now();
-
-    loop {
-        if last_seen.elapsed() > PONG_DEADLINE {
-            break;
-        }
-        if last_ping.elapsed() >= PING_EVERY {
-            last_ping = Instant::now();
-            if let Ok(rendered) = serde_json::to_string(&ServerFrame::Ping)
-                && socket.send(Message::Text(rendered.into())).is_err()
-            {
-                break;
-            }
-        }
-
-        // Drain everything queued for this viewer first, so output is never
-        // held behind a read that is only waiting for a keystroke.
-        let mut closed = false;
-        while let Ok(frame) = subscription.rx.try_recv() {
-            let sent = match &*frame {
-                Frame::Binary(bytes) => socket.send(Message::Binary(bytes.clone().into())),
-                Frame::Text(text) => socket.send(Message::Text(text.clone().into())),
-                Frame::Close => {
-                    closed = true;
-                    break;
-                }
-            };
-            if sent.is_err() {
-                closed = true;
-                break;
-            }
-        }
-        if socket.flush().is_err() {
-            break;
-        }
-        if closed {
-            let _ = socket.close(None);
-            let _ = socket.flush();
-            break;
-        }
-
-        // Dropped output is repaired with the current screen rather than a
-        // replay: the screen is both smaller and more use than a backlog.
-        if subscription.handle.take_lagging() {
-            let frame = session.catch_up(None);
-            if socket.send(Message::Binary(frame.into())).is_err() {
-                break;
-            }
-            let notice = ServerFrame::Notice {
-                level: NoticeLevel::Info,
-                message: "this view fell behind and was refreshed".to_owned(),
-            };
-            if let Ok(rendered) = serde_json::to_string(&notice) {
-                let _ = socket.send(Message::Text(rendered.into()));
-            }
-        }
-
-        match socket.read() {
-            Ok(Message::Text(text)) => {
-                last_seen = Instant::now();
-                if let Ok(frame) = serde_json::from_str::<ClientFrame>(&text)
-                    && !apply(&session, viewer, frame, grade)
-                {
-                    let notice = ServerFrame::Notice {
-                        level: NoticeLevel::Warn,
-                        message: "this link can watch but not type".to_owned(),
-                    };
-                    if let Ok(rendered) = serde_json::to_string(&notice) {
-                        let _ = socket.send(Message::Text(rendered.into()));
-                    }
-                }
-            }
-            Ok(Message::Close(_)) => break,
-            Ok(_) => last_seen = Instant::now(),
-            Err(tungstenite::Error::Io(error))
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
-            Err(_) => break,
-        }
-    }
+    let crate::remote::fanout::Subscription { rx, handle } = subscription;
+    let attached = SessionViewer {
+        session: &session,
+        viewer,
+        grade,
+        handle,
+    };
+    drive(socket, rx, &attached, PACE);
 
     // A page that fitted a plain session to itself and then went away would
     // otherwise leave the launching terminal drawing for the page's size. A
     // `--mux` session stays at its size; see `Session::viewer_left`.
     let _ = session.viewer_left(viewer);
     session.unsubscribe(viewer);
+    // Dropping the handle drops the last sender of this viewer's queue, which
+    // is what ends the thread forwarding it.
+    drop(attached);
+}
+
+/// The session list's socket (`/ws?list=1`): every page holds one, on every
+/// pane, and is sent the whole list on connecting and again whenever it
+/// changes (`listing`). Authenticated exactly as a session's socket is, and
+/// open to either grade, as `/api/sessions` is. It carries no session, so it
+/// is not a viewer of any and never shows in a card's viewer count.
+fn serve_list(stream: TcpStream, context: &Serving) {
+    // Its own budget, so it never takes a slot from a session's socket or a
+    // request (see `Budget`). Refused before the handshake, as a full server
+    // refuses any connection; the page falls back to polling the list.
+    let Some(_slot) = context.budget.take_list() else {
+        let _ = respond(
+            &stream,
+            503,
+            "text/plain; charset=utf-8",
+            None,
+            b"too many connections",
+        );
+        return;
+    };
+    let Ok(mut socket) = tungstenite::accept(WsStream::direct(stream)) else {
+        return;
+    };
+    let _ = socket
+        .get_ref()
+        .tcp
+        .set_read_timeout(Some(Duration::from_secs(20)));
+    let authenticated = match socket.read() {
+        Ok(Message::Text(text)) => match serde_json::from_str::<ClientFrame>(&text) {
+            Ok(ClientFrame::Auth { token, .. }) => context.guard.grade_token(&token).is_some(),
+            _ => false,
+        },
+        _ => false,
+    };
+    if !authenticated {
+        let _ = socket.close(None);
+        let _ = socket.flush();
+        return;
+    }
+    let feed = ListFeed::new(Arc::clone(&context.registry));
+    let listener = ListListener(Arc::clone(&feed));
+    drive(socket, Arc::clone(&feed), &listener, PACE);
+    feed.close();
+}
+
+/// The page's side of a list socket: it can only ask for the list again.
+struct ListListener(Arc<ListFeed>);
+
+impl Attached for ListListener {
+    fn apply(&self, frame: ClientFrame) -> bool {
+        if matches!(frame, ClientFrame::List) {
+            self.0.ask();
+        }
+        true
+    }
+
+    fn take_lagging(&self) -> bool {
+        false
+    }
+
+    fn screen(&self) -> Vec<u8> {
+        Vec::new()
+    }
+}
+
+/// How a WebSocket's owning thread is paced. Only the keepalive runs on a
+/// clock; output and input wake the thread as they arrive.
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    ping_every: Duration,
+    pong_deadline: Duration,
+    /// How long a write may make no progress; see `WRITE_STALL`.
+    write_stall: Duration,
+}
+
+const PACE: Pace = Pace {
+    ping_every: PING_EVERY,
+    pong_deadline: PONG_DEADLINE,
+    write_stall: WRITE_STALL,
+};
+
+/// What wakes a WebSocket's owning thread.
+enum Wake {
+    /// Bytes the page sent, as read off the socket.
+    Inbound(Vec<u8>),
+    /// The page's side of the socket closed or failed.
+    InboundEnded,
+    /// A frame for this viewer from the session.
+    Output(Arc<Frame>),
+}
+
+/// The socket as tungstenite sees it.
+///
+/// It reads the socket directly through the handshake and the auth frame.
+/// Once `drive` takes over it reads only bytes a reader thread has already
+/// taken off the socket and handed over, and says `WouldBlock` when there
+/// are none - tungstenite's non-blocking mode, which keeps a partly received
+/// frame across calls. Writes always go straight to the socket.
+struct WsStream {
+    tcp: TcpStream,
+    inbound: Option<std::collections::VecDeque<u8>>,
+}
+
+impl WsStream {
+    fn direct(tcp: TcpStream) -> Self {
+        Self { tcp, inbound: None }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        self.inbound
+            .get_or_insert_with(std::collections::VecDeque::new)
+            .extend(bytes);
+    }
+}
+
+impl std::io::Read for WsStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match &mut self.inbound {
+            None => (&self.tcp).read(buf),
+            // Empty is "nothing yet", never end of stream: the reader
+            // thread reports the end separately.
+            Some(queue) if queue.is_empty() => Err(std::io::ErrorKind::WouldBlock.into()),
+            Some(queue) => queue.read(buf),
+        }
+    }
+}
+
+impl Write for WsStream {
+    /// At most `WRITE_CHUNK` at a time, so the socket's write timeout bounds
+    /// a peer that stopped reading rather than a large frame on a slow link.
+    /// tungstenite keeps whatever a short write leaves for the next one.
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        (&self.tcp).write(&buf[..buf.len().min(WRITE_CHUNK)])
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        (&self.tcp).flush()
+    }
+}
+
+/// The session side of one viewer's socket, as `pump` needs it.
+trait Attached {
+    /// Applies one client frame. False when the frame needed operator rights
+    /// the connection does not have.
+    fn apply(&self, frame: ClientFrame) -> bool;
+    /// Takes the flag saying this viewer's queue overflowed.
+    fn take_lagging(&self) -> bool;
+    /// The frame that redraws this viewer's whole screen.
+    fn screen(&self) -> Vec<u8>;
+}
+
+struct SessionViewer<'a> {
+    session: &'a Session,
+    viewer: u64,
+    grade: Grade,
+    handle: Arc<crate::remote::fanout::Subscriber>,
+}
+
+impl Attached for SessionViewer<'_> {
+    fn apply(&self, frame: ClientFrame) -> bool {
+        apply(self.session, self.viewer, frame, self.grade)
+    }
+
+    fn take_lagging(&self) -> bool {
+        self.handle.take_lagging()
+    }
+
+    fn screen(&self) -> Vec<u8> {
+        self.session.catch_up(None)
+    }
+}
+
+/// What `pump` reports when it ends.
+#[derive(Default)]
+struct Pumped {
+    /// How many times the owning thread woke, timeouts included.
+    wakes: u64,
+}
+
+/// Runs one viewer's socket until either side ends it.
+///
+/// One thread still owns the WebSocket in both directions. Splitting the
+/// WebSocket itself would be wrong: tungstenite answers pings and close
+/// frames from inside `read`, so a second writer on it interleaves with
+/// those replies and corrupts the stream at teardown. What moves to other
+/// threads is only the waiting: one blocks on the socket and hands the raw
+/// bytes over, one blocks on this viewer's output queue and hands each frame
+/// over, and the owner sleeps on the single channel both feed. Output is
+/// therefore written as soon as it is produced, and an idle connection
+/// wakes for nothing but the keepalive.
+fn drive(
+    mut socket: tungstenite::WebSocket<WsStream>,
+    output: impl crate::remote::fanout::Frames,
+    attached: &impl Attached,
+    pace: Pace,
+) -> Pumped {
+    let Ok(reading) = socket.get_ref().tcp.try_clone() else {
+        return Pumped::default();
+    };
+    let (wake, wakes) = std::sync::mpsc::sync_channel::<Wake>(WAKE_DEPTH);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    // What ends the reader thread: normally the page closing its side after
+    // the close handshake, which ends the read at once. The read timeout is
+    // the backstop for a page that vanished: the thread looks at `stop` at
+    // least once per keepalive period. (The shutdown below sends the FIN,
+    // but on Windows it does not wake a read blocked on a cloned handle, so
+    // nothing here relies on it doing so.)
+    let _ = reading.set_read_timeout(Some(pace.ping_every));
+    // A page that stops reading ends here rather than holding this thread,
+    // its connection slot and any size it held for ever. The socket's own
+    // option, so the clone above shares it. A write that times out is an
+    // error like any other, and the viewer is let go the usual way.
+    let _ = socket
+        .get_ref()
+        .tcp
+        .set_write_timeout(Some(pace.write_stall));
+    // From here on tungstenite reads only what the reader thread hands over.
+    socket.get_mut().push(&[]);
+
+    let reader_wake = wake.clone();
+    let reader_stop = Arc::clone(&stop);
+    let reader = thread::Builder::new()
+        .name("alc-ws-read".to_owned())
+        .spawn(move || read_socket(&reading, &reader_wake, &reader_stop));
+    let forwarder = thread::Builder::new()
+        .name("alc-ws-out".to_owned())
+        .spawn(move || {
+            while let Some(frame) = output.next_frame() {
+                if wake.send(Wake::Output(frame)).is_err() {
+                    break;
+                }
+            }
+        });
+
+    let pumped = if reader.is_ok() && forwarder.is_ok() {
+        pump(&mut socket, &wakes, attached, pace)
+    } else {
+        Pumped::default()
+    };
+
+    stop.store(true, Ordering::Release);
+    let _ = socket.get_ref().tcp.shutdown(std::net::Shutdown::Both);
+    pumped
+}
+
+/// The reader thread: hands every chunk read off the socket to the owner.
+fn read_socket(
+    tcp: &TcpStream,
+    wake: &std::sync::mpsc::SyncSender<Wake>,
+    stop: &std::sync::atomic::AtomicBool,
+) {
+    let mut buffer = vec![0_u8; 16 * 1024];
+    let mut tcp = tcp;
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        match std::io::Read::read(&mut tcp, &mut buffer) {
+            Ok(0) => {
+                let _ = wake.send(Wake::InboundEnded);
+                return;
+            }
+            Ok(read) => {
+                if wake.send(Wake::Inbound(buffer[..read].to_vec())).is_err() {
+                    return;
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => {
+                let _ = wake.send(Wake::InboundEnded);
+                return;
+            }
+        }
+    }
+}
+
+/// The owning thread's loop: sleeps until something arrives or the
+/// keepalive is due, handles everything already queued, then flushes once.
+fn pump(
+    socket: &mut tungstenite::WebSocket<WsStream>,
+    wakes: &std::sync::mpsc::Receiver<Wake>,
+    attached: &impl Attached,
+    pace: Pace,
+) -> Pumped {
+    use std::sync::mpsc::RecvTimeoutError;
+
+    let mut pumped = Pumped::default();
+    let mut last_ping = Instant::now();
+    let mut last_seen = Instant::now();
+    // The page asked for its whole screen (`ClientFrame::Screen`).
+    let mut wants_screen = false;
+
+    // Frames that arrived with the auth frame are already in tungstenite's
+    // buffer, ahead of anything the reader thread will hand over.
+    if !read_inbound(socket, attached, &mut last_seen, &mut wants_screen) {
+        return pumped;
+    }
+
+    loop {
+        if last_seen.elapsed() > pace.pong_deadline {
+            break;
+        }
+        if last_ping.elapsed() >= pace.ping_every {
+            last_ping = Instant::now();
+            if write_json(socket, &ServerFrame::Ping).is_err() {
+                break;
+            }
+        }
+        if socket.flush().is_err() {
+            break;
+        }
+
+        let wait = pace
+            .ping_every
+            .saturating_sub(last_ping.elapsed())
+            .min(pace.pong_deadline.saturating_sub(last_seen.elapsed()))
+            .max(Duration::from_millis(1));
+        let first = wakes.recv_timeout(wait);
+        pumped.wakes += 1;
+        let mut next = match first {
+            Ok(wake) => Some(wake),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+
+        let mut handled = 0;
+        let mut over = false;
+        while let Some(wake) = next.take() {
+            match wake {
+                Wake::Output(frame) => {
+                    let written = match &*frame {
+                        Frame::Binary(bytes) => socket.write(Message::Binary(bytes.clone().into())),
+                        Frame::Text(text) => socket.write(Message::Text(text.clone().into())),
+                        Frame::Close => {
+                            let _ = socket.close(None);
+                            let _ = socket.flush();
+                            over = true;
+                            Ok(())
+                        }
+                    };
+                    over |= written.is_err();
+                }
+                Wake::Inbound(bytes) => {
+                    socket.get_mut().push(&bytes);
+                    over = !read_inbound(socket, attached, &mut last_seen, &mut wants_screen);
+                }
+                Wake::InboundEnded => over = true,
+            }
+            if over {
+                break;
+            }
+            handled += 1;
+            if handled < WAKE_BATCH {
+                next = wakes.try_recv().ok();
+            }
+        }
+        if over || socket.flush().is_err() {
+            break;
+        }
+
+        // Dropped output is repaired with the current screen rather than a
+        // replay: the screen is both smaller and more use than a backlog.
+        // A queue overflows only while it is full, so frames still in it
+        // wake this thread after the flag is set and it is never missed.
+        // A page that asked for its screen is answered the same way, after
+        // everything already written: the snapshot carries the sequence it
+        // is up to date with, and the page drops any frame at or below it
+        // that was still queued here.
+        let lagging = attached.take_lagging();
+        if lagging || std::mem::take(&mut wants_screen) {
+            let screen = attached.screen();
+            if !screen.is_empty() && socket.send(Message::Binary(screen.into())).is_err() {
+                break;
+            }
+            // Only the hub's own overflow is told: a page that asked knows.
+            if lagging {
+                let notice = ServerFrame::Notice {
+                    level: NoticeLevel::Info,
+                    message: "this view fell behind and was refreshed".to_owned(),
+                };
+                let _ = write_json(socket, &notice);
+            }
+        }
+    }
+    pumped
+}
+
+/// Handles every client frame tungstenite can decode from what has arrived.
+/// False when the connection is over.
+fn read_inbound(
+    socket: &mut tungstenite::WebSocket<WsStream>,
+    attached: &impl Attached,
+    last_seen: &mut Instant,
+    wants_screen: &mut bool,
+) -> bool {
+    loop {
+        match socket.read() {
+            Ok(Message::Text(text)) => {
+                *last_seen = Instant::now();
+                let frame = serde_json::from_str::<ClientFrame>(&text);
+                if matches!(frame, Ok(ClientFrame::Screen)) {
+                    // Answered by `pump` once what is already queued has
+                    // been written, so the screen follows it on the socket.
+                    *wants_screen = true;
+                } else if let Ok(frame) = frame
+                    && !attached.apply(frame)
+                {
+                    let notice = ServerFrame::Notice {
+                        level: NoticeLevel::Warn,
+                        message: "this link can watch but not type".to_owned(),
+                    };
+                    let _ = write_json(socket, &notice);
+                }
+            }
+            Ok(Message::Close(_)) => {
+                // Sends the close reply tungstenite queued.
+                let _ = socket.flush();
+                return false;
+            }
+            Ok(_) => *last_seen = Instant::now(),
+            Err(tungstenite::Error::Io(error))
+                if error.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                return true;
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+fn write_json(
+    socket: &mut tungstenite::WebSocket<WsStream>,
+    frame: &ServerFrame,
+) -> tungstenite::Result<()> {
+    match serde_json::to_string(frame) {
+        Ok(rendered) => socket.write(Message::Text(rendered.into())),
+        Err(_) => Ok(()),
+    }
 }
 
 /// The page folder's write routes. `Ok(None)` is a 404; an error is a 400
@@ -1427,7 +2311,8 @@ fn apply(session: &Session, viewer: u64, frame: ClientFrame, grade: Grade) -> bo
             }
             let _ = session.release_viewer(Some(viewer));
         }
-        ClientFrame::Auth { .. } | ClientFrame::Pong => {}
+        // `Screen` is answered by the connection itself (`read_inbound`).
+        ClientFrame::Auth { .. } | ClientFrame::Pong | ClientFrame::List | ClientFrame::Screen => {}
     }
     true
 }
@@ -1435,6 +2320,7 @@ fn apply(session: &Session, viewer: u64, frame: ClientFrame, grade: Grade) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     fn bound(bind: Bind, lan_requested: bool) -> (tempfile::TempDir, Server) {
         let secrets = Secrets {
@@ -1501,6 +2387,1224 @@ mod tests {
         assert!(url.contains("/#k="), "{url}");
         let (before, _) = url.split_once('#').unwrap();
         assert!(!before.contains(&secrets.operator), "{url}");
+    }
+
+    const OPERATOR: &str = "operator-token-for-tests-0000";
+
+    fn parse(head: &str) -> Request {
+        read_request(&mut BufReader::new(Cursor::new(head.as_bytes()))).unwrap()
+    }
+
+    /// A served hub with no sessions: enough for every route that does not
+    /// need a running agent, on every platform.
+    fn serving() -> (tempfile::TempDir, SocketAddr) {
+        let (temp, server) = bound(Bind::Loopback, false);
+        let address = server.address();
+        server.serve();
+        (temp, address)
+    }
+
+    struct Answer {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    }
+
+    impl Answer {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        }
+    }
+
+    /// Sends one request on `stream` and reads exactly one response, by its
+    /// length, so the connection can carry another.
+    fn ask(stream: &mut TcpStream, head: &str) -> Answer {
+        stream.write_all(head.as_bytes()).unwrap();
+        let mut raw = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !raw.ends_with(b"\r\n\r\n") {
+            assert_eq!(stream.read(&mut byte).unwrap(), 1, "closed mid-head");
+            raw.push(byte[0]);
+        }
+        let text = String::from_utf8(raw).unwrap();
+        let mut lines = text.split("\r\n");
+        let status = lines
+            .next()
+            .unwrap()
+            .split(' ')
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let headers: Vec<(String, String)> = lines
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_owned()))
+            .collect();
+        let length = headers
+            .iter()
+            .find(|(name, _)| name == "content-length")
+            .map_or(0, |(_, value)| value.parse().unwrap());
+        let mut body = vec![0_u8; length];
+        stream.read_exact(&mut body).unwrap();
+        Answer {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    fn connect(address: SocketAddr) -> TcpStream {
+        let stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        stream
+    }
+
+    fn get(address: SocketAddr, path: &str, extra: &str) -> String {
+        format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{extra}\r\n",
+            address.port()
+        )
+    }
+
+    #[test]
+    fn an_if_none_match_is_compared_weakly_and_accepts_a_list() {
+        let tag = "\"abc\"";
+        let with =
+            |value: &str| parse(&format!("GET / HTTP/1.1\r\nIf-None-Match: {value}\r\n\r\n"));
+        assert!(matches_tag(&with("\"abc\""), tag));
+        assert!(matches_tag(&with("W/\"abc\""), tag));
+        assert!(matches_tag(&with("\"x\", \"abc\""), tag));
+        assert!(matches_tag(&with("*"), tag));
+        assert!(!matches_tag(&with("\"abd\""), tag));
+        assert!(!matches_tag(&parse("GET / HTTP/1.1\r\n\r\n"), tag));
+    }
+
+    #[test]
+    fn keep_alive_is_opt_in() {
+        let with = |value: &str| parse(&format!("GET / HTTP/1.1\r\nConnection: {value}\r\n\r\n"));
+        assert!(wants_keep_alive(&with("keep-alive")));
+        assert!(wants_keep_alive(&with("Keep-Alive")));
+        assert!(!wants_keep_alive(&with("close")));
+        assert!(!wants_keep_alive(&with("keep-alive, close")));
+        assert!(!wants_keep_alive(&parse("GET / HTTP/1.1\r\n\r\n")));
+    }
+
+    #[test]
+    fn a_polled_json_route_answers_304_when_the_page_holds_the_current_answer() {
+        let (_temp, address) = serving();
+        let auth = format!("Authorization: Bearer {OPERATOR}\r\nConnection: close\r\n");
+        for path in ["/api/sessions", "/api/web", "/api/caps"] {
+            let full = ask(&mut connect(address), &get(address, path, &auth));
+            assert_eq!(full.status, 200, "{path}");
+            assert!(!full.body.is_empty(), "{path}");
+            let tag = full.header("etag").expect("tagged").to_owned();
+            // Still kept off a browser's disk: the page keeps its own copy.
+            assert_eq!(full.header("cache-control"), Some("no-store"), "{path}");
+
+            let again = ask(
+                &mut connect(address),
+                &get(address, path, &format!("{auth}If-None-Match: {tag}\r\n")),
+            );
+            assert_eq!(again.status, 304, "{path}");
+            assert!(again.body.is_empty(), "{path}");
+            assert_eq!(again.header("etag"), Some(tag.as_str()), "{path}");
+            assert_eq!(again.header("content-length"), None, "{path}");
+            for header in [
+                "x-content-type-options",
+                "x-frame-options",
+                "referrer-policy",
+                "content-security-policy",
+            ] {
+                assert!(again.header(header).is_some(), "{path} lost {header}");
+            }
+
+            let stale = ask(
+                &mut connect(address),
+                &get(address, path, &format!("{auth}If-None-Match: \"0000\"\r\n")),
+            );
+            assert_eq!(stale.status, 200, "{path}");
+            assert_eq!(stale.body, full.body, "{path}");
+        }
+        // A tag is no way around the token.
+        let refused = ask(
+            &mut connect(address),
+            &get(
+                address,
+                "/api/sessions",
+                "If-None-Match: *\r\nConnection: close\r\n",
+            ),
+        );
+        assert_eq!(refused.status, 401);
+    }
+
+    /// A card the hub pushes (the agent switched model, the session was
+    /// renamed) and the list the page polls must agree: the change is a new
+    /// body, so a page still holding the old one is sent the new one rather
+    /// than told `304` to keep it - which would put the stale model back over
+    /// the pushed card until something else changed.
+    #[test]
+    fn a_pushed_card_change_is_a_new_list_tag_and_the_poll_carries_it() {
+        use crate::launch::{LaunchSpec, SessionGuards};
+        use crate::remote::pty::PtyCommand;
+        use crate::remote::session::SessionSpec;
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+
+        /// Ends the stand-in agent however the test ends.
+        struct Running(Arc<Session>);
+        impl Drop for Running {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+            }
+        }
+
+        let mut spec = LaunchSpec::for_test();
+        spec.model = Some("launch-model".to_owned());
+        #[cfg(windows)]
+        let program = {
+            spec.args = ["/d", "/c", "ping -n 60 127.0.0.1 >nul"]
+                .iter()
+                .map(OsString::from)
+                .collect();
+            PathBuf::from(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()))
+        };
+        #[cfg(not(windows))]
+        let program = {
+            spec.args = ["-c", "sleep 60"].iter().map(OsString::from).collect();
+            PathBuf::from("/bin/sh")
+        };
+        let command = PtyCommand::agent(&program, &spec);
+        let session = Running(
+            Session::start(
+                SessionSpec {
+                    id: "codex-ETAGCARD01".to_owned(),
+                    name: "codex@test".to_owned(),
+                    cols: 80,
+                    rows: 24,
+                    scrollback_bytes: 64 * 1024,
+                    permission: crate::remote::permission::PermState::unknown(),
+                },
+                command,
+                spec,
+                &std::env::temp_dir(),
+                SessionGuards::none(),
+                None,
+            )
+            .unwrap(),
+        );
+        let (_temp, server) = bound(Bind::Loopback, false);
+        let address = server.address();
+        server.registry().insert(Arc::clone(&session.0));
+        server.serve();
+
+        let auth = format!("Authorization: Bearer {OPERATOR}\r\nConnection: close\r\n");
+        let list = |extra: &str| {
+            ask(
+                &mut connect(address),
+                &get(address, "/api/sessions", &format!("{auth}{extra}")),
+            )
+        };
+        let model_in = |answer: &Answer| -> serde_json::Value {
+            let cards: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+            cards[0]["model"].clone()
+        };
+
+        let before = list("");
+        assert_eq!(before.status, 200);
+        assert_eq!(model_in(&before), "launch-model");
+        let old_tag = before.header("etag").unwrap().to_owned();
+        assert_eq!(list(&format!("If-None-Match: {old_tag}\r\n")).status, 304);
+
+        // The change, as the screen watcher reports it: pushed to a viewer.
+        let viewer = session.0.subscribe();
+        assert!(session.0.observe_model(Some("pushed-model"), None));
+        let pushed: Vec<serde_json::Value> = viewer
+            .rx
+            .try_iter()
+            .filter_map(|frame| match frame.as_ref() {
+                Frame::Text(text) => serde_json::from_str(text).ok(),
+                _ => None,
+            })
+            .filter(|value: &serde_json::Value| value["t"] == "card")
+            .collect();
+        assert_eq!(pushed.len(), 1, "{pushed:?}");
+        assert_eq!(pushed[0]["session"]["model"], "pushed-model");
+
+        // The page's next poll still names the old tag: it must be sent the
+        // new body, under a new tag, carrying what was pushed.
+        let after = list(&format!("If-None-Match: {old_tag}\r\n"));
+        assert_eq!(after.status, 200, "a changed card must not be a 304");
+        let new_tag = after.header("etag").unwrap().to_owned();
+        assert_ne!(new_tag, old_tag);
+        assert_eq!(model_in(&after), "pushed-model");
+        // A rename is a card change too.
+        session.0.rename("renamed".to_owned());
+        let renamed = list(&format!("If-None-Match: {new_tag}\r\n"));
+        assert_eq!(renamed.status, 200);
+        let cards: serde_json::Value = serde_json::from_slice(&renamed.body).unwrap();
+        assert_eq!(cards[0]["name"], "renamed");
+        assert_eq!(cards[0]["model"], "pushed-model");
+        // And once nothing changes again, the new tag is a 304.
+        let settled = renamed.header("etag").unwrap().to_owned();
+        assert_eq!(list(&format!("If-None-Match: {settled}\r\n")).status, 304);
+    }
+
+    /// A stand-in agent that sits for a minute, as a session the tests can
+    /// rename, watch and stop. Killed when dropped.
+    struct TestSession(Arc<Session>);
+
+    impl Drop for TestSession {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+        }
+    }
+
+    fn test_session(id: &str) -> TestSession {
+        use crate::launch::{LaunchSpec, SessionGuards};
+        use crate::remote::pty::PtyCommand;
+        use crate::remote::session::SessionSpec;
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+
+        let mut spec = LaunchSpec::for_test();
+        spec.model = Some("launch-model".to_owned());
+        #[cfg(windows)]
+        let program = {
+            spec.args = ["/d", "/c", "ping -n 60 127.0.0.1 >nul"]
+                .iter()
+                .map(OsString::from)
+                .collect();
+            PathBuf::from(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()))
+        };
+        #[cfg(not(windows))]
+        let program = {
+            spec.args = ["-c", "sleep 60"].iter().map(OsString::from).collect();
+            PathBuf::from("/bin/sh")
+        };
+        let command = PtyCommand::agent(&program, &spec);
+        TestSession(
+            Session::start(
+                SessionSpec {
+                    id: id.to_owned(),
+                    name: "codex@test".to_owned(),
+                    cols: 80,
+                    rows: 24,
+                    scrollback_bytes: 64 * 1024,
+                    permission: crate::remote::permission::PermState::unknown(),
+                },
+                command,
+                spec,
+                &std::env::temp_dir(),
+                SessionGuards::none(),
+                None,
+            )
+            .unwrap(),
+        )
+    }
+
+    type ListClient = tungstenite::WebSocket<TcpStream>;
+
+    fn list_socket(address: SocketAddr, token: &str) -> ListClient {
+        let tcp = connect(address);
+        let request = tungstenite::client::IntoClientRequest::into_client_request(format!(
+            "ws://{address}/ws?list=1"
+        ))
+        .unwrap();
+        let mut request = request;
+        request.headers_mut().insert(
+            "Origin",
+            format!("http://{address}").parse().expect("origin header"),
+        );
+        let (mut client, _) = tungstenite::client(request, tcp).unwrap();
+        client
+            .send(Message::Text(
+                format!(r#"{{"t":"auth","token":"{token}"}}"#).into(),
+            ))
+            .unwrap();
+        client
+    }
+
+    /// The next list frame on a list socket, answering pings on the way.
+    fn next_list(client: &mut ListClient) -> serde_json::Value {
+        loop {
+            match client.read().expect("the list socket ended") {
+                Message::Text(text) => {
+                    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if value["t"] == "sessions" {
+                        return value;
+                    }
+                }
+                Message::Close(_) => panic!("the list socket closed"),
+                _ => {}
+            }
+        }
+    }
+
+    /// The pushed session list: a page holding the list socket is sent the
+    /// whole list on connecting, and again - within a few milliseconds, with
+    /// no poll - when a session is added, renamed, switched model, gains a
+    /// viewer, ends or is removed. A list frame never claims a generation its
+    /// cards do not show, which is what lets the page order it against a
+    /// session's own `card` frame.
+    #[test]
+    fn the_session_list_is_pushed_on_connect_and_on_every_change() {
+        let (_temp, server) = bound(Bind::Loopback, false);
+        let address = server.address();
+        let registry = server.registry();
+        server.serve();
+
+        let mut page = list_socket(address, OPERATOR);
+        let first = next_list(&mut page);
+        assert_eq!(first["sessions"], serde_json::json!([]));
+        let fast = Duration::from_secs(5);
+        let timed = |page: &mut ListClient| {
+            let started = Instant::now();
+            let frame = next_list(page);
+            assert!(started.elapsed() < fast, "took {:?}", started.elapsed());
+            frame
+        };
+
+        // Created.
+        let session = test_session("codex-LISTPUSH01");
+        registry.insert(Arc::clone(&session.0));
+        let created = timed(&mut page);
+        assert_eq!(created["sessions"][0]["id"], "codex-LISTPUSH01");
+        assert_eq!(created["sessions"][0]["state"], "running");
+
+        // Renamed, and a model switch: the session's own viewer gets a card
+        // frame whose generation the next list frame has reached.
+        let viewer = session.0.subscribe();
+        let joined = timed(&mut page);
+        assert_eq!(joined["sessions"][0]["viewers"], 1);
+        session.0.rename("renamed".to_owned());
+        let renamed = timed(&mut page);
+        assert_eq!(renamed["sessions"][0]["name"], "renamed");
+        assert!(session.0.observe_model(Some("pushed-model"), None));
+        let switched = timed(&mut page);
+        assert_eq!(switched["sessions"][0]["model"], "pushed-model");
+        let cards: Vec<serde_json::Value> = viewer
+            .rx
+            .try_iter()
+            .filter_map(|frame| match frame.as_ref() {
+                Frame::Text(text) => serde_json::from_str(text).ok(),
+                _ => None,
+            })
+            .filter(|value: &serde_json::Value| value["t"] == "card")
+            .collect();
+        let pushed = cards.last().expect("a card frame");
+        assert_eq!(pushed["session"]["model"], "pushed-model");
+        assert!(pushed["gen"].as_u64().unwrap() > 0);
+        assert!(switched["gen"].as_u64() >= pushed["gen"].as_u64());
+        assert!(renamed["gen"].as_u64() < pushed["gen"].as_u64());
+        session.0.unsubscribe(viewer.handle.id());
+        assert_eq!(timed(&mut page)["sessions"][0]["viewers"], 0);
+
+        // Asked again with nothing changed: nothing is sent (the next frame
+        // is the one the stop below causes).
+        page.send(Message::Text(r#"{"t":"list"}"#.into())).unwrap();
+
+        // A page that reconnects is sent the whole list at once.
+        let mut again = list_socket(address, OPERATOR);
+        let current = next_list(&mut again);
+        assert_eq!(current["sessions"][0]["name"], "renamed");
+        assert_eq!(current["sessions"][0]["model"], "pushed-model");
+
+        // Ended.
+        let _ = session.0.kill();
+        let ended = loop {
+            let frame = timed(&mut page);
+            if frame["sessions"][0]["state"] == "exited" {
+                break frame;
+            }
+        };
+        assert_eq!(ended["sessions"][0]["id"], "codex-LISTPUSH01");
+        // Removed (the hub reaps an ended session after it lingers).
+        registry.remove("codex-LISTPUSH01");
+        assert_eq!(timed(&mut page)["sessions"], serde_json::json!([]));
+
+        // A viewer link may hold the list, as it may read /api/sessions; a
+        // wrong token is closed without a word.
+        let mut viewer_page = list_socket(address, "viewer-token-for-tests-000000");
+        assert_eq!(
+            next_list(&mut viewer_page)["sessions"],
+            serde_json::json!([])
+        );
+        let mut stranger = list_socket(address, "not-a-token");
+        loop {
+            match stranger.read() {
+                Ok(Message::Text(text)) => panic!("a stranger was sent {text}"),
+                Ok(Message::Close(_)) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// A page holds a list socket for its whole life on top of its session
+    /// socket. That socket has a budget of its own, so whatever fitted under
+    /// `max_connections` before the list was pushed still fits: with room for
+    /// two connections, a page with its list and one session open can still
+    /// make a request. A list socket past its own budget is refused, and the
+    /// page polls instead.
+    #[test]
+    fn a_list_socket_does_not_take_a_slot_from_requests() {
+        let secrets = Secrets {
+            ctl: "ctl-token-for-tests-only-0000".to_owned(),
+            operator: OPERATOR.to_owned(),
+            viewer: "viewer-token-for-tests-000000".to_owned(),
+        };
+        let settings = RemoteSettings {
+            port: 0,
+            max_connections: 2,
+            ..RemoteSettings::default()
+        };
+        let config = tempfile::tempdir().unwrap();
+        let server = Server::bind(config.path(), &settings, &secrets, false).unwrap();
+        let address = server.address();
+        let registry = server.registry();
+        server.serve();
+        let session = test_session("codex-BUDGETLIST");
+        registry.insert(Arc::clone(&session.0));
+
+        let mut page = list_socket(address, OPERATOR);
+        next_list(&mut page);
+
+        let request = tungstenite::client::IntoClientRequest::into_client_request(format!(
+            "ws://{address}/ws?session=codex-BUDGETLIST"
+        ));
+        let mut request = request.unwrap();
+        request.headers_mut().insert(
+            "Origin",
+            format!("http://{address}").parse().expect("origin header"),
+        );
+        let (mut viewer, _) = tungstenite::client(request, connect(address)).unwrap();
+        viewer
+            .send(Message::Text(
+                format!(r#"{{"t":"auth","token":"{OPERATOR}"}}"#).into(),
+            ))
+            .unwrap();
+        // Authenticated and attached once the session says anything.
+        loop {
+            match viewer.read().expect("the session socket ended") {
+                Message::Text(_) | Message::Binary(_) => break,
+                Message::Close(_) => panic!("the session socket closed"),
+                _ => {}
+            }
+        }
+
+        let answer = ask(
+            &mut connect(address),
+            &get(
+                address,
+                "/api/sessions",
+                &format!("Authorization: Bearer {OPERATOR}\r\nConnection: close\r\n"),
+            ),
+        );
+        assert_eq!(answer.status, 200);
+
+        // A second list socket fills the list budget of two; a third is
+        // refused before its handshake.
+        let mut second = list_socket(address, OPERATOR);
+        next_list(&mut second);
+        let refused = request_raw_upgrade(address);
+        assert!(refused.starts_with("HTTP/1.1 503"), "{refused}");
+        // And still a request goes through.
+        let answer = ask(
+            &mut connect(address),
+            &get(
+                address,
+                "/api/sessions",
+                &format!("Authorization: Bearer {OPERATOR}\r\nConnection: close\r\n"),
+            ),
+        );
+        assert_eq!(answer.status, 200);
+        let _ = session.0.kill();
+    }
+
+    /// A list socket's handshake, sent by hand, and what came back.
+    fn request_raw_upgrade(address: SocketAddr) -> String {
+        let mut stream = connect(address);
+        stream
+            .write_all(
+                format!(
+                    "GET /ws?list=1 HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\n\
+                     Upgrade: websocket\r\nConnection: Upgrade\r\n\
+                     Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut answer = Vec::new();
+        let _ = stream.read_to_end(&mut answer);
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[test]
+    fn the_page_files_are_revalidated_rather_than_downloaded_again() {
+        let (temp, address) = serving();
+        for asset in &assets::ASSETS {
+            let first = ask(
+                &mut connect(address),
+                &get(address, asset.path, "Connection: close\r\n"),
+            );
+            assert_eq!(first.status, 200, "{}", asset.path);
+            assert_eq!(first.body, asset.gzipped, "{}", asset.path);
+            assert_eq!(
+                first.header("cache-control"),
+                Some("no-cache"),
+                "{}",
+                asset.path
+            );
+            assert_eq!(first.header("content-encoding"), Some("gzip"));
+            let tag = first.header("etag").unwrap().to_owned();
+            let again = ask(
+                &mut connect(address),
+                &get(
+                    address,
+                    asset.path,
+                    &format!("If-None-Match: {tag}\r\nConnection: close\r\n"),
+                ),
+            );
+            assert_eq!(again.status, 304, "{}", asset.path);
+            assert!(again.body.is_empty());
+            assert!(again.header("content-security-policy").is_some());
+        }
+
+        // The index's tag covers its policy: a mod switched on is a new index.
+        let index = |extra: &str| ask(&mut connect(address), &get(address, "/", extra));
+        let before = index("Connection: close\r\n");
+        let web = temp.path().join("web");
+        std::fs::create_dir_all(web.join("mods/hello")).unwrap();
+        std::fs::write(web.join("mods/hello/mod.js"), "alc.toast('hi');").unwrap();
+        let tag = before.header("etag").unwrap();
+        let after = index(&format!("If-None-Match: {tag}\r\nConnection: close\r\n"));
+        assert_eq!(after.status, 200);
+        assert_ne!(after.header("etag"), before.header("etag"));
+        assert!(
+            after
+                .header("content-security-policy")
+                .unwrap()
+                .contains(&web::csp_hash("alc.toast('hi');"))
+        );
+    }
+
+    #[test]
+    fn a_connection_that_asks_is_kept_for_the_next_request() {
+        let (_temp, address) = serving();
+        let mut stream = connect(address);
+        let keep = format!("Authorization: Bearer {OPERATOR}\r\nConnection: keep-alive\r\n");
+        let first = ask(&mut stream, &get(address, "/api/sessions", &keep));
+        assert_eq!(first.status, 200);
+        assert_eq!(first.header("connection"), Some("keep-alive"));
+        let tag = first.header("etag").unwrap().to_owned();
+        let second = ask(
+            &mut stream,
+            &get(
+                address,
+                "/api/sessions",
+                &format!("{keep}If-None-Match: {tag}\r\n"),
+            ),
+        );
+        assert_eq!(second.status, 304);
+        let asset = ask(
+            &mut stream,
+            &get(address, "/assets/app.js", "Connection: keep-alive\r\n"),
+        );
+        assert_eq!(asset.status, 200);
+        // Asking to close is honoured, and the server then closes.
+        let last = ask(
+            &mut stream,
+            &get(address, "/healthz", "Connection: close\r\n"),
+        );
+        assert_eq!(last.header("connection"), Some("close"));
+        let mut byte = [0_u8; 1];
+        assert_eq!(stream.read(&mut byte).unwrap_or(0), 0);
+    }
+
+    #[test]
+    fn a_refusal_or_a_pipelined_request_ends_the_connection() {
+        let (_temp, address) = serving();
+        let mut stream = connect(address);
+        let refused = ask(
+            &mut stream,
+            &get(address, "/api/sessions", "Connection: keep-alive\r\n"),
+        );
+        assert_eq!(refused.status, 401);
+        assert_eq!(refused.header("connection"), Some("close"));
+        let mut byte = [0_u8; 1];
+        assert_eq!(stream.read(&mut byte).unwrap_or(0), 0);
+
+        // Two requests in one write: the first is answered and the
+        // connection closes rather than reading the second.
+        let mut stream = connect(address);
+        let one = get(address, "/healthz", "Connection: keep-alive\r\n");
+        let first = ask(&mut stream, &format!("{one}{one}"));
+        assert_eq!(first.status, 200);
+        assert_eq!(first.header("connection"), Some("close"));
+    }
+
+    #[test]
+    fn the_hub_counts_sessions_without_building_cards() {
+        let registry = Registry::default();
+        assert_eq!(registry.count(), 0);
+        assert!(registry.sessions().is_empty());
+        assert!(registry.exited_ids().is_empty());
+    }
+
+    /// A stand-in for the vendor calls: counts builds and can be slowed.
+    fn counted(
+        builds: &Arc<AtomicUsize>,
+        delay: Duration,
+        value: u32,
+    ) -> impl FnOnce() -> Result<u32> + Send + 'static {
+        let builds = Arc::clone(builds);
+        move || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            thread::sleep(delay);
+            Ok(value)
+        }
+    }
+
+    fn wait_for(condition: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !condition() {
+            assert!(Instant::now() < deadline, "timed out");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_first_report_is_waited_for_and_a_fresh_one_is_reused() {
+        let cache = StaleWhileRefresh::new(Duration::from_secs(60), Duration::from_secs(300));
+        let builds = Arc::new(AtomicUsize::new(0));
+        assert_eq!(cache.get(counted(&builds, Duration::ZERO, 1)).unwrap(), 1);
+        assert_eq!(cache.get(counted(&builds, Duration::ZERO, 2)).unwrap(), 1);
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_stale_report_is_returned_at_once_while_one_thread_rebuilds() {
+        // Everything is stale at once; nothing is ever too stale to show.
+        let cache = Arc::new(StaleWhileRefresh::new(
+            Duration::ZERO,
+            Duration::from_secs(3600),
+        ));
+        let builds = Arc::new(AtomicUsize::new(0));
+        assert_eq!(cache.get(counted(&builds, Duration::ZERO, 1)).unwrap(), 1);
+
+        // Several callers at once, each offering a slow rebuild: every one
+        // gets the kept report without waiting, and only one rebuild runs.
+        let started = Instant::now();
+        let callers: Vec<_> = (0..4)
+            .map(|_| {
+                let cache = Arc::clone(&cache);
+                let builds = Arc::clone(&builds);
+                thread::spawn(move || cache.get(counted(&builds, Duration::from_secs(2), 2)))
+            })
+            .collect();
+        for caller in callers {
+            assert_eq!(caller.join().unwrap().unwrap(), 1);
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "a caller waited for the rebuild: {:?}",
+            started.elapsed()
+        );
+        wait_for(|| builds.load(Ordering::SeqCst) == 2);
+        // Once it lands, the next caller gets the new report.
+        wait_for(|| cache.get(counted(&builds, Duration::ZERO, 3)).unwrap() != 1);
+        // ...which, being stale at once here, started exactly one more.
+        wait_for(|| builds.load(Ordering::SeqCst) == 3);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(builds.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_report_too_old_to_show_is_rebuilt_before_it_is_returned() {
+        let cache = StaleWhileRefresh::new(Duration::ZERO, Duration::ZERO);
+        let builds = Arc::new(AtomicUsize::new(0));
+        assert_eq!(cache.get(counted(&builds, Duration::ZERO, 1)).unwrap(), 1);
+        assert_eq!(cache.get(counted(&builds, Duration::ZERO, 2)).unwrap(), 2);
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn callers_waiting_on_a_failed_build_share_its_error_and_the_next_tries_again() {
+        let cache = Arc::new(StaleWhileRefresh::<u32>::new(
+            Duration::from_secs(45),
+            Duration::from_secs(60),
+        ));
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let slow = {
+            let cache = Arc::clone(&cache);
+            thread::spawn(move || {
+                cache.get(move || {
+                    released.recv_timeout(Duration::from_secs(30)).unwrap();
+                    anyhow::bail!("vendor down")
+                })
+            })
+        };
+        wait_for(|| cache.shared.state.lock().unwrap().building);
+        // Arrives while the first build runs and waits for it: one build,
+        // and its error, not a second build of its own.
+        let waiter = {
+            let cache = Arc::clone(&cache);
+            thread::spawn(move || cache.get(|| panic!("a second build was started")))
+        };
+        thread::sleep(Duration::from_millis(100));
+        release.send(()).unwrap();
+        assert!(slow.join().unwrap().is_err());
+        let shared = waiter.join().unwrap().unwrap_err();
+        assert!(shared.to_string().contains("vendor down"), "{shared}");
+        // Nothing was kept: the next caller builds again.
+        assert_eq!(cache.get(|| Ok(7)).unwrap(), 7);
+        assert_eq!(cache.get(|| Ok(8)).unwrap(), 7);
+    }
+
+    /// A clock a test moves by hand.
+    fn hand_clock() -> (Arc<Mutex<Duration>>, Clock) {
+        let start = Instant::now();
+        let offset = Arc::new(Mutex::new(Duration::ZERO));
+        let read = Arc::clone(&offset);
+        (offset, Arc::new(move || start + *read.lock().unwrap()))
+    }
+
+    /// As on `origin/main`: a report is served for a minute and never after.
+    /// At 61 s the caller waits for the rebuild and is given the new report -
+    /// or, when the rebuild fails, its error, not the old report.
+    #[test]
+    fn a_report_past_a_minute_is_never_served_and_a_failed_rebuild_is_an_error() {
+        let (offset, clock) = hand_clock();
+        let cache = StaleWhileRefresh::with_clock(USAGE_REFRESH_AHEAD, USAGE_TTL, clock);
+        assert_eq!(USAGE_TTL, Duration::from_secs(60));
+        assert!(USAGE_REFRESH_AHEAD < USAGE_TTL);
+        assert_eq!(cache.get(|| Ok(1)).unwrap(), 1);
+        *offset.lock().unwrap() = Duration::from_secs(30);
+        assert_eq!(cache.get(|| panic!("rebuilt a fresh report")).unwrap(), 1);
+
+        *offset.lock().unwrap() = Duration::from_secs(61);
+        assert_eq!(cache.get(|| Ok(2)).unwrap(), 2, "the rebuilt value");
+
+        *offset.lock().unwrap() = Duration::from_secs(122);
+        let failed = cache.get(|| anyhow::bail!("vendor down")).unwrap_err();
+        assert!(failed.to_string().contains("vendor down"));
+        // And still nothing older than a minute is served after it.
+        assert_eq!(cache.get(|| Ok(3)).unwrap(), 3);
+    }
+
+    /// The history's entries are kept on the same terms.
+    #[test]
+    fn a_history_past_a_minute_is_rebuilt_and_a_failed_rebuild_is_an_error() {
+        let (offset, clock) = hand_clock();
+        let cache = HistoryCache::with_clock(std::path::Path::new("."), clock);
+        let built = |marker: u64| {
+            move |days: u32, _zone: String| {
+                let mut history = a_history(days);
+                history.generated_at = marker;
+                Ok::<_, anyhow::Error>(history)
+            }
+        };
+        assert_eq!(
+            cache.history_with(7, "UTC", built(1)).unwrap().generated_at,
+            1
+        );
+        *offset.lock().unwrap() = Duration::from_secs(59);
+        // In the last quarter: served at once, and one rebuild started behind.
+        assert_eq!(
+            cache.history_with(7, "UTC", built(2)).unwrap().generated_at,
+            1
+        );
+        wait_for(|| {
+            cache
+                .history_with(7, "UTC", |_, _| panic!("a second rebuild"))
+                .unwrap()
+                .generated_at
+                == 2
+        });
+        *offset.lock().unwrap() = Duration::from_secs(59 + 61);
+        assert_eq!(
+            cache.history_with(7, "UTC", built(3)).unwrap().generated_at,
+            3
+        );
+        *offset.lock().unwrap() = Duration::from_secs(59 + 61 + 61);
+        assert!(
+            cache
+                .history_with(7, "UTC", |_, _| anyhow::bail!("unreadable"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_panicking_build_does_not_leave_callers_waiting() {
+        let cache = Arc::new(StaleWhileRefresh::<u32>::new(
+            Duration::from_secs(60),
+            Duration::from_secs(300),
+        ));
+        let panicked = {
+            let cache = Arc::clone(&cache);
+            thread::spawn(move || cache.get(|| panic!("build panicked")))
+        };
+        assert!(panicked.join().is_err());
+        assert_eq!(cache.get(|| Ok(5)).unwrap(), 5);
+    }
+
+    fn a_history(days: u32) -> crate::usage::history::History {
+        use crate::usage::history::{History, Totals};
+        History {
+            days,
+            timezone: "UTC".to_owned(),
+            generated_at: 0,
+            daily: Vec::new(),
+            hours: Vec::new(),
+            providers: Vec::new(),
+            agents: Vec::new(),
+            models: Vec::new(),
+            totals: Totals {
+                tokens: 0,
+                uncached: 0,
+                cache_read: 0,
+                cache_write: 0,
+                output: 0,
+                usd: 0.0,
+                usd_exact: true,
+                records: 0,
+                sessions: 0,
+                active_days: 0,
+            },
+            pricing_snapshot: String::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    /// One range being read does not hold up another: the 90-day history
+    /// is still building when the 7-day one is asked for and answered.
+    #[test]
+    fn a_slow_history_build_does_not_hold_up_another_range() {
+        let cache = Arc::new(HistoryCache::new(std::path::Path::new(".")));
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let slow = {
+            let cache = Arc::clone(&cache);
+            thread::spawn(move || {
+                cache.history_with(90, "UTC", move |days, _| {
+                    released.recv_timeout(Duration::from_secs(30)).unwrap();
+                    Ok(a_history(days))
+                })
+            })
+        };
+        thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        let quick = cache
+            .history_with(7, "UTC", |days, _| Ok(a_history(days)))
+            .unwrap();
+        assert_eq!(quick.days, 7);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        release.send(()).unwrap();
+        assert_eq!(slow.join().unwrap().unwrap().days, 90);
+        // Kept: asked again, nothing is built.
+        let again = cache
+            .history_with(90, "UTC", |_, _| panic!("rebuilt a fresh history"))
+            .unwrap();
+        assert_eq!(again.days, 90);
+    }
+
+    /// A session stand-in for `drive`: records what it was asked to apply.
+    #[derive(Default)]
+    struct Fake {
+        applied: Mutex<Vec<String>>,
+        lagging: std::sync::atomic::AtomicBool,
+        refuse: bool,
+    }
+
+    impl Attached for Fake {
+        fn apply(&self, frame: ClientFrame) -> bool {
+            self.applied.lock().unwrap().push(format!("{frame:?}"));
+            !self.refuse
+        }
+        fn take_lagging(&self) -> bool {
+            self.lagging.swap(false, Ordering::AcqRel)
+        }
+        fn screen(&self) -> Vec<u8> {
+            b"SCREEN".to_vec()
+        }
+    }
+
+    type Client = tungstenite::WebSocket<TcpStream>;
+
+    struct Socket {
+        client: Client,
+        output: std::sync::mpsc::SyncSender<Arc<Frame>>,
+        driven: thread::JoinHandle<Pumped>,
+        fake: Arc<Fake>,
+    }
+
+    /// A real WebSocket on loopback, its server half run by `drive`.
+    /// `early` frames are sent before the server hands over, as the page's
+    /// first frames can arrive in the same packet as its auth frame.
+    fn socket(pace: Pace, fake: Fake, early: &[&str]) -> Socket {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let fake = Arc::new(fake);
+        let (output, rx) = std::sync::mpsc::sync_channel::<Arc<Frame>>(64);
+        let (accepted, handed) = std::sync::mpsc::channel::<()>();
+        let served = Arc::clone(&fake);
+        let driven = thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept(WsStream::direct(tcp)).unwrap();
+            // The auth frame, read directly as `serve_websocket` does.
+            let _ = socket.read().unwrap();
+            accepted.send(()).unwrap();
+            drive(socket, rx, &*served, pace)
+        });
+        let tcp = TcpStream::connect(address).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        let (mut client, _) = tungstenite::client(format!("ws://{address}/ws"), tcp).unwrap();
+        client
+            .send(Message::Text(r#"{"t":"auth","token":"x"}"#.into()))
+            .unwrap();
+        for frame in early {
+            client.send(Message::Text((*frame).into())).unwrap();
+        }
+        handed.recv().unwrap();
+        Socket {
+            client,
+            output,
+            driven,
+            fake,
+        }
+    }
+
+    const QUIET: Pace = Pace {
+        ping_every: Duration::from_secs(60),
+        pong_deadline: Duration::from_secs(120),
+        write_stall: Duration::from_secs(120),
+    };
+
+    #[test]
+    fn output_reaches_the_page_as_it_is_produced_and_an_idle_socket_sleeps() {
+        let mut socket = socket(QUIET, Fake::default(), &[]);
+        // Idle: with a 40 ms tick this second would be 25 wake-ups.
+        thread::sleep(Duration::from_secs(1));
+        let sent = Instant::now();
+        socket
+            .output
+            .send(Arc::new(Frame::Binary(b"output".to_vec())))
+            .unwrap();
+        match socket.client.read().unwrap() {
+            Message::Binary(bytes) => assert_eq!(&bytes[..], b"output"),
+            other => panic!("expected output, got {other:?}"),
+        }
+        let delay = sent.elapsed();
+        socket.client.close(None).unwrap();
+        while socket.client.read().is_ok() {}
+        let pumped = socket.driven.join().unwrap();
+        // One wake for the output, one for the close, perhaps one more for
+        // the close's bytes arriving apart from the socket ending.
+        assert!(pumped.wakes <= 4, "woke {} times", pumped.wakes);
+        assert!(delay < Duration::from_secs(2), "output took {delay:?}");
+    }
+
+    #[test]
+    fn frames_sent_with_the_auth_frame_are_applied_and_a_viewer_is_told_it_cannot_type() {
+        let fake = Fake {
+            refuse: true,
+            ..Fake::default()
+        };
+        let mut socket = socket(QUIET, fake, &[r#"{"t":"input","data":"early"}"#]);
+        socket
+            .client
+            .send(Message::Text(r#"{"t":"input","data":"later"}"#.into()))
+            .unwrap();
+        for _ in 0..2 {
+            match socket.client.read().unwrap() {
+                Message::Text(text) => assert!(text.contains("can watch but not type"), "{text}"),
+                other => panic!("expected a notice, got {other:?}"),
+            }
+        }
+        let applied = socket.fake.applied.lock().unwrap().clone();
+        assert_eq!(applied.len(), 2, "{applied:?}");
+        assert!(applied[0].contains("early") && applied[1].contains("later"));
+        socket.client.close(None).unwrap();
+        while socket.client.read().is_ok() {}
+        socket.driven.join().unwrap();
+    }
+
+    #[test]
+    fn the_keepalive_still_pings_and_a_silent_page_is_dropped() {
+        let pace = Pace {
+            ping_every: Duration::from_millis(100),
+            pong_deadline: Duration::from_millis(600),
+            write_stall: Duration::from_secs(120),
+        };
+        let mut socket = socket(pace, Fake::default(), &[]);
+        match socket.client.read().unwrap() {
+            Message::Text(text) => assert_eq!(text.as_str(), r#"{"t":"ping"}"#),
+            other => panic!("expected a ping, got {other:?}"),
+        }
+        // The page never answers; the server gives up on it.
+        let started = Instant::now();
+        let pumped = socket.driven.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // Woken by the keepalive clock, not by a short tick.
+        assert!(pumped.wakes < 20, "woke {} times", pumped.wakes);
+    }
+
+    /// A page that stops reading cannot hold its viewer's thread, and with
+    /// it the connection slot, for ever: the write that cannot proceed gives
+    /// up, and `drive` returns so the viewer is let go. The output queue
+    /// feeding it never blocks the session (`fanout`), so the session and
+    /// every other viewer carry on meanwhile.
+    #[test]
+    fn a_page_that_stops_reading_is_let_go_once_a_write_stalls() {
+        let pace = Pace {
+            ping_every: Duration::from_secs(60),
+            pong_deadline: Duration::from_secs(120),
+            write_stall: Duration::from_millis(500),
+        };
+        // The client half never reads again.
+        let socket = socket(pace, Fake::default(), &[]);
+        let output = socket.output.clone();
+        let flooding = thread::spawn(move || {
+            let big = Arc::new(Frame::Binary(vec![b'x'; 256 * 1024]));
+            // Until `drive` stops taking output; bounded so a regression
+            // fails the test rather than hanging it.
+            for _ in 0..4096 {
+                if output.send(Arc::clone(&big)).is_err() {
+                    return;
+                }
+            }
+        });
+        let started = Instant::now();
+        let (done, finished) = std::sync::mpsc::channel();
+        let driven = socket.driven;
+        thread::spawn(move || {
+            let _ = done.send(driven.join());
+        });
+        let joined = finished.recv_timeout(Duration::from_secs(60));
+        assert!(
+            joined.is_ok(),
+            "drive was still writing to a page that stopped reading after {:?}",
+            started.elapsed()
+        );
+        drop(socket.client);
+        drop(socket.output);
+        // The forwarder ends with `drive`, so the flood's sends fail.
+        let _ = flooding.join();
+    }
+
+    #[test]
+    fn a_session_that_ends_closes_the_socket_with_a_close_frame() {
+        let mut socket = socket(QUIET, Fake::default(), &[]);
+        socket
+            .output
+            .send(Arc::new(Frame::Text("last".to_owned())))
+            .unwrap();
+        socket.output.send(Arc::new(Frame::Close)).unwrap();
+        assert!(
+            matches!(socket.client.read().unwrap(), Message::Text(text) if text.as_str() == "last")
+        );
+        assert!(matches!(socket.client.read().unwrap(), Message::Close(_)));
+        socket.driven.join().unwrap();
+    }
+
+    #[test]
+    fn a_viewer_that_fell_behind_is_sent_its_screen() {
+        let mut socket = socket(QUIET, Fake::default(), &[]);
+        socket.fake.lagging.store(true, Ordering::Release);
+        socket
+            .output
+            .send(Arc::new(Frame::Binary(b"delta".to_vec())))
+            .unwrap();
+        assert!(
+            matches!(socket.client.read().unwrap(), Message::Binary(bytes) if &bytes[..] == b"delta")
+        );
+        assert!(
+            matches!(socket.client.read().unwrap(), Message::Binary(bytes) if &bytes[..] == b"SCREEN")
+        );
+        assert!(
+            matches!(socket.client.read().unwrap(), Message::Text(text) if text.contains("fell behind"))
+        );
+        socket.client.close(None).unwrap();
+        while socket.client.read().is_ok() {}
+        socket.driven.join().unwrap();
+    }
+
+    /// A page whose terminal fell behind asks for its screen: it comes after
+    /// the output already queued, without the hub's "fell behind" notice,
+    /// and the request is not handed to the session as input.
+    #[test]
+    fn a_page_that_asks_for_its_screen_is_sent_it_after_what_was_queued() {
+        let mut socket = socket(QUIET, Fake::default(), &[]);
+        socket
+            .output
+            .send(Arc::new(Frame::Binary(b"delta".to_vec())))
+            .unwrap();
+        assert!(
+            matches!(socket.client.read().unwrap(), Message::Binary(bytes) if &bytes[..] == b"delta")
+        );
+        socket
+            .client
+            .send(Message::Text(r#"{"t":"screen"}"#.into()))
+            .unwrap();
+        assert!(
+            matches!(socket.client.read().unwrap(), Message::Binary(bytes) if &bytes[..] == b"SCREEN")
+        );
+        socket
+            .output
+            .send(Arc::new(Frame::Text("after".to_owned())))
+            .unwrap();
+        // The next thing is the next output: no notice came with the screen.
+        assert!(
+            matches!(socket.client.read().unwrap(), Message::Text(text) if text.as_str() == "after")
+        );
+        assert!(socket.fake.applied.lock().unwrap().is_empty());
+        socket.client.close(None).unwrap();
+        while socket.client.read().is_ok() {}
+        socket.driven.join().unwrap();
+    }
+
+    /// The reader thread ends on both the ways `drive` relies on: at once
+    /// when the page closes its side, and within one read timeout once told
+    /// to stop when the page has gone silent instead.
+    #[test]
+    fn the_reader_thread_ends_when_the_page_closes_or_once_told_to_stop() {
+        let pair = || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            (client, server)
+        };
+        let run = |server: TcpStream, stop: Arc<std::sync::atomic::AtomicBool>| {
+            let (wake, wakes) = std::sync::mpsc::sync_channel::<Wake>(4);
+            let (done, finished) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                read_socket(&server, &wake, &stop);
+                let _ = done.send(());
+            });
+            (wakes, finished)
+        };
+
+        let (client, server) = pair();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (wakes, finished) = run(server, Arc::clone(&stop));
+        (&client).write_all(b"hi").unwrap();
+        assert!(matches!(wakes.recv().unwrap(), Wake::Inbound(bytes) if bytes == b"hi"));
+        drop(client);
+        assert!(matches!(wakes.recv().unwrap(), Wake::InboundEnded));
+        finished.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let (_silent, server) = pair();
+        server
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (_wakes, finished) = run(server, Arc::clone(&stop));
+        thread::sleep(Duration::from_millis(300));
+        stop.store(true, Ordering::Release);
+        finished.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 }
 
@@ -1628,6 +3732,24 @@ mod live_tests {
 
     fn status(response: &str) -> &str {
         response.lines().next().unwrap_or_default()
+    }
+
+    #[test]
+    fn the_registry_names_exited_sessions_without_building_cards() {
+        let harness = harness();
+        let registry = Registry::default();
+        registry.insert(Arc::clone(&harness.session));
+        assert_eq!(registry.count(), 1);
+        assert_eq!(registry.sessions().len(), 1);
+        assert!(registry.exited_ids().is_empty());
+        let _ = harness.session.kill();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !harness.session.has_exited() {
+            assert!(Instant::now() < deadline, "the session did not exit");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(registry.exited_ids(), vec!["codex-TESTTESTTE".to_owned()]);
+        assert_eq!(registry.count(), 1, "naming it does not remove it");
     }
 
     #[test]
