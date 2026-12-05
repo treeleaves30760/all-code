@@ -22,13 +22,17 @@
 //!   take for an ordinary prompt.
 //! * **Quiet.** An agent that draws a long paste as a placeholder (Codex's
 //!   and Claude Code's `[Pasted Content …]`), or redraws so that the count
-//!   does not move, still prints something; once the output has paused for
-//!   `QUIET` after the text went in, the agent is done with it. `QUIET` is
-//!   longer than the gap Codex leaves between the text arriving and its echo
-//!   (95-110 ms measured), so the gap is never taken for the pause.
+//!   does not move, still prints something; once it has printed and then
+//!   paused for `QUIET`, the agent is done with the text. `QUIET` is longer
+//!   than the gap Codex leaves between its first reaction (a cursor move,
+//!   1-2 ms after the text) and its echo (95-110 ms measured), so the gap is
+//!   never taken for the pause. The pause is counted only from the agent's
+//!   own output, never from alc's write: an agent slow to read its input (a
+//!   loaded machine) would otherwise get the Enter right behind the text.
 //! * **At most `MOST`** after the text went in, the Enter goes anyway: an
 //!   agent that is busy redraws a spinner for as long as it works and is
-//!   never quiet, and a send the user asked for must not hang on that.
+//!   never quiet, one that prints nothing at all for a paste never shows a
+//!   signal, and a send the user asked for must not hang on either.
 //!
 //! The Enter is never written without the text having been delivered first:
 //! on a `--mux` session that means after its `pairmux send` returned.
@@ -66,8 +70,15 @@ pub(crate) struct Seen {
 
 /// When to write the Enter: `None` for now, or the time to look again.
 pub(crate) fn enter_due(seen: Seen, now: Instant) -> Option<Instant> {
-    let last = seen.last_output.unwrap_or(seen.written).max(seen.written);
-    let mut due = (last + QUIET).min(seen.written + MOST);
+    let most = seen.written + MOST;
+    // Nothing printed yet: the agent may not even have read the text (a
+    // loaded machine, a starved process), and a pause counted from our own
+    // write would put the Enter right behind the text when it does.
+    let Some(last) = seen.last_output else {
+        return (now < most).then_some(most);
+    };
+    let last = last.max(seen.written);
+    let mut due = (last + QUIET).min(most);
     if seen.echoed {
         due = due.min(last + ECHO_SETTLE);
     }
@@ -115,15 +126,23 @@ mod tests {
     }
 
     #[test]
-    fn with_no_output_the_enter_waits_for_quiet_after_the_text() {
+    fn with_no_output_the_enter_waits_for_the_agent_or_the_bound() {
+        // A quiet terminal after alc's own write is not a sign the agent
+        // took the text: it may not have read it yet.
         let t = Instant::now();
         let seen = Seen {
             written: t,
             last_output: None,
             echoed: false,
         };
-        assert_eq!(enter_due(seen, t), Some(ms(t, 150)));
-        assert_eq!(enter_due(seen, ms(t, 150)), None);
+        assert_eq!(enter_due(seen, ms(t, 150)), Some(ms(t, 1000)));
+        assert_eq!(enter_due(seen, ms(t, 1000)), None);
+        // Its first output starts the pause.
+        let read = Seen {
+            last_output: Some(ms(t, 400)),
+            ..seen
+        };
+        assert_eq!(enter_due(read, ms(t, 401)), Some(ms(t, 550)));
     }
 
     /// What Codex 0.171 does: a cursor move at once, nothing for about
