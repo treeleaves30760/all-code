@@ -112,6 +112,7 @@
         days = value;
         remember('alc.range', String(value));
         drawControls();
+        shell.usageFresh.discard('history');
         load(true);
       },
     );
@@ -134,20 +135,34 @@
   /* ------------------------------------------------------------- data */
 
   let requestSeq = 0;
+  const fresh = shell.usageFresh;
+  const route = () => `/api/usage/history?days=${days}&tz=${encodeURIComponent(zone)}`;
 
-  async function load(force) {
+  /* `catchup` (the pane opened, the tab seen again): the history the hub
+   * holds is asked for at once beside the ordinary request, as the account
+   * report is (app.js `peekUsage`), and drawn, marked not current, if it is
+   * newer than what is on screen. */
+  async function load(force, catchup) {
     if (loading && !force) return;
     loading = true;
     const mine = ++requestSeq;
+    if (catchup) peek(mine);
     document.body.classList.toggle('history-loading', !history);
+    fresh.asked('history');
+    shell.drawFresh();
     try {
-      const answer = await api(`/api/usage/history?days=${days}&tz=${encodeURIComponent(zone)}`);
+      const answer = await api(route(), { meta: true });
       // A range picked while this was on its way has its own request; a
       // late answer for the old range must not be drawn under the new label.
-      if (mine !== requestSeq) return;
-      history = answer;
+      if (mine !== requestSeq) {
+        fresh.settled('history');
+        return;
+      }
+      const builtAt = core.usageBuiltAt(answer.age, answer.value && answer.value.generatedAt, answer.at);
+      if (fresh.answered('history', builtAt, true)) history = answer.value;
       lastError = '';
     } catch (error) {
+      fresh.failed('history');
       if (error.message !== 'denied' && lastError !== T.historyFailed) {
         lastError = T.historyFailed;
         shell.toast(T.historyFailed, 'error');
@@ -155,8 +170,30 @@
     } finally {
       loading = false;
       document.body.classList.remove('history-loading');
+      shell.drawFresh();
     }
-    draw();
+    if (mine === requestSeq) draw();
+  }
+
+  async function peek(mine) {
+    fresh.asked('history');
+    try {
+      const answer = await api(`${route()}&stale=1`, { meta: true });
+      const value = answer.value;
+      if (mine === requestSeq && value && typeof value === 'object') {
+        const builtAt = core.usageBuiltAt(answer.age, value.generatedAt, answer.at);
+        if (fresh.answered('history', builtAt, answer.refreshing === '0')) {
+          history = value;
+          draw();
+        }
+      } else {
+        fresh.settled('history');
+      }
+    } catch {
+      // The ordinary request beside this one says what is wrong.
+      fresh.settled('history');
+    }
+    shell.drawFresh();
   }
 
   /* ---------------------------------------------------------- drawing */
@@ -410,14 +447,13 @@
 
   /* -------------------------------------------------------------- wire */
 
-  shell.on('page', (page) => {
-    if (page === 'usage') load();
-  });
-  // The account report refreshes every minute while the page is open; the
-  // history follows it, and the hub's cache keeps that to one read a minute.
-  shell.on('usage', () => {
-    if (document.body.dataset.pane === 'usage') load();
-  });
+  // Asked on the usage clock beside the account report (app.js
+  // `usageSchedule`): when the pane opens, every minute while it is on
+  // screen in a tab that is seen, and at once when the tab is seen again -
+  // never while hidden. The hub's cache keeps that to one read a minute.
+  // Beside the report rather than after its answer, so a cold hub builds
+  // both at the same time.
+  shell.followUsage((kind) => load(kind === 'catchup', kind === 'catchup'));
 
   let resizeTimer = 0;
   const redraw = () => {

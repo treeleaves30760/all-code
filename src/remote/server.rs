@@ -192,9 +192,20 @@ impl UsageCache {
         }
     }
 
-    fn report(&self) -> Result<crate::usage::UsageReport> {
-        let config_dir = self.config_dir.clone();
-        self.cache.get(move || {
+    /// The report and how old it is: never older than `USAGE_TTL`.
+    fn report(&self) -> Result<(crate::usage::UsageReport, Duration)> {
+        self.cache.get_aged(Self::builder(self.config_dir.clone()))
+    }
+
+    /// Whatever report is kept, however old, at once (`StaleWhileRefresh::peek`).
+    fn peek(&self) -> Result<Peeked<crate::usage::UsageReport>> {
+        self.cache.peek(Self::builder(self.config_dir.clone()))
+    }
+
+    fn builder(
+        config_dir: std::path::PathBuf,
+    ) -> impl FnOnce() -> Result<crate::usage::UsageReport> + Send + 'static {
+        move || {
             let store = crate::config::Store::load(Some(config_dir))?;
             // The hub's own environment belongs to whichever shell started
             // it, so discovery here reads configuration and the home
@@ -209,8 +220,18 @@ impl UsageCache {
                 &crate::usage::accounts::Env::hub_safe(),
                 crate::usage::accounts::ClaudeStores::FileOnly,
             ))
-        })
+        }
     }
+}
+
+/// What `StaleWhileRefresh::peek` gives a caller that will not wait.
+struct Peeked<T> {
+    /// The kept value however old it is, and its age; `None` before the
+    /// first build has finished.
+    kept: Option<(T, Duration)>,
+    /// Whether a build is running behind this answer - one this call
+    /// started, or one already under way - so a newer value is coming.
+    refreshing: bool,
 }
 
 /// A value that is slow to build, kept for a while, with one build at a time.
@@ -316,7 +337,52 @@ impl<T: Clone + Send + 'static> StaleWhileRefresh<T> {
         }
     }
 
+    #[cfg(test)]
     fn get(&self, build: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+        self.get_aged(build).map(|(value, _)| value)
+    }
+
+    /// The value at once, however old, for a caller that says it will mark
+    /// it as old itself - the page coming back to a tab that was hidden.
+    ///
+    /// Never waits for a build. When the kept value is past `refresh_after`
+    /// (or there is none) and nobody is building, it starts one build behind
+    /// the answer, exactly as `get` does in its refresh-ahead window; a
+    /// caller that then asks `get` waits for that build rather than starting
+    /// another. Nothing is built unless somebody asks: this is no timer.
+    fn peek(&self, build: impl FnOnce() -> Result<T> + Send + 'static) -> Result<Peeked<T>> {
+        let poisoned = || anyhow::anyhow!("the usage cache lock was poisoned");
+        let mut state = self.shared.state.lock().map_err(|_| poisoned())?;
+        let now = (self.shared.clock)();
+        let kept = state
+            .kept
+            .as_ref()
+            .map(|(built, value)| (value.clone(), now.saturating_duration_since(*built)));
+        let young = kept
+            .as_ref()
+            .is_some_and(|(_, age)| *age < self.refresh_after);
+        if !young && !state.building {
+            state.building = true;
+            state.builds += 1;
+            let number = state.builds;
+            drop(state);
+            self.rebuild_behind(number, build);
+            return Ok(Peeked {
+                kept,
+                refreshing: true,
+            });
+        }
+        Ok(Peeked {
+            kept,
+            refreshing: state.building,
+        })
+    }
+
+    /// The value and its age (zero when this caller built it).
+    fn get_aged(
+        &self,
+        build: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<(T, Duration)> {
         let poisoned = || anyhow::anyhow!("the usage cache lock was poisoned");
         let mut state = self.shared.state.lock().map_err(|_| poisoned())?;
         // The build this caller waited for, if it waited.
@@ -325,7 +391,7 @@ impl<T: Clone + Send + 'static> StaleWhileRefresh<T> {
             if let Some((built, value)) = state.kept.as_ref() {
                 let age = (self.shared.clock)().saturating_duration_since(*built);
                 if age < self.refresh_after {
-                    return Ok(value.clone());
+                    return Ok((value.clone(), age));
                 }
                 if age < self.expires_after {
                     let value = value.clone();
@@ -336,7 +402,7 @@ impl<T: Clone + Send + 'static> StaleWhileRefresh<T> {
                         drop(state);
                         self.rebuild_behind(number, build);
                     }
-                    return Ok(value);
+                    return Ok((value, age));
                 }
             }
             if let Some(number) = waited_for
@@ -368,7 +434,7 @@ impl<T: Clone + Send + 'static> StaleWhileRefresh<T> {
             Ok(value) => Ok(value.clone()),
             Err(error) => Err(format!("{error:#}")),
         });
-        built
+        built.map(|value| (value, Duration::ZERO))
     }
 
     fn rebuild_behind(&self, number: u64, build: impl FnOnce() -> Result<T> + Send + 'static) {
@@ -419,44 +485,77 @@ impl HistoryCache {
         }
     }
 
-    fn history(&self, days: u32, zone: &str) -> Result<crate::usage::history::History> {
-        let config_dir = self.config_dir.clone();
-        self.history_with(days, zone, move |days, zone| {
-            let store = crate::config::Store::load(Some(config_dir))?;
-            crate::usage::history::build(&store, days, &zone)
-        })
+    /// The history and how old it is: never older than `USAGE_TTL`.
+    fn history(&self, days: u32, zone: &str) -> Result<(crate::usage::history::History, Duration)> {
+        let entry = self.entry(days, zone)?;
+        let (days, zone) = Self::key(days, zone);
+        entry.get_aged(self.builder(days, zone))
     }
 
+    /// Whatever history is kept, however old, at once (`StaleWhileRefresh::peek`).
+    fn peek(&self, days: u32, zone: &str) -> Result<Peeked<crate::usage::history::History>> {
+        let entry = self.entry(days, zone)?;
+        let (days, zone) = Self::key(days, zone);
+        entry.peek(self.builder(days, zone))
+    }
+
+    fn builder(
+        &self,
+        days: u32,
+        zone: String,
+    ) -> impl FnOnce() -> Result<crate::usage::history::History> + Send + 'static {
+        let config_dir = self.config_dir.clone();
+        move || {
+            let store = crate::config::Store::load(Some(config_dir))?;
+            crate::usage::history::build(&store, days, &zone)
+        }
+    }
+
+    #[cfg(test)]
     fn history_with(
         &self,
         days: u32,
         zone: &str,
         build: impl FnOnce(u32, String) -> Result<crate::usage::history::History> + Send + 'static,
     ) -> Result<crate::usage::history::History> {
-        let days = days.clamp(1, crate::usage::history::MAX_DAYS);
-        let zone = crate::usage::history::timezone(Some(zone));
-        let entry = {
-            let mut entries = self
-                .entries
-                .lock()
-                .map_err(|_| anyhow::anyhow!("the history cache lock was poisoned"))?;
-            let key = (days, zone.clone());
-            // Bounded: a page cycling ranges and zones cannot grow this
-            // for ever. A build already running keeps its own entry alive
-            // and finishes into it.
-            if !entries.contains_key(&key) && entries.len() >= 8 {
-                entries.clear();
-            }
-            Arc::clone(entries.entry(key).or_insert_with(|| {
-                Arc::new(StaleWhileRefresh::with_clock(
-                    USAGE_REFRESH_AHEAD,
-                    USAGE_TTL,
-                    Arc::clone(&self.clock),
-                ))
-            }))
-        };
-        // Built outside the map's lock: only this entry's callers wait.
+        let entry = self.entry(days, zone)?;
+        let (days, zone) = Self::key(days, zone);
         entry.get(move || build(days, zone))
+    }
+
+    fn key(days: u32, zone: &str) -> (u32, String) {
+        (
+            days.clamp(1, crate::usage::history::MAX_DAYS),
+            crate::usage::history::timezone(Some(zone)),
+        )
+    }
+
+    /// The entry for one range and zone, made on first use.
+    fn entry(
+        &self,
+        days: u32,
+        zone: &str,
+    ) -> Result<Arc<StaleWhileRefresh<crate::usage::history::History>>> {
+        let key = Self::key(days, zone);
+        let mut entries = self
+            .entries
+            .lock()
+            .map_err(|_| anyhow::anyhow!("the history cache lock was poisoned"))?;
+        // Bounded: a page cycling ranges and zones cannot grow this
+        // for ever. A build already running keeps its own entry alive
+        // and finishes into it.
+        if !entries.contains_key(&key) && entries.len() >= 8 {
+            entries.clear();
+        }
+        // Built outside the map's lock (the caller has only the entry):
+        // only this entry's callers wait.
+        Ok(Arc::clone(entries.entry(key).or_insert_with(|| {
+            Arc::new(StaleWhileRefresh::with_clock(
+                USAGE_REFRESH_AHEAD,
+                USAGE_TTL,
+                Arc::clone(&self.clock),
+            ))
+        })))
     }
 }
 
@@ -1222,6 +1321,7 @@ fn serve_http(
                 policy: &policy,
                 cache: "no-cache",
                 etag: Some(&tag),
+                extra: &[],
             },
             if not_modified { b"" } else { asset.gzipped },
         );
@@ -1257,22 +1357,39 @@ fn serve_http(
         // identity taken off instead.
         "/api/usage" => {
             debug_assert!(grade.is_some());
-            let body = match context.usage.report() {
-                Ok(report) if grade >= Some(Grade::Operator) => serde_json::to_vec(&report)?,
-                Ok(report) => serde_json::to_vec(&report.redacted())?,
-                // A fixed sentence, never the error itself. Building the
-                // report reads `credentials.toml`, and a TOML parse error
-                // quotes the line it failed on - which is the line holding an
-                // API key. That must not be able to reach a browser, and a
-                // viewer's browser least of all.
-                Err(_) => {
-                    let body = serde_json::to_vec(&serde_json::json!({
-                        "error": "the usage report could not be built; run `alc usage` on the machine running the hub"
-                    }))?;
-                    return respond(stream, 500, "application/json; charset=utf-8", None, &body);
+            let shape = |report: crate::usage::UsageReport| {
+                if grade >= Some(Grade::Operator) {
+                    serde_json::to_vec(&report)
+                } else {
+                    serde_json::to_vec(&report.redacted())
                 }
             };
-            respond_json(stream, request, &body)
+            // A fixed sentence, never the error itself. Building the
+            // report reads `credentials.toml`, and a TOML parse error
+            // quotes the line it failed on - which is the line holding an
+            // API key. That must not be able to reach a browser, and a
+            // viewer's browser least of all.
+            let failed = || {
+                let body = serde_json::to_vec(&serde_json::json!({
+                    "error": "the usage report could not be built; run `alc usage` on the machine running the hub"
+                }))?;
+                respond(stream, 500, "application/json; charset=utf-8", None, &body)
+            };
+            if wants_stale(request) {
+                let Ok(peeked) = context.usage.peek() else {
+                    return failed();
+                };
+                return respond_peeked(stream, request, peeked, shape);
+            }
+            let Ok((report, age)) = context.usage.report() else {
+                return failed();
+            };
+            respond_json_with(
+                stream,
+                request,
+                &shape(report)?,
+                &freshness(Some(age), None),
+            )
         }
         "/api/usage/history" => {
             debug_assert!(grade.is_some());
@@ -1289,16 +1406,30 @@ fn serve_http(
                 _ => 90,
             };
             let zone = request.query_param("tz").unwrap_or_default();
+            // Fixed text for the same reason as /api/usage: the error
+            // can quote a config file.
+            let failed = || {
+                let body = serde_json::to_vec(&serde_json::json!({
+                    "error": "the usage history could not be built; run `alc usage` on the machine running the hub"
+                }))?;
+                respond(stream, 500, "application/json; charset=utf-8", None, &body)
+            };
+            if wants_stale(request) {
+                return match context.history.peek(days, &zone) {
+                    Ok(peeked) => respond_peeked(stream, request, peeked, |history| {
+                        serde_json::to_vec(&history)
+                    }),
+                    Err(_) => failed(),
+                };
+            }
             match context.history.history(days, &zone) {
-                Ok(history) => respond_json(stream, request, &serde_json::to_vec(&history)?),
-                // Fixed text for the same reason as /api/usage: the error
-                // can quote a config file.
-                Err(_) => {
-                    let body = serde_json::to_vec(&serde_json::json!({
-                        "error": "the usage history could not be built; run `alc usage` on the machine running the hub"
-                    }))?;
-                    respond(stream, 500, "application/json; charset=utf-8", None, &body)
-                }
+                Ok((history, age)) => respond_json_with(
+                    stream,
+                    request,
+                    &serde_json::to_vec(&history)?,
+                    &freshness(Some(age), None),
+                ),
+                Err(_) => failed(),
             }
         }
         // Settings, themes and the list of mods, for both grades: a viewer
@@ -1491,6 +1622,8 @@ struct Head<'a> {
     /// which a browser keeps and revalidates against `etag`.
     cache: &'a str,
     etag: Option<&'a str>,
+    /// Headers particular to one route (`freshness`).
+    extra: &'a [(&'a str, String)],
 }
 
 fn respond(
@@ -1510,6 +1643,7 @@ fn respond(
             policy: &policy,
             cache: "no-store",
             etag: None,
+            extra: &[],
         },
         body,
     )
@@ -1522,6 +1656,17 @@ fn respond(
 /// `If-None-Match` is answered `304` with no body. Still `no-store`: the page
 /// keeps its own copy, a browser's disk keeps none.
 fn respond_json(out: &impl Reply, request: &Request, body: &[u8]) -> Result<()> {
+    respond_json_with(out, request, body, &[])
+}
+
+/// `respond_json` with headers of its own, sent on a `304` as on a `200`:
+/// they describe this answer, and a `304` is this answer too.
+fn respond_json_with(
+    out: &impl Reply,
+    request: &Request,
+    body: &[u8],
+    extra: &[(&str, String)],
+) -> Result<()> {
     let tag = assets::strong_etag(&[body]);
     let policy = web::content_security_policy(&[]);
     let not_modified = matches_tag(request, &tag);
@@ -1534,8 +1679,62 @@ fn respond_json(out: &impl Reply, request: &Request, body: &[u8]) -> Result<()> 
             policy: &policy,
             cache: "no-store",
             etag: Some(&tag),
+            extra,
         },
         if not_modified { b"" } else { body },
+    )
+}
+
+/// How old a usage answer is, for a page that says so on screen.
+///
+/// Headers rather than fields in the body: an age in the body would change
+/// it on every request, so the page's conditional requests would never be
+/// answered `304` again, and the body stays exactly what `alc usage --json`
+/// prints. By the hub's own clock, so a phone whose clock is wrong still
+/// reads the right age.
+///
+/// - `x-alc-age`: milliseconds since the answer was built. Absent only when
+///   there is nothing to answer with yet (a `stale=1` request before the
+///   first build).
+/// - `x-alc-refreshing`: on a `stale=1` answer only, `1` when a build is
+///   running behind it (a newer answer is coming: ask without `stale=1` to
+///   wait for it), `0` when what was given is the newest there will be.
+fn freshness(age: Option<Duration>, refreshing: Option<bool>) -> Vec<(&'static str, String)> {
+    let mut headers = Vec::new();
+    if let Some(age) = age {
+        headers.push(("x-alc-age", age.as_millis().to_string()));
+    }
+    if let Some(refreshing) = refreshing {
+        headers.push(("x-alc-refreshing", u8::from(refreshing).to_string()));
+    }
+    headers
+}
+
+/// `?stale=1`: the caller will mark an old answer as old, and would rather
+/// have it now than wait for a new one (`StaleWhileRefresh::peek`).
+fn wants_stale(request: &Request) -> bool {
+    request
+        .query_param("stale")
+        .is_some_and(|value| value == "1")
+}
+
+/// A `stale=1` answer: what is kept, however old, or `null` when nothing is
+/// yet, with its age and whether a newer one is being built.
+fn respond_peeked<T>(
+    out: &impl Reply,
+    request: &Request,
+    peeked: Peeked<T>,
+    shape: impl FnOnce(T) -> serde_json::Result<Vec<u8>>,
+) -> Result<()> {
+    let (body, age) = match peeked.kept {
+        Some((value, age)) => (shape(value)?, Some(age)),
+        None => (b"null".to_vec(), None),
+    };
+    respond_json_with(
+        out,
+        request,
+        &body,
+        &freshness(age, Some(peeked.refreshing)),
     )
 }
 
@@ -1586,6 +1785,9 @@ fn send(out: &impl Reply, head: &Head<'_>, body: &[u8]) -> Result<()> {
     ));
     if let Some(tag) = head.etag {
         text.push_str(&format!("etag: {tag}\r\n"));
+    }
+    for (name, value) in head.extra {
+        text.push_str(&format!("{name}: {value}\r\n"));
     }
     if out.keep_alive() {
         text.push_str(&format!(
@@ -2546,6 +2748,113 @@ mod tests {
         assert_eq!(refused.status, 401);
     }
 
+    /// What the page reads to say how fresh its numbers are: `x-alc-age` on
+    /// every usage answer (a `304` too), and `stale=1` answering at once with
+    /// whatever is kept - `null` before the first build - and whether a newer
+    /// one is being built. The body of an ordinary answer is the report and
+    /// nothing else, as `alc usage --json` prints it.
+    ///
+    /// Only the account report: the history route reads the native agent
+    /// histories under the real home, which no test may read. It answers
+    /// through the same `peek`, `freshness` and `respond_peeked`.
+    #[test]
+    fn the_usage_route_says_how_old_it_is_and_answers_stale_at_once() {
+        let (temp, address) = serving();
+        // Every login the report would read is an empty directory of the
+        // test's own, so it reads no login of this machine and asks no
+        // vendor (as `live_tests::isolate_usage`).
+        let accounts = tempfile::tempdir().unwrap();
+        let mut store = crate::config::Store::load(Some(temp.path().to_path_buf())).unwrap();
+        for provider in store.config.providers.values_mut() {
+            match provider.kind {
+                crate::config::ProviderKind::Codex => {
+                    let dir = accounts.path().join("codex");
+                    std::fs::create_dir_all(&dir).unwrap();
+                    provider.codex_home = Some(dir.to_string_lossy().into_owned());
+                }
+                crate::config::ProviderKind::Anthropic => {
+                    let dir = accounts.path().join("claude");
+                    std::fs::create_dir_all(&dir).unwrap();
+                    provider.claude_config_dir = Some(dir.to_string_lossy().into_owned());
+                    provider.api_key_env = None;
+                }
+                _ => provider.enabled = false,
+            }
+        }
+        store.save().unwrap();
+
+        let ask_as = |token: &str, path: &str, extra: &str| {
+            ask(
+                &mut connect(address),
+                &get(
+                    address,
+                    path,
+                    &format!("Authorization: Bearer {token}\r\n{extra}Connection: close\r\n"),
+                ),
+            )
+        };
+        let ask_for = |path: &str, extra: &str| ask_as(OPERATOR, path, extra);
+
+        // Nothing built yet: nothing to give, and a build under way.
+        let first = ask_for("/api/usage?stale=1", "");
+        assert_eq!(first.status, 200);
+        assert_eq!(first.body, b"null");
+        assert_eq!(first.header("x-alc-refreshing"), Some("1"));
+        assert_eq!(first.header("x-alc-age"), None);
+
+        // The ordinary request waits for that build and says its age.
+        let fresh = ask_for("/api/usage", "");
+        assert_eq!(fresh.status, 200);
+        let age: u64 = fresh.header("x-alc-age").unwrap().parse().unwrap();
+        assert!(age < 60_000, "{age}");
+        assert_eq!(fresh.header("x-alc-refreshing"), None);
+        let report: serde_json::Value = serde_json::from_slice(&fresh.body).unwrap();
+        let mut keys: Vec<&str> = report
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "accounts",
+                "generated_at",
+                "ledger",
+                "resolved_by",
+                "schema_version"
+            ],
+            "the body is the report and nothing else"
+        );
+
+        // A 304 still says how old the answer it stands for is.
+        let tag = fresh.header("etag").unwrap().to_owned();
+        let again = ask_for("/api/usage", &format!("If-None-Match: {tag}\r\n"));
+        assert_eq!(again.status, 304);
+        assert!(again.header("x-alc-age").is_some());
+
+        // Kept and young: given at once, nothing behind it, the same body.
+        let kept = ask_for("/api/usage?stale=1", "");
+        assert_eq!(kept.status, 200);
+        assert_eq!(kept.header("x-alc-refreshing"), Some("0"));
+        assert!(kept.header("x-alc-age").is_some());
+        assert_eq!(kept.body, fresh.body);
+
+        // A viewer's stale answer is redacted like its ordinary one.
+        let viewer = ask_as("viewer-token-for-tests-000000", "/api/usage?stale=1", "");
+        let ordinary = ask_as("viewer-token-for-tests-000000", "/api/usage", "");
+        assert_eq!(viewer.status, 200);
+        assert_eq!(viewer.body, ordinary.body);
+
+        // Without a token, refused as before.
+        let anonymous = ask(
+            &mut connect(address),
+            &get(address, "/api/usage?stale=1", "Connection: close\r\n"),
+        );
+        assert_eq!(anonymous.status, 401);
+    }
+
     /// A card the hub pushes (the agent switched model, the session was
     /// renamed) and the list the page polls must agree: the change is a new
     /// body, so a page still holding the old one is sent the new one rather
@@ -3198,6 +3507,80 @@ mod tests {
         assert!(failed.to_string().contains("vendor down"));
         // And still nothing older than a minute is served after it.
         assert_eq!(cache.get(|| Ok(3)).unwrap(), 3);
+    }
+
+    /// `peek` (the page's `stale=1`, coming back to a tab that was hidden):
+    /// whatever is kept, however old, with its age, at once - and one build
+    /// behind it when the value is past the refresh-ahead mark, which a
+    /// caller of `get` then waits for instead of starting its own.
+    #[test]
+    fn a_peek_answers_at_once_however_old_and_starts_one_build_behind_it() {
+        let (offset, clock) = hand_clock();
+        let cache = Arc::new(StaleWhileRefresh::with_clock(
+            USAGE_REFRESH_AHEAD,
+            USAGE_TTL,
+            clock,
+        ));
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Arc::new(Mutex::new(gate));
+        let gated = |value: u32| {
+            let gate = Arc::clone(&gate);
+            move || {
+                gate.lock().unwrap().recv().unwrap();
+                Ok(value)
+            }
+        };
+
+        // Nothing kept: nothing to give, a build started, and said so.
+        let first = cache.peek(gated(1)).unwrap();
+        assert!(first.kept.is_none());
+        assert!(first.refreshing);
+        // A second peek while it runs starts nothing.
+        let again = cache.peek(|| panic!("a second build")).unwrap();
+        assert!(again.kept.is_none() && again.refreshing);
+        // A caller of `get` waits for that build rather than starting one.
+        let waiter = {
+            let cache = Arc::clone(&cache);
+            thread::spawn(move || cache.get_aged(|| panic!("a build of its own")))
+        };
+        thread::sleep(Duration::from_millis(50));
+        release.send(()).unwrap();
+        let (value, age) = waiter.join().unwrap().unwrap();
+        assert_eq!((value, age), (1, Duration::ZERO));
+
+        // Young: given as it is, nothing built.
+        *offset.lock().unwrap() = Duration::from_secs(10);
+        let young = cache.peek(|| panic!("rebuilt a young value")).unwrap();
+        assert_eq!(young.kept, Some((1, Duration::from_secs(10))));
+        assert!(!young.refreshing);
+
+        // Long expired - the tab was hidden for five minutes: still given at
+        // once with its true age, never by `get`, and one build behind it.
+        *offset.lock().unwrap() = Duration::from_secs(300);
+        let old = cache.peek(gated(2)).unwrap();
+        assert_eq!(old.kept, Some((1, Duration::from_secs(300))));
+        assert!(old.refreshing);
+        let waiter = {
+            let cache = Arc::clone(&cache);
+            thread::spawn(move || cache.get_aged(|| panic!("a build of its own")))
+        };
+        thread::sleep(Duration::from_millis(50));
+        release.send(()).unwrap();
+        assert_eq!(waiter.join().unwrap().unwrap(), (2, Duration::ZERO));
+        assert_eq!(cache.shared.state.lock().unwrap().builds, 2);
+    }
+
+    /// `get` says how old what it gives is.
+    #[test]
+    fn get_gives_the_age_of_what_it_serves() {
+        let (offset, clock) = hand_clock();
+        let cache = StaleWhileRefresh::with_clock(USAGE_REFRESH_AHEAD, USAGE_TTL, clock);
+        assert_eq!(cache.get_aged(|| Ok(1)).unwrap(), (1, Duration::ZERO));
+        *offset.lock().unwrap() = Duration::from_secs(30);
+        assert_eq!(
+            cache.get_aged(|| panic!("rebuilt")).unwrap(),
+            (1, Duration::from_secs(30))
+        );
     }
 
     /// The history's entries are kept on the same terms.

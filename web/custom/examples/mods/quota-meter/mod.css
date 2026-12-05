@@ -21,3 +21,15 @@
 .qm-inline.hot {
   color: var(--warn);
 }
+
+.qm-age {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Not current: said in the words; the colour only repeats it. */
+.qm-age.stale,
+.qm-inline.stale {
+  color: var(--warn);
+}

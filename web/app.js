@@ -31,6 +31,7 @@
     'usage', 'accountsTitle', 'nav', 'paletteToggle', 'toastText', 'toastAction',
     'settings', 'page', 'sizeNote', 'sizeNoteText', 'sizeNoteCommand', 'sizeNoteHide', 'accounts', 'usageNote',
     'usageEmpty', 'usageEmptyTitle', 'usageEmptyHow', 'usageEmptyCommand',
+    'usageFresh', 'usageFreshText', 'usageFreshSay',
     'ledgerTitle', 'ledger', 'ledgerProvider', 'ledgerAgent', 'ledgerLaunches',
     'ledgerTurns', 'ledgerInput', 'ledgerCached', 'ledgerCacheShare', 'ledgerOutput', 'ledgerNote',
     'sessionsTitle', 'sessionsCount', 'filterBox', 'filter', 'noMatch',
@@ -165,8 +166,12 @@
   let loaded = false;
 
   const usage = core.signal(null);
-  let usageTimer = 0;
   let lastUsageError = '';
+  /* How current the usage pane's figures are (`core.createUsageFreshness`):
+   * the account report here, the history from dashboard.js. */
+  const usageFresh = core.createUsageFreshness();
+  /* Asked on the usage clock along with the report: the history. */
+  const usageFollowers = [];
 
   const store = core.createSessionStore();
 
@@ -191,6 +196,25 @@
     const kept = conditional ? answers.get(path) : undefined;
     if (kept) headers['If-None-Match'] = kept.etag;
     const response = await fetch(path, init);
+    /* `meta`: the answer with when it arrived and what the hub said about
+     * its age (the usage routes' `x-alc-age`, `x-alc-refreshing`) - from a
+     * 304 as from a 200, since both describe the answer the page holds. */
+    if (options && options.meta) {
+      const at = Date.now();
+      const value = await readAnswer(response, path, conditional, kept, options);
+      return {
+        value,
+        at,
+        age: response.headers.get('x-alc-age'),
+        refreshing: response.headers.get('x-alc-refreshing'),
+      };
+    }
+    return readAnswer(response, path, conditional, kept, options);
+  }
+
+  /* The body of an answer to `api`: the kept copy for a 304, the refusals
+   * turned into errors, a tagged answer kept for the next request. */
+  async function readAnswer(response, path, conditional, kept, options) {
     if (response.status === 304 && kept) return JSON.parse(kept.text);
     if (options && options.text) {
       if (!response.ok) throw new Error(`http ${response.status}`);
@@ -461,30 +485,117 @@
     followSessionDetails(fresh);
   }
 
-  /* The accounts and the ledger, on their own clock.
+  /* The accounts and the ledger, on the usage clock (`usageSchedule`).
    *
    * A minute, not the list's five seconds: behind this route the hub asks
    * providers what is left, and a poll per five seconds would be a vendor
-   * call per five seconds. Only runs while the pane is on screen. */
-  async function refreshUsage() {
+   * call per five seconds. Only while the pane is on screen in a tab that is
+   * seen.
+   *
+   * `catchup` (the pane opened, the tab seen again): the hub's kept report
+   * is asked for at once beside the ordinary request (`peekUsage`), so the
+   * pane shows the newest figures there are, marked as not current, while
+   * the ordinary request waits for the rebuild that peek started. */
+  async function refreshUsage(kind) {
     if (!token.value) {
       usage.value = null;
+      usageFresh.reset();
+      drawFresh();
       // The "this link has expired" state lives in the list pane, which is
       // hidden while usage is on screen, so go back to where it can be read.
       if (document.body.dataset.pane === 'usage') leaveUsage();
       return;
     }
+    if (kind === 'catchup') peekUsage();
+    usageFresh.asked('report');
+    drawFresh();
     try {
-      const report = await api('/api/usage');
-      usage.value = core.normalizeUsage(report);
+      const answer = await api('/api/usage', { meta: true });
+      const report = answer.value;
+      const builtAt = core.usageBuiltAt(answer.age, report && report.generated_at, answer.at);
+      if (usageFresh.answered('report', builtAt, true)) usage.value = core.normalizeUsage(report);
       lastUsageError = '';
       emit('usage', report);
     } catch (error) {
+      usageFresh.failed('report');
       const message = error.message === 'denied' ? T.denied : T.usageFailed;
       if (message !== lastUsageError) {
         lastUsageError = message;
         toast(message, 'error');
       }
+    }
+    drawFresh();
+  }
+
+  /* The report the hub holds, however old, at once (`?stale=1`): drawn only
+   * if newer than what is on screen, and current only if the hub says it is
+   * its newest. Not given to mods: they are handed the ordinary answer, which
+   * is never older than a minute, as before. */
+  async function peekUsage() {
+    usageFresh.asked('report');
+    try {
+      const answer = await api('/api/usage?stale=1', { meta: true });
+      const report = answer.value;
+      if (report && typeof report === 'object') {
+        const builtAt = core.usageBuiltAt(answer.age, report.generated_at, answer.at);
+        if (usageFresh.answered('report', builtAt, answer.refreshing === '0')) {
+          usage.value = core.normalizeUsage(report);
+        }
+      } else {
+        usageFresh.settled('report');
+      }
+    } catch {
+      // The ordinary request beside this one says what is wrong.
+      usageFresh.settled('report');
+    }
+    drawFresh();
+  }
+
+  /* The usage clock: hidden, nothing is asked; seen again or opened, asked at
+   * once and the minute counted from then. */
+  const usageSchedule = core.createUsageSchedule({
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (id) => clearTimeout(id),
+    hidden: () => document.hidden,
+    run: (kind) => {
+      refreshUsage(kind);
+      for (const follow of usageFollowers) {
+        try {
+          follow(kind);
+        } catch (error) {
+          console.error(error);
+        }
+      }
+    },
+  });
+
+  /* The marker under the usage heading: how old the figures are, and
+   * whether they are current, in words (`core.describeFreshness`). The age
+   * counts once a second while the pane is on screen and seen; the live
+   * region beside it is told only when the state changes, so a screen reader
+   * hears "not current, refreshing" and then "updated", not every second. */
+  let freshTicker = 0;
+  let freshSaid = '';
+  function drawFresh() {
+    const now = Date.now();
+    const view = usageFresh.view(now);
+    const text = core.describeFreshness(view, T, LOCALE);
+    el.usageFresh.hidden = !text;
+    el.usageFresh.dataset.state = view.state;
+    el.usageFresh.dataset.refreshing = String(view.refreshing);
+    if (el.usageFreshText.textContent !== text) el.usageFreshText.textContent = text;
+    const said = `${view.state}/${view.refreshing}`;
+    if (said !== freshSaid) {
+      freshSaid = said;
+      el.usageFreshSay.textContent = text;
+    }
+  }
+  function syncFreshTicker() {
+    const want = document.body.dataset.pane === 'usage' && !document.hidden;
+    if (want && !freshTicker) freshTicker = setInterval(drawFresh, 1000);
+    if (!want && freshTicker) {
+      clearInterval(freshTicker);
+      freshTicker = 0;
     }
   }
 
@@ -1783,8 +1894,7 @@
     document.body.dataset.pane = 'view';
     coverRail();
     el.back.hidden = false;
-    clearInterval(usageTimer);
-    usageTimer = 0;
+    stopUsageClock();
 
     ensureTerminal();
     term.reset();
@@ -2277,13 +2387,13 @@
    * would tell a `--mux` session to shrink to nothing. */
   function showPane(pane, pageId) {
     if (attached.value) detach();
-    clearInterval(usageTimer);
-    usageTimer = 0;
     document.body.dataset.pane = pane;
+    stopUsageClock();
     el.back.hidden = true;
     if (pane === 'usage') {
-      refreshUsage();
-      usageTimer = setInterval(refreshUsage, 60000);
+      usageSchedule.show();
+      syncFreshTicker();
+      drawFresh();
     }
     if (pane === 'list') checkList();
     emit('page', pane === 'list' ? 'sessions' : pane === 'page' ? pageId : pane);
@@ -2291,6 +2401,17 @@
 
   function leaveUsage() {
     showPane('list');
+  }
+
+  /* The usage pane left (another pane, a session opened): nothing more is
+   * asked, and what it shows stops counting as current - it will be marked
+   * stale when the pane is opened again, until the catch-up lands. */
+  function stopUsageClock() {
+    if (usageSchedule.shown) {
+      usageSchedule.leave();
+      usageFresh.paused();
+    }
+    syncFreshTicker();
   }
 
   el.back.addEventListener('click', () => detach());
@@ -2667,21 +2788,28 @@
   window.addEventListener('beforeunload', () => {
     clearInterval(listTimer);
     clearTimeout(listRetry);
-    clearInterval(usageTimer);
+    usageSchedule.leave();
+    clearInterval(freshTicker);
     clearTimeout(expiryTimer);
   });
 
   // Coming back to a backgrounded tab should show the truth immediately
   // rather than up to five seconds of stale list.
   document.addEventListener('visibilitychange', () => {
+    // Usage first, so its request is the first out: hidden, the clock stops
+    // and what is on screen stops counting as current; seen again, it is
+    // marked stale and asked for at once (`core.createUsageSchedule`).
+    if (document.hidden && usageSchedule.shown) usageFresh.paused();
+    usageSchedule.visibility();
+    syncFreshTicker();
+    if (document.body.dataset.pane === 'usage') drawFresh();
     // The terminal stops parsing a backlog while hidden and asks for the
     // screen when seen again (`core.createFlow`).
     flow.hidden(document.hidden);
     if (document.hidden) return;
-    if (document.body.dataset.pane === 'usage') refreshUsage();
     // With the list socket up the fetch would only repeat what the check
-    // below asks for over the socket.
-    else if (!listLive) refresh();
+    // below asks for over the socket. The usage pane does not show the list.
+    if (document.body.dataset.pane !== 'usage' && !listLive) refresh();
     // The list socket kept the list current while hidden; this confirms it
     // (or, if the socket turns out not to be open, fetches the list after
     // all), and the ages, which only move while seen, catch up.
@@ -2715,6 +2843,11 @@
     connection,
     refresh,
     refreshUsage,
+    /* dashboard.js: the history is asked for on the usage clock (`kind` is
+     * `catchup` or `tick`), and says how fresh it is in `usageFresh`. */
+    followUsage: (fn) => usageFollowers.push(fn),
+    usageFresh,
+    drawFresh,
     showPane,
     attach,
     detach,
