@@ -1,0 +1,83 @@
+﻿{
+    "label":  "before-s1",
+    "alc":  "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp7\\inst-final-before\\alc.exe",
+    "alc_version":  "alc 3.2.0",
+    "when":  "2026-12-04T15:15:17.1352996+08:00",
+    "machine":  "DESKTOP-STREAM-",
+    "sessions":  1,
+    "spawn_baseline":  {
+                           "command":  "cmd.exe /c exit",
+                           "samples":  7,
+                           "median_ms":  14.495,
+                           "max_ms":  30.327,
+                           "min_ms":  14.244
+                       },
+    "sandbox":  {
+                    "stubs":  "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp7\\hub\\bench-before-s1-20261204-151517\\stubs",
+                    "pi":  "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp7\\hub\\bench-before-s1-20261204-151517\\alc-bench-stub.exe",
+                    "home":  "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp7\\hub\\bench-before-s1-20261204-151517\\home"
+                },
+    "api_sessions":  {
+                         "full_body_bytes":  480,
+                         "full_ms":  0.325,
+                         "etag":  true,
+                         "polls":  40,
+                         "poll_median_ms":  0.154,
+                         "poll_p90_ms":  0.22,
+                         "poll_median_body_bytes":  0,
+                         "poll_total_body_bytes":  0,
+                         "not_modified":  40,
+                         "connection_header":  "keep-alive"
+                     },
+    "api_web":  {
+                    "full_body_bytes":  8600,
+                    "full_ms":  1.107,
+                    "etag":  true,
+                    "polls":  40,
+                    "poll_median_ms":  0.887,
+                    "poll_p90_ms":  0.932,
+                    "poll_median_body_bytes":  0,
+                    "poll_total_body_bytes":  0,
+                    "not_modified":  40,
+                    "connection_header":  "keep-alive"
+                },
+    "assets":  {
+                   "assets":  11,
+                   "cache_control":  "no-cache",
+                   "first_load_ms":  6.657,
+                   "first_load_samples":  7,
+                   "first_load_median_ms":  4.838,
+                   "first_load_bytes":  255460,
+                   "reloads":  7,
+                   "reload_median_ms":  3.684,
+                   "reload_median_bytes":  0,
+                   "reload_not_modified":  77
+               },
+    "ws_latency":  {
+                       "stamps_sent":  80,
+                       "stamps_seen":  80,
+                       "frames":  135,
+                       "median_ms":  0.479,
+                       "p90_ms":  0.805,
+                       "max_ms":  9.193,
+                       "min_ms":  0.175
+                   },
+    "idle":  {
+                 "seconds":  30.009,
+                 "sessions":  1,
+                 "page_connections":  1,
+                 "hub_cpu_ms":  31.25,
+                 "hub_cpu_ms_per_s":  1.041,
+                 "hub_threads":  10,
+                 "hub_threads_before":  13
+             },
+    "cleanup":  {
+                    "started_pids":  [
+                                         11848,
+                                         31916
+                                     ],
+                    "still_alive":  [
+
+                                    ]
+                }
+}

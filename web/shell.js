@@ -1369,6 +1369,12 @@
     toast: (text, level) => toast(String(text), ['warn', 'error'].includes(level) ? level : ''),
     type: (text) => !!shell.attached.value && shell.operator.value && shell.send({ t: 'paste', data: String(text) }),
     key: (data) => !!shell.attached.value && shell.operator.value && shell.send({ t: 'input', data: String(data) }),
+    // `type` and then Enter, pressed by the hub once the agent has the text:
+    // `type(text)` followed by `key('\r')` is a line break to Codex.
+    submit: (text) => {
+      const frame = core.promptFrame(text, true);
+      return !!frame && !!shell.attached.value && shell.operator.value && shell.send(frame);
+    },
     h,
     settings: () => structuredClone(web.settings),
     theme: () => {

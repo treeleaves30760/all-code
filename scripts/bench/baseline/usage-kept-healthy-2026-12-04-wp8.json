@@ -1,0 +1,332 @@
+﻿{
+    "usage_home":  "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\bench-healthy\\usage-home",
+    "runs":  10,
+    "machine":  "DESKTOP-STREAM-",
+    "started":  "2026-12-04T17:16:23.7805989+08:00",
+    "changed_files":  [
+                          "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\bench-healthy\\usage-home\\.claude\\projects\\bench-project-27\\050428d8-d031-3caf-3d0d-029dca6c2464.jsonl",
+                          "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\bench-healthy\\usage-home\\.claude\\projects\\bench-project-45\\10c3596a-1c9b-af01-0356-98b5b55e950f.jsonl",
+                          "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\bench-healthy\\usage-home\\.codex\\sessions\\2026\\10\\13\\rollout-2026-10-13T17-00-00-2e33986d-3bfb-199e-b451-9e927320f30b.jsonl"
+                      ],
+    "spawn_start":  {
+                        "cmd_exit":  {
+                                         "runs":  15,
+                                         "median_ms":  6.8,
+                                         "min_ms":  6.6,
+                                         "max_ms":  18.7,
+                                         "all_ms":  [
+                                                        18.7,
+                                                        7.3,
+                                                        6.9,
+                                                        6.8,
+                                                        7.1,
+                                                        6.7,
+                                                        6.6,
+                                                        7.2,
+                                                        6.8,
+                                                        6.7,
+                                                        7.1,
+                                                        6.8,
+                                                        6.7,
+                                                        6.6,
+                                                        6.8
+                                                    ]
+                                     },
+                        "alc_version":  {
+                                            "runs":  15,
+                                            "median_ms":  16.4,
+                                            "min_ms":  16.2,
+                                            "max_ms":  392.6,
+                                            "all_ms":  [
+                                                           392.6,
+                                                           16.3,
+                                                           17.5,
+                                                           16.6,
+                                                           16.3,
+                                                           16.3,
+                                                           16.5,
+                                                           16.9,
+                                                           16.3,
+                                                           16.4,
+                                                           16.4,
+                                                           16.7,
+                                                           16.2,
+                                                           16.3,
+                                                           16.3
+                                                       ]
+                                        }
+                    },
+    "base":  {
+                 "cold":  {
+                              "runs":  10,
+                              "median_ms":  5817.6,
+                              "min_ms":  5731.6,
+                              "max_ms":  6003.5,
+                              "all_ms":  [
+                                             5955.1,
+                                             5903.9,
+                                             5781.5,
+                                             5731.6,
+                                             5817.6,
+                                             5789.7,
+                                             5804.5,
+                                             5870.6,
+                                             6003.5,
+                                             5933.3
+                                         ]
+                          },
+                 "parse_only":  {
+                                    "runs":  10,
+                                    "median_ms":  5810.5,
+                                    "min_ms":  5778.8,
+                                    "max_ms":  6001.5,
+                                    "all_ms":  [
+                                                   5778.8,
+                                                   5806.6,
+                                                   5946.9,
+                                                   6001.5,
+                                                   5899,
+                                                   5806.1,
+                                                   5798,
+                                                   5810.5,
+                                                   5908.9,
+                                                   5926.2
+                                               ]
+                                },
+                 "unchanged":  {
+                                   "runs":  10,
+                                   "median_ms":  5870,
+                                   "min_ms":  5721.3,
+                                   "max_ms":  6005.1,
+                                   "all_ms":  [
+                                                  5909.5,
+                                                  5945.5,
+                                                  5957.5,
+                                                  5879.6,
+                                                  6005.1,
+                                                  5870,
+                                                  5756,
+                                                  5792.9,
+                                                  5721.3,
+                                                  5790.5
+                                              ]
+                               },
+                 "changed":  {
+                                 "runs":  10,
+                                 "median_ms":  5839.8,
+                                 "min_ms":  5780.9,
+                                 "max_ms":  6160.2,
+                                 "all_ms":  [
+                                                5855.8,
+                                                5900.4,
+                                                5858.7,
+                                                6160.2,
+                                                5839.8,
+                                                5796.1,
+                                                5780.9,
+                                                5783.5,
+                                                5782.6,
+                                                5931.1
+                                            ]
+                             },
+                 "exe":  "D:\\Github\\all-code-program\\alc-main\\target\\wp8-bench\\alc-base.exe"
+             },
+    "before":  {
+                   "cold":  {
+                                "runs":  10,
+                                "median_ms":  1712.6,
+                                "min_ms":  1639.3,
+                                "max_ms":  2066.1,
+                                "all_ms":  [
+                                               2066.1,
+                                               1649.7,
+                                               1712.6,
+                                               1739.4,
+                                               1722.1,
+                                               1721.8,
+                                               1712.6,
+                                               1681,
+                                               1725.2,
+                                               1639.3
+                                           ]
+                            },
+                   "parse_only":  {
+                                      "runs":  10,
+                                      "median_ms":  1483.1,
+                                      "min_ms":  1453.4,
+                                      "max_ms":  1520.2,
+                                      "all_ms":  [
+                                                     1505.7,
+                                                     1478.1,
+                                                     1483.1,
+                                                     1481.6,
+                                                     1463.8,
+                                                     1453.4,
+                                                     1490,
+                                                     1484.8,
+                                                     1513.2,
+                                                     1520.2
+                                                 ]
+                                  },
+                   "unchanged":  {
+                                     "runs":  10,
+                                     "median_ms":  1481,
+                                     "min_ms":  1460.2,
+                                     "max_ms":  1507,
+                                     "all_ms":  [
+                                                    1464.3,
+                                                    1494.9,
+                                                    1484.4,
+                                                    1474.5,
+                                                    1507,
+                                                    1481,
+                                                    1460.2,
+                                                    1493.2,
+                                                    1475.3,
+                                                    1505.3
+                                                ]
+                                 },
+                   "changed":  {
+                                   "runs":  10,
+                                   "median_ms":  1496.4,
+                                   "min_ms":  1481.1,
+                                   "max_ms":  1551.8,
+                                   "all_ms":  [
+                                                  1513.9,
+                                                  1482.8,
+                                                  1491.4,
+                                                  1510.4,
+                                                  1526.8,
+                                                  1481.1,
+                                                  1487.6,
+                                                  1497.8,
+                                                  1551.8,
+                                                  1496.4
+                                              ]
+                               },
+                   "exe":  "D:\\Github\\all-code-program\\alc-main\\target\\wp8-bench\\alc-before.exe"
+               },
+    "after":  {
+                  "cold":  {
+                               "runs":  10,
+                               "median_ms":  849.4,
+                               "min_ms":  831.7,
+                               "max_ms":  1341.6,
+                               "all_ms":  [
+                                              1341.6,
+                                              849.4,
+                                              873.6,
+                                              832.9,
+                                              846.1,
+                                              853.3,
+                                              854.4,
+                                              846.4,
+                                              871.5,
+                                              831.7
+                                          ]
+                           },
+                  "parse_only":  {
+                                     "runs":  10,
+                                     "median_ms":  657.4,
+                                     "min_ms":  618.4,
+                                     "max_ms":  686,
+                                     "all_ms":  [
+                                                    657.4,
+                                                    686,
+                                                    658.2,
+                                                    650.8,
+                                                    672.7,
+                                                    669.4,
+                                                    634,
+                                                    660.3,
+                                                    643.9,
+                                                    618.4
+                                                ]
+                                 },
+                  "unchanged":  {
+                                    "runs":  10,
+                                    "median_ms":  118.3,
+                                    "min_ms":  116.4,
+                                    "max_ms":  121.8,
+                                    "all_ms":  [
+                                                   119.1,
+                                                   117,
+                                                   117.1,
+                                                   120.2,
+                                                   121.8,
+                                                   121,
+                                                   117.3,
+                                                   118.7,
+                                                   116.4,
+                                                   118.3
+                                               ]
+                                },
+                  "changed":  {
+                                  "runs":  10,
+                                  "median_ms":  259.8,
+                                  "min_ms":  259,
+                                  "max_ms":  262.6,
+                                  "all_ms":  [
+                                                 259.5,
+                                                 260.6,
+                                                 262.6,
+                                                 259.7,
+                                                 260.1,
+                                                 259.8,
+                                                 260.8,
+                                                 259,
+                                                 259.8,
+                                                 261.3
+                                             ]
+                              },
+                  "exe":  "D:\\Github\\all-code-program\\alc-main\\target\\wp8-bench\\alc-after.exe"
+              },
+    "spawn_end":  {
+                      "cmd_exit":  {
+                                       "runs":  15,
+                                       "median_ms":  6.8,
+                                       "min_ms":  6.6,
+                                       "max_ms":  7.9,
+                                       "all_ms":  [
+                                                      7.9,
+                                                      6.9,
+                                                      7,
+                                                      6.7,
+                                                      6.7,
+                                                      6.6,
+                                                      6.9,
+                                                      6.6,
+                                                      6.7,
+                                                      7.4,
+                                                      6.8,
+                                                      6.8,
+                                                      7.3,
+                                                      7.1,
+                                                      6.6
+                                                  ]
+                                   },
+                      "alc_version":  {
+                                          "runs":  15,
+                                          "median_ms":  16.3,
+                                          "min_ms":  16.1,
+                                          "max_ms":  18.4,
+                                          "all_ms":  [
+                                                         18.4,
+                                                         16.1,
+                                                         16.2,
+                                                         16.1,
+                                                         16.4,
+                                                         16.7,
+                                                         16.6,
+                                                         16.1,
+                                                         16.3,
+                                                         16.5,
+                                                         16.2,
+                                                         16.1,
+                                                         16.3,
+                                                         16.3,
+                                                         16.1
+                                                     ]
+                                      }
+                  }
+}

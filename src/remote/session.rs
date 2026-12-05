@@ -9,29 +9,38 @@
 //! output backpressures against, so every downstream is either lock-free,
 //! bounded-and-lossy (`fanout`), or held for a few microseconds at a time.
 //!
-//! LOCK ORDER, top to bottom: `card` -> `vt` -> `ring` -> `modes` -> `scrub`.
+//! LOCK ORDER, top to bottom: `card` -> `probe` -> `vt` -> `ring` -> `modes`
+//! -> `scrub`. `name`, `details` and `perm` are leaves: each is held only to
+//! read or write its own value, and nothing else is taken while one is.
 //! `fanout` takes its own lock internally and must never be held while any
 //! of the above is. Nothing here may take two of these in the other order.
+//! `submitter` is held while input is written (the pty's writer, the
+//! `--mux` input queue) and never while any lock above is; the submit thread
+//! takes `output_watch` and `vt` one at a time, never together.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 
 use crate::config::Agent;
 use crate::launch::{LaunchSpec, SessionGuards};
-use crate::remote::caps::{Confidence, caps};
+use crate::remote::caps::caps;
 use crate::remote::fanout::{Fanout, Frame, Subscription};
+use crate::remote::input::{self, Ack, InputQueue};
+use crate::remote::listing::ListSignal;
+use crate::remote::model_probe;
 use crate::remote::mux::Mux;
-use crate::remote::permission::{PermState, probe};
+use crate::remote::permission::{PermState, after_reading, probe};
 use crate::remote::pty::{PtyCommand, PtyHost};
 use crate::remote::ring::SeqRing;
 use crate::remote::screen::{ModeScanner, semicolon_colours};
 use crate::remote::scrub::SecretScrubber;
+use crate::remote::submit;
 use crate::remote::utf8::Utf8Chunker;
 use crate::remote::wire::{
     ExitInfo, NoticeLevel, OP_OUTPUT, OP_SNAPSHOT, ServerFrame, SessionCard, SessionState,
@@ -47,10 +56,62 @@ const SCROLLBACK_LINES: usize = 1_000;
 /// agent is drained in one syscall rather than several.
 const READ_CHUNK: usize = 8 * 1024;
 
-/// How often a `--mux` session is asked whether its agent is still alive.
-/// A poll rather than a hook: it is one short-lived `pairmux peek` - a few
-/// milliseconds - twice a second against a socket on the same machine.
+/// How often a `--mux` session is asked whether its agent is still alive
+/// while there is a reason to ask soon (`next_look`): its pid is not known
+/// yet, or the last look got no answer.
+///
+/// Each look is a short-lived `pairmux peek`, which is a few milliseconds on
+/// an idle machine and can be whole seconds on a loaded one.
 const MUX_POLL: Duration = Duration::from_millis(500);
+
+/// How often a `--mux` session that is simply running is asked.
+///
+/// Rarely, because it is not how an exit is noticed: the mirror's stream
+/// ends when the agent does, and the pump reads the exit then
+/// (`settle_mux_exit`), and `kill` wakes the watcher itself. This look only
+/// covers what would otherwise go unseen - a terminal gone with its state
+/// while its mirror stayed open - and refreshes the pid on the card.
+const MUX_IDLE_POLL: Duration = Duration::from_secs(10);
+
+/// How often the watcher looks while a `kill`'s hangup has its grace.
+const KILL_POLL: Duration = Duration::from_millis(250);
+
+/// Between the pump's first looks for the exit record once the mirror has
+/// ended, growing (`mux::backoff`) to `EXIT_SETTLE_POLL_MAX`.
+const EXIT_SETTLE_POLL: Duration = Duration::from_millis(25);
+const EXIT_SETTLE_POLL_MAX: Duration = Duration::from_millis(200);
+
+/// What the watcher goes on to decide when it next looks at the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Watching {
+    /// Whether the card has the agent's pid yet.
+    pid_known: bool,
+    /// Looks in a row that got no answer.
+    unanswered: u32,
+    /// How long ago `kill` asked the agent to stop, if it has.
+    killing_for: Option<Duration>,
+}
+
+/// How long the watcher waits before its next look (it is also woken early
+/// by `kill`, and by the session ending).
+///
+/// Quick only while something is about to change: a hangup is in its grace
+/// - looked at often, and once just after the grace ends, which is when the
+///   terminal is stopped if the agent ignored it - or a look got no answer,
+///   which takes `UNANSWERED_PROBES` in a row to believe, or the pid the card
+///   shows is still missing. Otherwise `MUX_IDLE_POLL`.
+fn next_look(watching: Watching) -> Duration {
+    if let Some(since) = watching.killing_for {
+        return match HANGUP_GRACE.checked_sub(since) {
+            Some(left) if !left.is_zero() => KILL_POLL.min(left + Duration::from_millis(10)),
+            _ => KILL_POLL,
+        };
+    }
+    if watching.unanswered > 0 || !watching.pid_known {
+        return MUX_POLL;
+    }
+    MUX_IDLE_POLL
+}
 
 /// How long an agent `kill` sent a hangup has to end before its terminal is
 /// stopped by force.
@@ -66,14 +127,49 @@ const UNANSWERED_PROBES: u32 = 3;
 /// hold is released, so this only bounds a machine that is badly stuck.
 const MIRROR_ATTACH: Duration = Duration::from_secs(10);
 
-/// Between two looks at whether the mirror has attached. Each look is one
-/// short-lived `pairmux peek`.
+/// Between the first two looks at whether the mirror has attached; later
+/// ones are further apart (`mux::backoff`), up to `MIRROR_POLL_MAX`. Each
+/// look is one short-lived `pairmux peek`, and so is the attach it waits
+/// for, so where process starts are slow, looking back to back only adds
+/// more of them.
 const MIRROR_POLL: Duration = Duration::from_millis(20);
+const MIRROR_POLL_MAX: Duration = Duration::from_millis(320);
+
+/// What a viewer is told when its keystrokes could not be delivered.
+const INPUT_FAILED: &str = "the agent is no longer accepting input";
 
 /// How long the pump waits, once the mirror has ended, for pairmux to list
 /// the agent as dead. The mirror's attach client ends when the program
 /// does, and can get there a moment before the server has said so.
 const EXIT_SETTLE: Duration = Duration::from_secs(2);
+
+/// The screen watcher's pace while output keeps flowing: on average at most
+/// one read of the screen per `SCREEN_POLL`, which is what the watcher cost
+/// when it looked on a clock. A read is only of the visible rows
+/// (`Session::refresh_screen`).
+///
+/// The watcher no longer looks on a clock: the pump wakes it when output
+/// arrives (`ScreenSignal`), so an idle session costs no wake-ups at all and
+/// a change on a quiet screen - an agent printing a model confirmation and
+/// then waiting - is read `SCREEN_SETTLE` after it lands rather than up to
+/// this long after.
+const SCREEN_POLL: Duration = Duration::from_millis(150);
+
+/// How long output must pause before the watcher reads a screen it was woken
+/// for out of quiet. A terminal repaint reaches the pty as several reads in
+/// quick succession; reading after the first would see half a frame (a
+/// status line erased but not yet redrawn, which the permission probe would
+/// take for a mode that ended). Capped at `SCREEN_SETTLE_MAX` in total: an
+/// agent that starts streaming is read on time, and a stream does not keep
+/// the watcher napping every few ms.
+const SCREEN_SETTLE: Duration = Duration::from_millis(4);
+const SCREEN_SETTLE_MAX: Duration = Duration::from_millis(20);
+
+/// How many screen reads may follow one another sooner than `SCREEN_POLL`
+/// apart: a keystroke's echo and the agent's answer a moment later are both
+/// read at once. Past these, reads are paced at one per `SCREEN_POLL`
+/// (`ScreenPacer`), so the long-run rate never exceeds the old clock's.
+const SCREEN_BURST: u32 = 4;
 
 /// The pairmux terminal an agent runs in, and the binary to talk to it with.
 ///
@@ -128,6 +224,184 @@ struct Fit {
     terminal: (u16, u16),
 }
 
+/// The parts of a card that can change while the agent runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Details {
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+/// How the pump tells the screen watcher that the screen changed.
+///
+/// A flag plus a condition variable rather than a channel: however many
+/// chunks arrive while the watcher is busy, they are one change to read,
+/// and a pump that finds the flag already set pays one atomic swap and
+/// nothing else. Shared through an `Arc` because the watcher holds the
+/// session only weakly.
+#[derive(Debug, Default)]
+struct ScreenSignal {
+    changed: AtomicBool,
+    /// Set when the session is gone, so a watcher waiting on a session that
+    /// was dropped without ending (it always ends first today) still returns.
+    closed: Mutex<bool>,
+    cond: std::sync::Condvar,
+    /// Every time the watcher thread resumed, from a wait or a nap: what an
+    /// idle session must keep at zero.
+    wakes: AtomicU64,
+}
+
+impl ScreenSignal {
+    /// The screen changed. Cheap enough for every chunk the pump reads.
+    fn mark(&self) {
+        if !self.changed.swap(true, Ordering::AcqRel) {
+            // Under the lock, so a watcher between its look at the flag and
+            // its wait cannot miss this.
+            let _held = self.closed.lock();
+            self.cond.notify_one();
+        }
+    }
+
+    fn close(&self) {
+        if let Ok(mut closed) = self.closed.lock() {
+            *closed = true;
+        }
+        self.cond.notify_one();
+    }
+
+    /// Waits, with no timeout, until the screen changed. `Some(true)` when it
+    /// had to wait (the screen was quiet), `Some(false)` when a change was
+    /// already pending (output still flowing), `None` once closed.
+    fn wait(&self) -> Option<bool> {
+        let mut closed = self.closed.lock().ok()?;
+        let mut waited = false;
+        loop {
+            if self.changed.swap(false, Ordering::AcqRel) {
+                return Some(waited);
+            }
+            if *closed {
+                return None;
+            }
+            waited = true;
+            closed = self.cond.wait(closed).ok()?;
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the screen changed since the last look, without waiting.
+    fn take_change(&self) -> bool {
+        self.changed.swap(false, Ordering::AcqRel)
+    }
+
+    fn nap(&self, time: Duration) {
+        thread::sleep(time);
+        self.wakes.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// When the agent last printed, for a submit waiting to press Enter
+/// (`Session::submit`). The pump pays one atomic load per chunk while nobody
+/// waits; while somebody does, a lock and a wake-up.
+#[derive(Debug, Default)]
+struct OutputWatch {
+    waiting: AtomicUsize,
+    /// The last output while somebody waited, and how many chunks so far.
+    last: Mutex<(Option<Instant>, u64)>,
+    cond: std::sync::Condvar,
+}
+
+impl OutputWatch {
+    fn mark(&self) {
+        if self.waiting.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        if let Ok(mut last) = self.last.lock() {
+            last.0 = Some(Instant::now());
+            last.1 += 1;
+        }
+        self.cond.notify_all();
+    }
+}
+
+/// Input that arrived while a submit was between its text and its Enter,
+/// delivered in order right after that Enter.
+#[derive(Debug)]
+enum Held {
+    Bytes(Vec<u8>),
+    Submit(String),
+}
+
+/// Whether a submit is in flight, and what waits behind it.
+#[derive(Debug, Default)]
+struct Submitter {
+    busy: bool,
+    held: std::collections::VecDeque<Held>,
+}
+
+/// Paces the screen watcher's reads: up to `SCREEN_BURST` at once, then one
+/// per `SCREEN_POLL` (a token bucket). However the output is shaped - one
+/// long stream, or a spinner repainting every 80 ms - reads average no more
+/// than one per `SCREEN_POLL`, the rate of the clock this replaced.
+#[derive(Debug)]
+struct ScreenPacer {
+    tokens: u32,
+    /// Where the next token's `SCREEN_POLL` is counted from.
+    since: Instant,
+}
+
+impl ScreenPacer {
+    fn new(now: Instant) -> Self {
+        Self {
+            tokens: SCREEN_BURST,
+            since: now,
+        }
+    }
+
+    /// How long until a read is allowed, without taking it.
+    fn due(&self, now: Instant) -> Duration {
+        if self.tokens > 0 {
+            return Duration::ZERO;
+        }
+        SCREEN_POLL.saturating_sub(now.saturating_duration_since(self.since))
+    }
+
+    /// Takes a read if one is due: `Duration::ZERO` when it was taken, or
+    /// how long until the next one is.
+    fn take(&mut self, now: Instant) -> Duration {
+        let elapsed = now.saturating_duration_since(self.since);
+        let earned = elapsed.as_nanos() / SCREEN_POLL.as_nanos();
+        if earned > 0 {
+            let earned = u32::try_from(earned).unwrap_or(SCREEN_BURST);
+            self.tokens = self.tokens.saturating_add(earned).min(SCREEN_BURST);
+            self.since = match self.tokens == SCREEN_BURST {
+                true => now,
+                false => self.since + SCREEN_POLL * earned,
+            };
+        }
+        if self.tokens > 0 {
+            self.tokens -= 1;
+            return Duration::ZERO;
+        }
+        SCREEN_POLL.saturating_sub(now.saturating_duration_since(self.since))
+    }
+}
+
+/// The screen watcher's memory between two looks.
+#[derive(Debug, Default)]
+struct ScreenProbe {
+    /// The output sequence the screen was last read at.
+    seq: Option<u64>,
+    /// How many times the screen was actually read: the watcher's real cost.
+    reads: u64,
+    /// The line the last model reading came from. A confirmation stays on
+    /// screen until something pushes it off, and is one change, not one per
+    /// look; only a different line is read as news.
+    model_line: Option<String>,
+    /// Whether that screen named a permission mode. One that did and one
+    /// that no longer does is how a mode alc reported can end unseen
+    /// (`permission::after_reading`).
+    mode_shown: bool,
+}
+
 pub(crate) struct Session {
     id: String,
     name: Mutex<String>,
@@ -136,8 +410,14 @@ pub(crate) struct Session {
     agent: Agent,
     provider: String,
     provider_kind: String,
-    model: Option<String>,
-    effort: Option<String>,
+    /// The model and effort the card shows: the launch's, until the agent
+    /// says it is running on something else (`observe_model`).
+    details: Mutex<Details>,
+    /// What the screen watcher read last, so a screen is read once per
+    /// change and a line still on it is not taken for a new one.
+    probe: Mutex<ScreenProbe>,
+    /// Wakes the screen watcher when output arrives (`watch_screen`).
+    screen: Arc<ScreenSignal>,
 
     pty: PtyHost,
     vt: Mutex<avt::Vt>,
@@ -171,6 +451,23 @@ pub(crate) struct Session {
     /// asking to stopping the terminal it runs in once the agent has had
     /// `HANGUP_GRACE` to go.
     killing: Mutex<Option<std::time::Instant>>,
+    /// Set, with `nudged` signalled, to wake the pairmux watcher before its
+    /// next look is due: `kill` asked, or the session ended.
+    nudge: Mutex<bool>,
+    nudged: std::sync::Condvar,
+    /// A `--mux` session's keystrokes on their way to `pairmux send`,
+    /// delivered by a worker of the session's own (`input`).
+    input: Option<Arc<InputQueue>>,
+    /// A submit between its text and its Enter holds every other input
+    /// back until the Enter is written (`submit`), so nothing typed
+    /// meanwhile lands inside the prompt. `submitted` wakes a caller of
+    /// `input_confirmed` waiting for that.
+    submitter: Mutex<Submitter>,
+    submitted: std::sync::Condvar,
+    /// Output times for a waiting submit.
+    output_watch: OutputWatch,
+    /// This session, for the thread a submit runs on.
+    me: std::sync::OnceLock<Weak<Session>>,
     seq: AtomicU64,
     warned_clipboard: AtomicBool,
     /// Set by the pump when its pty closes, so `Session::start` can tell a
@@ -197,6 +494,11 @@ pub(crate) struct Session {
     /// (`launch::execute`) drops them the instant the child is reaped, and
     /// this is the same promise.
     guards: Mutex<Option<SessionGuards>>,
+
+    /// The session list this card is in, told whenever the card may have
+    /// changed so every open page hears of it at once (`listing`). Set once,
+    /// when the session joins a registry.
+    list: std::sync::OnceLock<Arc<ListSignal>>,
 }
 
 impl Session {
@@ -242,8 +544,12 @@ impl Session {
             agent: spec.agent,
             provider: spec.provider_name.clone(),
             provider_kind: spec.provider_kind.to_string(),
-            model: spec.model.clone(),
-            effort: spec.effort.map(|effort| effort.to_string()),
+            details: Mutex::new(Details {
+                model: spec.model.clone(),
+                effort: spec.effort.map(|effort| effort.to_string()),
+            }),
+            probe: Mutex::new(ScreenProbe::default()),
+            screen: Arc::new(ScreenSignal::default()),
             pty,
             vt: Mutex::new(
                 avt::Vt::builder()
@@ -272,20 +578,45 @@ impl Session {
                         .and_then(|snapshot| snapshot.pid)
                 })
             })),
+            input: mux.as_ref().map(|_| {
+                Arc::new(InputQueue::new(
+                    input::CAPACITY,
+                    crate::remote::mux::SEND_BATCH,
+                ))
+            }),
             mux,
+            submitter: Mutex::new(Submitter::default()),
+            submitted: std::sync::Condvar::new(),
+            output_watch: OutputWatch::default(),
+            me: std::sync::OnceLock::new(),
             killing: Mutex::new(None),
+            nudge: Mutex::new(false),
+            nudged: std::sync::Condvar::new(),
             seq: AtomicU64::new(0),
             warned_clipboard: AtomicBool::new(false),
             mirror_closed: AtomicBool::new(false),
             exit: Mutex::new(None),
             guards: Mutex::new(Some(guards)),
+            list: std::sync::OnceLock::new(),
         });
+        let _ = session.me.set(Arc::downgrade(&session));
 
         let pump = Arc::clone(&session);
         thread::Builder::new()
             .name(format!("alc-session-{}", session.id))
             .spawn(move || pump.pump(reader))
             .context("failed to start the session's output thread")?;
+
+        // Only for an agent with something on screen to read. Weak, so the
+        // watcher never keeps a session alive on its own.
+        if !caps(session.agent).probe.is_empty() || model_probe::reads(session.agent) {
+            let watched = Arc::downgrade(&session);
+            let signal = Arc::clone(&session.screen);
+            thread::Builder::new()
+                .name(format!("alc-screen-{}", session.id))
+                .spawn(move || Self::watch_screen(watched, signal))
+                .context("failed to start the session's screen watcher")?;
+        }
 
         if let Some(host) = session.mux.as_ref() {
             session.confirm_mirror(host)?;
@@ -294,6 +625,31 @@ impl Session {
                 .name(format!("alc-mux-{}", session.id))
                 .spawn(move || watcher.watch_mux())
                 .context("failed to start the session's pairmux watcher")?;
+            if let Some(queue) = session.input.as_ref() {
+                // Holds the queue and what `send` needs, never the session:
+                // it ends when `pump` closes the queue, and the session can
+                // still be dropped while it waits.
+                let queue = Arc::clone(queue);
+                let (mux, binary) = (host.mux.clone(), host.binary.clone());
+                let viewers = Arc::downgrade(&session);
+                thread::Builder::new()
+                    .name(format!("alc-input-{}", session.id))
+                    .spawn(move || {
+                        input::deliver(
+                            &queue,
+                            |bytes| {
+                                mux.send(&binary, bytes)
+                                    .map_err(|error| format!("{error:#}"))
+                            },
+                            || {
+                                if let Some(session) = viewers.upgrade() {
+                                    session.notify(NoticeLevel::Error, INPUT_FAILED);
+                                }
+                            },
+                        )
+                    })
+                    .context("failed to start the session's input thread")?;
+            }
         }
 
         Ok(session)
@@ -336,6 +692,7 @@ impl Session {
     /// fail for a moment under load, and only an answer decides anything.
     fn confirm_mirror(&self, host: &MuxHost) -> Result<()> {
         let deadline = std::time::Instant::now() + MIRROR_ATTACH;
+        let mut looks = 0;
         loop {
             // Read before the probe, so a mirror that ended is only taken
             // for refused when the terminal was still held after it ended.
@@ -360,7 +717,12 @@ impl Session {
                     MIRROR_ATTACH.as_secs()
                 );
             }
-            thread::sleep(MIRROR_POLL);
+            thread::sleep(crate::remote::mux::backoff(
+                looks,
+                MIRROR_POLL,
+                MIRROR_POLL_MAX,
+            ));
+            looks += 1;
         }
     }
 
@@ -390,6 +752,13 @@ impl Session {
     /// session the same way it always has.
     ///
     /// It also records the agent's pid, which the card shows.
+    ///
+    /// It looks rarely unless something is about to change (`next_look`),
+    /// and is woken early when one does: `kill` wakes it to start the
+    /// hangup's grace, and `pump` once the session has ended. An agent that
+    /// exits is not waited for here - the mirror's stream ends with it, and
+    /// `pump` reads the exit then (`settle_mux_exit`) - so from the moment
+    /// the mirror closes this only waits for `pump` to finish.
     fn watch_mux(self: Arc<Self>) {
         let Some(host) = self.mux.as_ref() else {
             return;
@@ -400,11 +769,35 @@ impl Session {
         // left to notice the agent had gone.
         let mut unanswered = 0;
         loop {
+            let watching = Watching {
+                pid_known: self.mux_pid.lock().is_ok_and(|pid| pid.is_some()),
+                unanswered,
+                killing_for: self
+                    .killing
+                    .lock()
+                    .ok()
+                    .and_then(|killing| *killing)
+                    .map(|since| since.elapsed()),
+            };
+            self.doze(next_look(watching));
+            if self.has_exited() {
+                return;
+            }
+            if self.mirror_closed.load(Ordering::Acquire) {
+                // `pump` is reading the exit; it wakes this when it has.
+                continue;
+            }
             match host.mux.probe(&host.binary) {
                 Some(snapshot) => {
                     unanswered = 0;
-                    if let Ok(mut pid) = self.mux_pid.lock() {
+                    let moved = self.mux_pid.lock().is_ok_and(|mut pid| {
+                        let before = *pid;
                         *pid = snapshot.pid.or(*pid);
+                        *pid != before
+                    });
+                    if moved {
+                        // The card shows the agent's pid.
+                        self.list_changed();
                     }
                     if snapshot.dead {
                         // No exit record means `pairmux kill` ended it - by
@@ -454,11 +847,30 @@ impl Session {
                     }
                 }
             }
-            if self.has_exited() {
-                return;
-            }
-            thread::sleep(MUX_POLL);
         }
+    }
+
+    /// Waits up to `wait`, or until `wake` is called.
+    fn doze(&self, wait: Duration) {
+        let Ok(nudge) = self.nudge.lock() else {
+            thread::sleep(wait);
+            return;
+        };
+        let Ok((mut nudge, _)) = self
+            .nudged
+            .wait_timeout_while(nudge, wait, |nudged| !*nudged)
+        else {
+            return;
+        };
+        *nudge = false;
+    }
+
+    /// Wakes the pairmux watcher for a look now.
+    fn wake(&self) {
+        if let Ok(mut nudge) = self.nudge.lock() {
+            *nudge = true;
+        }
+        self.nudged.notify_all();
     }
 
     /// Records how the agent ended, unless something already has.
@@ -473,6 +885,9 @@ impl Session {
         {
             *slot = Some(exit);
         }
+        self.list_changed();
+        // The screen watcher reads the last screen once more and returns.
+        self.screen.mark();
     }
 
     /// Reads the pty until the agent closes it, feeding every byte to the
@@ -523,20 +938,28 @@ impl Session {
                     "this session asked to read the clipboard; alc refused",
                 );
             }
-            if let Ok(mut vt) = self.vt.lock() {
+            // The emulator's lock is held until the sequence names these
+            // bytes too, so a snapshot (`screen_at`) never holds output its
+            // sequence does not count: a page drops every frame at or below a
+            // snapshot's sequence, and one counted short would be drawn twice.
+            let seq = {
+                let Ok(mut vt) = self.vt.lock() else {
+                    break;
+                };
                 let text = chunker.push(&masked);
                 if !text.is_empty() {
                     vt.feed_str(text);
                 }
-            }
-            let seq = {
                 let Ok(mut ring) = self.ring.lock() else {
                     break;
                 };
                 ring.push(&masked);
-                ring.seq()
+                let seq = ring.seq();
+                self.seq.store(seq, Ordering::Release);
+                seq
             };
-            self.seq.store(seq, Ordering::Release);
+            self.screen.mark();
+            self.output_watch.mark();
             self.fanout
                 .broadcast(Frame::Binary(encode_binary(OP_OUTPUT, seq, &masked)));
         }
@@ -552,22 +975,25 @@ impl Session {
             .map(|mut scrubber| scrubber.flush())
             .unwrap_or_default();
         if !tail.is_empty() {
-            let seq = {
-                match self.ring.lock() {
-                    Ok(mut ring) => {
-                        ring.push(&tail);
-                        ring.seq()
-                    }
-                    Err(_) => self.seq(),
-                }
-            };
-            self.seq.store(seq, Ordering::Release);
-            if let Ok(mut vt) = self.vt.lock() {
+            // Under the emulator's lock, as in the loop above: the watcher
+            // reads the screen for any sequence it sees, and a snapshot's
+            // sequence must count exactly what its screen holds.
+            let mut vt = self.vt.lock();
+            if let Ok(vt) = vt.as_mut() {
                 let text = chunker.push(&tail);
                 if !text.is_empty() {
                     vt.feed_str(text);
                 }
             }
+            let seq = match self.ring.lock() {
+                Ok(mut ring) => {
+                    ring.push(&tail);
+                    ring.seq()
+                }
+                Err(_) => self.seq(),
+            };
+            self.seq.store(seq, Ordering::Release);
+            drop(vt);
             self.fanout
                 .broadcast(Frame::Binary(encode_binary(OP_OUTPUT, seq, &tail)));
         }
@@ -590,6 +1016,13 @@ impl Session {
                 code: None,
                 signal: None,
             });
+            // Nothing typed from here on reaches the agent: what is still
+            // queued fails, the input worker returns, and the watcher is
+            // woken to see the session has ended.
+            if let Some(queue) = self.input.as_ref() {
+                queue.close();
+            }
+            self.wake();
         } else {
             let exit = self.pty.wait().unwrap_or(ExitInfo {
                 code: None,
@@ -647,6 +1080,7 @@ impl Session {
     /// those two stories the same.
     fn settle_mux_exit(&self, host: &MuxHost) {
         let deadline = std::time::Instant::now() + EXIT_SETTLE;
+        let mut looks = 0;
         loop {
             match host.mux.probe(&host.binary) {
                 Some(snapshot) if snapshot.dead => {
@@ -664,7 +1098,14 @@ impl Session {
                     let _ = host.mux.stop(&host.binary);
                     return;
                 }
-                Some(_) => thread::sleep(Duration::from_millis(50)),
+                Some(_) => {
+                    thread::sleep(crate::remote::mux::backoff(
+                        looks,
+                        EXIT_SETTLE_POLL,
+                        EXIT_SETTLE_POLL_MAX,
+                    ));
+                    looks += 1;
+                }
             }
         }
     }
@@ -687,58 +1128,272 @@ impl Session {
         self.agent
     }
 
-    /// The mode alc believes this session is in, refreshed from the screen
-    /// when the agent renders one and alc did not set it itself.
+    /// The mode alc believes this session is in, brought up to date with the
+    /// screen first.
     ///
-    /// A `Launched` state is never overwritten by the probe: alc passed that
-    /// flag and nothing has been sent since, which is a stronger claim than
-    /// matching a phrase against a status line that any release can restyle.
+    /// Up to date rather than cached because `permission::settled_on` asks
+    /// this in a loop right after sending a mode change, to see whether it
+    /// landed; between two changes of the screen it costs nothing
+    /// (`refresh_screen`). The card does not refresh - see `card`.
     pub(crate) fn permission(&self) -> PermState {
-        let Ok(mut current) = self.perm.lock() else {
-            return PermState::unknown();
-        };
-        if current.confidence == Confidence::Launched {
-            return current.clone();
-        }
+        self.refresh_screen();
+        self.current_permission()
+    }
+
+    fn current_permission(&self) -> PermState {
+        self.perm
+            .lock()
+            .map(|current| current.clone())
+            .unwrap_or_else(|_| PermState::unknown())
+    }
+
+    /// Reads the screen if it changed since the last look, and brings the
+    /// permission mode and the model up to date with what it says - telling
+    /// every viewer if either moved.
+    ///
+    /// Only the visible rows, never the scrollback: both probes read what an
+    /// agent has on screen now (its status line, its latest confirmation),
+    /// and `avt::Vt::text()` - what the permission probe used to be handed,
+    /// on every card built - copies out the whole thousand-line scrollback to
+    /// get at them. Keyed by the output sequence, so a screen is read once
+    /// per change however many callers ask.
+    ///
+    /// `probe` reads the last rows, where an agent renders its mode line,
+    /// and the emulator's last rows are the bottom of the agent's screen in
+    /// both modes. Under `--mux` that holds because the mirror is the client
+    /// that sizes the terminal and is sent the agent's own output (`attach
+    /// --stream`), so the grid alc is feeding is the agent's screen at the
+    /// agent's size, updated exactly as a plain session's is.
+    fn refresh_screen(&self) {
         let caps = caps(self.agent);
-        // `probe` reads the last lines, where an agent renders its mode
-        // line, and the emulator's last lines are the bottom of the screen
-        // in both modes now. Under `--mux` that holds because the mirror is
-        // the client that sizes the terminal and is sent the agent's own
-        // output (`attach --stream`), so the grid alc is feeding is the
-        // agent's screen at the agent's size, updated exactly as a plain
-        // session's is: after a resize, by whatever the agent repaints, with
-        // no redraw from pairmux in between.
-        //
-        // This used to be trimmed to the window's row count, and that trim
-        // was wrong: `avt::Vt::text()` returns the scrollback as well as the
-        // screen, oldest line first, so keeping the first N lines of it read
-        // the top of the scrollback rather than the bottom of the screen.
-        // Any multiplexed session with more than a screenful of output behind it
-        // probed a mode line that had scrolled away minutes ago. Nothing
-        // needs it now, so it is gone rather than fixed.
-        let screen = self.vt.lock().map(|vt| vt.text()).unwrap_or_default();
-        if let Some(rung) = probe(caps, &screen) {
-            *current = PermState {
-                rung: Some(rung),
-                native: caps.mode(rung).map(|mode| mode.label.to_owned()),
-                confidence: Confidence::Reported,
-            };
+        let reads_model = model_probe::reads(self.agent);
+        if caps.probe.is_empty() && !reads_model {
+            return;
         }
-        current.clone()
+        let (moved, reading) = {
+            let Ok(mut seen) = self.probe.lock() else {
+                return;
+            };
+            // Read before the screen: the pump feeds the emulator before it
+            // publishes the sequence, so the screen read below holds at least
+            // everything up to this one, and anything newer moves it again.
+            let seq = self.seq();
+            if seen.seq == Some(seq) {
+                return;
+            }
+            seen.seq = Some(seq);
+            seen.reads += 1;
+            let Some(rows) = self.visible_rows() else {
+                return;
+            };
+            // After the emulator's lock is let go: `perm` is a leaf.
+            let Ok(mut current) = self.perm.lock() else {
+                return;
+            };
+            self.read_rows(&rows, &mut seen, &mut current)
+        };
+        // One frame for both: the card `observe_model` sends already carries
+        // the mode set above.
+        let told = reading.is_some_and(|reading| {
+            self.observe_model(reading.model.as_deref(), reading.effort.as_deref())
+        });
+        if moved && !told {
+            self.push_card();
+        }
+    }
+
+    /// The screen's visible rows, as text.
+    fn visible_rows(&self) -> Option<Vec<String>> {
+        self.vt
+            .lock()
+            .map(|vt| vt.view().map(|line| line.text()).collect::<Vec<_>>())
+            .ok()
+    }
+
+    /// Updates `perm` and `seen` with what `rows` say: whether the mode
+    /// moved, and a model reading that is news.
+    fn read_rows(
+        &self,
+        rows: &[String],
+        seen: &mut ScreenProbe,
+        perm: &mut PermState,
+    ) -> (bool, Option<model_probe::ModelReading>) {
+        let caps = caps(self.agent);
+        let mut moved = false;
+        let mode = probe(caps, rows);
+        if let Some(next) = after_reading(caps, perm, mode, seen.mode_shown) {
+            *perm = next;
+            moved = true;
+        }
+        seen.mode_shown = mode.is_some();
+        let reading = match model_probe::read(self.agent, rows) {
+            Some((reading, line)) if seen.model_line.as_deref() != Some(line.as_str()) => {
+                seen.model_line = Some(line);
+                Some(reading)
+            }
+            _ => None,
+        };
+        (moved, reading)
+    }
+
+    /// Looks at the screen until the session ends.
+    ///
+    /// A thread of its own rather than a step in `pump`: the pump is what the
+    /// agent's output backpressures against, and a confirmation is usually
+    /// the last thing an agent prints before going quiet, so a pump that
+    /// probed every so many chunks would miss exactly the line that matters.
+    /// It sleeps until the pump says the screen changed (`ScreenSignal`), so
+    /// an idle session costs nothing. Woken out of quiet, it lets the burst
+    /// finish (`SCREEN_SETTLE`) and reads at once; while output keeps
+    /// flowing, `ScreenPacer` holds it to an average of one read per
+    /// `SCREEN_POLL`, what the clock it replaced cost, however busy the
+    /// agent is. The last change of a stream is always read: a change that
+    /// arrives while the watcher is busy stays pending until it is.
+    fn watch_screen(session: Weak<Self>, signal: Arc<ScreenSignal>) {
+        let mut pacer = ScreenPacer::new(Instant::now());
+        loop {
+            let Some(mut quiet) = signal.wait() else {
+                return;
+            };
+            loop {
+                // Out of quiet with a read in hand: let the burst finish.
+                // Not when the read is rationed anyway - the wait for it
+                // below does the same job.
+                if quiet && pacer.due(Instant::now()).is_zero() {
+                    let started = Instant::now();
+                    let mut seq = match session.upgrade() {
+                        Some(session) => session.seq(),
+                        None => return,
+                    };
+                    loop {
+                        signal.nap(SCREEN_SETTLE);
+                        let now = match session.upgrade() {
+                            Some(session) => session.seq(),
+                            None => return,
+                        };
+                        if now == seq || started.elapsed() >= SCREEN_SETTLE_MAX {
+                            break;
+                        }
+                        seq = now;
+                    }
+                }
+                loop {
+                    let wait = pacer.take(Instant::now());
+                    if wait.is_zero() {
+                        break;
+                    }
+                    signal.nap(wait);
+                }
+                // Taken now, so that only output after this read wakes the
+                // watcher again.
+                signal.take_change();
+                {
+                    let Some(session) = session.upgrade() else {
+                        return;
+                    };
+                    // Once more after the exit (`record_exit` marks the
+                    // screen changed), so the last screen is read too.
+                    session.refresh_screen();
+                    if session.has_exited() {
+                        return;
+                    }
+                }
+                // Reads are rationed now, so output is flowing: look again
+                // when the next read is due instead of being woken for every
+                // frame in between, and go back to sleeping only once
+                // nothing arrived meanwhile. One wake-up per read, as the
+                // clock was.
+                let due = pacer.due(Instant::now());
+                if due.is_zero() {
+                    break;
+                }
+                signal.nap(due);
+                if !signal.take_change() {
+                    break;
+                }
+                quiet = false;
+            }
+        }
+    }
+
+    /// How many times the screen watcher read the screen, and how many times
+    /// its thread woke: what watching costs.
+    #[cfg(test)]
+    fn screen_cost(&self) -> (u64, u64) {
+        let reads = self.probe.lock().map(|seen| seen.reads).unwrap_or(0);
+        (reads, self.screen.wakes.load(Ordering::Relaxed))
+    }
+
+    /// The agent is now running on `model` with `effort` - `None` for either
+    /// meaning the source did not say, not that it is gone. Tells every
+    /// viewer when that changes the card, and nobody when it does not.
+    ///
+    /// The screen probe (`model_probe`) is the one source today. The bridge
+    /// is not one: the tier and failover choices are made in the background
+    /// bridge-host, a separate process whose routes are shared by every
+    /// session on the same profile and so cannot say which session a request
+    /// belongs to; and the per-session bridges and forwarders in the hub see
+    /// an agent's background requests (Claude Code's small-model calls,
+    /// OpenCode's `small_model`) alongside its real ones, which would make
+    /// the card flicker between the two.
+    pub(crate) fn observe_model(&self, model: Option<&str>, effort: Option<&str>) -> bool {
+        let changed = match self.details.lock() {
+            Ok(mut details) => {
+                let next = Details {
+                    model: model.map(str::to_owned).or_else(|| details.model.clone()),
+                    effort: effort.map(str::to_owned).or_else(|| details.effort.clone()),
+                };
+                let changed = *details != next;
+                *details = next;
+                changed
+            }
+            Err(_) => false,
+        };
+        if changed {
+            self.push_card();
+        }
+        changed
+    }
+
+    /// Tells every viewer the card as it is now, and the session list.
+    fn push_card(&self) {
+        // Moved before the card is built: a list frame that read a
+        // generation at least this one was built after the change.
+        let generation = self.list_changed();
+        let frame = ServerFrame::Card {
+            session: Box::new(self.card()),
+            generation,
+        };
+        if let Ok(rendered) = serde_json::to_string(&frame) {
+            self.fanout.broadcast(Frame::Text(rendered));
+        }
     }
 
     /// Renames the card. The id never changes - a link already open stays
     /// pointed at the same session.
     pub(crate) fn rename(&self, name: String) {
-        if let Ok(mut current) = self.name.lock() {
-            *current = name;
+        let changed = match self.name.lock() {
+            Ok(mut current) if *current != name => {
+                *current = name;
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            self.push_card();
         }
     }
 
     pub(crate) fn set_permission(&self, state: PermState) {
-        if let Ok(mut current) = self.perm.lock() {
-            *current = state;
+        let changed = match self.perm.lock() {
+            Ok(mut current) if *current != state => {
+                *current = state;
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            self.push_card();
         }
     }
 
@@ -749,6 +1404,11 @@ impl Session {
     pub(crate) fn card(&self) -> SessionCard {
         let (cols, rows) = self.size.lock().map(|size| *size).unwrap_or((80, 24));
         let exit = self.exit.lock().ok().and_then(|slot| slot.clone());
+        let details = self
+            .details
+            .lock()
+            .map(|details| details.clone())
+            .unwrap_or_default();
         SessionCard {
             id: self.id.clone(),
             name: self
@@ -759,8 +1419,8 @@ impl Session {
             agent: self.agent.to_string(),
             provider: self.provider.clone(),
             provider_kind: self.provider_kind.clone(),
-            model: self.model.clone(),
-            effort: self.effort.clone(),
+            model: details.model,
+            effort: details.effort,
             cwd: self.cwd.clone(),
             // The agent's pid, which under `--mux` is the program pairmux
             // started rather than the pty child - that is only the mirror.
@@ -776,7 +1436,11 @@ impl Session {
             viewers: self.fanout.len(),
             started_at: self.started_at,
             unsandboxed: !caps(self.agent).sandboxed,
-            permission: self.permission(),
+            // As last read, not read now: a card is built for every list
+            // poll, every viewer joining and every push, and the screen
+            // watcher keeps this current, a few ms behind a quiet screen and
+            // within `SCREEN_POLL` of a busy one.
+            permission: self.current_permission(),
             mux: self.mux.as_ref().map(|host| host.mux.clone()),
             fitted: self.page_fitted(),
         }
@@ -809,26 +1473,40 @@ impl Session {
     /// and would then paste a multi-line prompt into Claude Code line by
     /// line, submitting the first line on its own.
     pub(crate) fn snapshot(&self) -> String {
+        self.screen_at().1
+    }
+
+    /// The snapshot and the sequence it is exactly up to date with.
+    ///
+    /// Both are read under the emulator's lock, which the pty reader holds
+    /// until the sequence counts what it fed (`pump`), so the screen holds
+    /// every byte up to the sequence and none after it. A page that drops
+    /// every output frame at or below that sequence then draws nothing
+    /// twice, whichever of them were still queued for it.
+    fn screen_at(&self) -> (u64, String) {
         let prelude = self
             .modes
             .lock()
             .map(|modes| modes.prelude())
             .unwrap_or_default();
-        let screen = self.vt.lock().map(|vt| vt.dump()).unwrap_or_default();
-        format!("{prelude}{}", semicolon_colours(&screen))
+        let (seq, screen) = match self.vt.lock() {
+            Ok(vt) => (self.seq(), vt.dump()),
+            Err(_) => (self.seq(), String::new()),
+        };
+        (seq, format!("{prelude}{}", semicolon_colours(&screen)))
     }
 
     /// The binary frame that brings a viewer up to date: an exact delta when
     /// its cursor is still buffered, a full snapshot when it is not.
     pub(crate) fn catch_up(&self, since: Option<u64>) -> Vec<u8> {
-        let seq = self.seq();
         if let Some(since) = since
             && let Ok(ring) = self.ring.lock()
             && let Some(delta) = ring.since(since)
         {
-            return encode_binary(OP_OUTPUT, seq, &delta);
+            return encode_binary(OP_OUTPUT, ring.seq(), &delta);
         }
-        encode_binary(OP_SNAPSHOT, seq, self.snapshot().as_bytes())
+        let (seq, screen) = self.screen_at();
+        encode_binary(OP_SNAPSHOT, seq, screen.as_bytes())
     }
 
     /// Delivers a viewer's keystrokes to the agent.
@@ -839,31 +1517,249 @@ impl Session {
     /// (and, on Windows, ConPTY's input translation) before the client
     /// forwards them. `Mux::send` hands them to the program exactly.
     ///
-    /// Every write that carries a viewer's bytes goes through here,
-    /// `permission::apply`'s mode changes included.
+    /// Every write that carries a viewer's bytes goes through here or
+    /// `input_confirmed`, `permission::apply`'s mode changes included.
+    ///
+    /// Under `--mux` this queues them and returns: a worker of the session's
+    /// own delivers them in order, joining whatever was typed while one
+    /// `send` ran into the next (`input`), so the caller (a page's
+    /// connection, which is also what writes the agent's output to that
+    /// page) never waits for a pairmux process. A delivery that fails is told to
+    /// every viewer, as a failed `send` always was; an error here means the
+    /// session has ended. Past `input::CAPACITY` bytes waiting, this waits
+    /// for room rather than drop anything.
+    ///
+    /// While a submit waits for its Enter (`submit`), the bytes are held and
+    /// delivered, in order, right after that Enter.
     pub(crate) fn input(&self, data: &[u8]) -> Result<()> {
-        match self.mux.as_ref() {
-            Some(host) => host.mux.send(&host.binary, data),
+        let Ok(mut submitter) = self.submitter.lock() else {
+            anyhow::bail!("the session has ended");
+        };
+        if submitter.busy {
+            submitter.held.push_back(Held::Bytes(data.to_vec()));
+            return Ok(());
+        }
+        // Under the lock, so a submit's flush cannot overtake it.
+        self.deliver(data)
+    }
+
+    /// `input` without the hold: what the submit thread itself writes.
+    fn deliver(&self, data: &[u8]) -> Result<()> {
+        match self.input.as_ref() {
+            Some(queue) => queue
+                .push(data.to_vec(), Ack::Notify)
+                .map_err(|_| anyhow::anyhow!("the session has ended")),
             None => self.pty.write(data),
+        }
+    }
+
+    /// `input`, returning once the bytes have reached the agent - or failed
+    /// to, with why - for a caller that acts on the answer. Behind a submit
+    /// in flight, it waits for that submit's Enter first.
+    pub(crate) fn input_confirmed(&self, data: &[u8]) -> Result<()> {
+        let Ok(mut submitter) = self.submitter.lock() else {
+            anyhow::bail!("the session has ended");
+        };
+        while submitter.busy {
+            submitter = match self.submitted.wait(submitter) {
+                Ok(submitter) => submitter,
+                Err(_) => anyhow::bail!("the session has ended"),
+            };
+        }
+        let Some(queue) = self.input.as_ref() else {
+            return self.pty.write(data);
+        };
+        let (reply, outcome) = std::sync::mpsc::sync_channel(1);
+        queue
+            .push(data.to_vec(), Ack::Wait(reply))
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?;
+        // Queued in order; the wait for pairmux need not hold anybody up.
+        drop(submitter);
+        Self::outcome(&outcome)
+    }
+
+    /// `deliver`, returning once the bytes have reached the agent.
+    fn deliver_confirmed(&self, data: &[u8]) -> Result<()> {
+        let Some(queue) = self.input.as_ref() else {
+            return self.pty.write(data);
+        };
+        let (reply, outcome) = std::sync::mpsc::sync_channel(1);
+        queue
+            .push(data.to_vec(), Ack::Wait(reply))
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?;
+        Self::outcome(&outcome)
+    }
+
+    fn outcome(outcome: &std::sync::mpsc::Receiver<Result<(), String>>) -> Result<()> {
+        match outcome.recv() {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(anyhow::anyhow!(error)),
+            Err(_) => anyhow::bail!("the session has ended"),
         }
     }
 
     /// Sends composed text as one unit. When the agent has bracketed paste
     /// on, the markers tell it this is pasted rather than typed, so a
     /// multi-line prompt arrives whole instead of submitting each line.
+    ///
+    /// Markers and text are one write, so nothing another viewer types can
+    /// land between them.
     pub(crate) fn paste(&self, data: &str) -> Result<()> {
+        self.input(&self.pasted(data))
+    }
+
+    /// `data` as a paste is written: in bracketed-paste markers when the
+    /// agent has that mode on.
+    fn pasted(&self, data: &str) -> Vec<u8> {
         let bracketed = self
             .modes
             .lock()
             .map(|modes| modes.modes().bracketed_paste)
             .unwrap_or(false);
         if bracketed {
-            self.input(b"\x1b[200~")?;
-            self.input(data.as_bytes())?;
-            self.input(b"\x1b[201~")
+            let mut pasted = Vec::with_capacity(data.len() + 12);
+            pasted.extend_from_slice(b"\x1b[200~");
+            pasted.extend_from_slice(data.as_bytes());
+            pasted.extend_from_slice(b"\x1b[201~");
+            pasted
         } else {
-            self.input(data.as_bytes())
+            data.as_bytes().to_vec()
         }
+    }
+
+    /// Sends composed text and submits it: the page's send button. The text
+    /// goes as `paste` does; the Enter follows once the agent has taken the
+    /// text (`submit::enter_due`), which is what Codex needs - an Enter
+    /// right behind a paste is a line break in it to Codex. Line breaks at
+    /// the end of the text are dropped, so the Enter is the only one.
+    ///
+    /// Returns at once; a thread of the session's own does the waiting, so
+    /// the page's connection keeps writing output meanwhile. Whatever is
+    /// typed or sent before the Enter is written waits for it and follows
+    /// in order (`input`), another submit included.
+    pub(crate) fn submit(&self, data: &str) -> Result<()> {
+        let text = submit::trimmed(data).to_owned();
+        let Ok(mut submitter) = self.submitter.lock() else {
+            anyhow::bail!("the session has ended");
+        };
+        if submitter.busy {
+            submitter.held.push_back(Held::Submit(text));
+            return Ok(());
+        }
+        let Some(me) = self.me.get().and_then(Weak::upgrade) else {
+            anyhow::bail!("the session has ended");
+        };
+        submitter.busy = true;
+        drop(submitter);
+        let started = thread::Builder::new()
+            .name(format!("alc-submit-{}", self.id))
+            .spawn(move || me.run_submits(text));
+        if let Err(error) = started {
+            self.end_submits();
+            return Err(error).context("failed to start the session's send thread");
+        }
+        Ok(())
+    }
+
+    /// Submits `text`, then delivers what was held meanwhile, submitting
+    /// each held prompt in its turn, until nothing is left.
+    fn run_submits(self: Arc<Self>, mut text: String) {
+        'next: loop {
+            if self.submit_one(&text).is_err() {
+                self.notify(NoticeLevel::Error, "the agent is no longer accepting input");
+            }
+            let Ok(mut submitter) = self.submitter.lock() else {
+                return;
+            };
+            while let Some(held) = submitter.held.pop_front() {
+                match held {
+                    Held::Bytes(bytes) => {
+                        if self.deliver(&bytes).is_err() {
+                            self.notify(
+                                NoticeLevel::Error,
+                                "the agent is no longer accepting input",
+                            );
+                        }
+                    }
+                    Held::Submit(next) => {
+                        text = next;
+                        continue 'next;
+                    }
+                }
+            }
+            submitter.busy = false;
+            drop(submitter);
+            self.submitted.notify_all();
+            return;
+        }
+    }
+
+    /// Marks no submit in flight, delivering what was held.
+    fn end_submits(&self) {
+        if let Ok(mut submitter) = self.submitter.lock() {
+            submitter.busy = false;
+            for held in std::mem::take(&mut submitter.held) {
+                let _ = match held {
+                    Held::Bytes(bytes) => self.deliver(&bytes),
+                    Held::Submit(text) => self.deliver(&self.pasted(&text)),
+                };
+            }
+        }
+        self.submitted.notify_all();
+    }
+
+    /// One prompt: its text, the wait `submit::enter_due` decides, Enter.
+    fn submit_one(&self, text: &str) -> Result<()> {
+        let needle = submit::needle(text);
+        let echoes = |rows: Option<Vec<String>>| match (&needle, rows) {
+            (Some(needle), Some(rows)) => submit::count(&rows, needle),
+            _ => 0,
+        };
+        let before = echoes(needle.as_ref().and_then(|_| self.visible_rows()));
+
+        let watch = &self.output_watch;
+        watch.waiting.fetch_add(1, Ordering::AcqRel);
+        struct Waiting<'a>(&'a AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let _waiting = Waiting(&watch.waiting);
+        let start = watch.last.lock().map(|last| last.1).unwrap_or(0);
+
+        if !text.is_empty() {
+            self.deliver_confirmed(&self.pasted(text))?;
+        }
+        let written = Instant::now();
+        loop {
+            let Ok((last, chunks)) = watch.last.lock().map(|last| *last) else {
+                break;
+            };
+            // Only output since the text went in can be its echo.
+            let output = (chunks > start).then_some(last).flatten();
+            let echoed =
+                output.is_some() && needle.is_some() && echoes(self.visible_rows()) > before;
+            let seen = submit::Seen {
+                written,
+                last_output: output,
+                echoed,
+            };
+            let Some(due) = submit::enter_due(seen, Instant::now()) else {
+                break;
+            };
+            let Ok(guard) = watch.last.lock() else {
+                break;
+            };
+            if guard.1 != chunks {
+                continue;
+            }
+            let wait = due.saturating_duration_since(Instant::now());
+            if watch.cond.wait_timeout(guard, wait).is_err() {
+                break;
+            }
+        }
+        self.deliver(b"\r")
     }
 
     /// Puts the session at a browser viewer's size, if that viewer holds it
@@ -1017,6 +1913,9 @@ impl Session {
         if let Ok(mut size) = self.size.lock() {
             *size = (cols, rows);
         }
+        if !unchanged || holder_changed {
+            self.list_changed();
+        }
         Ok(())
     }
 
@@ -1044,6 +1943,9 @@ impl Session {
         if let Ok(mut killing) = self.killing.lock() {
             killing.get_or_insert_with(std::time::Instant::now);
         }
+        // Looking often from now on, until the agent has gone or its grace
+        // has (`next_look`).
+        self.wake();
         // Asked for when it is not known yet: `pairmux kill` in its place
         // would stop the agent just as well and leave the card no answer.
         #[cfg(unix)]
@@ -1078,11 +1980,26 @@ impl Session {
     }
 
     pub(crate) fn subscribe(&self) -> Subscription {
-        self.fanout.subscribe()
+        let subscription = self.fanout.subscribe();
+        // The card counts its viewers.
+        self.list_changed();
+        subscription
     }
 
     pub(crate) fn unsubscribe(&self, id: u64) {
         self.fanout.unsubscribe(id);
+        self.list_changed();
+    }
+
+    /// Puts this card in a session list (`Registry::insert`).
+    pub(crate) fn list_on(&self, signal: Arc<ListSignal>) {
+        let _ = self.list.set(signal);
+    }
+
+    /// Tells the session list this card may have changed; called after the
+    /// change. Returns the list's new generation, 0 when in no list.
+    fn list_changed(&self) -> u64 {
+        self.list.get().map_or(0, |signal| signal.bump())
     }
 
     pub(crate) fn notify(&self, level: NoticeLevel, message: impl Into<String>) {
@@ -1093,6 +2010,462 @@ impl Session {
         if let Ok(rendered) = serde_json::to_string(&frame) {
             self.fanout.broadcast(Frame::Text(rendered));
         }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // The watcher returns on its own once the agent has exited; this is
+        // for a session dropped before that ever happened.
+        self.screen.close();
+    }
+}
+
+/// The card a viewer is pushed when the agent's model, the session's name
+/// or its permission mode changes. A plain pty session running the platform
+/// shell, so it runs on every CI target.
+#[cfg(test)]
+mod card_push {
+    use super::*;
+    use crate::remote::caps::{Confidence, SafetyRung};
+    use std::ffi::OsString;
+
+    /// Ends the stand-in agent however the test ends.
+    struct Running(Arc<Session>);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+        }
+    }
+
+    /// A session whose agent prints `line` once and then waits, as `agent`.
+    /// Four rows tall, the least a session can be, so that the line is
+    /// within the bottom rows the permission probe reads.
+    fn running(agent: Agent, line: Option<&str>, permission: PermState) -> Running {
+        let printed = line.unwrap_or("ready");
+        running_script(
+            agent,
+            &format!("echo {printed}& ping -n 60 127.0.0.1 >nul"),
+            &format!("printf '%s\n' '{printed}'; sleep 60"),
+            permission,
+        )
+    }
+
+    /// A session whose agent runs `windows` under `cmd /c`, or `unix` under
+    /// `sh -c`.
+    fn running_script(agent: Agent, windows: &str, unix: &str, permission: PermState) -> Running {
+        let mut spec = LaunchSpec::for_test();
+        spec.agent = agent;
+        spec.model = Some("launch-model".to_owned());
+        #[cfg(windows)]
+        let program = {
+            let _ = unix;
+            spec.args = ["/d", "/c", windows].iter().map(OsString::from).collect();
+            PathBuf::from(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()))
+        };
+        #[cfg(not(windows))]
+        let program = {
+            let _ = windows;
+            spec.args = ["-c", unix].iter().map(OsString::from).collect();
+            PathBuf::from("/bin/sh")
+        };
+        let command = PtyCommand::agent(&program, &spec);
+        let cwd = std::env::temp_dir();
+        let session = Session::start(
+            SessionSpec {
+                id: "claude-CARDPUSH01".to_owned(),
+                name: "claude@test".to_owned(),
+                cols: 100,
+                rows: 4,
+                scrollback_bytes: 64 * 1024,
+                permission,
+            },
+            command,
+            spec,
+            &cwd,
+            SessionGuards::none(),
+            None,
+        )
+        .unwrap();
+        Running(session)
+    }
+
+    /// The card frames told to `viewer` so far, as parsed JSON.
+    fn cards(viewer: &Subscription) -> Vec<serde_json::Value> {
+        viewer
+            .rx
+            .try_iter()
+            .filter_map(|frame| match frame.as_ref() {
+                Frame::Text(text) => serde_json::from_str::<serde_json::Value>(text).ok(),
+                _ => None,
+            })
+            .filter(|value| value["t"] == "card")
+            .collect()
+    }
+
+    /// Waits for at least one card frame, generous because spawning a
+    /// process can take seconds on a loaded Windows machine.
+    fn wait_for_cards(viewer: &Subscription) -> Vec<serde_json::Value> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut seen = Vec::new();
+        while std::time::Instant::now() < deadline {
+            seen.extend(cards(viewer));
+            if !seen.is_empty() {
+                // Anything else told in the same breath.
+                thread::sleep(SCREEN_POLL * 3);
+                seen.extend(cards(viewer));
+                return seen;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        seen
+    }
+
+    #[test]
+    fn a_new_model_is_pushed_once_and_a_repeat_is_not() {
+        let session = running(Agent::Goose, None, PermState::unknown());
+        let session = &session.0;
+        let viewer = session.subscribe();
+        assert_eq!(session.card().model.as_deref(), Some("launch-model"));
+
+        assert!(session.observe_model(Some("gpt-5.5"), Some("high")));
+        let told = cards(&viewer);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["session"]["model"], "gpt-5.5");
+        assert_eq!(told[0]["session"]["effort"], "high");
+        assert_eq!(session.card().model.as_deref(), Some("gpt-5.5"));
+        assert_eq!(session.card().effort.as_deref(), Some("high"));
+
+        // The same again: nothing changed, nothing told.
+        assert!(!session.observe_model(Some("gpt-5.5"), Some("high")));
+        // A source that names only an effort keeps the model.
+        assert!(!session.observe_model(None, Some("high")));
+        assert!(cards(&viewer).is_empty());
+        assert!(session.observe_model(None, Some("low")));
+        let told = cards(&viewer);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0]["session"]["model"], "gpt-5.5");
+        assert_eq!(told[0]["session"]["effort"], "low");
+    }
+
+    #[test]
+    fn a_rename_and_a_permission_change_are_pushed_and_a_no_op_is_not() {
+        let session = running(Agent::Goose, None, PermState::unknown());
+        let session = &session.0;
+        let viewer = session.subscribe();
+
+        session.rename("reviewer".to_owned());
+        session.rename("reviewer".to_owned());
+        let told = cards(&viewer);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["session"]["name"], "reviewer");
+
+        let state = PermState::launched(caps(Agent::Goose), SafetyRung::Ask);
+        session.set_permission(state.clone());
+        session.set_permission(state);
+        let told = cards(&viewer);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["session"]["permission"]["rung"], "ask");
+    }
+
+    #[test]
+    fn a_model_change_on_screen_reaches_the_card_and_every_viewer() {
+        let session = running(
+            Agent::Claude,
+            Some("Set model to Sonnet 4.5 for this session only"),
+            PermState::unknown(),
+        );
+        let session = &session.0;
+        let viewer = session.subscribe();
+        let told = wait_for_cards(&viewer);
+        assert_eq!(told.len(), 1, "one line is one change: {told:?}");
+        assert_eq!(told[0]["session"]["model"], "Sonnet 4.5");
+        assert_eq!(session.card().model.as_deref(), Some("Sonnet 4.5"));
+    }
+
+    #[test]
+    fn a_launched_mode_follows_the_status_line_when_it_names_another() {
+        let session = running(
+            Agent::Claude,
+            Some("  accept edits on (shift+tab to cycle)"),
+            PermState::launched(caps(Agent::Claude), SafetyRung::Ask),
+        );
+        let session = &session.0;
+        let viewer = session.subscribe();
+        let told = wait_for_cards(&viewer);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["session"]["permission"]["rung"], "auto-edit");
+        assert_eq!(told[0]["session"]["permission"]["confidence"], "reported");
+        let card = session.card();
+        assert_eq!(card.permission.rung, Some(SafetyRung::AutoEdit));
+        assert_eq!(card.permission.confidence, Confidence::Reported);
+    }
+
+    /// Claude Code names plan mode on its status line and its default mode
+    /// not at all: the name going away is the agent possibly back in `ask`,
+    /// and every viewer is told the chip no longer knows - the mode it saw,
+    /// marked as unconfirmed - instead of being left with "plan".
+    #[test]
+    fn a_mode_name_that_leaves_the_screen_is_pushed_as_no_longer_known() {
+        let session = running_script(
+            Agent::Claude,
+            "echo   plan mode on (shift+tab to cycle)& ping -n 3 127.0.0.1 >nul& cls& ping -n 60 127.0.0.1 >nul",
+            "printf '  plan mode on (shift+tab to cycle)\n'; sleep 2; printf '\\033[2J\\033[H'; sleep 60",
+            PermState::launched(caps(Agent::Claude), SafetyRung::Ask),
+        );
+        let session = &session.0;
+        let viewer = session.subscribe();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let mut told: Vec<serde_json::Value> = Vec::new();
+        while std::time::Instant::now() < deadline
+            && !told
+                .iter()
+                .any(|card| card["session"]["permission"]["confidence"] == "assumed")
+        {
+            told.extend(cards(&viewer));
+            thread::sleep(Duration::from_millis(20));
+        }
+        let modes: Vec<String> = told
+            .iter()
+            .map(|card| {
+                let permission = &card["session"]["permission"];
+                format!(
+                    "{} {}",
+                    permission["rung"].as_str().unwrap_or_default(),
+                    permission["confidence"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+        assert_eq!(modes, ["plan reported", "plan assumed"], "{told:?}");
+        assert_eq!(session.card().permission.confidence, Confidence::Assumed);
+    }
+
+    /// Waits until the watcher has read the screen at least once.
+    fn first_read(session: &Session) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while session.screen_cost().0 == 0 && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(session.screen_cost().0 > 0, "the screen was never read");
+    }
+
+    /// An agent that has printed and gone quiet costs the watcher nothing:
+    /// no read and no wake-up, however long it waits.
+    #[test]
+    fn an_idle_session_costs_the_screen_watcher_nothing() {
+        let session = running(Agent::Claude, None, PermState::unknown());
+        let session = &session.0;
+        first_read(session);
+        // Whatever the terminal still had to say after the first line.
+        thread::sleep(Duration::from_millis(500));
+        let before = session.screen_cost();
+        thread::sleep(Duration::from_millis(1500));
+        let after = session.screen_cost();
+        assert_eq!(before, after, "(reads, wakes) while idle");
+    }
+
+    /// An agent printing without pause is read no more often than the old
+    /// 150 ms clock read it, and still read: at most one read per
+    /// `SCREEN_POLL` plus the burst, and about one wake-up per read.
+    ///
+    /// Counted, not timed: the bound is the number of ticks a 150 ms clock
+    /// could have made in the time that really passed between the two counts,
+    /// so a loaded machine that stretches the window raises the bound with
+    /// it, and can only lower the watcher's count. (This compared the CPU
+    /// cycles of the watcher with a stand-in clock's, which load moves: a
+    /// read is the same `read_rows` either way, so the count of reads is the
+    /// count of work.)
+    #[test]
+    fn a_streaming_session_is_read_no_more_often_than_the_old_clock() {
+        let session = running_script(
+            Agent::Claude,
+            "for /L %i in (1,1,10000000) do @echo streaming line %i",
+            "i=0; while :; do echo streaming line $i; i=$((i+1)); done",
+            PermState::unknown(),
+        );
+        let session = &session.0;
+        first_read(session);
+        // Past the burst a stream starts with (`SCREEN_BURST`): what is
+        // compared is the steady state, which is what a busy agent costs.
+        thread::sleep(SCREEN_POLL * (SCREEN_BURST + 2));
+        let started = std::time::Instant::now();
+        let (reads, wakes) = session.screen_cost();
+        let seq = session.seq();
+        thread::sleep(Duration::from_millis(3000));
+        let (reads_after, wakes_after) = session.screen_cost();
+        let elapsed = started.elapsed();
+        assert!(session.seq() > seq, "the stand-in stopped streaming");
+        let (reads, wakes) = (reads_after - reads, wakes_after - wakes);
+        // The ticks the old clock made in that time, counting one at each
+        // end: a read at every one of them was what it cost.
+        let clock = u64::try_from(elapsed.as_millis() / SCREEN_POLL.as_millis()).unwrap() + 1;
+        eprintln!(
+            "screen watcher over {elapsed:?} of streaming: {reads} reads, {wakes} wake-ups; \
+             the old clock: {clock} ticks"
+        );
+        assert!(reads >= 2, "a streaming screen is still read: {reads}");
+        assert!(
+            reads <= clock + u64::from(SCREEN_BURST),
+            "{reads} reads in {elapsed:?}, the clock read at most {clock}"
+        );
+        assert!(
+            wakes <= 2 * (clock + u64::from(SCREEN_BURST)),
+            "{wakes} wake-ups for {reads} reads in {elapsed:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod screen_pace {
+    use super::*;
+
+    #[test]
+    fn a_burst_is_read_at_once_and_then_paced_at_the_old_clock() {
+        let start = Instant::now();
+        let mut pacer = ScreenPacer::new(start);
+        for _ in 0..SCREEN_BURST {
+            assert_eq!(pacer.take(start), Duration::ZERO);
+        }
+        assert_eq!(pacer.take(start), SCREEN_POLL);
+        let later = start + Duration::from_millis(100);
+        assert_eq!(pacer.take(later), SCREEN_POLL - Duration::from_millis(100));
+        assert_eq!(pacer.take(start + SCREEN_POLL), Duration::ZERO);
+        assert!(pacer.take(start + SCREEN_POLL) > Duration::ZERO);
+    }
+
+    #[test]
+    fn reads_never_average_more_than_one_per_poll() {
+        // A watcher that reads whenever it is allowed to, for ten seconds of
+        // simulated time, stepping a millisecond at a time.
+        let start = Instant::now();
+        let mut pacer = ScreenPacer::new(start);
+        let mut reads = 0_u64;
+        let span = Duration::from_secs(10);
+        let mut now = start;
+        while now < start + span {
+            if pacer.take(now).is_zero() {
+                reads += 1;
+            }
+            now += Duration::from_millis(1);
+        }
+        let clock = u64::try_from(span.as_millis() / SCREEN_POLL.as_millis()).unwrap();
+        assert!(
+            reads <= clock + u64::from(SCREEN_BURST),
+            "{reads} reads in {span:?}, the clock read {clock}"
+        );
+        assert!(reads >= clock, "{reads} reads in {span:?}");
+    }
+
+    #[test]
+    fn a_quiet_spell_refills_the_burst() {
+        let start = Instant::now();
+        let mut pacer = ScreenPacer::new(start);
+        for _ in 0..SCREEN_BURST {
+            pacer.take(start);
+        }
+        let rested = start + SCREEN_POLL * (SCREEN_BURST + 3);
+        for _ in 0..SCREEN_BURST {
+            assert_eq!(pacer.take(rested), Duration::ZERO);
+        }
+        assert!(pacer.take(rested) > Duration::ZERO);
+    }
+
+    #[test]
+    fn the_signal_waits_until_marked_and_lets_go_when_closed() {
+        let signal = Arc::new(ScreenSignal::default());
+        signal.mark();
+        signal.mark();
+        // Two marks before a look are one change, and nothing was waited for.
+        assert_eq!(signal.wait(), Some(false));
+        let waiter = {
+            let signal = Arc::clone(&signal);
+            thread::spawn(move || signal.wait())
+        };
+        thread::sleep(Duration::from_millis(50));
+        assert!(!waiter.is_finished(), "a wait with no change returned");
+        signal.mark();
+        assert_eq!(waiter.join().unwrap(), Some(true));
+        let waiter = {
+            let signal = Arc::clone(&signal);
+            thread::spawn(move || signal.wait())
+        };
+        signal.close();
+        assert_eq!(waiter.join().unwrap(), None);
+    }
+}
+
+#[cfg(test)]
+mod cadence {
+    use super::*;
+
+    fn running() -> Watching {
+        Watching {
+            pid_known: true,
+            unanswered: 0,
+            killing_for: None,
+        }
+    }
+
+    #[test]
+    fn a_session_that_is_simply_running_is_looked_at_rarely() {
+        assert_eq!(next_look(running()), MUX_IDLE_POLL);
+        assert!(MUX_IDLE_POLL >= Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_missing_pid_or_a_missed_answer_is_looked_at_again_soon() {
+        let no_pid = Watching {
+            pid_known: false,
+            ..running()
+        };
+        assert_eq!(next_look(no_pid), MUX_POLL);
+        for unanswered in 1..UNANSWERED_PROBES {
+            let missed = Watching {
+                unanswered,
+                ..running()
+            };
+            assert_eq!(next_look(missed), MUX_POLL);
+        }
+    }
+
+    /// During a hangup's grace the watcher looks often, and its looks land
+    /// just after the grace ends rather than up to a whole interval later -
+    /// that is when an agent that ignored the hangup is stopped.
+    #[test]
+    fn a_kill_is_watched_closely_and_escalated_on_time() {
+        let killing = |since: u64| Watching {
+            killing_for: Some(Duration::from_millis(since)),
+            ..running()
+        };
+        assert_eq!(next_look(killing(0)), KILL_POLL);
+        let grace = u64::try_from(HANGUP_GRACE.as_millis()).unwrap();
+        let near = next_look(killing(grace - 100));
+        assert!(near <= Duration::from_millis(110), "{near:?}");
+        assert!(near > Duration::from_millis(100), "{near:?}");
+        assert_eq!(next_look(killing(grace)), KILL_POLL);
+        assert_eq!(next_look(killing(grace * 3)), KILL_POLL);
+        // A kill outranks everything else.
+        let both = Watching {
+            pid_known: false,
+            unanswered: 2,
+            ..killing(0)
+        };
+        assert_eq!(next_look(both), KILL_POLL);
+        // Every look from a kill to its escalation is at most KILL_POLL apart.
+        let mut at = Duration::ZERO;
+        let mut looks = 0;
+        while at < HANGUP_GRACE {
+            let wait = next_look(Watching {
+                killing_for: Some(at),
+                ..running()
+            });
+            assert!(wait <= KILL_POLL && !wait.is_zero());
+            at += wait;
+            looks += 1;
+        }
+        assert!(at < HANGUP_GRACE + Duration::from_millis(20), "{at:?}");
+        assert!(looks <= 10, "{looks}");
     }
 }
 
@@ -1625,5 +2998,222 @@ mod mux_handover {
         }
         assert!(!alive(), "the agent outlived a session that never started");
         assert!(live.mux.probe(&found.binary).is_none());
+    }
+}
+
+/// The page's send button against a stand-in that takes input the way Codex
+/// does: an Enter that comes within `STUB_WINDOW` of the text before it is a
+/// line break in that text, not a submit. The stand-in is this test binary
+/// itself, run again as the agent (`codex_like_stub`), so it reads real key
+/// events through the platform's terminal (ConPTY on Windows) like Codex.
+#[cfg(test)]
+mod submit_stub {
+    use super::*;
+    use std::ffi::OsString;
+    use std::io::Write;
+
+    const STUB_ENV: &str = "ALC_TEST_CODEX_LIKE_STUB";
+    /// Codex holds a burst for about 100 ms before it draws it (measured on
+    /// 0.171.0); the stand-in does the same.
+    const STUB_WINDOW: Duration = Duration::from_millis(100);
+
+    /// The stand-in agent. Does nothing in an ordinary test run.
+    #[test]
+    fn codex_like_stub() {
+        if std::env::var_os(STUB_ENV).is_none() {
+            return;
+        }
+        use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+        let _ = crossterm::terminal::enable_raw_mode();
+        let mut out = std::io::stdout();
+        let _ = write!(out, "\x1b[?2004hstub ready\r\n");
+        let _ = out.flush();
+        let mut buffer = String::new();
+        let mut last: Option<Instant> = None;
+        let mut drawn = true;
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while Instant::now() < deadline {
+            if !event::poll(Duration::from_millis(5)).unwrap_or(false) {
+                // The burst is over: draw what was typed, as Codex does.
+                if !drawn && last.is_some_and(|at| at.elapsed() >= STUB_WINDOW) {
+                    let _ = write!(out, "\r\x1b[2K> {}", buffer.replace('\n', "\\n"));
+                    let _ = out.flush();
+                    drawn = true;
+                }
+                continue;
+            }
+            match event::read() {
+                Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => match key.code {
+                    KeyCode::Char(c) => {
+                        buffer.push(c);
+                        last = Some(Instant::now());
+                        drawn = false;
+                    }
+                    KeyCode::Enter if last.is_some_and(|at| at.elapsed() < STUB_WINDOW) => {
+                        buffer.push('\n');
+                        last = Some(Instant::now());
+                        drawn = false;
+                    }
+                    KeyCode::Enter => {
+                        let _ = write!(
+                            out,
+                            "\r\x1b[2KSUBMITTED[{}]\r\n",
+                            buffer.replace('\n', "\\n")
+                        );
+                        let _ = out.flush();
+                        buffer.clear();
+                        last = None;
+                        drawn = true;
+                    }
+                    _ => {}
+                },
+                Ok(Event::Paste(text)) => {
+                    buffer.push_str(&text);
+                    last = Some(Instant::now());
+                    drawn = false;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    struct Running(Arc<Session>);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+        }
+    }
+
+    fn screen(session: &Session) -> String {
+        session.visible_rows().unwrap_or_default().join("\n")
+    }
+
+    fn wait_for(session: &Session, what: &str, within: Duration) -> Option<Duration> {
+        let started = Instant::now();
+        while started.elapsed() < within {
+            if screen(session).contains(what) {
+                return Some(started.elapsed());
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        None
+    }
+
+    /// A plain session running the stand-in, ready for input. Generous
+    /// waits: a process start can take seconds on a loaded Windows machine.
+    fn stub() -> Running {
+        let mut spec = LaunchSpec::for_test();
+        spec.agent = Agent::Codex;
+        spec.args = [
+            "--exact",
+            "remote::session::submit_stub::codex_like_stub",
+            "--nocapture",
+            "--test-threads=1",
+            "--quiet",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        spec.env.insert(STUB_ENV.into(), "1".into());
+        let program = std::env::current_exe().unwrap();
+        let command = PtyCommand::agent(&program, &spec);
+        let session = Session::start(
+            SessionSpec {
+                id: "codex-SUBMITST01".to_owned(),
+                name: "codex@test".to_owned(),
+                cols: 100,
+                rows: 12,
+                scrollback_bytes: 64 * 1024,
+                permission: PermState::unknown(),
+            },
+            command,
+            spec,
+            &std::env::temp_dir(),
+            SessionGuards::none(),
+            None,
+        )
+        .unwrap();
+        let running = Running(session);
+        assert!(
+            wait_for(&running.0, "stub ready", Duration::from_secs(60)).is_some(),
+            "the stand-in did not start: {}",
+            screen(&running.0)
+        );
+        running
+    }
+
+    /// The stand-in models the defect: text and Enter back to back (what a
+    /// page sending `\r` right after its paste would do) leave the text in
+    /// the input line with a line break, and nothing is submitted.
+    #[test]
+    fn an_enter_right_behind_the_text_is_a_line_break_to_codex() {
+        let running = stub();
+        let session = &running.0;
+        session.paste("hello from the page").unwrap();
+        session.input(b"\r").unwrap();
+        assert!(
+            wait_for(session, "hello from the page\\n", Duration::from_secs(10)).is_some(),
+            "{}",
+            screen(session)
+        );
+        thread::sleep(Duration::from_millis(300));
+        assert!(
+            !screen(session).contains("SUBMITTED"),
+            "{}",
+            screen(session)
+        );
+    }
+
+    /// The send button: the text, then one Enter once the agent has it.
+    #[test]
+    fn submit_sends_the_text_and_then_one_enter() {
+        let running = stub();
+        let session = &running.0;
+        let started = Instant::now();
+        session.submit("hello from the page\n").unwrap();
+        let took = wait_for(
+            session,
+            "SUBMITTED[hello from the page]",
+            Duration::from_secs(10),
+        )
+        .map(|_| started.elapsed());
+        assert!(took.is_some(), "not submitted: {}", screen(session));
+        eprintln!("submitted after {took:?}");
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            screen(session).matches("SUBMITTED").count(),
+            1,
+            "{}",
+            screen(session)
+        );
+    }
+
+    /// What is typed while a submit waits for its Enter lands after that
+    /// Enter, in order, and a second submit gets its own Enter.
+    #[test]
+    fn input_during_a_submit_waits_for_its_enter() {
+        let running = stub();
+        let session = &running.0;
+        session.submit("first prompt here").unwrap();
+        session.input(b"typed ").unwrap();
+        session.submit("second prompt here").unwrap();
+        assert!(
+            wait_for(
+                session,
+                "SUBMITTED[typed second prompt here]",
+                Duration::from_secs(10)
+            )
+            .is_some(),
+            "{}",
+            screen(session)
+        );
+        let shown = screen(session);
+        let first = shown.find("SUBMITTED[first prompt here]");
+        assert!(first.is_some(), "{shown}");
+        assert!(
+            first < shown.find("SUBMITTED[typed second prompt here]"),
+            "{shown}"
+        );
     }
 }

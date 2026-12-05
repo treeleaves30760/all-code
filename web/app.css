@@ -627,8 +627,12 @@ body[data-pane="page"] #view {
 
 /* The rail is a single column of denser rows. */
 @media (min-width: 900px) {
+  /* minmax(0, 1fr), not 1fr: a bare 1fr's minimum is the cards' min-content
+   * width, which is a card's whole name and meta line however they are
+   * ellipsised - a long name or folder made the column wider than the rail,
+   * the rail scrolled sideways and each card's age was cut off at its edge. */
   body[data-pane="view"] #sessions {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
 
@@ -2251,6 +2255,64 @@ button.palette-toggle {
   margin: 4px 0 0;
   color: var(--muted);
   font-size: 13.5px;
+}
+
+/* How current the usage figures are: the connection light's look and
+ * colours (`.status`), so "current" reads like "live" and "not current"
+ * like "reconnecting", with the words always beside the dot - on a phone
+ * too, where the header's light keeps only its dot. */
+.status.fresh {
+  margin: 6px 0 0;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.status.fresh[hidden] {
+  display: none;
+}
+.status.fresh[data-state="current"] {
+  color: var(--ok);
+}
+.status.fresh[data-state="current"] .status-dot {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
+}
+.status.fresh[data-state="stale"] {
+  color: var(--warn);
+}
+.status.fresh[data-state="stale"] .status-dot {
+  background: var(--warn);
+}
+.status.fresh[data-state="failed"] {
+  color: var(--danger);
+}
+.status.fresh[data-state="failed"] .status-dot {
+  background: var(--danger);
+}
+.status.fresh[data-refreshing="true"] .status-dot {
+  animation: pulse 1.1s ease-in-out infinite;
+}
+@media (max-width: 480px) {
+  .status.fresh {
+    gap: 6px;
+  }
+  .status.fresh span:not(.status-dot) {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
+  }
+}
+
+/* Read by a screen reader, not drawn. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .panel {
@@ -4438,16 +4500,36 @@ body.dragging-x .splitter::after {
 /* `#list > *` centres the list's children at full width; the splitter is
  * the one child that must stay a 9px handle on the edge, or it lies over
  * every card in the rail and eats their clicks. */
+/* Inside the rail's own edge, not straddling it like the other splitters:
+ * #list scrolls, and a handle reaching 5px past its edge made the rail
+ * 5px wider than itself - a horizontal scroll bar under the session list.
+ * The line it lights up sits on the rail's border all the same. */
 #list > .splitter {
-  right: -5px;
+  right: 0;
   width: 9px;
   max-width: none;
   margin: 0;
 }
 
+#list > .splitter::after,
+#list > .splitter:hover::after,
+#list > .splitter:focus-visible::after,
+body.dragging-x #list > .splitter::after {
+  left: auto;
+  right: 0;
+}
+
 body[data-rail-side="right"] #list > .splitter {
   right: auto;
-  left: -5px;
+  left: 0;
+}
+
+body[data-rail-side="right"] #list > .splitter::after,
+body[data-rail-side="right"] #list > .splitter:hover::after,
+body[data-rail-side="right"] #list > .splitter:focus-visible::after,
+body[data-rail-side="right"].dragging-x #list > .splitter::after {
+  right: auto;
+  left: 0;
 }
 
 #files > .splitter {

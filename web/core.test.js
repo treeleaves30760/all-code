@@ -680,6 +680,53 @@ test('a settable agent lists its modes with the reported one selected', () => {
  * is about this session's current mode; `flags_verified` is about whether alc
  * ever checked this agent against an installed copy, and it decides whether
  * alc injects a flag at launch at all. */
+/* The chip is a safety indicator. A mode alc passed at launch is what the
+ * agent started in, not what it is in now - a person can change it where alc
+ * cannot see - so the view must say "at launch" and never present it as the
+ * current mode. A mode read off the screen is current; a guess is marked as
+ * one; a mode fixed at launch has its own flag and needs no second one. */
+test('a launch mode is marked as the launch mode, never as the current one', () => {
+  const caps = {
+    modes: [
+      { rung: 'ask', label: 'manual' },
+      { rung: 'auto-edit', label: 'Accept edits' },
+    ],
+    flags_verified: true,
+    set: { kind: 'cycle', order: 'plan → accept edits → ask' },
+  };
+  const card = (permission) => ({ unsandboxed: false, permission });
+
+  const launched = core.permissionView(caps, card({ rung: 'ask', native: 'manual', confidence: 'launched' }));
+  assert.equal(launched.atLaunch, true);
+  assert.equal(launched.assumed, false);
+  assert.equal(launched.rung, 'ask');
+
+  const read = core.permissionView(caps, card({ rung: 'auto-edit', confidence: 'reported' }));
+  assert.equal(read.atLaunch, false);
+  assert.equal(read.assumed, false);
+
+  // A mode name that left the screen: the last mode seen, as a doubt.
+  const lost = core.permissionView(caps, card({ rung: 'plan', confidence: 'assumed' }));
+  assert.equal(lost.atLaunch, false);
+  assert.equal(lost.assumed, true);
+
+  // Nothing set by alc: nothing to call a launch mode.
+  assert.equal(core.permissionView(caps, card({ confidence: 'launched' })).atLaunch, false);
+
+  // Fixed at launch is already said by the agent's own flag.
+  const fixed = core.permissionView(
+    Object.assign({}, caps, { set: { kind: 'relaunch-only' } }),
+    card({ rung: 'ask', confidence: 'launched' }),
+  );
+  assert.equal(fixed.deadKind, 'relaunch-only');
+  assert.equal(fixed.atLaunch, false);
+
+  for (const locale of Object.keys(core.STRINGS)) {
+    assert.ok(core.STRINGS[locale].permAtLaunchShort, locale);
+    assert.ok(core.STRINGS[locale].permAtLaunch, locale);
+  }
+});
+
 test('an unchecked agent and an unconfirmed mode are two separate doubts', () => {
   const caps = {
     modes: [{ rung: 'plan', label: 'plan' }],
@@ -890,6 +937,70 @@ test('a converged fit asks for no further change', () => {
  * never converges - applying `scale` to the grid it was measured from always
  * fits the frame. That is what makes app.js's pass limit safe rather than a
  * silent crop of the agent's top and bottom rows. */
+/* Cell heights as Chrome drew them at a device pixel ratio of 1.5 with the
+ * page's font (measured 2026-12-05): no 35 px cell exists, a font of 29.8
+ * gives 34 and 29.9 or more gives 36. A 120x30 grid in a 1052 px frame. */
+function steppedCell(fontSize) {
+  return { width: fontSize * 0.6, height: fontSize < 29.85 ? 34 : 36 };
+}
+
+function runFit(step, seen, passes) {
+  const box = { width: 2400, height: 1052 };
+  let fontSize = 13;
+  const tried = [];
+  for (let pass = 0; pass <= passes; pass++) {
+    const cell = fontSize === 13 ? { width: 7.8, height: 15.33 } : steppedCell(fontSize);
+    const placed = step({ fontSize, cell, cols: 120, rows: 30 }, box, seen);
+    tried.push({ fontSize, high: cell.height * 30, next: placed.fontSize, scale: placed.scale });
+    if (placed.fontSize === fontSize) return { settled: true, fontSize, scale: placed.scale, tried };
+    fontSize = placed.fontSize;
+  }
+  return { settled: false, fontSize, tried };
+}
+
+test('a framed fit settles on a size that fits when cells come in whole device pixels', () => {
+  // The defect: fitGrid alone steps between a size that fits and one that
+  // does not and never settles.
+  const alone = runFit((view, box) => core.fitGrid(view, box), null, 6);
+  assert.equal(alone.settled, false, JSON.stringify(alone.tried));
+
+  assert.equal(typeof core.fitStep, 'function');
+  const seen = {};
+  const fitted = runFit(core.fitStep, seen, 6);
+  assert.equal(fitted.settled, true, JSON.stringify(fitted.tried));
+  assert.equal(fitted.scale, 1, JSON.stringify(fitted.tried));
+  assert.ok(steppedCell(fitted.fontSize).height * 30 <= 1052, JSON.stringify(fitted.tried));
+  // A refit of the same frame starts where it ended and stays there.
+  const again = core.fitStep({ fontSize: fitted.fontSize, cell: steppedCell(fitted.fontSize), cols: 120, rows: 30 }, { width: 2400, height: 1052 }, seen);
+  assert.equal(again.fontSize, fitted.fontSize);
+});
+
+test('a fit memory is dropped for another frame or when a measurement contradicts it', () => {
+  const seen = {};
+  runFit(core.fitStep, seen, 6);
+  // A smaller frame: what fitted before is not taken for granted.
+  const smaller = core.fitStep({ fontSize: 29.8, cell: steppedCell(29.8), cols: 120, rows: 30 }, { width: 2400, height: 1004 }, seen);
+  assert.ok(smaller.fontSize < 29.8 && smaller.scale < 1, JSON.stringify(smaller));
+  // The same frame, but the font finished loading and its cells grew.
+  const loaded = {};
+  runFit(core.fitStep, loaded, 6);
+  const grown = core.fitStep({ fontSize: 29.8, cell: { width: 18, height: 37 }, cols: 120, rows: 30 }, { width: 2400, height: 1052 }, loaded);
+  assert.ok(grown.fontSize < 29.8, JSON.stringify(grown));
+});
+
+/* A fit's later passes go on while the card is replaced by a fresh copy of
+ * the same session (the list push, a viewer joining, a model reading), and
+ * stop only for another session. Comparing card objects dropped the pass and
+ * left the grid drawn taller than its frame, the last row cut in half. */
+test('a fit pass carries on through a fresh copy of the same card', () => {
+  assert.equal(typeof core.sameSession, 'function');
+  const card = { id: 'codex-A6429DKEXC', cols: 120, rows: 30, viewers: 1 };
+  assert.equal(core.sameSession({ ...card, viewers: 2, model: 'gpt-6.2-sol' }, card), true);
+  assert.equal(core.sameSession({ ...card, id: 'codex-9T0J0F5YVC' }, card), false);
+  assert.equal(core.sameSession(null, card), false);
+  assert.equal(core.sameSession(card, undefined), false);
+});
+
 test('the scale always makes the measured grid fit, converged or not', () => {
   for (const cols of [2, 40, 80, 137, 300]) {
     for (const rows of [2, 24, 60, 200]) {
@@ -1337,6 +1448,21 @@ test('every string the page uses exists, and every string is used', () => {
   assert.deepEqual(unused, [], 'defined but never used');
 });
 
+/* ------------------------------------------------------------- composer */
+
+/* The send button submits: the frame asks the hub to press Enter after the
+ * text, rather than carrying an '\r' of its own (Codex takes an Enter that
+ * close behind a paste for a line break in it), and the text goes as typed. */
+test('the send button asks the hub to submit the text it pastes', () => {
+  assert.equal(typeof core.promptFrame, 'function');
+  assert.deepEqual(core.promptFrame('Reply with ALPHA', true), { t: 'paste', data: 'Reply with ALPHA', submit: true });
+  assert.deepEqual(core.promptFrame('two\nlines\n', true), { t: 'paste', data: 'two\nlines\n', submit: true });
+  // `alc.type`: a paste and nothing more.
+  assert.deepEqual(core.promptFrame('just paste', false), { t: 'paste', data: 'just paste' });
+  for (const empty of ['', null, undefined]) assert.equal(core.promptFrame(empty, true), null);
+  assert.ok(!JSON.stringify(core.promptFrame('x', true)).includes('\\r'));
+});
+
 /* ------------------------------------------------------ away from desk */
 
 /* The quick actions are key presses, and exactly these three: a phone
@@ -1399,4 +1525,845 @@ test('a recognition result list reads as one transcript', () => {
   const results = [[{ transcript: 'run the ' }], [{ transcript: 'tests' }], [], null];
   assert.equal(core.transcriptOf(results), 'run the tests');
   assert.equal(core.transcriptOf(undefined), '');
+});
+
+/* ------------------------------------------------- live card changes */
+
+function liveCard(extra) {
+  return {
+    id: 'claude-ABCDEFGHJK',
+    name: 'claude@work',
+    agent: 'claude',
+    provider: 'anthropic',
+    provider_kind: 'anthropic',
+    model: 'Opus 4.1',
+    effort: null,
+    cols: 120,
+    rows: 40,
+    fitted: true,
+    permission: { rung: 'ask', native: 'Ask every time', confidence: 'launched' },
+    ...extra,
+  };
+}
+
+test('a card that says nothing new leaves the held card as it is', () => {
+  const held = liveCard();
+  const merged = core.mergeSessionCard(held, liveCard({ viewers: 3 }));
+  assert.equal(merged.card, held, 'the same object, so a signal holding it does not fire');
+  assert.equal(merged.header, false);
+  assert.equal(merged.permission, false);
+});
+
+test('a new model redraws the header and nothing else', () => {
+  const held = liveCard();
+  const merged = core.mergeSessionCard(held, liveCard({ model: 'Sonnet 4.5', effort: 'high' }));
+  assert.notEqual(merged.card, held);
+  assert.equal(merged.card.model, 'Sonnet 4.5');
+  assert.equal(merged.card.effort, 'high');
+  assert.equal(merged.header, true);
+  assert.equal(merged.permission, false);
+  assert.equal(held.model, 'Opus 4.1', 'the held card is not edited in place');
+});
+
+test('a rename redraws the header', () => {
+  const merged = core.mergeSessionCard(liveCard(), liveCard({ name: 'reviewer' }));
+  assert.equal(merged.card.name, 'reviewer');
+  assert.equal(merged.header, true);
+});
+
+test('a permission change redraws the chip and keeps the size the page holds', () => {
+  const held = liveCard({ cols: 132, rows: 50 });
+  const fresh = liveCard({
+    cols: 80,
+    rows: 24,
+    fitted: false,
+    permission: { rung: 'auto-edit', native: 'Accept edits', confidence: 'reported' },
+  });
+  const merged = core.mergeSessionCard(held, fresh);
+  assert.equal(merged.permission, true);
+  assert.equal(merged.header, false);
+  assert.deepEqual(merged.card.permission, fresh.permission);
+  // Size has its own frame; a card copy may be older than the last one.
+  assert.equal(merged.card.cols, 132);
+  assert.equal(merged.card.rows, 50);
+  assert.equal(merged.card.fitted, true);
+});
+
+test('a card for another session, or none, changes nothing', () => {
+  const held = liveCard();
+  assert.equal(core.mergeSessionCard(held, liveCard({ id: 'codex-OTHER00000', model: 'o3' })).card, held);
+  assert.equal(core.mergeSessionCard(held, null).card, held);
+  assert.equal(core.mergeSessionCard(null, liveCard()).card, null);
+});
+
+test('a card from an older hub without a field leaves that field alone', () => {
+  const fresh = liveCard({ model: 'Opus 4.5' });
+  delete fresh.permission;
+  const merged = core.mergeSessionCard(liveCard(), fresh);
+  assert.equal(merged.card.model, 'Opus 4.5');
+  assert.equal(merged.permission, false);
+  assert.deepEqual(merged.card.permission, liveCard().permission);
+});
+
+test('a pushed card replaces its row in the list, and only when it differs', () => {
+  const other = liveCard({ id: 'codex-OTHER00000', agent: 'codex' });
+  const cards = [other, liveCard()];
+  const fresh = liveCard({ model: 'Haiku 4.5' });
+  const patched = core.patchCards(cards, fresh);
+  assert.notEqual(patched, cards);
+  assert.equal(patched[0], other);
+  assert.equal(patched[1], fresh);
+  assert.equal(cards[1].model, 'Opus 4.1', 'the old list is not edited');
+  assert.equal(core.patchCards(patched, liveCard({ model: 'Haiku 4.5' })), patched);
+  assert.equal(core.patchCards(cards, liveCard({ id: 'pi-NOTLISTED00' })), cards);
+  assert.deepEqual(core.patchCards(undefined, fresh), []);
+});
+
+test('a list frame is the whole list, with card frames newer than it laid over it', () => {
+  const other = liveCard({ id: 'codex-OTHER00000', agent: 'codex' });
+  // The session's own socket delivered a model change that took generation 8;
+  // the list socket then delivers a frame built at generation 7.
+  const pushed = [{ gen: 8, card: liveCard({ model: 'Sonnet 4.5', viewers: 1 }) }];
+  const older = core.cardsFromListFrame({ t: 'sessions', gen: 7, sessions: [other, liveCard({ viewers: 2 })] }, pushed);
+  assert.equal(older.generation, 7);
+  assert.equal(older.cards[1].model, 'Sonnet 4.5', 'the newer push stands over the older list');
+  assert.equal(older.cards[1].viewers, 2, 'what the push is not about comes from the list');
+  assert.equal(older.pushed.length, 1, 'kept until a list as new as it arrives');
+  // The frame that follows the change has reached generation 8: it is taken
+  // as it is, and the push is no longer needed.
+  const newer = core.cardsFromListFrame({ t: 'sessions', gen: 9, sessions: [liveCard({ model: 'Sonnet 4.5' })] }, older.pushed);
+  assert.equal(newer.cards[0].model, 'Sonnet 4.5');
+  assert.deepEqual(newer.pushed, []);
+  // A session created or ended is simply in the list or not.
+  const created = core.cardsFromListFrame({ gen: 10, sessions: [liveCard(), other] }, []);
+  assert.deepEqual(created.cards.map((card) => card.id), ['claude-ABCDEFGHJK', 'codex-OTHER00000']);
+  const empty = core.cardsFromListFrame({ gen: 11, sessions: [] }, newer.pushed);
+  assert.deepEqual(empty.cards, []);
+  // Nothing usable: an empty list, never a throw.
+  assert.deepEqual(core.cardsFromListFrame(null, null).cards, []);
+});
+
+test('the list clock polls without a pushing hub and only checks with one', () => {
+  const t0 = 1_000_000;
+  // No socket up: poll every tick, hidden or not - a mod may be notifying
+  // from a background tab, as it could with the five-second poll.
+  for (const hidden of [false, true]) {
+    assert.deepEqual(core.listTick({ live: false, hidden }, t0), { poll: true, ask: false, drop: false, ages: false, notify: false });
+  }
+  // Pushing: nothing fetched; ages drawn only where they can be seen.
+  const live = { live: true, heardAt: t0, askedAt: t0, hidden: false };
+  assert.deepEqual(core.listTick(live, t0 + core.LIST_TICK_MS), { poll: false, ask: false, drop: false, ages: true, notify: true });
+  assert.equal(core.listTick({ ...live, hidden: true }, t0 + core.LIST_TICK_MS).ages, false);
+  // The safety check every LIST_CHECK_MS, visible or hidden.
+  assert.equal(core.listTick({ ...live, heardAt: t0 + 29_000 }, t0 + core.LIST_CHECK_MS).ask, true);
+  assert.equal(core.listTick({ ...live, heardAt: t0 + 29_000, hidden: true }, t0 + core.LIST_CHECK_MS).ask, true);
+  assert.equal(core.listTick(live, t0 + core.LIST_CHECK_MS - 1).ask, false);
+  // A socket silent past two keepalives is dropped, and the page polls.
+  assert.deepEqual(core.listTick(live, t0 + core.LIST_SILENCE_MS + 1), { poll: true, ask: false, drop: true, ages: false, notify: false });
+  assert.ok(core.LIST_SILENCE_MS > 2 * 20_000, 'longer than two of the hub\'s 20 s pings');
+  assert.ok(core.LIST_CHECK_MS > core.LIST_TICK_MS);
+});
+
+test('mods are given the list on every tick, visible or hidden, as each poll gave it them', () => {
+  const t0 = 1_000_000;
+  // Every tick hands mods the list exactly once: by the poll's answer when
+  // polling (`notify` false, the poll emits), from the list held otherwise.
+  for (const hidden of [false, true]) {
+    const polled = core.listTick({ live: false, hidden }, t0);
+    assert.equal(polled.poll && !polled.notify, true);
+    const pushed = core.listTick({ live: true, heardAt: t0, askedAt: t0, hidden }, t0 + core.LIST_TICK_MS);
+    assert.equal(pushed.poll, false);
+    assert.equal(pushed.notify, true, hidden ? 'hidden' : 'visible');
+  }
+});
+
+test("list ordering is per list connection: a restarted hub's small generations are taken", () => {
+  const order = core.createListOrder();
+  order.connected();
+  order.list({ t: 'sessions', gen: 500, sessions: [liveCard()] });
+  assert.equal(order.generation, 500);
+  // The hub restarts: the socket closes, a new one opens, its first frame is
+  // at generation 0.
+  order.lost();
+  order.connected();
+  const first = order.list({ t: 'sessions', gen: 0, sessions: [liveCard()] });
+  assert.equal(order.generation, 0);
+  assert.equal(first[0].model, 'Opus 4.1');
+  // A card frame at generation 1 from the new hub is kept for a list frame
+  // built before it.
+  assert.equal(order.card(liveCard({ model: 'Sonnet 4.5' }), 1), true);
+  const older = order.list({ t: 'sessions', gen: 0, sessions: [liveCard()] });
+  assert.equal(older[0].model, 'Sonnet 4.5');
+  assert.equal(order.list({ t: 'sessions', gen: 1, sessions: [liveCard({ model: 'Sonnet 4.5' })] })[0].model, 'Sonnet 4.5');
+  assert.equal(order.kept, 0);
+});
+
+test("list ordering: an old connection's pushed cards are not laid over a new one's lists", () => {
+  const order = core.createListOrder();
+  order.connected();
+  order.list({ t: 'sessions', gen: 500, sessions: [liveCard()] });
+  assert.equal(order.card(liveCard({ model: 'Old Hub Model' }), 600), true);
+  order.lost();
+  order.connected();
+  const cards = order.list({ t: 'sessions', gen: 0, sessions: [liveCard()] });
+  assert.equal(cards[0].model, 'Opus 4.1');
+});
+
+test('list ordering: what is kept is bounded, and nothing is kept without a list socket', () => {
+  const order = core.createListOrder();
+  // No list socket: there is no list frame to keep a card for.
+  for (let gen = 1; gen <= 1000; gen++) assert.equal(order.card(liveCard({ model: `m${gen}` }), gen), false);
+  assert.equal(order.kept, 0);
+  order.connected();
+  order.list({ t: 'sessions', gen: 0, sessions: [liveCard()] });
+  // One session pushing over and over: only its newest card is kept.
+  for (let gen = 1; gen <= 1000; gen++) order.card(liveCard({ model: `m${gen}` }), gen);
+  assert.equal(order.kept, 1);
+  assert.equal(order.list({ t: 'sessions', gen: 0, sessions: [liveCard()] })[0].model, 'm1000');
+  // Many sessions: at most LIST_PUSHED_MAX.
+  for (let i = 0; i < core.LIST_PUSHED_MAX * 2; i++) {
+    order.card(liveCard({ id: `codex-${String(i).padStart(10, '0')}` }), 2000 + i);
+  }
+  assert.equal(order.kept, core.LIST_PUSHED_MAX);
+  // Lost: nothing kept.
+  order.lost();
+  assert.equal(order.kept, 0);
+});
+
+test('a poll answered before a pushed change does not put the old card back', () => {
+  // The poll left before the model changed; the hub answered it with the old
+  // list (or a 304, sending the page to the copy it keeps). The `card` frame
+  // for the change arrived first.
+  const other = liveCard({ id: 'codex-OTHER00000', agent: 'codex' });
+  const polled = [other, liveCard({ viewers: 2 })];
+  const pushed = [liveCard({ model: 'Sonnet 4.5', viewers: 1 })];
+  const laid = core.overlayPushedCards(polled, pushed);
+  assert.notEqual(laid, polled);
+  assert.equal(laid[0], other);
+  assert.equal(laid[1].model, 'Sonnet 4.5', 'the push stands');
+  assert.equal(laid[1].viewers, 2, 'what a push is not about comes from the poll');
+  assert.equal(polled[1].model, 'Opus 4.1', 'the polled list is not edited');
+});
+
+test('pushes laid over a poll apply oldest first, so the newest wins', () => {
+  const polled = [liveCard()];
+  const laid = core.overlayPushedCards(polled, [
+    liveCard({ model: 'Sonnet 4.5' }),
+    liveCard({ model: 'Haiku 4.5', name: 'reviewer' }),
+  ]);
+  assert.equal(laid[0].model, 'Haiku 4.5');
+  assert.equal(laid[0].name, 'reviewer');
+});
+
+test('a poll with nothing pushed meanwhile, or that already agrees, is kept as it is', () => {
+  const polled = [liveCard({ model: 'Sonnet 4.5' })];
+  assert.equal(core.overlayPushedCards(polled, []), polled);
+  assert.equal(core.overlayPushedCards(polled, undefined), polled);
+  assert.equal(core.overlayPushedCards(polled, [liveCard({ model: 'Sonnet 4.5' })]), polled);
+  assert.equal(core.overlayPushedCards(polled, [liveCard({ id: 'pi-NOTLISTED00', model: 'x' })]), polled);
+  assert.equal(core.overlayPushedCards(polled, [null, {}]), polled);
+  assert.deepEqual(core.overlayPushedCards(undefined, [liveCard()]), []);
+});
+
+/* ------------------------------------------------------------- flow control */
+
+/* A fake xterm and hub for `createFlow`: xterm parses only when told to,
+ * and the clock moves only when told to. */
+function flowRig(limits, start) {
+  const rig = { now: start || 0, xterm: [], requests: 0, reconnects: 0, resets: 0, screens: [], timers: [] };
+  rig.flow = core.createFlow(
+    {
+      write: (bytes, done) => rig.xterm.push({ text: Buffer.from(bytes).toString(), done }),
+      reset: () => {
+        rig.resets += 1;
+      },
+      resync: (bytes, kind, skipped, done) => rig.screens.push({ text: Buffer.from(bytes).toString(), kind, skipped, done }),
+      request: () => {
+        rig.requests += 1;
+      },
+      reconnect: () => {
+        rig.reconnects += 1;
+      },
+      schedule: (fn, ms) => {
+        const timer = { fn, at: rig.now + ms, live: true };
+        rig.timers.push(timer);
+        return () => {
+          timer.live = false;
+        };
+      },
+      now: () => rig.now,
+    },
+    limits,
+  );
+  rig.output = (seq, text) => rig.flow.frame({ seq, payload: Buffer.from(text), snapshot: false });
+  rig.snapshot = (seq, text) => rig.flow.frame({ seq, payload: Buffer.from(text), snapshot: true });
+  // A connection: its hello, then its first frame.
+  rig.connect = (seq, text) => {
+    rig.flow.hello();
+    rig.snapshot(seq, text);
+  };
+  // xterm parses everything it holds, oldest first, running each callback.
+  rig.parse = (count = Infinity) => {
+    const parsed = [];
+    while (count-- > 0 && rig.xterm.length) {
+      const next = rig.xterm.shift();
+      parsed.push(next.text);
+      if (next.done) next.done();
+    }
+    return parsed;
+  };
+  // The newest screen drawn, finished.
+  rig.drawn = () => {
+    const screen = rig.screens[rig.screens.length - 1];
+    screen.done();
+    return screen;
+  };
+  rig.advance = (ms) => {
+    const until = rig.now + ms;
+    for (;;) {
+      const due = rig.timers.filter((t) => t.live && t.at <= until).sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      rig.now = Math.max(rig.now, due.at);
+      due.live = false;
+      due.fn();
+    }
+    rig.now = until;
+  };
+  return rig;
+}
+
+const SMALL = { inflight: 10, soft: 30, hard: 60, lagMs: 1000, askMs: 10000, screenMs: 150, keepUp: 0.75, sampleBytes: 10, sampleMs: 500 };
+
+test('flow: at a rate xterm keeps up with, every frame reaches it whole and in order', () => {
+  const rig = flowRig(SMALL);
+  rig.connect(5, 'screen');
+  assert.equal(rig.resets, 1);
+  const drawn = rig.parse();
+  for (let i = 1; i <= 50; i++) {
+    rig.output(5 + i * 4, `f${String(i).padStart(2, '0')}`);
+    drawn.push(...rig.parse());
+    rig.advance(100);
+  }
+  assert.equal(drawn.join(''), 'screen' + Array.from({ length: 50 }, (_, i) => `f${String(i + 1).padStart(2, '0')}`).join(''));
+  assert.equal(rig.requests, 0);
+  assert.equal(rig.screens.length, 0);
+  assert.equal(rig.flow.seq, 205);
+  assert.equal(rig.flow.mode, 'live');
+});
+
+test('flow: a burst xterm gets through within the lag allowance is parsed in full', () => {
+  const rig = flowRig(SMALL);
+  rig.connect(0, '');
+  rig.parse();
+  // 50 bytes at once: past soft, under hard; xterm holds only `inflight`.
+  for (let i = 1; i <= 10; i++) rig.output(i * 5, `b${String(i).padStart(4, '0')}`);
+  assert.equal(rig.xterm.length, 2, 'xterm is handed at most the in-flight bound');
+  assert.equal(rig.flow.queued, 50);
+  rig.advance(500);
+  // Each parse hands over the next frame, so xterm never runs dry.
+  assert.equal(rig.parse().join(''), Array.from({ length: 10 }, (_, i) => `b${String(i + 1).padStart(4, '0')}`).join(''));
+  assert.equal(rig.requests, 0);
+  assert.equal(rig.flow.queued, 0);
+});
+
+test('flow: a visible backlog past the lag allowance starts a stretch; a quiet one ends at its second screen with one marker', () => {
+  const rig = flowRig(SMALL);
+  rig.connect(0, '');
+  rig.parse();
+  for (let i = 1; i <= 8; i++) rig.output(i * 5, 'xxxxx');
+  rig.advance(1000);
+  rig.output(45, 'yyyyy');
+  assert.equal(rig.flow.mode, 'behind');
+  assert.equal(rig.requests, 1, 'asked for the screen at once');
+  assert.equal(rig.flow.seq, null, 'a reconnect now asks for a screen');
+  // Output arriving before the answer is dropped.
+  rig.output(50, 'zzzzz');
+  rig.snapshot(50, 'A');
+  assert.equal(rig.screens[0].kind, 'first', 'drawn below the history');
+  assert.equal(rig.resets, 1, 'the history is not cleared');
+  // What xterm already held is parsed first; nothing is written after the
+  // screen until it is drawn.
+  assert.deepEqual(rig.parse(), ['xxxxx', 'xxxxx']);
+  rig.drawn();
+  // The next screen comes no sooner than screenMs after the last ask.
+  assert.equal(rig.requests, 1);
+  rig.advance(149);
+  assert.equal(rig.requests, 1);
+  rig.advance(1);
+  assert.equal(rig.requests, 2);
+  // Nothing arrived meanwhile: the stretch ends here.
+  rig.snapshot(50, 'B');
+  assert.equal(rig.screens[1].kind, 'last');
+  assert.equal(rig.screens[1].skipped, 40, 'every byte never drawn, from 10 to 50');
+  assert.equal(rig.flow.mode, 'live');
+  rig.output(50, 'held');
+  rig.output(55, 'after');
+  assert.equal(rig.xterm.length, 0, 'nothing is written while the last screen is drawn');
+  rig.drawn();
+  assert.deepEqual(rig.parse(), ['after']);
+  assert.equal(rig.flow.seq, 55);
+  assert.equal(rig.flow.stats.markers, 1);
+});
+
+test('flow: a sustained flood is one stretch: screens replace each other at a bounded rate, and one marker carries the total', () => {
+  const rig = flowRig(SMALL);
+  rig.connect(0, '');
+  for (let i = 1; i <= 4; i++) rig.output(i * 5, 'xxxxx');
+  // xterm parses 20 bytes over 10 ms: 2 bytes per ms.
+  rig.advance(10);
+  rig.parse();
+  assert.ok(rig.flow.capacity > 1.9 && rig.flow.capacity < 2.1, `capacity ${rig.flow.capacity}`);
+  // The hub's queue overflowed: it sends its screen unasked.
+  rig.snapshot(1000, 'S1');
+  assert.equal(rig.flow.mode, 'behind');
+  assert.equal(rig.requests, 0, 'a screen sent unasked is the stretch\'s first; nothing more is asked yet');
+  rig.drawn();
+  let seq = 1000;
+  // Ten seconds of flood at 10 bytes per ms, far above what xterm parses.
+  for (let t = 0; t < 10000; t += 10) {
+    seq += 100;
+    rig.output(seq, 'f'.repeat(100));
+    rig.advance(10);
+    if (rig.requests > rig.screens.length - 1) {
+      rig.snapshot(seq, `S${rig.screens.length + 1}`);
+      rig.drawn();
+    }
+  }
+  assert.equal(rig.xterm.length, 0, 'no output is parsed during the stretch');
+  const kinds = rig.screens.map((s) => s.kind);
+  assert.equal(kinds[0], 'first');
+  assert.ok(kinds.slice(1).every((k) => k === 'replace'), kinds.join(','));
+  // Bounded: one ask per screenMs at most.
+  assert.ok(rig.requests <= 10000 / 150 + 1, `asked ${rig.requests} times`);
+  assert.ok(rig.requests >= 10000 / 150 - 2, `asked ${rig.requests} times`);
+  // The flood stops. The screen whose interval still saw some of it stays a
+  // replacement; the first after a quiet interval ends the stretch.
+  for (let i = 0; i < 2 && rig.flow.mode === 'behind'; i++) {
+    rig.advance(150);
+    rig.snapshot(seq, 'END');
+    rig.drawn();
+  }
+  const last = rig.screens[rig.screens.length - 1];
+  assert.equal(last.kind, 'last');
+  assert.equal(last.skipped, seq - 20, 'all of it, from the last byte drawn');
+  assert.equal(rig.flow.stats.markers, 1);
+  assert.equal(rig.flow.stats.stretches, 1);
+});
+
+test('flow: output slower than xterm parses ends the stretch even while it continues', () => {
+  const rig = flowRig(SMALL);
+  rig.connect(0, '');
+  for (let i = 1; i <= 4; i++) rig.output(i * 5, 'xxxxx');
+  rig.advance(10);
+  rig.parse(); // 2 bytes per ms
+  rig.snapshot(100, 'S1');
+  rig.drawn();
+  // 1 byte per ms: under 0.75 of 2.
+  for (let t = 0; t < 150; t += 10) {
+    rig.output(100 + t + 10, 'x'.repeat(10));
+    rig.advance(10);
+  }
+  rig.snapshot(250, 'S2');
+  assert.equal(rig.screens[1].kind, 'last');
+});
+
+test('flow: a hidden tab parses as usual until the hard bound, then nothing and asks nothing until it is seen', () => {
+  const rig = flowRig(SMALL);
+  rig.connect(0, '');
+  rig.parse();
+  rig.flow.hidden(true);
+  // Past soft and the lag allowance: hidden, that alone changes nothing.
+  for (let i = 1; i <= 8; i++) rig.output(i * 5, 'xxxxx');
+  rig.advance(5000);
+  rig.output(45, 'xxxxx');
+  assert.equal(rig.flow.mode, 'live');
+  for (let i = 10; i <= 12; i++) rig.output(i * 5, 'xxxxx');
+  assert.equal(rig.flow.mode, 'behind');
+  for (let i = 13; i <= 100; i++) rig.output(i * 5, 'xxxxx');
+  rig.advance(5000);
+  assert.equal(rig.requests, 0, 'nothing is asked for while nobody looks');
+  assert.equal(rig.flow.queued, 10, 'only what xterm already held');
+  rig.parse();
+  rig.flow.hidden(false);
+  assert.equal(rig.requests, 1, 'asked for the screen on coming back');
+  rig.snapshot(500, 'NOW');
+  assert.equal(rig.screens[0].kind, 'first');
+  rig.drawn();
+  rig.advance(150);
+  rig.snapshot(500, 'NOW');
+  assert.equal(rig.screens[1].kind, 'last');
+  assert.equal(rig.screens[1].skipped, 500 - 10);
+});
+
+test('flow: in a stretch, frames a screen already holds are not counted as new output', () => {
+  const rig = flowRig(SMALL);
+  rig.connect(0, '');
+  for (let i = 1; i <= 4; i++) rig.output(i * 5, 'xxxxx');
+  rig.advance(10);
+  rig.parse(); // 2 bytes per ms
+  // The hub's queue overflowed: its screen, at 1000, comes unasked.
+  rig.snapshot(1000, 'S1');
+  assert.equal(rig.flow.mode, 'behind');
+  rig.drawn();
+  // Frames the hub had queued before that screen arrive after it: it holds
+  // them already. Counted, they would be 110 bytes in 10 ms - far more than
+  // xterm parses - and the stretch would go on.
+  const droppedBefore = rig.flow.stats.dropped;
+  for (let s = 900; s <= 1000; s += 10) rig.output(s, 'o'.repeat(10));
+  assert.equal(rig.flow.stats.dropped, droppedBefore + 11);
+  rig.advance(10);
+  rig.snapshot(1000, 'S2');
+  assert.equal(rig.screens[1].kind, 'last');
+  assert.equal(rig.screens[1].skipped, 1000 - 20);
+  assert.equal(rig.flow.mode, 'live');
+});
+
+test('flow: frames a connection snapshot already holds are not drawn twice', () => {
+  const rig = flowRig(SMALL);
+  rig.connect(100, 'screen');
+  rig.output(90, 'old');
+  rig.output(100, 'old');
+  rig.output(104, 'new!');
+  assert.deepEqual(rig.parse(), ['screen', 'new!']);
+});
+
+test('flow: an answer that never comes reconnects, and the new connection\'s screen continues the stretch', () => {
+  const rig = flowRig(SMALL);
+  rig.connect(0, '');
+  rig.parse();
+  for (let i = 1; i <= 12; i++) rig.output(i * 5, 'xxxxx');
+  assert.equal(rig.flow.mode, 'behind');
+  rig.advance(9999);
+  assert.equal(rig.reconnects, 0);
+  rig.advance(1);
+  assert.equal(rig.reconnects, 1);
+  rig.connect(500, 'NOW');
+  assert.equal(rig.resets, 1, 'not cleared: it is the stretch\'s first screen');
+  assert.equal(rig.screens[0].kind, 'first');
+  rig.drawn();
+  // The stretch asks once more, is answered, and ends.
+  assert.equal(rig.requests, 2);
+  rig.snapshot(500, 'NOW');
+  assert.equal(rig.screens[1].kind, 'last');
+  rig.drawn();
+  rig.advance(20000);
+  assert.equal(rig.reconnects, 1, 'an answered request is not chased');
+});
+
+test('flow: a new attachment forgets the last one, late callbacks and timers included', () => {
+  const rig = flowRig(SMALL);
+  rig.connect(0, '');
+  for (let i = 1; i <= 12; i++) rig.output(i * 5, 'xxxxx');
+  rig.flow.reset();
+  assert.equal(rig.flow.seq, null);
+  assert.equal(rig.flow.queued, 0);
+  assert.equal(rig.flow.mode, 'live');
+  rig.parse();
+  rig.advance(20000);
+  assert.equal(rig.reconnects, 0);
+  assert.equal(rig.flow.queued, 0, 'the old session\'s parses do not count against the new one');
+  rig.connect(3, 'abc');
+  assert.deepEqual(rig.parse(), ['abc']);
+});
+
+test('flow: a reconnect\'s first screen outside a stretch still starts the terminal again', () => {
+  const rig = flowRig(SMALL);
+  rig.connect(100, 'screen');
+  rig.parse();
+  rig.connect(2000, 'again');
+  assert.equal(rig.resets, 2);
+  assert.equal(rig.screens.length, 0);
+});
+
+test('flow: a screen that comes while one is being drawn waits for it, and what it holds is not drawn', () => {
+  const rig = flowRig(SMALL);
+  rig.connect(0, '');
+  rig.parse();
+  rig.snapshot(50, 'A');
+  rig.output(80, 'dropped');
+  rig.snapshot(80, 'B');
+  assert.equal(rig.screens.length, 1, 'B waits until A is drawn');
+  rig.screens[0].done();
+  assert.equal(rig.screens.length, 2);
+  assert.equal(rig.screens[1].text, 'B');
+  assert.equal(rig.xterm.length, 0);
+});
+
+test('flow: the bounds are a few MB, well under the 50 MB at which xterm discards output', () => {
+  assert.ok(core.FLOW_INFLIGHT < core.FLOW_SOFT && core.FLOW_SOFT < core.FLOW_HARD);
+  assert.ok(core.FLOW_HARD + core.FLOW_INFLIGHT < 50e6 / 4);
+  assert.ok(core.FLOW_SCREEN_MS >= 100 && core.FLOW_SCREEN_MS <= 200);
+});
+
+/* ------------------------------------------------------ usage freshness */
+
+/* A clock a test moves by hand, with timers on it. */
+function fakeTimers() {
+  let now = 0;
+  let next = 1;
+  const timers = new Map();
+  return {
+    setTimer(fn, ms) {
+      const id = next++;
+      timers.set(id, { at: now + ms, fn });
+      return id;
+    },
+    clearTimer(id) {
+      timers.delete(id);
+    },
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        const due = [...timers.entries()].filter(([, timer]) => timer.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+      }
+      now = end;
+    },
+    get pending() {
+      return timers.size;
+    },
+    get now() {
+      return now;
+    },
+  };
+}
+
+function usageRig() {
+  const clock = fakeTimers();
+  let hidden = false;
+  const runs = [];
+  const schedule = core.createUsageSchedule({
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    hidden: () => hidden,
+    run: (kind) => runs.push({ kind, at: clock.now }),
+  });
+  return {
+    clock,
+    runs,
+    schedule,
+    hide(value) {
+      hidden = value;
+      schedule.visibility();
+    },
+  };
+}
+
+test('usage: on screen and seen, asked at once and then once a minute', () => {
+  const rig = usageRig();
+  rig.schedule.show();
+  assert.deepEqual(rig.runs, [{ kind: 'catchup', at: 0 }]);
+  rig.clock.advance(core.USAGE_EVERY_MS * 3);
+  assert.deepEqual(rig.runs.map((run) => run.at), [0, 60000, 120000, 180000]);
+  assert.deepEqual(rig.runs.slice(1).map((run) => run.kind), ['tick', 'tick', 'tick']);
+  assert.equal(core.USAGE_EVERY_MS, 60000);
+});
+
+test('usage: a hidden tab asks for nothing, however long it stays hidden', () => {
+  const rig = usageRig();
+  rig.schedule.show();
+  rig.clock.advance(10000);
+  rig.hide(true);
+  assert.equal(rig.schedule.armed, false, 'the clock is stopped, not just ignored');
+  assert.equal(rig.clock.pending, 0);
+  rig.clock.advance(core.USAGE_EVERY_MS * 30);
+  assert.equal(rig.runs.length, 1, 'only the first ask, before it was hidden');
+  // A pane opened while hidden (a mod's alc.open) asks nothing either.
+  const other = usageRig();
+  other.hide(true);
+  other.schedule.show();
+  other.clock.advance(core.USAGE_EVERY_MS * 5);
+  assert.deepEqual(other.runs, []);
+});
+
+test('usage: seen again, asked at once - not at the next tick - and the clock restarts from then', () => {
+  const rig = usageRig();
+  rig.schedule.show();
+  rig.clock.advance(45000);
+  rig.hide(true);
+  rig.clock.advance(300000);
+  const back = rig.clock.now; // 345 s
+  rig.hide(false);
+  assert.equal(rig.runs.length, 2);
+  assert.deepEqual(rig.runs[1], { kind: 'catchup', at: back }, 'one request, at the moment it is seen');
+  // The next is a full minute from the return, not from the old schedule.
+  rig.clock.advance(core.USAGE_EVERY_MS - 1);
+  assert.equal(rig.runs.length, 2);
+  rig.clock.advance(1);
+  assert.deepEqual(rig.runs[2], { kind: 'tick', at: back + core.USAGE_EVERY_MS });
+  // Seen again twice in a row (focus juggling) is two catch-ups, never a pile
+  // of clocks: one timer at a time.
+  rig.hide(false);
+  rig.hide(false);
+  assert.equal(rig.clock.pending, 1);
+});
+
+test('usage: leaving the pane stops the clock; a tick that fires hidden asks nothing', () => {
+  const rig = usageRig();
+  rig.schedule.show();
+  rig.schedule.leave();
+  rig.clock.advance(core.USAGE_EVERY_MS * 3);
+  assert.equal(rig.runs.length, 1);
+  // Seen again on another pane: nothing to catch up on.
+  rig.hide(true);
+  rig.hide(false);
+  assert.equal(rig.runs.length, 1);
+
+  // A browser that thawed the page before saying it was visible.
+  const clock = fakeTimers();
+  let hidden = false;
+  const runs = [];
+  const schedule = core.createUsageSchedule({
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    hidden: () => hidden,
+    run: (kind) => runs.push(kind),
+  });
+  schedule.show();
+  hidden = true; // no visibilitychange yet
+  clock.advance(core.USAGE_EVERY_MS);
+  assert.deepEqual(runs, ['catchup']);
+  assert.equal(schedule.armed, false);
+  hidden = false;
+  schedule.visibility();
+  assert.deepEqual(runs, ['catchup', 'catchup']);
+});
+
+test('usage: an answer is dated by the hub\'s own clock', () => {
+  const at = 1_700_000_000_000;
+  assert.equal(core.usageBuiltAt('12000', 1, at), at - 12000);
+  assert.equal(core.usageBuiltAt('0', 1, at), at);
+  // An older hub sends no age: its generated_at, never later than arrival.
+  assert.equal(core.usageBuiltAt(null, (at - 5000) / 1000, at), at - 5000);
+  assert.equal(core.usageBuiltAt(null, (at + 90000) / 1000, at), at);
+  assert.equal(core.usageBuiltAt('', undefined, at), at);
+  assert.equal(core.usageBuiltAt('nonsense', undefined, at), at);
+});
+
+test('usage freshness: current, stale, refreshing and failed, in words', () => {
+  const T = core.strings('en');
+  const fresh = core.createUsageFreshness();
+  const say = (now) => core.describeFreshness(fresh.view(now), T, 'en');
+  const t0 = 1_700_000_000_000;
+
+  // Nothing yet: loading, then the first answer.
+  assert.equal(say(t0), '');
+  fresh.asked('report');
+  assert.equal(fresh.view(t0).state, 'none');
+  assert.equal(say(t0), 'Loading…');
+  assert.equal(fresh.answered('report', t0 - 2000, true), true);
+  assert.equal(fresh.view(t0).state, 'current');
+  assert.equal(say(t0), 'Updated 2 s ago');
+  // The age keeps counting.
+  assert.equal(say(t0 + 10000), 'Updated 12 s ago');
+  assert.equal(say(t0 + 125000), 'Updated 2 min ago');
+  // Refreshing on the clock: still current while asked.
+  fresh.asked('report');
+  assert.deepEqual([fresh.view(t0 + 58000).state, fresh.view(t0 + 58000).refreshing], ['current', true]);
+  assert.equal(say(t0 + 58000), 'Updated 1 min ago · refreshing…');
+  fresh.answered('report', t0 + 58000, true);
+  assert.equal(say(t0 + 58000), 'Updated 0 s ago');
+
+  // Hidden: what is on screen stops being current at once.
+  fresh.paused();
+  assert.equal(fresh.view(t0 + 60000).state, 'stale');
+  // Back: the stale answer comes first, then the fresh one.
+  const back = t0 + 400000;
+  fresh.asked('report'); // stale=1
+  fresh.asked('report'); // the ordinary request
+  assert.equal(say(back), 'Not current · updated 5 min ago · refreshing…');
+  assert.equal(fresh.answered('report', t0 + 58000, false), true);
+  assert.equal(fresh.view(back).state, 'stale');
+  assert.equal(fresh.answered('report', back - 300, true), true);
+  assert.equal(say(back), 'Updated 0 s ago');
+  // A stale answer landing after the fresh one does not put old figures
+  // back, nor the marker back to stale.
+  fresh.asked('report');
+  assert.equal(fresh.answered('report', t0 + 58000, false), false);
+  assert.equal(fresh.view(back).state, 'current');
+
+  // Past the bound, stale with no event at all (a laptop that slept).
+  assert.equal(fresh.view(back - 300 + core.USAGE_STALE_AFTER_MS + 1).state, 'stale');
+  assert.ok(core.USAGE_STALE_AFTER_MS >= 2 * core.USAGE_EVERY_MS, 'never stale in the ordinary cycle');
+
+  // A failed refresh, with figures on screen: said, and with their age.
+  fresh.asked('report');
+  fresh.failed('report');
+  assert.equal(fresh.view(back + 60000).state, 'failed');
+  assert.equal(say(back + 60000), 'Could not refresh · updated 1 min ago');
+  fresh.asked('report');
+  assert.equal(say(back + 60000), 'Could not refresh · updated 1 min ago · refreshing…');
+  fresh.answered('report', back + 61000, true);
+  assert.equal(fresh.view(back + 61000).state, 'current');
+
+  // Nothing ever loaded, and the hub unreachable.
+  const none = core.createUsageFreshness();
+  none.asked('report');
+  none.failed('report');
+  assert.equal(core.describeFreshness(none.view(t0), T, 'en'), T.usageFailed);
+  // A stale=1 answer with nothing in it settles without a state of its own.
+  const empty = core.createUsageFreshness();
+  empty.asked('report');
+  empty.settled('report');
+  assert.deepEqual(empty.view(t0), { state: 'none', refreshing: false, builtAt: null, age: null });
+});
+
+test('usage freshness: the oldest figures on screen are what the marker is about', () => {
+  const fresh = core.createUsageFreshness();
+  const t0 = 1_700_000_000_000;
+  fresh.asked('report');
+  fresh.asked('history');
+  fresh.answered('report', t0, true);
+  // The history is still loading: current figures, and refreshing.
+  assert.deepEqual([fresh.view(t0).state, fresh.view(t0).refreshing], ['current', true]);
+  fresh.answered('history', t0 - 50000, true);
+  assert.equal(fresh.view(t0).age, 50000);
+  // One stale source makes the pane stale.
+  fresh.asked('history');
+  fresh.answered('history', t0 - 400000, false);
+  assert.equal(fresh.view(t0).state, 'current', 'older than shown: not taken');
+  fresh.paused();
+  fresh.asked('report');
+  fresh.answered('report', t0 + 1000, true);
+  assert.equal(fresh.view(t0 + 1000).state, 'stale', 'the history has not been asked again yet');
+  // Another range: the next history is taken whatever its age, and a
+  // request already out still counts as out.
+  fresh.asked('history');
+  fresh.discard('history');
+  assert.equal(fresh.view(t0 + 1000).refreshing, true);
+  assert.equal(fresh.answered('history', t0 - 900000, true), true);
+  assert.equal(fresh.view(t0 + 1000).age, 901000);
+  fresh.reset();
+  assert.equal(fresh.view(t0).state, 'none');
+});
+
+test('usage freshness: past an hour the time is given, in both languages', () => {
+  const built = Date.UTC(2026, 11, 5, 6, 7);
+  const view = { state: 'stale', refreshing: true, builtAt: built, age: 2 * 3600 * 1000 };
+  const en = core.describeFreshness(view, core.strings('en'), 'en');
+  assert.match(en, /^Not current · updated at \d{2}:\d{2}( [AP]M)? · refreshing…$/);
+  const zh = core.describeFreshness(view, core.strings('zh-TW'), 'zh-TW');
+  assert.match(zh, /^非最新 · .*\d{2}:\d{2} 更新 · 更新中…$/);
+  const current = core.describeFreshness({ state: 'current', refreshing: false, builtAt: built, age: 12000 }, core.strings('zh-TW'), 'zh-TW');
+  assert.equal(current, '12 秒前更新');
+});
+
+/* The page's own wiring, read from its source: no usage clock of its own
+ * that a hidden tab would keep running, and the visibility change handed to
+ * the schedule. */
+test('usage: the page asks for usage only through the schedule', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const app = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const dashboard = fs.readFileSync(path.join(__dirname, 'dashboard.js'), 'utf8');
+  assert.doesNotMatch(app, /setInterval\(\s*refreshUsage/);
+  assert.match(app, /core\.createUsageSchedule\(/);
+  const handler = app.slice(app.indexOf("addEventListener('visibilitychange'"));
+  assert.match(handler.slice(0, 2000), /usageSchedule\.visibility\(\)/);
+  // The history follows the same clock, not the report's answer.
+  assert.doesNotMatch(dashboard, /shell\.on\('usage'/);
+  assert.match(dashboard, /shell\.followUsage\(/);
 });

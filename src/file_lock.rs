@@ -16,6 +16,8 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 #[derive(Debug)]
 pub struct FileLock {
     file: File,
+    /// Whether this process wrote itself into the file as its holder.
+    recorded: bool,
 }
 
 impl FileLock {
@@ -24,6 +26,112 @@ impl FileLock {
     }
 
     pub fn acquire_timeout(path: &Path, timeout: Duration) -> Result<Self> {
+        let (file, path) = open(path)?;
+        let started = Instant::now();
+        loop {
+            match try_lock(&file) {
+                Ok(true) => {
+                    return Ok(Self {
+                        file,
+                        recorded: false,
+                    });
+                }
+                Ok(false) if started.elapsed() < timeout => {
+                    thread::sleep(RETRY_INTERVAL.min(timeout.saturating_sub(started.elapsed())));
+                }
+                Ok(false) => return Err(LockTimeout { path, holder: None }.into()),
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("could not lock {}", path.display()));
+                }
+            }
+        }
+    }
+
+    /// Takes the lock, waiting for as long as whoever holds it is alive
+    /// (`crate::wait`), and records this process as its holder for the next
+    /// one to wait on.
+    ///
+    /// The holder's pid and start time (`crate::wait::ProcessId`) are
+    /// written after the first byte, which is the byte that is locked:
+    /// Windows locks are mandatory, and a reader could not read through it.
+    /// Older alc ignores what a lock file holds. A holder that recorded
+    /// nothing, or only a pid - an older alc, one in the instant between
+    /// taking the lock and writing, or a crashed holder's record still there
+    /// under a holder that writes none - is waited on for `unproven`, as long
+    /// as this always waited: a pid alone is never taken for a live holder,
+    /// since the system may have given it to another process. `note` hears
+    /// the holder's pid, once, when the wait has gone on long enough to
+    /// explain.
+    pub fn acquire_while_holder_lives(
+        path: &Path,
+        unproven: Duration,
+        note: impl FnMut(Option<u32>),
+    ) -> Result<Self> {
+        Self::acquire_with(
+            path,
+            crate::wait::Patience::new(unproven, RETRY_INTERVAL),
+            note,
+        )
+    }
+
+    fn acquire_with(
+        path: &Path,
+        patience: crate::wait::Patience,
+        mut note: impl FnMut(Option<u32>),
+    ) -> Result<Self> {
+        let (file, path) = open(path)?;
+        let holder = std::cell::Cell::new(None);
+        let taken = patience.wait(
+            || {
+                try_lock(&file)
+                    .with_context(|| format!("could not lock {}", path.display()))
+                    .map(|locked| locked.then_some(()))
+            },
+            || {
+                holder.set(read_holder(&file));
+                match holder.get().map(|holder| holder.look()) {
+                    Some(crate::wait::Worker::Alive) => crate::wait::Worker::Alive,
+                    // A dead holder cannot be holding an OS lock: the record
+                    // is a past holder's, and the present one has not said
+                    // yet. Nor can a pid alone say who holds it.
+                    _ => crate::wait::Worker::Unknown,
+                }
+            },
+            || note(holder.get().map(|holder| holder.pid)),
+        )?;
+        match taken {
+            Ok(()) => {
+                let recorded = write_holder(&file).is_ok();
+                Ok(Self { file, recorded })
+            }
+            Err(_) => Err(LockTimeout {
+                path,
+                holder: holder.get(),
+            }
+            .into()),
+        }
+    }
+
+    /// Records this process as the holder of a lock taken without one, at
+    /// the moment the holder wants to be known: the background bridge, once
+    /// it is serving. Best effort, like every holder record.
+    pub fn record_holder(&mut self) {
+        if write_holder(&self.file).is_ok() {
+            self.recorded = true;
+        }
+    }
+}
+
+/// The holder a lock file names, read without taking the lock or creating
+/// the file. `None` when there is no file or no whole record.
+pub fn holder_of(path: &Path) -> Option<crate::wait::ProcessId> {
+    read_holder(&File::open(path).ok()?)
+}
+
+/// Opens (creating) the lock file, refusing one that is not a plain file.
+fn open(path: &Path) -> Result<(File, PathBuf)> {
+    {
         let parent = path.parent().context("lock path has no parent directory")?;
         fs::create_dir_all(parent)
             .with_context(|| format!("could not create lock directory {}", parent.display()))?;
@@ -65,21 +173,76 @@ impl FileLock {
                 path.display()
             );
         }
-        let started = Instant::now();
-        loop {
-            match try_lock(&file) {
-                Ok(true) => return Ok(Self { file }),
-                Ok(false) if started.elapsed() < timeout => {
-                    thread::sleep(RETRY_INTERVAL.min(timeout.saturating_sub(started.elapsed())));
-                }
-                Ok(false) => return Err(LockTimeout { path }.into()),
-                Err(error) => {
-                    return Err(error)
-                        .with_context(|| format!("could not lock {}", path.display()));
-                }
-            }
-        }
+        Ok((file, path))
     }
+}
+
+/// Where a holder's pid starts in the lock file: past the locked byte.
+const HOLDER_AT: u64 = 1;
+
+/// Records this process as the lock's holder: `pid <n> started <t>` and a
+/// newline, so a reader can tell a whole record from one caught half
+/// written. Where the start time cannot be read, `pid <n>` alone, which
+/// readers treat as no evidence.
+fn write_holder(file: &File) -> io::Result<()> {
+    let own = crate::wait::ProcessId::current();
+    let record = match own.started {
+        Some(started) => format!("pid {} started {started}\n", own.pid),
+        None => format!("pid {}\n", own.pid),
+    };
+    file.set_len(HOLDER_AT)?;
+    write_at(file, record.as_bytes(), HOLDER_AT)
+}
+
+/// The holder the lock file names, if it names one whole: an older alc's
+/// `pid <n>` gives a pid with no start time, and a record caught half
+/// written (no newline yet) gives nothing.
+fn read_holder(file: &File) -> Option<crate::wait::ProcessId> {
+    let mut buffer = [0_u8; 64];
+    let read = read_at(file, &mut buffer, HOLDER_AT).ok()?;
+    parse_holder(std::str::from_utf8(&buffer[..read]).ok()?)
+}
+
+/// Also the format of other marks that name a process the same way.
+pub(crate) fn parse_holder(text: &str) -> Option<crate::wait::ProcessId> {
+    let line = text.strip_suffix('\n')?;
+    let rest = line.strip_prefix("pid ")?;
+    let (pid, started) = match rest.split_once(" started ") {
+        Some((pid, started)) => (pid, Some(started.parse().ok()?)),
+        None => (rest, None),
+    };
+    Some(crate::wait::ProcessId {
+        pid: pid.parse().ok()?,
+        started,
+    })
+}
+
+#[cfg(unix)]
+fn write_at(file: &File, bytes: &[u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, bytes, offset)
+}
+
+#[cfg(windows)]
+fn write_at(file: &File, mut bytes: &[u8], mut offset: u64) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let written = std::os::windows::fs::FileExt::seek_write(file, bytes, offset)?;
+        if written == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        bytes = &bytes[written..];
+        offset += written as u64;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, buffer, offset)
+}
+
+#[cfg(windows)]
+fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(file, buffer, offset)
 }
 
 /// The one `acquire_timeout` failure that means another holder still has
@@ -89,6 +252,8 @@ impl FileLock {
 #[derive(Debug)]
 pub struct LockTimeout {
     path: PathBuf,
+    /// The holder the lock file named when the wait ended, if it named one.
+    holder: Option<crate::wait::ProcessId>,
 }
 
 impl std::fmt::Display for LockTimeout {
@@ -97,7 +262,15 @@ impl std::fmt::Display for LockTimeout {
             formatter,
             "timed out waiting for lock {}",
             self.path.display()
-        )
+        )?;
+        match self.holder {
+            Some(holder) if holder.alive() => write!(
+                formatter,
+                " (held by pid {}, which is still running)",
+                holder.pid
+            ),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -105,6 +278,11 @@ impl std::error::Error for LockTimeout {}
 
 impl Drop for FileLock {
     fn drop(&mut self) {
+        // The record goes first, while the lock is still held, so the next
+        // waiter does not take this process for the holder after it.
+        if self.recorded {
+            let _ = self.file.set_len(0);
+        }
         // Closing the file also releases the OS lock, even after a crash.
         let _ = unlock(&self.file);
     }
@@ -230,6 +408,141 @@ mod tests {
         drop(first);
         FileLock::acquire_timeout(&path, Duration::ZERO).unwrap();
         assert!(path.is_file());
+    }
+
+    fn quick(unproven_ms: u64, ceiling_ms: u64) -> crate::wait::Patience {
+        crate::wait::Patience {
+            unproven: Duration::from_millis(unproven_ms),
+            ceiling: Duration::from_millis(ceiling_ms),
+            note_after: Duration::from_millis(20),
+            look: Duration::from_millis(5),
+            poll: Duration::from_millis(2),
+        }
+    }
+
+    /// Four `alc hub start` at once on a machine where one process start
+    /// takes seconds: the starter holding the lock was still copying alc
+    /// and starting the hub when the others' ten seconds ran out.
+    #[test]
+    fn a_lock_whose_holder_is_alive_is_waited_for_past_the_old_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub.start.lock");
+        let first = FileLock::acquire_while_holder_lives(&path, Duration::ZERO, |_| {}).unwrap();
+        let file = File::open(&path).unwrap();
+        assert_eq!(read_holder(&file), Some(crate::wait::ProcessId::current()));
+        assert_eq!(holder_of(&path), Some(crate::wait::ProcessId::current()));
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            drop(first);
+        });
+        let noted = std::cell::Cell::new(None);
+        let started = Instant::now();
+        // `unproven` is 50 ms: a fixed timeout that short would have failed.
+        let second =
+            FileLock::acquire_with(&path, quick(50, 10_000), |holder| noted.set(holder)).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        assert_eq!(noted.get(), Some(std::process::id()));
+        releaser.join().unwrap();
+        drop(second);
+        // Given up with the lock: the next waiter is not told of a holder.
+        assert_eq!(read_holder(&file), None);
+    }
+
+    #[test]
+    fn a_holder_that_recorded_nothing_is_waited_on_for_the_old_timeout() {
+        // An older alc, which takes the lock without saying who it is.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub.start.lock");
+        let _older = FileLock::acquire_timeout(&path, Duration::ZERO).unwrap();
+        let started = Instant::now();
+        let error = FileLock::acquire_with(&path, quick(80, 10_000), |_| {}).unwrap_err();
+        assert!(error.is::<LockTimeout>(), "{error:#}");
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_millis(80) && waited < Duration::from_secs(5),
+            "{waited:?}"
+        );
+    }
+
+    /// A holder that crashed left its record; the lock is now held by one
+    /// that writes none (an older alc, or a plain `acquire`), and the dead
+    /// holder's pid has been given to a live process - here this one, with
+    /// a start time that is not its own. Waited on for the old timeout, not
+    /// the ceiling.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_dead_holders_record_naming_a_reused_pid_is_not_waited_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub.start.lock");
+        let own = crate::wait::ProcessId::current();
+        {
+            let (file, _) = open(&path).unwrap();
+            let record = format!("pid {} started {}\n", own.pid, own.started.unwrap() + 1);
+            write_at(&file, record.as_bytes(), HOLDER_AT).unwrap();
+        }
+        let reused = holder_of(&path).unwrap();
+        assert_eq!(reused.pid, std::process::id());
+        assert_eq!(reused.look(), crate::wait::Worker::Gone);
+        let _holder = FileLock::acquire_timeout(&path, Duration::ZERO).unwrap();
+        let started = Instant::now();
+        let error = FileLock::acquire_with(&path, quick(80, 60_000), |_| {}).unwrap_err();
+        assert!(error.is::<LockTimeout>(), "{error:#}");
+        assert!(!error.to_string().contains("still running"), "{error}");
+        // Far short of the minute a live holder would be waited on.
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn holder_records_old_whole_and_half_written() {
+        let pid = |text: &str| parse_holder(text).map(|holder| (holder.pid, holder.started));
+        assert_eq!(pid("pid 42\n"), Some((42, None)), "an older alc's");
+        assert_eq!(pid("pid 42 started 7\n"), Some((42, Some(7))));
+        // Caught half written: no newline yet, or a start time cut off.
+        for text in [
+            "pid 42",
+            "pid 42 started 7",
+            "pid 42 started \n",
+            "pid 42 sta\n",
+            "",
+            "pid ",
+        ] {
+            assert_eq!(pid(text), None, "{text:?}");
+        }
+        // A whole record with no start time is no evidence either way.
+        assert_eq!(
+            crate::wait::ProcessId::unproven(std::process::id()).look(),
+            crate::wait::Worker::Unknown
+        );
+    }
+
+    #[test]
+    fn a_live_holder_that_never_lets_go_is_given_up_on_at_the_ceiling() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub.start.lock");
+        let _stuck = FileLock::acquire_while_holder_lives(&path, Duration::ZERO, |_| {}).unwrap();
+        let error = FileLock::acquire_with(&path, quick(20, 150), |_| {}).unwrap_err();
+        assert!(error.is::<LockTimeout>());
+        assert!(
+            error.to_string().contains(&format!(
+                "held by pid {}, which is still running",
+                std::process::id()
+            )),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_free_lock_is_taken_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let lock = FileLock::acquire_while_holder_lives(
+            &dir.path().join("x.lock"),
+            Duration::from_secs(10),
+            |_| panic!("nothing to explain"),
+        )
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        drop(lock);
     }
 
     #[test]

@@ -41,7 +41,6 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -57,7 +56,7 @@ use crate::remote::pty::PtyCommand;
 use crate::remote::server::{HostControl, Registry, Server};
 use crate::remote::session::{MuxHost, Session, SessionSpec};
 use crate::remote::settings::{RemoteSettings, Secrets};
-use crate::remote::{id, mux, wire};
+use crate::remote::{id, mux};
 
 /// How long a client waits for a hub it just started to publish itself.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -66,17 +65,15 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// so a session that failed at launch can still be read.
 const LINGER: Duration = Duration::from_secs(900);
 
-/// How often an attached terminal's relay looks up from a quiet session to
-/// see whether the terminal has detached.
-const VIEWER_TICK: Duration = Duration::from_millis(250);
-
 /// How long a control connection has to present its request before the hub
 /// gives up on it.
 const ENVELOPE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a draining hub waits for its agents to end before it stops
-/// their pairmux terminals itself. Well inside the ten seconds `alc hub stop`
-/// waits for its answer.
+/// their pairmux terminals itself. `alc hub stop` waits for its answer for as
+/// long as the hub is alive (`ctl::request_at`): stopping each terminal is a
+/// process start, which on a slow machine took the whole drain past the ten
+/// seconds it once allowed.
 const DRAIN_GRACE: Duration = Duration::from_secs(3);
 
 pub(crate) struct Hub {
@@ -116,8 +113,13 @@ impl Hub {
         // Even a foreground start must own this namespace before looking at
         // orphan records. The lock lives for the whole hub, not just startup.
         let owner_lock = Secrets::run_dir(config_dir).join("hub.owner.lock");
-        let _owner = crate::file_lock::FileLock::acquire_timeout(&owner_lock, Duration::ZERO)
+        let mut owner = crate::file_lock::FileLock::acquire_timeout(&owner_lock, Duration::ZERO)
             .context("a hub already owns this runtime; use `alc sessions` to find it")?;
+        // Named in the lock by pid and start time (`crate::wait::ProcessId`),
+        // as the bridge's owner lock is, so whoever reads it can tell this
+        // hub from a later process given the same pid. Cleared when the lock
+        // is dropped, at the end of this function.
+        owner.record_holder();
         if probe(config_dir, &secrets).is_some() || ctl::connect(config_dir).is_ok() {
             bail!("a hub is already listening in this runtime; its sessions were left untouched");
         }
@@ -126,6 +128,13 @@ impl Hub {
             .next_back()
             .unwrap_or("00000")
             .to_owned();
+
+        crate::remote::journal::open(&Secrets::run_dir(config_dir));
+        crate::remote::journal::line(format!(
+            "hub started: alc {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            crate::runtime::scope().identity()
+        ));
 
         reap_orphans(config_dir);
         // Before the first session of this hub exists, so every `--mux`
@@ -143,8 +152,10 @@ impl Hub {
         #[cfg(not(unix))]
         let ctl_port = listener.local_addr()?.port();
 
+        let own = crate::wait::ProcessId::current();
         let record = HubRecord {
-            pid: std::process::id(),
+            pid: own.pid,
+            started: own.started,
             port,
             instance: instance.clone(),
             alc: env!("CARGO_PKG_VERSION").to_owned(),
@@ -199,6 +210,7 @@ impl Hub {
         // exist for.
         let _ = std::fs::remove_file(ctl::hub_record_path(config_dir));
         let _ = std::fs::remove_file(ctl::socket_path(config_dir));
+        crate::remote::journal::line("hub stopped");
         Ok(0)
     }
 
@@ -251,6 +263,7 @@ impl Hub {
                     let _ = reply(&peer, &CtlReply::Created { id });
                 }
                 Err(error) => {
+                    crate::remote::journal::line(format!("create failed: {error:#}"));
                     let _ = reply(
                         &peer,
                         &CtlReply::Error {
@@ -314,7 +327,7 @@ impl Hub {
                 if reply(&peer, &CtlReply::Ok).is_err() {
                     return;
                 }
-                self.relay_terminal(&session, peer, reader);
+                relay_terminal(&session, peer, reader);
             }
             CtlRequest::ReloadHosts => {
                 let _ = match self.apply_hosts() {
@@ -335,11 +348,10 @@ impl Hub {
                 let _ = reply(&peer, &CtlReply::Ok);
             }
             CtlRequest::Shutdown { drain } => {
-                let live = self
-                    .registry
-                    .cards()
+                let sessions = self.registry.sessions();
+                let live = sessions
                     .iter()
-                    .filter(|card| card.state == wire::SessionState::Running)
+                    .filter(|session| !session.has_exited())
                     .count();
                 if live > 0 && !drain {
                     let _ = reply(
@@ -352,12 +364,6 @@ impl Hub {
                     );
                     return;
                 }
-                let sessions: Vec<_> = self
-                    .registry
-                    .cards()
-                    .iter()
-                    .filter_map(|card| self.registry.get(&card.id))
-                    .collect();
                 for session in &sessions {
                     let _ = session.kill();
                 }
@@ -453,111 +459,6 @@ impl Hub {
         let _ = self.apply_hosts();
     }
 
-    /// Runs one attached terminal: the session's output out, the terminal's
-    /// keystrokes in, until either end goes away.
-    ///
-    /// The attached terminal is a viewer like any browser, so it goes
-    /// through the same fan-out - which is what keeps a lagging phone from
-    /// ever slowing the local terminal down, and vice versa.
-    fn relay_terminal(
-        &self,
-        session: &Arc<Session>,
-        peer: CtlStream,
-        mut reader: BufReader<CtlStream>,
-    ) {
-        let subscription = session.subscribe();
-        let viewer = subscription.handle.id();
-
-        // A terminal joining an existing session needs the screen, not the
-        // backlog - the same snapshot a browser gets.
-        let mut out = peer;
-        let snapshot = session.snapshot();
-        if out.write_all(snapshot.as_bytes()).is_err() {
-            session.unsubscribe(viewer);
-            return;
-        }
-        let _ = out.flush();
-
-        let input = Arc::clone(session);
-        // Set when the terminal stops sending, which is what detaching looks
-        // like from here: `alc attach` shuts its end down on the detach keys.
-        let gone = Arc::new(AtomicBool::new(false));
-        let left = Arc::clone(&gone);
-        let pump = thread::Builder::new()
-            .name("alc-hub-attach-in".to_owned())
-            .spawn(move || {
-                let mut buffer = [0_u8; 4096];
-                loop {
-                    match reader.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        // An agent that can no longer take input is ending;
-                        // the loop below hears so from the session and ends
-                        // this viewer then, after its last output.
-                        Ok(read) => {
-                            let _ = input.input(&buffer[..read]);
-                        }
-                    }
-                }
-                left.store(true, Ordering::Release);
-                // A detached terminal is still blocked reading this
-                // connection, and dropping one handle to it closes nothing
-                // while another is open - measured on Windows, where the
-                // detach keys did nothing at all until the agent next drew.
-                // Only the sending half: see the note at the end of the loop.
-                let _ = reader.get_ref().shutdown(std::net::Shutdown::Write);
-            });
-
-        loop {
-            // Woken on a tick as well as by output, so a terminal that has
-            // gone is let go of even while the agent is quiet - and so is one
-            // whose session has ended: the Close frame is offered like any
-            // other, and a queue that was full when it came drops it. The
-            // queue is empty whenever the wait times out, and a session
-            // records its exit only after broadcasting its last output, so
-            // nothing is left unsent when this gives up.
-            let frame = match subscription.rx.recv_timeout(VIEWER_TICK) {
-                Ok(frame) => frame,
-                Err(RecvTimeoutError::Timeout)
-                    if !gone.load(Ordering::Acquire) && !session.has_exited() =>
-                {
-                    continue;
-                }
-                Err(_) => break,
-            };
-            let written = match &*frame {
-                crate::remote::fanout::Frame::Binary(bytes) if bytes.len() > 9 => {
-                    // Strip the wire header: a terminal wants the bytes, not
-                    // the sequence number a browser uses to resynchronise.
-                    out.write_all(&bytes[9..])
-                }
-                crate::remote::fanout::Frame::Binary(_) => Ok(()),
-                crate::remote::fanout::Frame::Text(_) => Ok(()),
-                crate::remote::fanout::Frame::Close => break,
-            };
-            if written.is_err() || out.flush().is_err() {
-                break;
-            }
-        }
-
-        session.unsubscribe(viewer);
-        // The session is over for this terminal. Shut down rather than only
-        // dropped, for the same reason as above: the pump still holds a
-        // handle, so a drop alone would leave the terminal waiting for a key
-        // press before it got its shell back.
-        //
-        // The sending half only, which the terminal reads as the end of the
-        // stream once it has everything before it. Shutting both halves on a
-        // Windows loopback connection that still has unread data resets it,
-        // and the terminal lost the agent's last output - measured, 0 of 4000
-        // bytes arriving. The pump reads on until the terminal closes its
-        // end, which is what the join below waits for.
-        let _ = out.shutdown(std::net::Shutdown::Write);
-        drop(out);
-        if let Ok(handle) = pump {
-            let _ = handle.join();
-        }
-    }
-
     /// Spawns an agent on a client's behalf.
     fn create(&self, request: CreateRequest) -> Result<String> {
         let CreateRequest {
@@ -573,6 +474,7 @@ impl Hub {
             scrollback_bytes,
             permission,
             mux: wants_mux,
+            mux_vouch,
         } = request;
         validate_create_identity(crate::runtime::scope(), generation.as_deref(), protocol)?;
         // The release check still protects the explicitly selected legacy
@@ -662,17 +564,29 @@ impl Hub {
         let mut orphan: Option<(mux::Mux, PathBuf)> = None;
         let (command, mux) = match wants_mux {
             true => {
-                let found = mux::find()?;
+                // Every step below waits on a pairmux client, each bounded
+                // (`mux::Step`); how long each took goes in the hub's log, so
+                // a create that is slow - or never finishes - can be read
+                // back afterwards step by step.
+                let started = Instant::now();
+                // The client's own check of the same file stands for this
+                // one (`mux::find_vouched`); otherwise it is one process.
+                let found = mux::find_vouched(mux_vouch.as_ref())
+                    .inspect_err(|_| step_note(&id, "pairmux version", started))?;
+                step_note(&id, "pairmux version", started);
                 let session = mux::Mux::for_session(&id, &Secrets::run_dir(&self.config_dir))?;
                 let launch = mux::Launch::agent(&prepared.program, &prepared.spec)?;
                 // A program pairmux cannot start leaves nothing behind, but
                 // any other failure may have left a server or the agent
                 // running, so the session is stopped either way.
+                let creating = Instant::now();
                 let created = session
                     .create(&found.binary, &launch, &cwd, cols, rows)
                     .inspect_err(|_| {
+                        step_note(&id, "pairmux new", creating);
                         let _ = session.stop(&found.binary);
                     })?;
+                step_note(&id, "pairmux new", creating);
                 // The mirror is the one sizing client: this pty is how
                 // whoever holds the size - a page's resize frame, or the
                 // user's terminal taking it back - reaches pairmux. Its
@@ -708,6 +622,7 @@ impl Hub {
         // only once that attach is confirmed, and stops the server itself
         // when it is refused; the stop below covers everything else that can
         // fail first, such as the mirror not spawning at all.
+        let starting = Instant::now();
         let session = Session::start(
             SessionSpec {
                 id: id.clone(),
@@ -725,9 +640,13 @@ impl Hub {
         )
         .inspect_err(|_| {
             if let Some(host) = &orphan {
+                step_note(&id, "mirror attach", starting);
                 let _ = host.0.stop(&host.1);
             }
         })?;
+        if orphan.is_some() {
+            step_note(&id, "mirror attach", starting);
+        }
         self.registry.insert(session);
         Ok(id)
     }
@@ -738,15 +657,14 @@ impl Hub {
         let mut exited: BTreeMap<String, Instant> = BTreeMap::new();
         while !self.stop.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_secs(1));
-            for card in self.registry.cards() {
-                if card.state != wire::SessionState::Exited {
-                    continue;
-                }
-                let since = exited.entry(card.id.clone()).or_insert_with(Instant::now);
+            // Ids only: building every card here would read every session's
+            // screen once a second for the life of the hub.
+            for id in self.registry.exited_ids() {
+                let since = exited.entry(id.clone()).or_insert_with(Instant::now);
                 if since.elapsed() > LINGER {
-                    self.registry.remove(&card.id);
-                    OrphanRecord::clear(&self.config_dir, &card.id);
-                    exited.remove(&card.id);
+                    self.registry.remove(&id);
+                    OrphanRecord::clear(&self.config_dir, &id);
+                    exited.remove(&id);
                 }
             }
         }
@@ -1019,23 +937,95 @@ pub(crate) fn spawn_or_join(
         return Ok(record);
     }
     let lock = Secrets::run_dir(config_dir).join("hub.start.lock");
-    let _starting = crate::file_lock::FileLock::acquire_timeout(&lock, STARTUP_TIMEOUT)?;
+    // The starter holding the lock copies alc into the runtime, starts the
+    // hub and waits for it: several process starts, which on a slow machine
+    // outlast any fixed wait. So this waits for as long as that starter is
+    // alive (`crate::wait`).
+    let _starting =
+        crate::file_lock::FileLock::acquire_while_holder_lives(&lock, STARTUP_TIMEOUT, |holder| {
+            let holder =
+                holder.map_or_else(|| "another alc".to_owned(), |pid| format!("pid {pid}"));
+            eprintln!(
+                "alc: waiting for {holder}, which is starting the hub; this can take a while \
+                 where starting a process is slow"
+            );
+        })?;
     // Another starter may have published while this one waited for the lock.
     if let Some(record) = probe(config_dir, secrets) {
         return Ok(record);
     }
-    start_detached(config_dir, bind_lan)?;
-    let deadline = Instant::now() + STARTUP_TIMEOUT;
-    while Instant::now() < deadline {
-        if let Some(record) = probe(config_dir, secrets) {
-            return Ok(record);
-        }
-        thread::sleep(Duration::from_millis(100));
+    let mut hub = start_detached(config_dir, bind_lan)?;
+    let (up, joined) = await_hub(
+        crate::wait::Patience::new(STARTUP_TIMEOUT, Duration::from_millis(100)),
+        hub.id(),
+        &Secrets::run_dir(config_dir).join("hub.owner.lock"),
+        || probe(config_dir, secrets),
+        || crate::wait::Worker::child(&mut hub),
+        |pid| {
+            eprintln!(
+                "alc: waiting for the hub (pid {pid}) to come up; this can take a while where \
+                 starting a process is slow"
+            );
+        },
+    )?;
+    let runtime = crate::runtime::scope();
+    match up {
+        Ok(record) => Ok(record),
+        Err(crate::wait::GaveUp::Gone) => match joined {
+            Some(pid) => bail!(
+                "the hub another alc was starting (pid {pid}) exited before it came up; run \
+                 `alc hub start --foreground --runtime {runtime}` to see why"
+            ),
+            None => bail!(
+                "the hub exited as it started; run `alc hub start --foreground --runtime \
+                 {runtime}` to see why"
+            ),
+        },
+        Err(_) => bail!(
+            "the hub did not come up; run `alc hub start --foreground --runtime {runtime}` to \
+             see why"
+        ),
     }
-    bail!(
-        "the hub did not come up; run `alc hub start --foreground --runtime {}` to see why",
-        crate::runtime::scope()
-    )
+}
+
+/// Waits for a hub to publish its record (`probe`), first behind the hub
+/// this starter spawned (`child`, pid `spawned`).
+///
+/// That hub exits at once when another hub already owns the runtime
+/// (`owner_lock`) - `alc hub start --foreground` still starting in another
+/// terminal, which takes no start lock - and the record is then that hub's
+/// to publish. So when the spawned hub is gone and the owner lock names a
+/// holder that is alive (pid *and* start time, which `Hub::run` records as
+/// it takes the lock), the wait goes on behind that process, under the same
+/// patience; only with no live holder is the start over. Returns the pid of
+/// the holder joined, if one was.
+fn await_hub<T>(
+    patience: crate::wait::Patience,
+    spawned: u32,
+    owner_lock: &Path,
+    mut probe: impl FnMut() -> Option<T>,
+    mut child: impl FnMut() -> crate::wait::Worker,
+    mut note: impl FnMut(u32),
+) -> Result<(Result<T, crate::wait::GaveUp>, Option<u32>)> {
+    let joined = std::cell::Cell::new(None::<u32>);
+    let up = patience.wait(
+        || Ok(probe()),
+        || match child() {
+            crate::wait::Worker::Gone => {
+                match crate::file_lock::holder_of(owner_lock).map(|holder| (holder, holder.look()))
+                {
+                    Some((holder, crate::wait::Worker::Alive)) => {
+                        joined.set(Some(holder.pid));
+                        crate::wait::Worker::Alive
+                    }
+                    _ => crate::wait::Worker::Gone,
+                }
+            }
+            worker => worker,
+        },
+        || note(joined.get().unwrap_or(spawned)),
+    )?;
+    Ok((up, joined.get()))
 }
 
 /// Asks whatever is listening whether it is a hub, and whether it is the one
@@ -1156,7 +1146,7 @@ pub(crate) fn hub_cannot_carry(hub_alc: &str, hub_pid: u32, spec: &LaunchSpec) -
 }
 
 /// Starts a hub that outlives this process.
-fn start_detached(config_dir: &Path, bind_lan: bool) -> Result<()> {
+fn start_detached(config_dir: &Path, bind_lan: bool) -> Result<std::process::Child> {
     let alc = crate::runtime::materialize_exe(config_dir)?;
     let mut command = Command::new(alc);
     command
@@ -1183,10 +1173,136 @@ fn start_detached(config_dir: &Path, bind_lan: bool) -> Result<()> {
     // ways one goes wrong there, one of which kept remote control off the
     // platform entirely.
     #[cfg(windows)]
-    crate::remote::win::spawn_detached(&mut command).context("failed to start the hub")?;
+    return crate::remote::win::spawn_detached(&mut command).context("failed to start the hub");
     #[cfg(not(windows))]
-    command.spawn().context("failed to start the hub")?;
-    Ok(())
+    command.spawn().context("failed to start the hub")
+}
+
+/// One line in the hub's log for one step of a `--mux` create.
+fn step_note(id: &str, step: &str, since: Instant) {
+    crate::remote::journal::line(format!(
+        "create {id} --mux: {step} {:.2}s",
+        since.elapsed().as_secs_f64()
+    ));
+}
+
+/// Runs one attached terminal: the session's output out, the terminal's
+/// keystrokes in, until either end goes away.
+///
+/// The attached terminal is a viewer like any browser, so it goes
+/// through the same fan-out - which is what keeps a lagging phone from
+/// ever slowing the local terminal down, and vice versa.
+fn relay_terminal(session: &Arc<Session>, peer: CtlStream, mut reader: BufReader<CtlStream>) {
+    let crate::remote::fanout::Subscription { rx: feed, handle } = session.subscribe();
+    let viewer = handle.id();
+    // A session whose agent has already ended sent its one `Close` before
+    // this terminal subscribed, and nothing else would ever end the relay:
+    // the terminal would sit there until the detach keys, which then report
+    // a session still running and lose the exit code. So it is told here,
+    // after the screen below. Race-free because the session records its exit
+    // before it broadcasts `Close`, and both go through locks this
+    // subscription has just taken: either the subscription was listed in time
+    // to get that `Close`, or the exit is already visible here. Closing twice
+    // is harmless.
+    if session.has_exited() {
+        handle.close();
+    }
+
+    // A terminal joining an existing session needs the screen, not the
+    // backlog - the same snapshot a browser gets. For a session that has
+    // ended it is the agent's last screen, which is all of its output a
+    // terminal arriving now can see.
+    let mut out = peer;
+    let snapshot = session.snapshot();
+    if out.write_all(snapshot.as_bytes()).is_err() {
+        session.unsubscribe(viewer);
+        return;
+    }
+    let _ = out.flush();
+
+    let input = Arc::clone(session);
+    let pump = thread::Builder::new()
+        .name("alc-hub-attach-in".to_owned())
+        .spawn(move || {
+            let mut buffer = [0_u8; 4096];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    // An agent that can no longer take input is ending;
+                    // the relay hears so from the session and ends this
+                    // viewer then, after its last output.
+                    Ok(read) => {
+                        let _ = input.input(&buffer[..read]);
+                    }
+                }
+            }
+            // The terminal stopped sending, which is what detaching looks
+            // like from here: `alc attach` shuts its end down on the
+            // detach keys. Told through the viewer's own queue, which is
+            // all the relay sleeps on; once the relay has already ended
+            // this is a no-op.
+            handle.close();
+            // A detached terminal is still blocked reading this
+            // connection, and dropping one handle to it closes nothing
+            // while another is open - measured on Windows, where the
+            // detach keys did nothing at all until the agent next drew.
+            // Only the sending half: see the note after the relay.
+            let _ = reader.get_ref().shutdown(std::net::Shutdown::Write);
+        });
+
+    relay_frames(&feed, &mut out);
+    // Nothing reads the queue from here on, so a `close` still to come
+    // from the pump finds it gone rather than full.
+    drop(feed);
+
+    session.unsubscribe(viewer);
+    // The session is over for this terminal. Shut down rather than only
+    // dropped, for the same reason as above: the pump still holds a
+    // handle, so a drop alone would leave the terminal waiting for a key
+    // press before it got its shell back.
+    //
+    // The sending half only, which the terminal reads as the end of the
+    // stream once it has everything before it. Shutting both halves on a
+    // Windows loopback connection that still has unread data resets it,
+    // and the terminal lost the agent's last output - measured, 0 of 4000
+    // bytes arriving. The pump reads on until the terminal closes its
+    // end, which is what the join below waits for.
+    let _ = out.shutdown(std::net::Shutdown::Write);
+    drop(out);
+    if let Ok(handle) = pump {
+        let _ = handle.join();
+    }
+}
+
+/// Writes one attached terminal's queue to it until the queue says the
+/// terminal is done with, and returns how many times it woke.
+///
+/// It sleeps on the queue alone, with no clock behind it: an attached
+/// terminal on a quiet session costs nothing at all. Everything that ends
+/// the relay arrives on that queue as `Close` - the session ending, after its
+/// last output, and the terminal detaching, from the thread reading its
+/// keystrokes - and the fanout keeps a slot free for `Close`, so it is heard
+/// even by a terminal that had fallen a whole queue behind. A hub told to
+/// stop ends its sessions, which is the first of those.
+fn relay_frames(feed: &crate::remote::fanout::Feed, out: &mut impl Write) -> u64 {
+    let mut wakes = 0_u64;
+    while let Ok(frame) = feed.recv() {
+        wakes += 1;
+        let written = match &*frame {
+            crate::remote::fanout::Frame::Binary(bytes) if bytes.len() > 9 => {
+                // Strip the wire header: a terminal wants the bytes, not the
+                // sequence number a browser uses to resynchronise.
+                out.write_all(&bytes[9..])
+            }
+            crate::remote::fanout::Frame::Binary(_) => Ok(()),
+            crate::remote::fanout::Frame::Text(_) => Ok(()),
+            crate::remote::fanout::Frame::Close => break,
+        };
+        if written.is_err() || out.flush().is_err() {
+            break;
+        }
+    }
+    wakes
 }
 
 /// Attaches this terminal to a session the hub owns.
@@ -1260,6 +1376,291 @@ pub(crate) fn relay<R: Read, W: Write>(mut from: R, mut to: W) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod relay {
+        use super::*;
+        use crate::remote::fanout::{Fanout, Frame, QUEUE_DEPTH};
+        use crate::remote::wire::{OP_OUTPUT, encode_binary};
+
+        /// Runs `relay_frames` on its own thread, as the hub does, and hands
+        /// back what it wrote and how often it woke once it ends.
+        fn relaying(
+            feed: crate::remote::fanout::Feed,
+        ) -> std::sync::mpsc::Receiver<(Vec<u8>, u64, Instant)> {
+            let (done, finished) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let mut out = Vec::new();
+                let wakes = relay_frames(&feed, &mut out);
+                let _ = done.send((out, wakes, Instant::now()));
+            });
+            finished
+        }
+
+        fn output(fanout: &Fanout, seq: u64, bytes: &[u8]) {
+            fanout.broadcast(Frame::Binary(encode_binary(OP_OUTPUT, seq, bytes)));
+        }
+
+        /// The cost this exists to remove: the relay used to look up from a
+        /// quiet session four times a second per attached terminal. Idle now,
+        /// it does not wake at all, and a detach still ends it at once.
+        #[test]
+        fn an_idle_attached_terminal_wakes_for_nothing_and_a_detach_ends_it_at_once() {
+            let fanout = Fanout::new();
+            let subscription = fanout.subscribe();
+            let handle = Arc::clone(&subscription.handle);
+            let finished = relaying(subscription.rx);
+            output(&fanout, 1, b"hello");
+            thread::sleep(Duration::from_secs(3));
+            assert!(finished.try_recv().is_err(), "the relay ended by itself");
+
+            // What the thread reading the terminal does when it stops sending.
+            let detached = Instant::now();
+            handle.close();
+            let (out, wakes, ended) = finished.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(ended.duration_since(detached) < Duration::from_millis(500));
+            assert_eq!(out, b"hello");
+            // One for the output, one for the detach; none in three idle
+            // seconds (the 250 ms tick made twelve).
+            assert_eq!(wakes, 2);
+        }
+
+        /// A session that ends is noticed after its last output, even by a
+        /// terminal that had fallen a whole queue behind: the end used to be
+        /// dropped with the rest of a full queue and found by the tick.
+        #[test]
+        fn a_session_that_ends_reaches_a_terminal_that_fell_behind() {
+            let fanout = Fanout::new();
+            let subscription = fanout.subscribe();
+            for seq in 0..(QUEUE_DEPTH as u64 + 20) {
+                output(&fanout, seq, b"x");
+            }
+            fanout.broadcast(Frame::Close);
+            let finished = relaying(subscription.rx);
+            let (out, _, _) = finished.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(out.len(), QUEUE_DEPTH);
+        }
+
+        /// The session's end is still heard after its output on a live
+        /// relay, without any detach.
+        #[test]
+        fn a_session_that_ends_ends_the_relay_after_its_last_output() {
+            let fanout = Fanout::new();
+            let subscription = fanout.subscribe();
+            let finished = relaying(subscription.rx);
+            thread::sleep(Duration::from_millis(300));
+            output(&fanout, 1, b"bye");
+            let ended_at = Instant::now();
+            fanout.broadcast(Frame::Close);
+            let (out, wakes, ended) = finished.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(out, b"bye");
+            assert_eq!(wakes, 2);
+            assert!(ended.duration_since(ended_at) < Duration::from_millis(500));
+        }
+
+        /// A connected pair of control streams of the kind the hub serves
+        /// attached terminals on: a loopback TCP connection on Windows, a
+        /// Unix socket pair elsewhere. The first is the terminal's end.
+        #[cfg(windows)]
+        fn ctl_pair() -> (CtlStream, CtlStream) {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (served, _) = listener.accept().unwrap();
+            (client, served)
+        }
+        #[cfg(not(windows))]
+        fn ctl_pair() -> (CtlStream, CtlStream) {
+            CtlStream::pair().unwrap()
+        }
+
+        /// A real session running `script` in the platform's shell.
+        fn session_running(script: &str) -> Arc<Session> {
+            use std::ffi::OsString;
+            let mut spec = LaunchSpec::for_test();
+            #[cfg(windows)]
+            let program = {
+                spec.args = ["/d", "/c", script].iter().map(OsString::from).collect();
+                PathBuf::from(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()))
+            };
+            #[cfg(not(windows))]
+            let program = {
+                spec.args = ["-c", script].iter().map(OsString::from).collect();
+                PathBuf::from("/bin/sh")
+            };
+            Session::start(
+                SessionSpec {
+                    id: "claude-RELAYTEST1".to_owned(),
+                    name: "claude@relay".to_owned(),
+                    cols: 80,
+                    rows: 24,
+                    scrollback_bytes: 64 * 1024,
+                    permission: crate::remote::permission::PermState::unknown(),
+                },
+                PtyCommand::agent(&program, &spec),
+                spec,
+                &std::env::temp_dir(),
+                crate::launch::SessionGuards::none(),
+                None,
+            )
+            .unwrap()
+        }
+
+        /// Puts a terminal on `session` the way the hub does, and hands back
+        /// the terminal's end of the connection.
+        fn relay_to(session: &Arc<Session>) -> (CtlStream, thread::JoinHandle<()>) {
+            let (client, served) = ctl_pair();
+            let reader = BufReader::new(served.try_clone().unwrap());
+            let relayed = Arc::clone(session);
+            let relay = thread::spawn(move || relay_terminal(&relayed, served, reader));
+            // Generous: a process start can take seconds on a loaded machine.
+            client
+                .set_read_timeout(Some(Duration::from_secs(60)))
+                .unwrap();
+            (client, relay)
+        }
+
+        /// A real session behind a real control connection, as the hub runs
+        /// an attached terminal: the agent prints `READY` and then waits
+        /// until it is stopped.
+        fn attached() -> (Arc<Session>, CtlStream, thread::JoinHandle<()>) {
+            #[cfg(windows)]
+            let script = "echo READY& ping -n 120 127.0.0.1 >nul";
+            #[cfg(not(windows))]
+            let script = "echo READY; sleep 120";
+            let session = session_running(script);
+            let (client, relay) = relay_to(&session);
+            let mut seen = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while !String::from_utf8_lossy(&seen).contains("READY") {
+                let read = (&client).read(&mut chunk).unwrap();
+                assert!(read > 0, "the relay ended before the agent spoke");
+                seen.extend_from_slice(&chunk[..read]);
+            }
+            (session, client, relay)
+        }
+
+        /// Reads until the relay ends the stream: everything it sent, and
+        /// whether it ended (`false`: the read timed out with it still open).
+        fn read_to_end(client: &CtlStream) -> (Vec<u8>, bool) {
+            let mut seen = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            loop {
+                match (&*client).read(&mut chunk) {
+                    Ok(0) => return (seen, true),
+                    Ok(read) => seen.extend_from_slice(&chunk[..read]),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        return (seen, false);
+                    }
+                    Err(_) => return (seen, true),
+                }
+            }
+        }
+
+        /// Reads until the relay ends the stream; how long that took.
+        fn until_closed(client: &CtlStream, from: Instant) -> Duration {
+            let _ = read_to_end(client);
+            from.elapsed()
+        }
+
+        /// A terminal put on a session whose agent has already exited - `alc
+        /// <agent> --share` with an agent that fails at once, or `alc attach`
+        /// on a session still listed after its end - gets the agent's last
+        /// screen and then its shell back, and the session holds the exit code
+        /// `alc attach` hands back once the stream ends. The session's one
+        /// `Close` went out before this terminal subscribed, so nothing on its
+        /// queue would ever end it: this hung until the detach keys, which
+        /// then reported a session still running and lost the exit code.
+        #[test]
+        fn a_terminal_put_on_a_session_that_already_ended_gets_its_output_and_is_let_go() {
+            #[cfg(windows)]
+            let script = "echo BYE-FROM-AGENT& exit /b 3";
+            #[cfg(not(windows))]
+            let script = "echo BYE-FROM-AGENT; exit 3";
+            let session = session_running(script);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !session.has_exited() {
+                assert!(Instant::now() < deadline, "the stand-in agent never ended");
+                thread::sleep(Duration::from_millis(20));
+            }
+
+            let attached = Instant::now();
+            let (client, relay) = relay_to(&session);
+            client
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let (seen, ended) = read_to_end(&client);
+            let took = attached.elapsed();
+            drop(client);
+            assert!(ended, "the relay left the terminal waiting for {took:?}");
+            relay.join().unwrap();
+            assert!(took < Duration::from_secs(10), "took {took:?}");
+            assert!(
+                String::from_utf8_lossy(&seen).contains("BYE-FROM-AGENT"),
+                "the agent's output was not shown: {:?}",
+                String::from_utf8_lossy(&seen)
+            );
+            // What `remote::attach` reads back once the stream ends.
+            let exit = session.card().exit.expect("no exit recorded");
+            assert_eq!(crate::remote::exit_code(&exit), 3);
+        }
+
+        /// The terminal detaching ends the relay at once while the agent is
+        /// quiet, and the session carries on.
+        #[test]
+        fn a_terminal_that_detaches_from_a_quiet_session_is_let_go_at_once() {
+            let (session, client, relay) = attached();
+            thread::sleep(Duration::from_secs(1));
+            let detached = Instant::now();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            let took = until_closed(&client, detached);
+            drop(client);
+            relay.join().unwrap();
+            assert!(took < Duration::from_secs(2), "took {took:?}");
+            assert!(!session.has_exited(), "detaching ended the session");
+            let _ = session.kill();
+        }
+
+        /// A session that ends - stopped from anywhere, or by a hub being
+        /// told to stop, which ends every session the same way - gives the
+        /// terminal its shell back promptly.
+        #[test]
+        fn a_session_that_ends_gives_an_attached_terminal_back_promptly() {
+            let (session, client, relay) = attached();
+            thread::sleep(Duration::from_secs(1));
+            assert!(!session.has_exited(), "the stand-in agent ended by itself");
+            let stopped = Instant::now();
+            // The result is not looked at, as everywhere else in the tests:
+            // on Windows the killer can report an error for a process it did
+            // stop. Whether it stopped is what is asserted.
+            let _ = session.kill();
+            let took = until_closed(&client, stopped);
+            drop(client);
+            relay.join().unwrap();
+            assert!(took < Duration::from_secs(10), "took {took:?}");
+        }
+
+        /// A terminal that cannot be written to any more ends the relay.
+        #[test]
+        fn a_terminal_that_refuses_writes_ends_the_relay() {
+            struct Broken;
+            impl Write for Broken {
+                fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                    Err(std::io::ErrorKind::BrokenPipe.into())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            let fanout = Fanout::new();
+            let subscription = fanout.subscribe();
+            output(&fanout, 1, b"lost");
+            assert_eq!(relay_frames(&subscription.rx, &mut Broken), 1);
+        }
+    }
 
     /// A tunnel holds the one name it serves; anything that would let more
     /// than that name in is refused before the host list is touched.
@@ -1538,6 +1939,132 @@ mod tests {
             let error = to_wire(&spec).unwrap_err();
             assert!(error.to_string().contains("not valid UTF-8"), "{error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+    use crate::wait::{GaveUp, Patience, Worker};
+    use std::time::Instant;
+
+    fn patience() -> Patience {
+        // A wrong wait would run to `unproven` or the ceiling: a minute.
+        Patience {
+            unproven: Duration::from_secs(60),
+            ceiling: Duration::from_secs(60),
+            note_after: Duration::from_secs(60),
+            look: Duration::from_millis(5),
+            poll: Duration::from_millis(5),
+        }
+    }
+
+    /// The hub spawned here exits at once when another already owns the
+    /// runtime - `alc hub start --foreground` still starting in another
+    /// terminal - and that hub publishes the record a moment later. This
+    /// process stands in for it: it holds the owner lock and is named there,
+    /// as `Hub::run` names itself.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_spawned_hub_that_finds_another_starting_joins_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let owner_lock = temp.path().join("hub.owner.lock");
+        let mut owner =
+            crate::file_lock::FileLock::acquire_timeout(&owner_lock, Duration::ZERO).unwrap();
+        owner.record_holder();
+        let started = Instant::now();
+        let notes = std::cell::Cell::new(0);
+        let (up, joined) = await_hub(
+            Patience {
+                note_after: Duration::from_millis(50),
+                ..patience()
+            },
+            4242,
+            &owner_lock,
+            || (started.elapsed() >= Duration::from_millis(400)).then_some("record"),
+            || Worker::Gone,
+            |pid| {
+                assert_eq!(pid, std::process::id(), "the note names the hub waited for");
+                notes.set(notes.get() + 1);
+            },
+        )
+        .unwrap();
+        assert_eq!(up, Ok("record"));
+        assert_eq!(joined, Some(std::process::id()));
+        assert_eq!(notes.get(), 1);
+        drop(owner);
+    }
+
+    /// The hub joined exits without publishing: given up on at the next look,
+    /// not at the end of the patience.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_joined_hub_that_exits_without_publishing_fails_promptly() {
+        let temp = tempfile::tempdir().unwrap();
+        let owner_lock = temp.path().join("hub.owner.lock");
+        let mut owner =
+            crate::file_lock::FileLock::acquire_timeout(&owner_lock, Duration::ZERO).unwrap();
+        owner.record_holder();
+        let started = Instant::now();
+        let (up, joined) = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                // As the hub's process ending does: the record, then the lock.
+                drop(owner);
+            });
+            await_hub(
+                patience(),
+                4242,
+                &owner_lock,
+                || None::<()>,
+                || Worker::Gone,
+                |_| {},
+            )
+            .unwrap()
+        });
+        assert_eq!(up, Err(GaveUp::Gone));
+        assert_eq!(joined, Some(std::process::id()));
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    /// No live holder - no lock file, a free lock, or a record a crashed hub
+    /// left naming a process that is gone - and the spawned hub exited: the
+    /// start is over at once, as it always was.
+    #[test]
+    fn a_spawned_hub_that_exits_with_no_other_owner_fails_at_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let owner_lock = temp.path().join("hub.owner.lock");
+        let attempt = || {
+            let started = Instant::now();
+            let (up, joined) = await_hub(
+                patience(),
+                4242,
+                &owner_lock,
+                || None::<()>,
+                || Worker::Gone,
+                |_| {},
+            )
+            .unwrap();
+            assert_eq!((up, joined), (Err(GaveUp::Gone), None));
+            assert!(started.elapsed() < Duration::from_secs(30));
+        };
+        attempt();
+        // A byte for the lock, then a dead hub's record.
+        std::fs::write(&owner_lock, "-pid 4294967290 started 5\n").unwrap();
+        assert!(crate::file_lock::holder_of(&owner_lock).is_some());
+        attempt();
+        // While the spawned hub is alive, it is what is waited on.
+        let (up, joined) = await_hub(
+            patience(),
+            4242,
+            &owner_lock,
+            || Some("record"),
+            || Worker::Alive,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!((up, joined), (Ok("record"), None));
     }
 }
 

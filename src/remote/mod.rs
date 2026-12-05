@@ -35,7 +35,11 @@ mod fanout;
 mod files;
 mod hub;
 mod id;
+mod input;
+mod journal;
+mod listing;
 mod local;
+mod model_probe;
 mod mux;
 mod permission;
 mod pty;
@@ -47,6 +51,7 @@ mod scrub;
 mod server;
 mod session;
 mod settings;
+mod submit;
 mod tunnel;
 mod utf8;
 mod web;
@@ -224,6 +229,7 @@ pub fn share(
         scrollback_bytes: settings.scrollback_bytes,
         permission,
         mux: wants_mux,
+        mux_vouch: mux.as_ref().and_then(mux::vouch),
     };
     let session_id = match ctl::request(
         &store.dir,
@@ -878,24 +884,7 @@ pub fn run_hub(store: &Store, command: HubCommand) -> Result<u8> {
                 return Ok(0);
             }
             for session in &sessions {
-                let card = &session.card;
-                let state = match card.state {
-                    wire::SessionState::Running => "running",
-                    wire::SessionState::Exited => "exited",
-                };
-                println!(
-                    "{:<22} {:<8} {:<9} {:<10} {:<6} {:<12} {}",
-                    card.id,
-                    card.agent,
-                    state,
-                    card.permission
-                        .rung
-                        .map(|rung| rung.to_string())
-                        .unwrap_or_else(|| "-".to_owned()),
-                    if card.mux.is_some() { "mux" } else { "-" },
-                    session.runtime,
-                    card.cwd
-                );
+                println!("{}", session_row(session));
             }
             Ok(0)
         }
@@ -1110,6 +1099,31 @@ fn owned_sessions(owners: &[Owner]) -> Result<Vec<OwnedSession>> {
         }
     }
     Ok(sessions)
+}
+
+/// One row of `alc hub sessions`. The format is a script-facing contract kept
+/// exactly as it always was: whitespace-separated columns with the bare rung
+/// (or `-`). How much is known about the mode is in `--json`
+/// (`permission.confidence`), not in this table.
+fn session_row(session: &OwnedSession) -> String {
+    let card = &session.card;
+    let state = match card.state {
+        wire::SessionState::Running => "running",
+        wire::SessionState::Exited => "exited",
+    };
+    format!(
+        "{:<22} {:<8} {:<9} {:<10} {:<6} {:<12} {}",
+        card.id,
+        card.agent,
+        state,
+        card.permission
+            .rung
+            .map(|rung| rung.to_string())
+            .unwrap_or_else(|| "-".to_owned()),
+        if card.mux.is_some() { "mux" } else { "-" },
+        session.runtime,
+        card.cwd
+    )
 }
 
 fn list_at(run_dir: &Path, ctl_secret: &str) -> Result<Vec<wire::SessionCard>> {
@@ -1525,19 +1539,14 @@ pub fn report(store: &Store) -> RemoteReport {
     // - the same rule the agent binaries and the local models follow.
     rows.push((
         "pairmux",
-        match mux::find() {
+        match mux::find_or_installed() {
             Ok(found) => format!("{} · `--mux` available", found.label()),
-            // A row says what is there, not what a launch would be told: the
-            // refusal names the install command and what the user loses,
-            // which is the right length for the moment they typed the flag
-            // and the wrong length for a status line they did not ask for.
-            Err(_) => match mux::installed_version() {
-                Some((major, minor, patch)) => format!(
-                    "{major}.{minor}.{patch} found · `--mux` needs {}.{}.{} or newer",
-                    mux::MIN_VERSION.0,
-                    mux::MIN_VERSION.1,
-                    mux::MIN_VERSION.2
-                ),
+            // A row says what is there and the one thing that fixes it, not
+            // all a launch would be told: what dropping the flag costs is the
+            // right length for the moment they typed it and the wrong length
+            // for a status line they did not ask for.
+            Err(installed) => match installed {
+                Some((found, fix)) => mux::too_old_row(&found, &fix),
                 None => format!(
                     "not found · `--mux` needs pairmux {}.{}.{} or newer \
                      (`uv tool install pairmux`)",
@@ -1629,4 +1638,72 @@ pub fn report(store: &Store) -> RemoteReport {
 
 pub(crate) fn on_off(value: bool) -> &'static str {
     if value { "on" } else { "off" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::caps::{Confidence, SafetyRung};
+    use crate::remote::permission::PermState;
+
+    fn owned(permission: PermState) -> OwnedSession {
+        OwnedSession {
+            card: wire::SessionCard {
+                id: "claude-ABCDEFGHJK".to_owned(),
+                name: "claude@work".to_owned(),
+                agent: "claude".to_owned(),
+                provider: "anthropic".to_owned(),
+                provider_kind: "anthropic".to_owned(),
+                model: None,
+                effort: None,
+                cwd: "/work".to_owned(),
+                pid: Some(42),
+                state: wire::SessionState::Running,
+                exit: None,
+                cols: 80,
+                rows: 24,
+                viewers: 0,
+                started_at: 1,
+                unsandboxed: false,
+                permission,
+                mux: None,
+                fitted: false,
+            },
+            runtime: "default".to_owned(),
+        }
+    }
+
+    /// `alc hub sessions` prints the same whitespace-separated table it always
+    /// did: the bare rung whatever the confidence, so a script splitting on
+    /// whitespace reads the same columns. The confidence is in `--json`.
+    #[test]
+    fn the_sessions_table_keeps_its_columns_whatever_the_confidence() {
+        let state = |confidence| PermState {
+            rung: Some(SafetyRung::AutoEdit),
+            native: None,
+            confidence,
+        };
+        let expected = format!(
+            "{:<22} {:<8} {:<9} {:<10} {:<6} {:<12} {}",
+            "claude-ABCDEFGHJK", "claude", "running", "auto-edit", "-", "default", "/work"
+        );
+        for confidence in [
+            Confidence::Launched,
+            Confidence::Reported,
+            Confidence::Assumed,
+        ] {
+            assert_eq!(session_row(&owned(state(confidence))), expected);
+        }
+        assert_eq!(
+            session_row(&owned(state(Confidence::Launched))),
+            "claude-ABCDEFGHJK      claude   running   auto-edit  -      default      /work"
+        );
+        assert_eq!(
+            session_row(&owned(PermState::unknown())),
+            "claude-ABCDEFGHJK      claude   running   -          -      default      /work"
+        );
+        let json = serde_json::to_value(owned(state(Confidence::Launched))).unwrap();
+        assert_eq!(json["permission"]["confidence"], "launched");
+        assert_eq!(json["permission"]["rung"], "auto-edit");
+    }
 }

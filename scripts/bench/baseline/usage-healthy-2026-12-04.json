@@ -1,0 +1,86 @@
+﻿{
+    "what":  "usage-wp4.ps1 on the healthy machine: alc usage --offline --no-tui, base (origin/main 85d2ead) vs new (alc-main tree, bin sha256 3ca64106), both from an installed layout (front + .alc\\generations, made with __install)",
+    "reproduce":  "new-usage-home.ps1 -HomeDir \u003ch\u003e (defaults); usage-wp4.ps1 -Before \u003cinst-base\u003e\\alc.exe -After \u003cinst-new\u003e\\alc.exe -Scratch \u003cdir\u003e -UsageHome \u003ch\u003e",
+    "date":  "2026-12-04",
+    "machine_state":  "healthy (after the reboot that fixed the process-creation leak); cmd /c exit median 6.8 ms",
+    "data":  {
+                 "home":  "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\bench-healthy\\usage-home",
+                 "claude_files":  3000,
+                 "codex_files":  3000,
+                 "records":  240000,
+                 "bytes":  3038337544,
+                 "gib":  2.83,
+                 "seconds":  31.8,
+                 "parameters":  "RecordsPerFile=40 PadBytes=12000 Projects=60 (deterministic)"
+             },
+    "note":  "Synthetic transcripts, never the real ones. All files were in the OS page cache (64 GB RAM): cold means no alc parse cache, not a cold disk. base cpu_s is ~0 because the installed base front re-executes the generation and Process.TotalProcessorTime counts only the front; see cli-healthy-2026-12-04-*.json cpuMedian (Job-object, whole tree) for CPU.",
+    "result":  {
+                   "usage_home":  "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\bench-healthy\\usage-home",
+                   "spawn_alc_version":  [
+                                             {
+                                                 "wall_s":  0.01,
+                                                 "lifetime_s":  0.01,
+                                                 "cpu_s":  0
+                                             },
+                                             {
+                                                 "wall_s":  0.01,
+                                                 "lifetime_s":  0.01,
+                                                 "cpu_s":  0
+                                             },
+                                             {
+                                                 "wall_s":  0.01,
+                                                 "lifetime_s":  0.01,
+                                                 "cpu_s":  0.02
+                                             },
+                                             {
+                                                 "wall_s":  0.01,
+                                                 "lifetime_s":  0.01,
+                                                 "cpu_s":  0
+                                             },
+                                             {
+                                                 "wall_s":  0.01,
+                                                 "lifetime_s":  0.01,
+                                                 "cpu_s":  0.02
+                                             }
+                                         ],
+                   "before_cold":  {
+                                       "wall_s":  6.05,
+                                       "lifetime_s":  6.05,
+                                       "cpu_s":  0.03
+                                   },
+                   "before_repeat":  [
+                                         {
+                                             "wall_s":  6.37,
+                                             "lifetime_s":  6.37,
+                                             "cpu_s":  0.03
+                                         },
+                                         {
+                                             "wall_s":  5.85,
+                                             "lifetime_s":  5.85,
+                                             "cpu_s":  0.03
+                                         }
+                                     ],
+                   "after_cold":  {
+                                      "wall_s":  1.84,
+                                      "lifetime_s":  1.84,
+                                      "cpu_s":  5.31
+                                  },
+                   "after_warm":  [
+                                      {
+                                          "wall_s":  1.64,
+                                          "lifetime_s":  1.64,
+                                          "cpu_s":  2.08
+                                      },
+                                      {
+                                          "wall_s":  1.7,
+                                          "lifetime_s":  1.7,
+                                          "cpu_s":  2.2
+                                      },
+                                      {
+                                          "wall_s":  1.7,
+                                          "lifetime_s":  1.69,
+                                          "cpu_s":  2.28
+                                      }
+                                  ]
+               }
+}

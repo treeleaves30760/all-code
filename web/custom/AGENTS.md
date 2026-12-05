@@ -202,6 +202,7 @@ alc.define('my-mod', (mod) => {
 | `alc.api(path)` | authenticated `GET` of a same-origin JSON route (see Routes) |
 | `alc.toast(text, level)` | a short message; level `info` (default), `warn`, `error` |
 | `alc.type(text)` | paste text into the open session; returns `false` if it could not |
+| `alc.submit(text)` | paste text and press Enter after it, once the agent has the text (what the send button does); returns `false` if it could not. Use it rather than `type` then `key('\r')`: Codex takes an Enter right behind a paste for a line break |
 | `alc.key(data)` | send raw bytes to the open session (`'\r'`, `'\x1b'`, `'\x03'`) |
 | `alc.h(tag, props, ...children)` | small DOM helper: `alc.h('button', {class: 'btn', onclick}, 'Go')` |
 | `alc.settings()` | a copy of `settings.json` as loaded |
@@ -266,7 +267,7 @@ alc.define('my-mod', (mod) => {
 `render(root, ctx)` runs whenever the widget is drawn: when it is placed or
 moved, when its options change, and - for the `view.*` slots - each time a
 session is opened. Everything registered through `ctx` is undone before it
-runs again. Keep `card` widgets cheap: they are redrawn on every poll.
+runs again. Keep `card` widgets cheap: they are redrawn whenever the list changes and every five seconds while the page is on screen.
 
 | `ctx` | What it is |
 |---|---|
@@ -322,11 +323,11 @@ Events for `alc.on`:
 
 | Event | Argument |
 |---|---|
-| `sessions` | the session cards, after each poll (every 5 s) |
+| `sessions` | the session cards: at once whenever the list changes (a session is created, renamed, switches model or permission mode, is resized, gains or loses a viewer, or ends), in a hidden tab too; and every 5 s while the page is on screen (every 5 s hidden too, while the hub cannot push the list) |
 | `attach` | the card of the session just opened |
 | `detach` | — |
 | `page` | the page id now on screen |
-| `usage` | the account report, when the usage page loads it |
+| `usage` | the account report, when the usage page loads it: at once when the page opens or the tab is seen again, then every minute while it is on screen in a tab that is seen - never while the tab is hidden |
 | `settings` | the settings object, after any change |
 
 Session card fields: `id`, `name`, `agent`, `provider`, `model`, `effort`, `cwd`,
@@ -344,6 +345,8 @@ started with `--mux`; null for a plain one), `permission`.
 | `/api/usage/history?days=30&tz=Asia/Taipei` | daily tokens and cost, hours, providers, agents, models |
 | `/api/web` | settings, themes, mods, hub version |
 | `/api/caps` | what alc can drive on each agent |
+
+Both usage routes say how old their answer is in an `x-alc-age` header (milliseconds, by the hub's clock; on a `304` too). With `&stale=1` (`?stale=1` on `/api/usage`) they answer at once with whatever the hub holds, however old - `null` before its first build - and `x-alc-refreshing: 1` when a newer answer is being built (ask again without `stale=1` to wait for it). `alc.api` returns the body only, so a mod reads the age from `generated_at`/`generatedAt` (unix seconds, the hub's clock).
 
 ### Style hooks for mod.css
 

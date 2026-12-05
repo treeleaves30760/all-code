@@ -89,6 +89,39 @@ pub(crate) fn load(config_dir: &Path, network: bool) -> Option<Snapshot> {
     }
 }
 
+/// What [`load`] would give, named without reading it: `Some` with the
+/// cached map's stamp (or `None` inside when there is no map) when `load`
+/// would read only the cached copy, `None` when it would try to fetch a new
+/// one first. A kept report priced with the map is reused only while this
+/// names the same file (`query::kept`).
+pub(crate) fn cached_stamp(
+    config_dir: &Path,
+    network: bool,
+) -> Option<Option<super::native_cache::Stamp>> {
+    let path = config_dir.join(CACHE_FILE);
+    let meta = fs::symlink_metadata(&path)
+        .ok()
+        .filter(fs::Metadata::is_file);
+    let fresh = meta
+        .as_ref()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|fetched| SystemTime::now().duration_since(fetched).ok())
+        .is_some_and(|age| age < MAX_AGE);
+    let recently_failed = fs::metadata(config_dir.join(FAILED_FILE))
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|at| SystemTime::now().duration_since(at).ok())
+        .is_some_and(|age| age < MAX_AGE);
+    if !(fresh || !network || recently_failed) && url().is_some() {
+        return None;
+    }
+    match meta {
+        None => Some(None),
+        // A map with no stamp cannot be told from a changed one.
+        Some(meta) => super::native_cache::Stamp::of(&meta).map(Some),
+    }
+}
+
 /// `None` turns fetching off; debug builds let tests point it elsewhere.
 fn url() -> Option<String> {
     #[cfg(debug_assertions)]

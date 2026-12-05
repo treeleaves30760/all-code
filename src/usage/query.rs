@@ -10,7 +10,9 @@ use clap::builder::TypedValueParser;
 use clap::{Args, ValueEnum};
 use serde::Serialize;
 
+use super::ledger::LedgerSummary;
 use super::native;
+use super::native_cache::SourceCache;
 use super::pricing::{CostComponents, CostEstimate, CostStatus, Money, PriceBook, PriceSource};
 use super::records::{
     Granularity, InputBasis, Metrics, OutputBasis, ReadResult, Source, SourceDiagnostics,
@@ -18,6 +20,8 @@ use super::records::{
 };
 use crate::config::{Agent, Config};
 use crate::doctor::{Cell, INDENT, Table, Theme, Tone, heading_text};
+
+mod kept;
 
 #[derive(Debug, Clone, Args)]
 pub(crate) struct QueryArgs {
@@ -48,6 +52,10 @@ pub(crate) struct QueryArgs {
     /// Codex home (may be repeated); reads sessions/ and archived_sessions/.
     #[arg(long, value_name = "PATH")]
     pub codex_dir: Vec<PathBuf>,
+    /// Re-read every Claude/Codex history file instead of reusing alc's parse
+    /// cache, then rebuild that cache; kept usage statistics are deleted.
+    #[arg(long)]
+    pub no_cache: bool,
 }
 
 impl Default for QueryArgs {
@@ -62,6 +70,7 @@ impl Default for QueryArgs {
             filter_model: None,
             claude_dir: Vec::new(),
             codex_dir: Vec::new(),
+            no_cache: false,
         }
     }
 }
@@ -206,6 +215,8 @@ impl QueryTimezone {
         })
     }
 
+    /// The reference `Calendar::period` must agree with, record by record.
+    #[cfg(test)]
     fn period(&self, timestamp_ms: u64, monthly: bool) -> String {
         timestamp(timestamp_ms)
             .map(|timestamp| {
@@ -214,6 +225,81 @@ impl QueryTimezone {
                     .to_string()
             })
             .unwrap_or_else(|| "unknown-date".to_owned())
+    }
+}
+
+impl QueryTimezone {
+    /// The zone's offset from UTC at `at`, in seconds.
+    fn offset_seconds(&self, at: DateTime<Utc>) -> i32 {
+        use chrono::Offset;
+        match self {
+            Self::Utc => 0,
+            Self::Local => at.with_timezone(&Local).offset().fix().local_minus_utc(),
+            Self::Named(zone) => at.with_timezone(zone).offset().fix().local_minus_utc(),
+        }
+    }
+}
+
+/// [`QueryTimezone`]'s `date`, `hour` and `period` for a whole report's
+/// timestamps, giving the same answers for a fraction of the work.
+///
+/// A report asks these several times for each of hundreds of thousands of
+/// records, and each answer is a zone conversion and a formatted date. Here
+/// the zone is asked once per quarter hour of UTC that holds a record: when
+/// its offset is the same at both ends of that quarter hour and is a whole
+/// number of quarter hours, as every modern zone's is, the whole quarter hour
+/// falls within one local hour of one local date. A quarter hour that holds a
+/// change of offset, or a zone with an odd one, is converted record by
+/// record as before. Each date is formatted once.
+struct Calendar<'a> {
+    zone: &'a QueryTimezone,
+    quarters: std::collections::HashMap<i64, Option<(NaiveDate, u32)>>,
+    labels: std::collections::HashMap<(NaiveDate, bool), String>,
+}
+
+const QUARTER_HOUR: i64 = 15 * 60;
+
+impl<'a> Calendar<'a> {
+    fn new(zone: &'a QueryTimezone) -> Self {
+        Self {
+            zone,
+            quarters: std::collections::HashMap::new(),
+            labels: std::collections::HashMap::new(),
+        }
+    }
+
+    /// The local date and hour of `at`.
+    fn local(&mut self, at: DateTime<Utc>) -> (NaiveDate, u32) {
+        let zone = self.zone;
+        let quarter = at.timestamp().div_euclid(QUARTER_HOUR);
+        let known = *self.quarters.entry(quarter).or_insert_with(|| {
+            let start = DateTime::<Utc>::from_timestamp(quarter.checked_mul(QUARTER_HOUR)?, 0)?;
+            let end = start
+                .checked_add_signed(chrono::TimeDelta::milliseconds(QUARTER_HOUR * 1000 - 1))?;
+            let offset = zone.offset_seconds(start);
+            (offset == zone.offset_seconds(end) && i64::from(offset) % QUARTER_HOUR == 0)
+                .then(|| (zone.date(start), zone.hour(start)))
+        });
+        known.unwrap_or_else(|| (zone.date(at), zone.hour(at)))
+    }
+
+    fn hour(&mut self, at: DateTime<Utc>) -> u32 {
+        self.local(at).1
+    }
+
+    /// `QueryTimezone::period`.
+    fn period(&mut self, timestamp_ms: u64, monthly: bool) -> String {
+        let Some(at) = timestamp(timestamp_ms) else {
+            return "unknown-date".to_owned();
+        };
+        let (date, _) = self.local(at);
+        self.labels
+            .entry((date, monthly))
+            .or_insert_with(|| {
+                date.format(if monthly { "%Y-%m" } else { "%Y-%m-%d" })
+                    .to_string()
+            })
+            .clone()
     }
 }
 
@@ -436,10 +522,21 @@ struct Reconciled {
     possible_overlap: bool,
 }
 
-fn reconcile(mut records: Vec<UsageRecord>) -> Vec<Reconciled> {
+fn reconcile(records: Vec<UsageRecord>) -> Vec<Reconciled> {
+    reconcile_indexed(records)
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect()
+}
+
+/// [`reconcile`], with each row's position in `records` of the record it was
+/// built from (its group's first record once sorted by source and
+/// granularity), which says where the row falls in a merge of everything.
+fn reconcile_indexed(records: Vec<UsageRecord>) -> Vec<(Reconciled, usize)> {
     // Union exact identities before selecting a winner: a later record can
     // provide the bridge's missing link between two protocol namespaces.
-    records.sort_by_key(|record| (record.source, record.granularity));
+    let mut records: Vec<(usize, UsageRecord)> = records.into_iter().enumerate().collect();
+    records.sort_by_key(|(_, record)| (record.source, record.granularity));
     let mut parents: Vec<usize> = (0..records.len()).collect();
     fn root(parents: &mut [usize], mut index: usize) -> usize {
         while parents[index] != index {
@@ -448,23 +545,29 @@ fn reconcile(mut records: Vec<UsageRecord>) -> Vec<Reconciled> {
         }
         index
     }
-    let mut ids = BTreeMap::new();
-    for (index, record) in records.iter().enumerate() {
-        for id in &record.ids {
-            if id.id.is_empty() || id.id.len() > 512 || id.id.chars().any(char::is_control) {
-                continue;
-            }
-            if let Some(previous) = ids.insert((record.agent, id.clone()), index) {
-                let a = root(&mut parents, previous);
-                let b = root(&mut parents, index);
-                parents[b.max(a)] = b.min(a);
+    {
+        // Only looked up, never iterated: a hash map gives the same answers.
+        let mut ids = std::collections::HashMap::new();
+        for (index, (_, record)) in records.iter().enumerate() {
+            for id in &record.ids {
+                if id.id.is_empty() || id.id.len() > 512 || id.id.chars().any(char::is_control) {
+                    continue;
+                }
+                if let Some(previous) = ids.insert((record.agent, id), index) {
+                    let a = root(&mut parents, previous);
+                    let b = root(&mut parents, index);
+                    parents[b.max(a)] = b.min(a);
+                }
             }
         }
     }
-    let mut groups = BTreeMap::<usize, Reconciled>::new();
-    for (index, record) in records.into_iter().enumerate() {
+    // Indexed by each group's root, a record index: kept in that order, as a
+    // map keyed by the root would be, without a tree lookup per record.
+    let mut groups: Vec<Option<(Reconciled, usize)>> = Vec::new();
+    groups.resize_with(records.len(), || None);
+    for (index, (original, record)) in records.into_iter().enumerate() {
         let index = root(&mut parents, index);
-        if let Some(row) = groups.get_mut(&index) {
+        if let Some((row, _)) = groups[index].as_mut() {
             row.provenance.insert(record.source);
             for id in record.ids {
                 if !row.record.ids.contains(&id) {
@@ -472,18 +575,21 @@ fn reconcile(mut records: Vec<UsageRecord>) -> Vec<Reconciled> {
                 }
             }
         } else {
-            groups.insert(
-                index,
+            groups[index] = Some((
                 Reconciled {
                     provenance: BTreeSet::from([record.source]),
                     record,
                     possible_overlap: false,
                 },
-            );
+                original,
+            ));
         }
     }
-    let mut result: Vec<_> = groups.into_values().collect();
-    recompute_overlap(&mut result);
+    let mut result: Vec<_> = groups.into_iter().flatten().collect();
+    let sources = overlap_sources(result.iter().map(|(row, _)| row));
+    for (row, _) in &mut result {
+        row.possible_overlap = has_overlap(row, &sources);
+    }
     result
 }
 
@@ -516,22 +622,63 @@ fn recompute_overlap(rows: &mut [Reconciled]) {
     }
 }
 
-fn read(config_dir: &Path, config: &Config, args: &QueryArgs, query: &Query) -> ReadResult {
+/// The selected sources' records, and the compatibility ledger summary when
+/// the ledger was read anyway (it is parsed once for both).
+fn read(
+    config_dir: &Path,
+    config: &Config,
+    args: &QueryArgs,
+    query: &Query,
+) -> (ReadResult, Option<LedgerSummary>) {
+    // Native histories are parsed through a per-file cache (`native_cache`);
+    // `--no-cache` reads every file again and replaces it.
+    let reuse = !args.no_cache;
+    let native = |source: Source| {
+        let mut cache = SourceCache::open(config_dir, source, reuse);
+        let read = if source == Source::Claude {
+            native::read_claude_with(&roots(config, args, true), &mut cache)
+        } else {
+            native::read_codex_with(&roots(config, args, false), &mut cache)
+        };
+        cache.save();
+        read
+    };
+    // The three sources are independent; they are read at the same time and
+    // appended in a fixed order.
+    let (alc, claude, codex) = std::thread::scope(|scope| {
+        let claude = query
+            .sources
+            .contains(&Source::Claude)
+            .then(|| scope.spawn(|| native(Source::Claude)));
+        let codex = query
+            .sources
+            .contains(&Source::Codex)
+            .then(|| scope.spawn(|| native(Source::Codex)));
+        let alc = query
+            .sources
+            .contains(&Source::Alc)
+            .then(|| super::ledger::read_all(config_dir));
+        let join = |handle: std::thread::ScopedJoinHandle<'_, ReadResult>| {
+            handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        };
+        (alc, claude.map(join), codex.map(join))
+    });
     let mut result = ReadResult::default();
+    let mut summary = None;
     let mut append = |mut source: ReadResult| {
         result.records.append(&mut source.records);
         result.diagnostics.append(&mut source.diagnostics);
     };
-    if query.sources.contains(&Source::Alc) {
-        append(super::ledger::read_records(config_dir));
+    if let Some((records, ledger)) = alc {
+        summary = Some(ledger);
+        append(records);
     }
-    if query.sources.contains(&Source::Claude) {
-        append(native::read_claude(&roots(config, args, true)));
+    for source in [claude, codex].into_iter().flatten() {
+        append(source);
     }
-    if query.sources.contains(&Source::Codex) {
-        append(native::read_codex(&roots(config, args, false)));
-    }
-    result
+    (result, summary)
 }
 
 #[derive(Debug, Serialize)]
@@ -577,6 +724,10 @@ pub(crate) struct Statistics {
     /// Today in the selected timezone, the reference for "days ago".
     #[serde(skip)]
     pub(crate) today: NaiveDate,
+    /// The compatibility ledger summary, when the ledger was read for these
+    /// statistics, so a report need not read it a second time.
+    #[serde(skip)]
+    pub(crate) ledger: Option<LedgerSummary>,
 }
 
 /// When and where the selected usage happened, for the wrapped image. Token
@@ -882,6 +1033,46 @@ impl Tally {
         Ok(())
     }
 
+    /// Adds another tally of other records, as if they had been pushed here
+    /// one by one; `possible_overlap` is whether those records overlap. Every
+    /// sum is checked or absorbing exactly as [`Tally::push`] makes it, so the
+    /// order tallies are merged in does not matter.
+    fn merge(&mut self, other: &Self, possible_overlap: bool) -> Result<()> {
+        self.records = self
+            .records
+            .checked_add(other.records)
+            .context("record count overflow")?;
+        self.requests = add(self.requests, other.requests);
+        self.known_requests = self
+            .known_requests
+            .checked_add(other.known_requests)
+            .context("request count overflow")?;
+        self.tokens.input = add(self.tokens.input, other.tokens.input);
+        self.tokens.uncached_input = add(self.tokens.uncached_input, other.tokens.uncached_input);
+        self.tokens.cache_read = add(self.tokens.cache_read, other.tokens.cache_read);
+        self.tokens.cache_write = add(self.tokens.cache_write, other.tokens.cache_write);
+        self.tokens.output = add(self.tokens.output, other.tokens.output);
+        self.known.add(&other.known);
+        self.possible_overlap |= possible_overlap || other.possible_overlap;
+        self.agents.extend(&other.agents);
+        self.models.extend(other.models.iter().cloned());
+        self.subtotal = self
+            .subtotal
+            .checked_add(other.subtotal)
+            .context("estimated cost overflow")?;
+        self.total = match (self.total, other.total) {
+            (Some(total), Some(cost)) => {
+                Some(total.checked_add(cost).context("estimated cost overflow")?)
+            }
+            _ => None,
+        };
+        self.cost_components.checked_add(other.cost_components)?;
+        self.priced_records += other.priced_records;
+        self.partial_records += other.partial_records;
+        self.unpriced_records += other.unpriced_records;
+        Ok(())
+    }
+
     fn cost_status(&self) -> CostStatus {
         if self.total.is_some() {
             CostStatus::Complete
@@ -1053,7 +1244,35 @@ fn statistics_at(
         bail!("calendar window cannot be used with --daily or --monthly grouping");
     }
     let query = Query::new(&options.query, true, options.window, now)?;
-    let read = read(config_dir, config, &options.query, &query);
+    // The kept statistics (`kept`) answer whenever they provably give what a
+    // full rebuild gives; anything they cannot vouch for is built in full.
+    // `--no-cache` uses none of them and drops them.
+    if options.query.no_cache {
+        kept::forget(config_dir);
+    } else if let Some(statistics) =
+        kept::statistics(config_dir, config, options, &query, now, network)
+    {
+        return Ok(statistics);
+    }
+    let statistics = statistics_full(config_dir, config, options, &query, now, network);
+    if options.query.no_cache {
+        // The parse caches are repaired now; nothing kept from before stays.
+        kept::forget_repaired(config_dir);
+    }
+    statistics
+}
+
+/// The report built from every record, the long way: what the kept
+/// statistics must always equal.
+fn statistics_full(
+    config_dir: &Path,
+    config: &Config,
+    options: &UsageOptions,
+    query: &Query,
+    now: DateTime<Utc>,
+    network: bool,
+) -> Result<Statistics> {
+    let (read, ledger) = read(config_dir, config, &options.query, query);
     let before = read.records.len();
     // Fold native cumulative baselines and join exact identities across all
     // history, before date/profile/model selection changes the visible scope.
@@ -1064,15 +1283,30 @@ fn statistics_at(
         .filter(|row| query.matches(&row.record, &options.query))
         .collect();
     recompute_overlap(&mut records);
+    // Each record's day and month, worked out once and used by both passes.
+    let mut calendar = Calendar::new(&query.timezone);
+    let periods: Vec<(String, String)> = records
+        .iter()
+        .map(|row| {
+            (
+                calendar.period(row.record.timestamp_ms, false),
+                calendar.period(row.record.timestamp_ms, true),
+            )
+        })
+        .collect();
     let mut day_sources = BTreeMap::<String, BTreeMap<Agent, BTreeSet<Source>>>::new();
     let mut month_sources = BTreeMap::<String, BTreeMap<Agent, BTreeSet<Source>>>::new();
-    for row in &records {
-        for (map, monthly) in [(&mut day_sources, false), (&mut month_sources, true)] {
-            map.entry(query.timezone.period(row.record.timestamp_ms, monthly))
-                .or_default()
-                .entry(row.record.agent)
-                .or_default()
-                .extend(&row.provenance);
+    for (row, (day, month)) in records.iter().zip(&periods) {
+        for (map, period) in [(&mut day_sources, day), (&mut month_sources, month)] {
+            if !map.contains_key(period) {
+                map.insert(period.clone(), BTreeMap::new());
+            }
+            if let Some(agents) = map.get_mut(period) {
+                agents
+                    .entry(row.record.agent)
+                    .or_default()
+                    .extend(&row.provenance);
+            }
         }
     }
     let mut book = PriceBook::load(config_dir, options.pricing_file.as_deref())?;
@@ -1085,14 +1319,20 @@ fn statistics_at(
     let mut overall = Tally::default();
     let mut activity = Activity::default();
     let mut sessions = BTreeSet::new();
-    for row in &records {
+    for (row, (day, month)) in records.iter().zip(periods) {
         let estimate = book.estimate(&row.record);
-        let day = query.timezone.period(row.record.timestamp_ms, false);
+        // The grouping period, before `day` and `month` move into the tallies.
+        let period = if options.daily || options.window.is_some() {
+            day.clone()
+        } else if options.monthly {
+            month.clone()
+        } else {
+            "all-time".to_owned()
+        };
         let daily_overlap = has_overlap(row, &day_sources[&day]);
         days.entry(day)
             .or_default()
             .push(&row.record, &estimate, daily_overlap)?;
-        let month = query.timezone.period(row.record.timestamp_ms, true);
         let monthly_overlap = has_overlap(row, &month_sources[&month]);
         months
             .entry(month)
@@ -1102,7 +1342,7 @@ fn statistics_at(
         let mut known = KnownTokens::default();
         known.push(&estimate.effective_tokens);
         if let Some(at) = timestamp(row.record.timestamp_ms) {
-            let hour = &mut activity.hours[query.timezone.hour(at) as usize];
+            let hour = &mut activity.hours[calendar.hour(at) as usize];
             *hour = hour.saturating_add(known.total());
         }
         let provider = activity
@@ -1116,13 +1356,6 @@ fn statistics_at(
         if let Some(session) = &row.record.session_id {
             sessions.insert((row.record.agent, session.as_str()));
         }
-        let period = if options.daily || options.window.is_some() {
-            query.timezone.period(row.record.timestamp_ms, false)
-        } else if options.monthly {
-            query.timezone.period(row.record.timestamp_ms, true)
-        } else {
-            "all-time".to_owned()
-        };
         let key = (
             period,
             row.record.source,
@@ -1134,8 +1367,63 @@ fn statistics_at(
         );
         groups.entry(key).or_default().push(row, &estimate)?;
     }
+    let any_cumulative = records
+        .iter()
+        .any(|row| row.record.granularity == Granularity::CumulativeDelta);
+    activity.sessions = sessions.len() as u64;
+    Ok(assemble(
+        query,
+        options,
+        now,
+        book.snapshot_id().to_owned(),
+        Folded {
+            groups,
+            days,
+            months,
+            overall,
+            activity,
+            any_cumulative,
+            deduplicated_records,
+        },
+        read.diagnostics,
+        ledger,
+    ))
+}
+
+/// What folding the selected records gives, before the report's totals are
+/// judged: the part a kept result rebuilds without the records.
+struct Folded {
+    groups: BTreeMap<GroupKey, UsageGroup>,
+    days: BTreeMap<String, Tally>,
+    months: BTreeMap<String, Tally>,
+    overall: Tally,
+    activity: Activity,
+    any_cumulative: bool,
+    deduplicated_records: u64,
+}
+
+/// The report from what the fold gave. Shared by the full build and the kept
+/// statistics, so that both judge totals, overlap and coverage the same way.
+fn assemble(
+    query: &Query,
+    options: &UsageOptions,
+    now: DateTime<Utc>,
+    pricing_snapshot: String,
+    folded: Folded,
+    diagnostics: Vec<SourceDiagnostics>,
+    ledger: Option<LedgerSummary>,
+) -> Statistics {
+    let Folded {
+        groups,
+        days,
+        months,
+        mut overall,
+        activity,
+        any_cumulative,
+        deduplicated_records,
+    } = folded;
     let mut warnings = vec!["Token-price estimates exclude taxes, discounts and unrecorded tool charges; historical usage is repriced with the named snapshot.".to_owned()];
-    let coverage_incomplete = read.diagnostics.iter().any(|source| {
+    let coverage_incomplete = diagnostics.iter().any(|source| {
         source.skipped_lines > 0
             || source.unsupported_records > 0
             || source.ambiguous_records > 0
@@ -1165,13 +1453,10 @@ fn statistics_at(
                 .to_owned(),
         );
     }
-    if records
-        .iter()
-        .any(|row| row.record.granularity == Granularity::CumulativeDelta)
-    {
+    if any_cumulative {
         warnings.push("Cumulative deltas are assigned to the later checkpoint's date; activity between checkpoints cannot be reconstructed into original daily usage.".to_owned());
     }
-    Ok(Statistics {
+    Statistics {
         schema_version: 1,
         timezone: query.timezone.name(),
         range: QueryRange {
@@ -1179,7 +1464,7 @@ fn statistics_at(
             end: query.until.and_then(|until| query.timezone.label(until)),
         },
         window: options.window,
-        pricing_snapshot: book.snapshot_id().to_owned(),
+        pricing_snapshot,
         rows: groups
             .into_iter()
             .map(|(key, group)| group.finish(key))
@@ -1204,7 +1489,7 @@ fn statistics_at(
         deduplicated_records,
         possible_overlap: overall.possible_overlap,
         coverage_incomplete,
-        sources: read.diagnostics,
+        sources: diagnostics,
         warnings,
         subtotal,
         total: overall.total,
@@ -1213,12 +1498,10 @@ fn statistics_at(
             .into_iter()
             .map(|(month, tally)| tally.daily(month, coverage_incomplete))
             .collect(),
-        activity: Activity {
-            sessions: sessions.len() as u64,
-            ..activity
-        },
+        activity,
         today: query.timezone.date(now),
-    })
+        ledger,
+    }
 }
 
 /// Complete integer counts with separators; no floating point or abbreviated suffixes.
@@ -1572,7 +1855,7 @@ pub(crate) fn tps_report(
     options: &TpsOptions,
 ) -> Result<TpsReport> {
     let query = Query::new(&options.query, false, None, Utc::now())?;
-    let read = read(config_dir, config, &options.query, &query);
+    let (read, _) = read(config_dir, config, &options.query, &query);
     let rows = reconcile(read.records)
         .into_iter()
         .filter(|row| query.matches(&row.record, &options.query))
@@ -1829,6 +2112,54 @@ mod tests {
             week.until,
             Some(parse_bound("2021-01-04", &QueryTimezone::Utc).unwrap())
         );
+    }
+
+    /// The calendar that serves a whole report answers exactly as the zone
+    /// does record by record: across DST changes, half- and quarter-hour
+    /// offsets, a zone whose DST moves by half an hour, the machine's own
+    /// zone, and UTC.
+    #[test]
+    fn the_report_calendar_agrees_with_the_zone_at_every_minute() {
+        let zones = [
+            "UTC",
+            "local",
+            "America/New_York",
+            "Europe/London",
+            "Asia/Kathmandu",
+            "Australia/Lord_Howe",
+            "America/St_Johns",
+            "Asia/Kolkata",
+            "Pacific/Chatham",
+        ];
+        // Each DST change of 2024 in these zones lies inside one of these
+        // spans; the steps are prime so the seconds and milliseconds vary.
+        let spans = [
+            ("2024-03-09T00:00:00Z", "2024-03-12T00:00:00Z"),
+            ("2024-03-30T00:00:00Z", "2024-04-08T00:00:00Z"),
+            ("2024-09-28T00:00:00Z", "2024-10-08T00:00:00Z"),
+            ("2024-10-26T00:00:00Z", "2024-11-05T00:00:00Z"),
+        ];
+        for name in zones {
+            let zone = QueryTimezone::parse(name).unwrap();
+            let mut calendar = Calendar::new(&zone);
+            for (from, to) in spans {
+                let from = parse_bound(from, &QueryTimezone::Utc).unwrap();
+                let to = parse_bound(to, &QueryTimezone::Utc).unwrap();
+                let mut at = from;
+                while at < to {
+                    for monthly in [false, true] {
+                        assert_eq!(
+                            calendar.period(at, monthly),
+                            zone.period(at, monthly),
+                            "{name} at {at} monthly {monthly}"
+                        );
+                    }
+                    let utc = timestamp(at).unwrap();
+                    assert_eq!(calendar.hour(utc), zone.hour(utc), "{name} at {at}");
+                    at += 59_999;
+                }
+            }
+        }
     }
 
     #[test]

@@ -191,7 +191,7 @@ cp -R "$WEB/examples/mods/quick-prompts" "$WEB/mods/my-prompts"
 alc.define('my-prompts', (mod) => {
   const send = (text) => {
     if (!alc.current()) return alc.toast('Open a session first', 'warn');
-    if (alc.type(text)) alc.key('\r');
+    alc.submit(text);
   };
 
   // A button on the key bar under the terminal.
@@ -330,7 +330,7 @@ alc.define('counter', (mod) => {
 | `alc.sessions()` / `alc.current()` | session 卡片／目前打開的那一個 |
 | `alc.open(target)` | `sessions`、`usage`、`settings`、某個 mod 的分頁，或 `session:<id>` |
 | `alc.api('/api/…')` | 頁面的 JSON 路由：sessions、usage、usage history、web、caps |
-| `alc.type(text)` / `alc.key(data)` | 貼上到／送出原始位元組到打開的 session |
+| `alc.type(text)` / `alc.submit(text)` / `alc.key(data)` | 貼上到／貼上並按 Enter 到／送出原始位元組到打開的 session |
 | `alc.toast(text, level)` | `info`、`warn` 或 `error` |
 | `alc.h(tag, props, ...children)` | 一個小小的元素建構器 |
 | `alc.settings()` / `alc.theme()` | 目前生效的設定／`{id, mode}` |

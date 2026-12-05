@@ -1,0 +1,331 @@
+{
+  "alc": "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp11a-run\\bin\\before\\alc.exe",
+  "seconds": 10,
+  "keys": 20,
+  "width": 2560,
+  "height": 1440,
+  "cpu_throttle": 4,
+  "css": null,
+  "when": "2026-12-04T16:47:35.184Z",
+  "spawn_start": {
+    "command": "cmd.exe /c exit (node spawnSync)",
+    "n": 15,
+    "min": 16.6,
+    "median": 20,
+    "p90": 23.3,
+    "p95": 25.5,
+    "max": 25.5
+  },
+  "scenarios": [
+    {
+      "name": "flood",
+      "grid": "120x30",
+      "quiet": {
+        "echo_shown": {
+          "n": 10,
+          "min": 9.3,
+          "median": 15,
+          "p90": 21.4,
+          "p95": 21.5,
+          "max": 21.5
+        },
+        "echo_net": {
+          "n": 10,
+          "min": 3.6,
+          "median": 7.4,
+          "p90": 11.9,
+          "p95": 13.8,
+          "max": 13.8
+        }
+      },
+      "burst": {
+        "marker_line": 11,
+        "end_line": 3012,
+        "burst_lines": 3000,
+        "in_order": true,
+        "buffer_lines": 3014,
+        "scrollback_setting": 5000,
+        "asks": 0
+      },
+      "load": {
+        "seconds": 294.5,
+        "mb_per_s": 5.41,
+        "messages_per_s": 916,
+        "renders_per_s": 32.4,
+        "frames": {
+          "n": 12209,
+          "min": 5.9,
+          "median": 25,
+          "p90": 37.4,
+          "p95": 37.6,
+          "max": 137.4,
+          "over_50ms": 133,
+          "fps": 41.5
+        },
+        "longtasks": {
+          "count": 18,
+          "total_ms": 1349,
+          "max_ms": 123
+        },
+        "main_thread_pct": 99.1,
+        "script_pct": 68.3,
+        "layout_pct": 6.4,
+        "style_pct": 3.8,
+        "heap_mb": 138.9,
+        "echo_net": {
+          "n": 1,
+          "min": 581.3,
+          "median": 581.3,
+          "p90": 581.3,
+          "p95": 581.3,
+          "max": 581.3
+        },
+        "echo_parsed": {
+          "n": 1,
+          "min": 8463.2,
+          "median": 8463.2,
+          "p90": 8463.2,
+          "p95": 8463.2,
+          "max": 8463.2
+        },
+        "echo_shown": {
+          "n": 1,
+          "min": 8470.7,
+          "median": 8470.7,
+          "p90": 8470.7,
+          "p95": 8470.7,
+          "max": 8470.7
+        },
+        "echo_missing": 19,
+        "asks": 0
+      },
+      "hidden": {
+        "state": "hidden",
+        "seconds": 8,
+        "received_mb": 92.92,
+        "main_thread_pct": 98.6,
+        "script_pct": 81.2,
+        "layout_pct": 0,
+        "style_pct": 0,
+        "heap_mb": 208.2,
+        "pending_bytes_at_return": 50003625,
+        "xterm_pending_max_mb": 50.01,
+        "asks_while_hidden": 0,
+        "current_after_ms": 26781
+      },
+      "truth": {
+        "settled": true,
+        "cols": 120,
+        "rows": 30,
+        "hub_grid": {
+          "cols": 120,
+          "rows": 30
+        },
+        "equal": true,
+        "differing_rows": 0,
+        "first": [],
+        "last_row": "s over the lazy dog 0123456789 the quic",
+        "asks_total": 0,
+        "snapshots_total": 4816
+      }
+    },
+    {
+      "name": "tui",
+      "grid": "305x74",
+      "quiet": {
+        "echo_shown": {
+          "n": 10,
+          "min": 10.6,
+          "median": 14,
+          "p90": 16.6,
+          "p95": 40.1,
+          "max": 40.1
+        },
+        "echo_net": {
+          "n": 10,
+          "min": 3.7,
+          "median": 6.8,
+          "p90": 8.5,
+          "p95": 10.4,
+          "max": 10.4
+        }
+      },
+      "load": {
+        "seconds": 41.9,
+        "mb_per_s": 1.29,
+        "messages_per_s": 169,
+        "renders_per_s": 18.1,
+        "frames": {
+          "n": 416,
+          "min": 6.2,
+          "median": 118.7,
+          "p90": 156.3,
+          "p95": 187.5,
+          "max": 231.3,
+          "over_50ms": 300,
+          "fps": 9.9
+        },
+        "longtasks": {
+          "count": 300,
+          "total_ms": 35621,
+          "max_ms": 260
+        },
+        "main_thread_pct": 99.8,
+        "script_pct": 27,
+        "layout_pct": 26.7,
+        "style_pct": 10.7,
+        "heap_mb": 160.9,
+        "echo_net": {
+          "n": 20,
+          "min": 1395.5,
+          "median": 1633.8,
+          "p90": 2250.2,
+          "p95": 2371.2,
+          "max": 2778.1
+        },
+        "echo_parsed": {
+          "n": 20,
+          "min": 1417.9,
+          "median": 1655.7,
+          "p90": 2293.3,
+          "p95": 2401.1,
+          "max": 2800.5
+        },
+        "echo_shown": {
+          "n": 20,
+          "min": 1439.4,
+          "median": 1680.2,
+          "p90": 2319.4,
+          "p95": 2426.8,
+          "max": 2820.9
+        },
+        "echo_missing": 0,
+        "asks": 0
+      },
+      "hidden": {
+        "state": "hidden",
+        "seconds": 8,
+        "received_mb": 14.31,
+        "main_thread_pct": 21.3,
+        "script_pct": 9.6,
+        "layout_pct": 0,
+        "style_pct": 0,
+        "heap_mb": 160,
+        "pending_bytes_at_return": 0,
+        "xterm_pending_max_mb": 0.13,
+        "asks_while_hidden": 0,
+        "current_after_ms": 255
+      },
+      "truth": {
+        "settled": true,
+        "cols": 305,
+        "rows": 74,
+        "hub_grid": {
+          "cols": 305,
+          "rows": 74
+        },
+        "equal": false,
+        "differing_rows": 1,
+        "first": [
+          {
+            "row": 73,
+            "page": "<E0030>VWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ",
+            "hub": "<E0030>"
+          }
+        ],
+        "last_row": "<E0030>VWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ",
+        "asks_total": 0,
+        "snapshots_total": 4910
+      }
+    }
+  ],
+  "version": "alc 3.2.0",
+  "hub_pid": 21244,
+  "chrome": "Chrome/158.0.8127.108",
+  "hub_stop": "exit 0 hub stopped (runtime 9107c80e945c)",
+  "left": [],
+  "stops": [],
+  "left_after_stop": [],
+  "spawn_end": {
+    "command": "cmd.exe /c exit (node spawnSync)",
+    "n": 15,
+    "min": 14.9,
+    "median": 15.5,
+    "p90": 17.9,
+    "p95": 19,
+    "max": 19
+  },
+  "checks": [
+    {
+      "name": "flood: burst intact",
+      "ok": true,
+      "detail": {
+        "marker_line": 11,
+        "end_line": 3012,
+        "burst_lines": 3000,
+        "in_order": true,
+        "buffer_lines": 3014,
+        "scrollback_setting": 5000,
+        "asks": 0
+      }
+    },
+    {
+      "name": "flood: xterm never near its discard limit while hidden",
+      "ok": false,
+      "detail": {
+        "pending_max": 50005582
+      }
+    },
+    {
+      "name": "flood: the page shows the hub's screen",
+      "ok": true,
+      "detail": {
+        "settled": true,
+        "cols": 120,
+        "rows": 30,
+        "hub_grid": {
+          "cols": 120,
+          "rows": 30
+        },
+        "equal": true,
+        "differing_rows": 0,
+        "first": [],
+        "last_row": "s over the lazy dog 0123456789 the quic",
+        "asks_total": 0,
+        "snapshots_total": 4816
+      }
+    },
+    {
+      "name": "tui: xterm never near its discard limit while hidden",
+      "ok": true,
+      "detail": {
+        "pending_max": 126679
+      }
+    },
+    {
+      "name": "tui: the page shows the hub's screen",
+      "ok": false,
+      "detail": {
+        "settled": true,
+        "cols": 305,
+        "rows": 74,
+        "hub_grid": {
+          "cols": 305,
+          "rows": 74
+        },
+        "equal": false,
+        "differing_rows": 1,
+        "first": [
+          {
+            "row": 73,
+            "page": "<E0030>VWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ",
+            "hub": "<E0030>"
+          }
+        ],
+        "last_row": "<E0030>VWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ",
+        "asks_total": 0,
+        "snapshots_total": 4910
+      }
+    }
+  ]
+}

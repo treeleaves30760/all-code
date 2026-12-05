@@ -163,7 +163,7 @@ alc.define('hello', (mod) => {
       root.append(alc.h('div', { class: 'panel' }, `${running} sessions running`));
     },
   });
-  mod.addKey({ label: 'Continue', run: () => alc.type('continue') && alc.key('\r') });
+  mod.addKey({ label: 'Continue', run: () => alc.submit('continue') });
   mod.addSessionChip((card) => (card.viewers > 1 ? { text: 'shared', tone: 'accent' } : null));
 });
 ```
@@ -353,8 +353,16 @@ alc 只對已經拿真實的 `--help` 核對過的 agent 注入權限旗標；�
 `--permission` 開口，否則它什麼都不動。agy 核對過了，但它自己的預設本來就會先
 問，所以它的 `ask` 層級不加任何旗標：沒有指定 `--permission` 的共享 agy，啟動起來
 就跟直接跑 `agy` 一模一樣。共享的 `--dry-run` 會印出真正共享時會加上的旗標，每個
-agent 都一樣。每張卡片都會說 alc 對自己顯示的東西有
-多少把握：`launched`、`reported`，或者一個代表用猜的 `?`。
+agent 都一樣。每張卡片都會說 alc 對自己顯示的模式知道多少。agent 自己的狀態列
+寫出來的模式就是目前的模式，直接顯示。alc 只是在啟動時傳入的模式，會帶一個
+**啟動時** 標記（`alc sessions --json` 寫成 `"confidence": "launched"`）：那是 agent 啟動時的模式，
+而大多數 agent 的畫面上沒有任何東西能說明它現在是否仍是如此——在終端機裡按
+Shift+Tab 或打 `/mode` 指令（在 `--mux` 下根本不經過 alc）都會在 alc 看不到的地方改掉它。
+`?` 代表用猜的。狀態列一寫出模式，標籤就改成那個模式，開著的頁面也會立刻重畫。
+狀態列原本寫著的模式名稱消失時——Claude Code 在預設模式下什麼都不寫，所以切回
+`ask` 看起來就是這樣——標籤會保留最後看到的模式並加上 `?`，而不是繼續把它當成
+目前的模式。模型也一樣：Claude Code 或 Codex
+在畫面上說 `/model` 已經切換時，頁面標題和工作階段清單不必重新整理就會顯示新模型。
 
 `remote.toml` 裡的 `max_permission`（預設 `auto-edit`）是頁面自己能達到的
 最寬鬆模式。收緊永遠不必問人；比它更寬鬆的，一律換來一張票：
@@ -549,7 +557,7 @@ alc confirm <ticket>
 | `allowed_hosts` | `[]` | 除了這台機器自己的名字，還要回應哪些名字。 |
 | `max_permission` | `"auto-edit"` | 頁面自己能達到的最寬鬆模式。 |
 | `scrollback_bytes` | `1048576` | 重新連上的觀看者能往回補多少內容。 |
-| `max_connections` | `64` | 同時服務的連線數。 |
+| `max_connections` | `64` | 同時服務的連線數。頁面的工作階段清單連線另外計算，上限相同。 |
 
 頁面自己的外觀與 mods 不放在 `remote.toml`，而是在它旁邊的 `web/` 裡 —— 見
 [設定與主題](#設定與主題)與 [Mods](#mods)。

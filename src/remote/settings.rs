@@ -127,7 +127,9 @@ pub(crate) struct RemoteSettings {
     /// because the buffer is held in memory for the life of the session.
     pub scrollback_bytes: usize,
     /// Ceiling on simultaneous connections, so a client that opens sockets and
-    /// never reads cannot exhaust a thread-per-connection server.
+    /// never reads cannot exhaust a thread-per-connection server. The pages'
+    /// list sockets (`/ws?list=1`) have a budget of their own of the same size,
+    /// so they take no slot from sessions and requests (`server::Budget`).
     pub max_connections: usize,
     /// Whether the session card may probe the running agent for its current
     /// mode. It costs a round trip through the PTY, so an agent that reacts

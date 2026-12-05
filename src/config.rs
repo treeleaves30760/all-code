@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1280,12 +1281,18 @@ pub fn config_dir() -> Result<PathBuf> {
     if let Some(path) = env::var_os("ALC_CONFIG_DIR").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(path));
     }
+    default_config_dir_with(&|name| env::var_os(name))
+}
 
+/// The configuration directory alc uses when neither `--config-dir` nor
+/// `ALC_CONFIG_DIR` names one, read from `env`.
+pub(crate) fn default_config_dir_with(env: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf> {
+    let var = |name: &str| env(name).filter(|value| !value.is_empty());
     #[cfg(windows)]
     {
-        let base = env::var_os("APPDATA")
+        let base = var("APPDATA")
             .or_else(|| {
-                env::var_os("USERPROFILE")
+                var("USERPROFILE")
                     .map(|home| PathBuf::from(home).join("AppData/Roaming").into_os_string())
             })
             .context("APPDATA and USERPROFILE are both unavailable")?;
@@ -1294,11 +1301,37 @@ pub fn config_dir() -> Result<PathBuf> {
 
     #[cfg(not(windows))]
     {
-        if let Some(base) = env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+        if let Some(base) = var("XDG_CONFIG_HOME") {
             return Ok(PathBuf::from(base).join("alc"));
         }
-        let home = env::var_os("HOME").context("HOME is unavailable")?;
+        let home = var("HOME").context("HOME is unavailable")?;
         Ok(PathBuf::from(home).join(".config/alc"))
+    }
+}
+
+/// The platform's per-user cache directory for alc, read from `env`: on
+/// Windows `%LOCALAPPDATA%\alc`, which stays on this machine where the
+/// configuration directory under `%APPDATA%` roams with the profile; on macOS
+/// `~/Library/Caches/alc`; elsewhere `$XDG_CACHE_HOME/alc` or `~/.cache/alc`.
+pub(crate) fn local_cache_dir_with(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let var = |name: &str| env(name).filter(|value| !value.is_empty());
+    #[cfg(windows)]
+    {
+        var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| var("USERPROFILE").map(|home| PathBuf::from(home).join("AppData/Local")))
+            .map(|base| base.join("alc"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        var("HOME").map(|home| PathBuf::from(home).join("Library/Caches/alc"))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        var("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".cache")))
+            .map(|base| base.join("alc"))
     }
 }
 
@@ -1315,9 +1348,65 @@ pub fn validate_profile_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// How long a Windows rename that another program refuses is tried again.
+///
+/// Antivirus and the search indexer open a freshly written file for a moment,
+/// without the delete sharing a rename over it needs; until they let go the
+/// rename is refused as access denied or a sharing violation. That moment is
+/// milliseconds on an idle machine (20,000 write-then-rename rounds here saw
+/// no refusal at all, and no rename over 8 ms), but it stretches with load,
+/// and a machine where starting one process takes seconds is exactly where it
+/// was seen to outlast a single try. Git for Windows retries the same refusal
+/// for about 1.3 s before asking; this allows twice that and a little more.
+/// Past it the file is held by something that is not letting go - an editor,
+/// a sync client - and the person is better told which file than kept waiting.
+#[cfg(windows)]
+const RENAME_PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
+
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8], secret: bool) -> Result<()> {
     #[cfg(windows)]
+    return atomic_write_within(path, bytes, secret, RENAME_PATIENCE);
+    #[cfg(not(windows))]
+    atomic_write_within(path, bytes, secret, std::time::Duration::ZERO)
+}
+
+/// [`atomic_write`] of private data for a cache: the same unguessable temp
+/// file and rename, without waiting for the bytes to reach the disk. alc's
+/// usage caches carry a SHA-256 of their contents and are rebuilt when it
+/// does not match, so a crash can only cost one rebuild; flushing tens of
+/// megabytes on every report cost more than reading them.
+pub(crate) fn atomic_write_cache(path: &Path, bytes: &[u8]) -> Result<()> {
+    #[cfg(windows)]
+    let patience = RENAME_PATIENCE;
+    #[cfg(not(windows))]
+    let patience = std::time::Duration::ZERO;
+    write_and_rename(path, bytes, true, patience, false)
+}
+
+/// `atomic_write`, with how long a refused rename is retried on Windows
+/// (`RENAME_PATIENCE` but in tests; unused elsewhere).
+fn atomic_write_within(
+    path: &Path,
+    bytes: &[u8],
+    secret: bool,
+    patience: std::time::Duration,
+) -> Result<()> {
+    write_and_rename(path, bytes, secret, patience, true)
+}
+
+/// `atomic_write_within`, flushing the temp file to disk before the rename
+/// only when `sync`.
+fn write_and_rename(
+    path: &Path,
+    bytes: &[u8],
+    secret: bool,
+    patience: std::time::Duration,
+    sync: bool,
+) -> Result<()> {
+    #[cfg(windows)]
     let _ = secret;
+    #[cfg(not(windows))]
+    let _ = patience;
     let parent = path
         .parent()
         .with_context(|| format!("{} has no parent directory", path.display()))?;
@@ -1363,13 +1452,24 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8], secret: bool) -> Result<()
         .open(&temp)
         .with_context(|| format!("failed to open {}", temp.display()))?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    if sync {
+        file.sync_all()?;
+    }
     drop(file);
 
     // `rename` replaces an existing file on every platform alc supports - on
     // Windows through `MOVEFILE_REPLACE_EXISTING` - so no remove comes first,
     // and none is wanted: it would only open a moment with no file at `path`,
     // and race a second writer of the same file into access-denied errors.
+    // The temp file is completely written (and, when `sync`, flushed to disk)
+    // and closed before the first try, and each try is the same single
+    // rename, so a retry never exposes a partial file at `path`, and nothing
+    // is opened again that a planted link could redirect. A cache write
+    // (`sync` false) can still lose its bytes to a crash after the rename;
+    // its readers check a digest and rebuild.
+    #[cfg(windows)]
+    let renamed = rename_patiently(&temp, path, patience);
+    #[cfg(not(windows))]
     let renamed = fs::rename(&temp, path)
         .with_context(|| format!("failed to move {} to {}", temp.display(), path.display()));
     if renamed.is_err() {
@@ -1386,6 +1486,234 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8], secret: bool) -> Result<()
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
+}
+
+/// Moves `temp` over `path`, trying again for up to `patience` while Windows
+/// refuses because another program has one of the two open (see
+/// `RENAME_PATIENCE`). Any other failure is reported at once - including an
+/// access-denied refusal that waiting cannot clear: a destination that is a
+/// directory or read-only.
+#[cfg(windows)]
+fn rename_patiently(temp: &Path, path: &Path, patience: std::time::Duration) -> Result<()> {
+    use std::time::{Duration, Instant};
+    let started = Instant::now();
+    let mut pause = Duration::from_millis(5);
+    loop {
+        let error = match fs::rename(temp, path) {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if let Some(reason) = never_replaceable(path) {
+            return Err(error)
+                .with_context(|| format!("failed to replace {}: it {reason}", path.display()));
+        }
+        let refused = refused_while_open(&error);
+        let waited = started.elapsed();
+        if refused && waited < patience {
+            std::thread::sleep(pause.min(patience - waited));
+            pause = (pause * 2).min(Duration::from_millis(250));
+            continue;
+        }
+        if !refused {
+            return Err(error).with_context(|| {
+                format!("failed to move {} to {}", temp.display(), path.display())
+            });
+        }
+        let waited = format!("{:.1}s", waited.as_secs_f64());
+        let held = if held_open(path) {
+            Some(path)
+        } else if held_open(temp) {
+            Some(temp)
+        } else {
+            None
+        };
+        return Err(error).with_context(|| match held {
+            Some(held) => format!(
+                "failed to replace {}: another program kept {} open for {waited}, and Windows \
+                 refuses to replace a file while it is open; close whatever has it open (an \
+                 editor, a sync client, a virus scan) and retry",
+                path.display(),
+                held.display()
+            ),
+            None => format!(
+                "failed to replace {}: Windows refused for {waited} to move {} over it, and \
+                 nothing has either file open now; check that {} is not read-only and that \
+                 you may write to it, then retry",
+                path.display(),
+                temp.display(),
+                path.display()
+            ),
+        });
+    }
+}
+
+/// Why a rename over `path` will be refused however long it is retried, if
+/// it will: Windows refuses to replace a directory or a read-only file with
+/// the same access-denied error it gives while another program has the file
+/// open, but those do not clear by waiting. Read without following a link.
+#[cfg(windows)]
+fn never_replaceable(path: &Path) -> Option<&'static str> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if metadata.is_dir() {
+        Some("is a directory; move it out of the way and retry")
+    } else if metadata.file_attributes() & FILE_ATTRIBUTE_READONLY != 0 {
+        Some(
+            "is read-only; clear its read-only attribute (`attrib -r` or the file's Properties) \
+             and retry",
+        )
+    } else {
+        None
+    }
+}
+
+/// Whether Windows refused a rename the way it does while another program
+/// has the source or the destination open without delete sharing.
+#[cfg(windows)]
+fn refused_while_open(error: &std::io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+    matches!(
+        error.raw_os_error(),
+        Some(code) if code == ERROR_ACCESS_DENIED as i32 || code == ERROR_SHARING_VIOLATION as i32
+    )
+}
+
+/// Whether another program has `path` open in a way that stops it being
+/// replaced: opening it for deletion, while sharing everything, is refused
+/// as a sharing violation exactly then. Opened without following a link,
+/// and closed at once; nothing is read or written.
+#[cfg(windows)]
+fn held_open(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let opened = OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path);
+    matches!(opened, Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
+}
+
+#[cfg(all(test, windows))]
+mod rename_retry_tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    /// Opens `path` the way a scanner or an editor might: readable by others,
+    /// but not deletable or replaceable while open.
+    fn hold(path: &Path) -> fs::File {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_destination_held_for_a_moment_is_replaced_once_it_is_let_go() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("ctl.token");
+        fs::write(&path, b"old").unwrap();
+        let held = hold(&path);
+        // The case being fixed, shown rather than assumed: a single rename
+        // over a held destination is refused.
+        let side = temp.path().join("side");
+        fs::write(&side, b"x").unwrap();
+        let refused = fs::rename(&side, &path).unwrap_err();
+        assert!(refused_while_open(&refused), "{refused:?}");
+
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(held);
+        });
+        let started = Instant::now();
+        atomic_write(&path, b"new", true).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        releaser.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        let strays: Vec<_> = fs::read_dir(temp.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(strays.is_empty(), "left {} temp files", strays.len());
+    }
+
+    #[test]
+    fn a_destination_held_past_the_patience_fails_saying_what_and_how_long() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("ctl.token");
+        fs::write(&path, b"old").unwrap();
+        let held = hold(&path);
+        let error = atomic_write_within(&path, b"new", true, Duration::from_millis(200))
+            .unwrap_err()
+            .to_string();
+        drop(held);
+        assert!(
+            error.contains(&format!("kept {} open for 0.2s", path.display())),
+            "{error}"
+        );
+        assert!(error.contains("retry"), "{error}");
+        // Never a partial destination, and no copy of the secret left behind.
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    /// Access denied by a read-only destination or a directory in the way
+    /// does not clear by waiting: said at once, not after the patience.
+    #[test]
+    fn a_read_only_or_directory_destination_fails_at_once() {
+        for (case, says) in [
+            ("read-only", "is read-only"),
+            ("directory", "is a directory"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("taken");
+            if case == "directory" {
+                fs::create_dir(&path).unwrap();
+            } else {
+                fs::write(&path, b"old").unwrap();
+                let mut permissions = fs::metadata(&path).unwrap().permissions();
+                permissions.set_readonly(true);
+                fs::set_permissions(&path, permissions).unwrap();
+            }
+            let started = Instant::now();
+            let error = atomic_write_within(&path, b"new", true, Duration::from_secs(60))
+                .map_err(|error| format!("{error:#}"))
+                .unwrap_err();
+            // Far short of the minute it was given.
+            assert!(started.elapsed() < Duration::from_secs(30), "{case}");
+            assert!(error.contains(says), "{case}: {error}");
+            assert!(!error.contains("another program"), "{case}: {error}");
+            assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1, "{case}");
+            if case == "read-only" {
+                assert_eq!(fs::read(&path).unwrap(), b"old");
+                let mut permissions = fs::metadata(&path).unwrap().permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                permissions.set_readonly(false);
+                fs::set_permissions(&path, permissions).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_with_nothing_holding_the_file_does_not_blame_another_program() {
+        // A directory in the way is refused as access denied too, but nothing
+        // holds it: the message must not blame another program.
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("taken");
+        fs::create_dir(&path).unwrap();
+        let error = atomic_write_within(&path, b"new", false, Duration::from_millis(50))
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("another program"), "{error}");
+    }
 }
 
 #[cfg(test)]

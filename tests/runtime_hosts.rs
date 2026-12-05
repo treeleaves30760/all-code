@@ -20,6 +20,12 @@ use sha2::{Digest, Sha256};
 
 const TIMEOUT: Duration = Duration::from_secs(45);
 
+// Shared with tests/cli.rs, which also uses `Reaper::stop_with`; this file
+// has `StopHosts` for that.
+#[allow(dead_code, reason = "shared test support; this binary uses part of it")]
+#[path = "support/reap.rs"]
+mod reap;
+
 fn root() -> tempfile::TempDir {
     // macOS's ordinary temporary root leaves no room for a unix socket name.
     #[cfg(unix)]
@@ -112,11 +118,12 @@ fn snapshot_bytes(path: &Path) -> Vec<u8> {
         path.file_name().and_then(|name| name.to_str()),
         Some("hub.owner.lock" | "bridge.owner.lock")
     ) {
-        // Windows byte-range ownership locks deny reads even on empty files.
-        // Their contract is presence and zero length, not readable contents.
+        // Windows byte-range ownership locks deny reads of their locked
+        // byte. Their contract is presence, not readable contents: a serving
+        // bridge also records itself after that byte (`pid <n> started <t>`,
+        // cleared when it exits), which says nothing about whose state it is.
         let metadata = fs::metadata(path).unwrap();
         assert!(metadata.is_file(), "{}", path.display());
-        assert_eq!(metadata.len(), 0, "{}", path.display());
         Vec::new()
     } else {
         fs::read(path).unwrap_or_else(|error| panic!("snapshot {}: {error}", path.display()))
@@ -172,13 +179,17 @@ fn settings_from(args: &Path) -> (PathBuf, Value) {
 }
 
 fn assert_generation_helper(config: &Path, line: &str) {
+    assert_helper_runs(&fs::canonicalize(config).unwrap().join("runtime"), line);
+}
+
+/// The helper line starts with the immutable generation executable of the
+/// install rooted at `install` (the directory holding `.alc`).
+fn assert_helper_runs(install: &Path, line: &str) {
     let digest: String = Sha256::digest(fs::read(binary()).unwrap())
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let pinned = fs::canonicalize(config)
-        .unwrap()
-        .join("runtime")
+    let pinned = install
         .join(".alc")
         .join("generations")
         .join(&digest)
@@ -513,6 +524,99 @@ fn dry_run_names_pinned_generation_helper_without_creating_runtime_state() {
     assert!(!config.path().join("runtime").exists());
 }
 
+/// A Windows front that runs a command in-process as the active generation
+/// must hand long-lived children - here the credential helper written into
+/// Claude Code's settings, and the `--with-agy` MCP server - the generation's
+/// immutable executable, never the front, which is another file after the
+/// next update.
+#[cfg(windows)]
+#[test]
+fn in_process_front_records_the_generation_for_long_lived_children() {
+    let config = root();
+    let install = root();
+    initialize(config.path());
+    // Only a dry run, but through an installed front: nothing it starts may
+    // outlive the test either.
+    let _reap = reap::Reaper::new(config.path());
+    let _reap_install = reap::Reaper::new(install.path());
+    profile(config.path(), "https://example.test", "dry-run-test-key");
+    let front = install.path().join("alc.exe");
+    command(config.path(), None)
+        .args(["__install", "--install-to"])
+        .arg(&front)
+        .args(["--version", env!("CARGO_PKG_VERSION")])
+        .assert()
+        .success();
+    let trace = install.path().join("trace");
+    let output = command_at(&front, config.path(), None)
+        .env("ALC_DISPATCH_TRACE", &trace)
+        // `--with-agy` only needs some agy to exist; it is never run.
+        .env("ALC_AGY_BIN", fake_claude(install.path()))
+        .args([
+            "--dry-run",
+            "--provider",
+            "runtime-test",
+            "--no-share",
+            "claude",
+            "--with-agy",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(
+        fs::read_to_string(&trace)
+            .unwrap()
+            .trim()
+            .split_once(' ')
+            .unwrap()
+            .1,
+        "in-process"
+    );
+    let text = String::from_utf8(output).unwrap();
+    let settings: Value = serde_json::from_str(
+        text.lines()
+            .find_map(|line| line.strip_prefix("settings: "))
+            .expect("dry-run must show the planned settings document"),
+    )
+    .unwrap();
+    let canonical = fs::canonicalize(install.path()).unwrap();
+    assert_helper_runs(&canonical, settings["apiKeyHelper"].as_str().unwrap());
+    let front_text = front.display().to_string();
+    let front_json = serde_json::to_string(&front_text).unwrap();
+    assert!(
+        !text.contains(&front_text) && !text.contains(front_json.trim_matches('"')),
+        "the dry run names the front:\n{text}"
+    );
+    let generation = canonical
+        .join(".alc/generations")
+        .join(
+            Sha256::digest(fs::read(binary()).unwrap())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+        )
+        .join("alc.exe");
+    // Spelled as cmd can run it, as the apiKeyHelper is: never the verbatim
+    // `\\?\` form canonicalization gives.
+    let generation = generation.display().to_string();
+    let spelled = generation.strip_prefix(r"\\?\").unwrap_or(&generation);
+    let generation_json = serde_json::to_string(spelled).unwrap();
+    assert!(
+        text.contains(&format!(r#""command":{generation_json}"#)),
+        "the agy MCP server is not the generation:\n{text}"
+    );
+    let mcp_config = text
+        .lines()
+        .find(|line| line.contains("--mcp-config"))
+        .expect("dry-run must show the MCP config");
+    assert!(
+        !mcp_config.contains(r"\\\\?\\") && !mcp_config.contains(r"\\?\"),
+        "{mcp_config}"
+    );
+}
+
 #[test]
 fn legacy_and_generation_hosts_coexist_without_rewriting_legacy_state() {
     let config = root();
@@ -521,6 +625,7 @@ fn legacy_and_generation_hosts_coexist_without_rewriting_legacy_state() {
     let upstream = Upstream::start();
     profile(config.path(), &upstream.url, "runtime-first-key");
     let id = generation();
+    let _reap = reap::Reaper::new(config.path());
     let _old = StopHosts::new(config.path(), "legacy");
     let _new = StopHosts::new(config.path(), &id);
     command(config.path(), Some("legacy"))
@@ -607,6 +712,7 @@ fn coexisting_forward_credentials_remain_accepted_for_the_same_frozen_route() {
     let upstream = Upstream::start();
     profile(config.path(), &upstream.url, "runtime-first-key");
     let id = generation();
+    let _reap = reap::Reaper::new(config.path());
     let _stop = StopHosts::new(config.path(), &id);
     let (_, settings) = launch_metrics(config.path(), work.path(), None);
     let line = settings["apiKeyHelper"].as_str().unwrap();
@@ -638,6 +744,7 @@ fn coexisting_forward_credentials_remain_accepted_for_the_same_frozen_route() {
 fn generation_port_collision_does_not_rotate_token_or_rewrite_settings() {
     let config = root();
     initialize(config.path());
+    let _reap = reap::Reaper::new(config.path());
     let id = generation();
     let run = config.path().join("run/g").join(&id);
     fs::create_dir_all(run.join("claude")).unwrap();
@@ -686,6 +793,7 @@ fn generation_port_collision_does_not_rotate_token_or_rewrite_settings() {
 fn legacy_occupied_bridge_accepts_old_authenticated_greeting_without_relocation() {
     let config = root();
     initialize(config.path());
+    let _reap = reap::Reaper::new(config.path());
     let run = config.path().join("run");
     fs::create_dir_all(config.path().join("claude")).unwrap();
     fs::create_dir_all(&run).unwrap();
@@ -791,6 +899,7 @@ fn control_management_does_not_require_overridden_browser_role_files() {
         let fake = work.path().join("claude");
         fs::write(&fake, "#!/bin/sh\nexec cat\n").unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let _reap = reap::Reaper::new(config.path());
         let _host = StopHosts::new(config.path(), "legacy");
         command(config.path(), Some("legacy"))
             .env(role, "synthetic-browser-role-override")
@@ -862,6 +971,7 @@ fn session_management_routes_to_the_real_owner_and_cleanup_stays_in_scope() {
     .unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let id = generation();
+    let _reap = reap::Reaper::new(config.path());
     let _old = StopHosts::new(config.path(), "legacy");
     let _new = StopHosts::new(config.path(), &id);
     command(config.path(), Some("legacy"))
@@ -1061,6 +1171,7 @@ fn independently_linked_same_version_generations_are_distinct_owners() {
     )
     .unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let _reap = reap::Reaper::new(config.path());
     let _own = StopHosts::new(config.path(), &own);
     let _other = StopHosts::new(config.path(), &foreign);
     command(config.path(), None)

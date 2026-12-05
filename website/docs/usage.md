@@ -469,10 +469,68 @@ or account to attribute past native usage to.
 ### Coverage and reconciliation
 
 Native readers are read-only and retain usage/identity metadata only. They do not
-copy prompts, generated output, tool content, or keys into alc's ledger or an
-import cache. JSONL inspection is bounded to 4 MiB per line; oversized,
+copy prompts, generated output, tool content, or keys into alc's ledger or its
+parse cache. JSONL inspection is bounded to 4 MiB per line; oversized,
 malformed, unsupported, and ambiguous records are reported through source
 coverage diagnostics instead of being treated as zero usage.
+
+#### The parse cache
+
+Reading every transcript again on each run takes minutes once the histories
+reach tens of gigabytes, so `alc usage` and `alc tps` keep what they extracted
+from each file in `cache/usage-claude.v3.<build>.bin` and
+`cache/usage-codex.v3.<build>.bin`, where `<build>` names the build of alc.
+With the default config directory these live in the platform's local cache
+directory — `%LOCALAPPDATA%\alc` on Windows, which stays on this machine where
+`%APPDATA%` roams with your profile; `~/Library/Caches/alc` on macOS;
+`$XDG_CACHE_HOME/alc` or `~/.cache/alc` elsewhere. With `--config-dir` or
+`ALC_CONFIG_DIR` naming another directory, they stay inside it, so a separate
+configuration keeps a separate cache. An entry holds only the
+usage metadata the report is built from: timestamps, session, message, request
+and response IDs, model names, token counters and coverage counts. It never
+holds prompt, response or tool text, raw rows, or the row hashes used to match
+copied Codex sessions; a session found in more than one file is read again to
+compute them.
+
+A file whose size, modification time and identity are unchanged is not read
+again. A file that only grew is read from its last complete row, after checking
+that it is the same file (not another one written under its name) and that
+every byte before that point is what was read before (a keyed hash of the
+whole earlier part). Anything else (rewritten, truncated, replaced) is read in
+full, and deleted files drop out of the cache. The report is the same as a
+full read, with one exception alc cannot notice: a file rewritten in place to
+exactly the same size, with its modification time set back to what it was.
+`alc usage --no-cache` reads every file again and always corrects that. A
+cache that is damaged is ignored and rebuilt. It is replaced atomically under a
+lock (owner-only on Unix), so the hub and a CLI run can share it. Each build of
+alc keeps its own file and never touches another's while it is in use - a hub
+started before `alc update` keeps its cache, and so does the updated CLI;
+another build's file is removed once it has not been written for 14 days, and
+at most three other builds' files per source are kept. An entry for a file no
+run has found for 30 days (a one-off `--claude-dir`, a deleted folder) is
+dropped the next time the cache is saved.
+
+#### Kept statistics
+
+`alc usage` (and the hub's usage history) also keeps the finished report's
+totals, in `usage-stats-<key>.v1.bin` next to the parse cache, one file per set
+of options (sources, directories, dates, zone, filters, grouping, window and
+price book); the 8 most recently used of each build of alc are kept, and
+another build's are removed once unused for 14 days. With them, a run where no
+history file, ledger or price changed answers without reading anything, and a
+run where a few files changed reads only those files and the files they share
+a session, message, request or response with; the rest of the totals are
+reused. The report is byte for byte the one a full read gives: anything the
+kept totals cannot vouch for - a damaged or foreign file, another build of alc,
+a different price book, a file that could not be read - is read again or the
+report is built in full. They hold the same usage metadata as the parse cache
+and nothing more. `--timezone local` is never kept, since the machine's zone
+can change without any file changing.
+
+**`--no-cache`** reads every file again, rebuilds the parse cache, and deletes
+every kept statistics file for the configuration; delete the `cache` folder
+(in the local cache directory, or in the config directory you named) to
+remove both.
 
 Claude assistant snapshots are reconciled by stable message/request identity,
 not transcript-block UUIDs. Codex records with stable response IDs can identify

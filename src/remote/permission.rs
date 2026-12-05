@@ -53,7 +53,7 @@ const GRANT_LIFETIME: Duration = Duration::from_secs(60);
 const PROBE_ROWS: usize = 4;
 
 /// What the page shows for a session's permission mode.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PermState {
     pub rung: Option<SafetyRung>,
     /// The agent's own name for it, shown beside the rung because a shared
@@ -97,11 +97,82 @@ pub(crate) fn probe(caps: &AgentCaps, screen: &[String]) -> Option<SafetyRung> {
         .map(|row| row.to_lowercase())
         .collect::<Vec<_>>();
     for (needle, rung) in caps.probe {
-        if tail.iter().any(|row| row.contains(needle)) {
+        if tail.iter().any(|row| contains_words(row, needle)) {
             return Some(*rung);
         }
     }
     None
+}
+
+/// Whether `needle` appears in `row` as whole words: not inside a longer
+/// word on either side. OpenCode's needles are `plan` and `build`, and a
+/// reply ending "...the explanation" or "rebuild it" near the bottom of the
+/// screen is not its status line. That mattered less while a launched mode
+/// was out of the probe's reach; now a reading that disagrees with it
+/// replaces it (`after_reading`), so a substring hit would move the chip.
+fn contains_words(row: &str, needle: &str) -> bool {
+    row.match_indices(needle).any(|(at, _)| {
+        let before = row[..at].chars().next_back();
+        let after = row[at + needle.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
+/// What a reading off the screen does to the state alc holds: the new state,
+/// or `None` when it leaves it as it is. `shown_before` says whether the
+/// previous look found a mode named on screen.
+///
+/// What each confidence claims, and so what may replace it:
+///
+/// - `Launched` says only which mode alc started the agent in. The page shows
+///   it as "at launch", never as the current mode: nothing stops a person
+///   pressing Shift+Tab or typing `/mode` in their own terminal - under
+///   `--mux` that reaches the agent without passing through alc at all - and
+///   for most agents there is nothing on screen to read the change off.
+/// - `Reported` says the screen names this mode now. It is the only claim
+///   about the current mode, so a reading that agrees with `Launched` (or
+///   `Assumed`) promotes it.
+/// - `Assumed` says alc does not know.
+///
+/// A reading that disagrees replaces whatever alc held, `Launched` included:
+/// the status line naming another mode is evidence the agent has moved.
+///
+/// No reading is not evidence of a mode - most agents render nothing to read,
+/// and a status line that is briefly covered by a picker or a dialog is not
+/// a change. But a mode name that WAS on screen and has gone is evidence the
+/// state alc reported may have ended: Claude Code names plan, accept edits
+/// and bypass on its status line and names nothing at all in its default
+/// mode, so cycling back to `ask` looks exactly like this. The chip then
+/// keeps the last mode it saw, marked as not known (`Assumed`), rather than
+/// go on stating it - and becomes `Reported` again the moment the line is
+/// back. It never invents the mode it cannot see.
+///
+/// This moves only the label: nothing alc gates reads this state (`apply`
+/// gates on the rung asked for, never on the current one), so the ceiling and
+/// the confirmation flow are exactly as strict whatever it says.
+pub(crate) fn after_reading(
+    caps: &AgentCaps,
+    current: &PermState,
+    reading: Option<SafetyRung>,
+    shown_before: bool,
+) -> Option<PermState> {
+    let Some(rung) = reading else {
+        if shown_before && current.rung.is_some() && current.confidence != Confidence::Assumed {
+            return Some(PermState {
+                confidence: Confidence::Assumed,
+                ..current.clone()
+            });
+        }
+        return None;
+    };
+    if current.rung == Some(rung) && current.confidence == Confidence::Reported {
+        return None;
+    }
+    Some(PermState {
+        rung: Some(rung),
+        native: caps.mode(rung).map(|mode| mode.label.to_owned()),
+        confidence: Confidence::Reported,
+    })
 }
 
 /// Carries out a mode change on a running session.
@@ -159,7 +230,7 @@ pub(crate) fn apply(
             cli: mode.cli.iter().map(|arg| (*arg).to_owned()).collect(),
         }),
         SetMethod::OpenPicker { command } => {
-            session.input(command.as_bytes())?;
+            session.input_confirmed(command.as_bytes())?;
             session.set_permission(PermState {
                 rung: None,
                 native: None,
@@ -171,7 +242,7 @@ pub(crate) fn apply(
         }
         SetMethod::Absolute { template } => {
             let command = template.replace("{}", mode.label);
-            session.input(command.as_bytes())?;
+            session.input_confirmed(command.as_bytes())?;
             session.set_permission(PermState {
                 rung: Some(rung),
                 native: Some(mode.label.to_owned()),
@@ -193,7 +264,7 @@ pub(crate) fn apply(
             // landed - alc does not spin the cycle hunting for a target,
             // because the order is version-dependent and a wrong guess
             // would walk the session somewhere looser than asked.
-            session.input(keys.as_bytes())?;
+            session.input_confirmed(keys.as_bytes())?;
             session.set_permission(PermState {
                 rung: None,
                 native: None,
@@ -521,9 +592,102 @@ mod tests {
     }
 
     #[test]
+    fn the_probe_matches_whole_words_only() {
+        let opencode = caps(Agent::Opencode);
+        let reply = vec!["that is the whole explanation; rebuild it".to_owned()];
+        assert_eq!(probe(opencode, &reply), None);
+        let status = vec!["  Plan  claude-sonnet-4-5  ctrl+p commands".to_owned()];
+        assert_eq!(probe(opencode, &status), Some(SafetyRung::Plan));
+        let status = vec!["Build · tab to switch".to_owned()];
+        assert_eq!(probe(opencode, &status), Some(SafetyRung::Ask));
+    }
+
+    #[test]
     fn an_agent_with_no_status_line_never_reports_a_mode() {
         let screen = vec!["goose> auto".to_owned()];
         assert_eq!(probe(caps(Agent::Goose), &screen), None);
+    }
+
+    #[test]
+    fn a_launched_mode_is_confirmed_or_replaced_only_by_what_the_screen_names() {
+        let claude = caps(Agent::Claude);
+        let launched = PermState::launched(claude, SafetyRung::Ask);
+        // Nothing on screen: the launch mode stands, as the launch mode.
+        assert_eq!(after_reading(claude, &launched, None, false), None);
+        // Shift+Tab in the user's own terminal: the status line now says
+        // accept edits, and the chip follows it.
+        let moved = after_reading(claude, &launched, Some(SafetyRung::AutoEdit), false).unwrap();
+        assert_eq!(moved.rung, Some(SafetyRung::AutoEdit));
+        assert_eq!(moved.native.as_deref(), Some("Accept edits"));
+        assert_eq!(moved.confidence, Confidence::Reported);
+        // Read again: no change, so nothing is pushed twice.
+        assert_eq!(
+            after_reading(claude, &moved, Some(SafetyRung::AutoEdit), true),
+            None
+        );
+        // The screen naming the launch mode makes it a reading of now.
+        let auto_edit = PermState::launched(claude, SafetyRung::AutoEdit);
+        let confirmed =
+            after_reading(claude, &auto_edit, Some(SafetyRung::AutoEdit), false).unwrap();
+        assert_eq!(confirmed.rung, Some(SafetyRung::AutoEdit));
+        assert_eq!(confirmed.confidence, Confidence::Reported);
+    }
+
+    /// Claude Code names plan, accept edits and bypass, and nothing at all
+    /// in its default mode: a name that disappears may be the agent cycling
+    /// back to `ask`. The chip must stop stating the mode it last saw.
+    #[test]
+    fn a_mode_name_that_leaves_the_screen_is_no_longer_stated() {
+        let claude = caps(Agent::Claude);
+        let plan = PermState {
+            rung: Some(SafetyRung::Plan),
+            native: Some("Plan".to_owned()),
+            confidence: Confidence::Reported,
+        };
+        let gone = after_reading(claude, &plan, None, true).unwrap();
+        assert_eq!(
+            gone.rung,
+            Some(SafetyRung::Plan),
+            "it does not invent a mode"
+        );
+        assert_eq!(gone.confidence, Confidence::Assumed);
+        // Told once, not on every quiet look after.
+        assert_eq!(after_reading(claude, &gone, None, false), None);
+        assert_eq!(after_reading(claude, &gone, None, true), None);
+        // A dialog that covered the line goes away: read again, stated again.
+        let back = after_reading(claude, &gone, Some(SafetyRung::Plan), false).unwrap();
+        assert_eq!(back.confidence, Confidence::Reported);
+        // The same for a launch mode the screen had confirmed.
+        let launched = PermState::launched(claude, SafetyRung::AutoEdit);
+        assert_eq!(
+            after_reading(claude, &launched, None, true)
+                .unwrap()
+                .confidence,
+            Confidence::Assumed
+        );
+        // Nothing known, nothing to take back.
+        assert_eq!(
+            after_reading(claude, &PermState::unknown(), None, true),
+            None
+        );
+    }
+
+    #[test]
+    fn an_assumed_mode_becomes_reported_when_the_screen_confirms_it() {
+        let claude = caps(Agent::Claude);
+        let assumed = PermState {
+            rung: Some(SafetyRung::Plan),
+            native: Some("Plan".to_owned()),
+            confidence: Confidence::Assumed,
+        };
+        let read = after_reading(claude, &assumed, Some(SafetyRung::Plan), false).unwrap();
+        assert_eq!(read.confidence, Confidence::Reported);
+        assert_eq!(
+            after_reading(claude, &PermState::unknown(), Some(SafetyRung::Full), false)
+                .unwrap()
+                .rung,
+            Some(SafetyRung::Full)
+        );
     }
 
     #[test]

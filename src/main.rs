@@ -9,6 +9,7 @@ mod dashboard;
 mod doctor;
 mod file_lock;
 mod launch;
+mod local_net;
 mod model_catalog;
 mod model_picker;
 mod ollama;
@@ -18,6 +19,7 @@ mod runtime;
 mod tui;
 mod update;
 mod usage;
+mod wait;
 
 use std::process::ExitCode;
 

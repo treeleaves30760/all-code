@@ -46,8 +46,9 @@ PowerShell 7 are supported, including 32-bit PowerShell on 64-bit Windows.
 The installer verifies the payload and runs alc's internal install transaction.
 `alc` stays a full-binary stable entry point; adjacent `.alc/active.json` selects
 `.alc/generations/<digest>/alc` (`alc.exe` on Windows). After initial migration,
-future activation changes the manifest, not a locked Windows front. Keep the
-adjacent `.alc` directory with the entry point.
+future activation changes the manifest, not a locked Windows front (which the
+active generation later moves aside and replaces with its own copy; see
+[Update](#update)). Keep the adjacent `.alc` directory with the entry point.
 
 ### Optional pairmux setup
 
@@ -192,6 +193,30 @@ atomically activates it. The full-binary stable front reads adjacent
 `.alc/generations/<digest>/alc[.exe]`. A running generation never follows the
 new active selection. Helpers and daemons use hash-pinned executable paths.
 
+On Windows, where starting a process is expensive, the front is kept a copy of
+the active generation and `.alc/front.json` records which one; such a front runs
+the command itself, as that generation, instead of starting a second process.
+After an update or rollback the first command still goes through the old front;
+the newly active generation then replaces the front with its own copy, moving a
+front that is still running into `.alc/trash`, which later commands empty once
+nothing runs from it. If the front cannot be replaced (a scanner holding it, for
+example), commands keep working through the second process and the replacement
+is retried a day later. A generation older than this behaviour never replaces the
+front, so after a rollback to one, commands take two processes again. macOS and
+Linux already replace the front process in place and are unchanged.
+
+Every command checks the selected executable against its SHA-256 digest. The
+result is recorded in `.alc/verified.json` against the file's size, write time,
+identity and, on Windows, its NTFS change time (which ordinary tools cannot set
+back), and later commands trust it until one of those changes or the record is
+a day old, when the file is hashed in full again; a process that stays up for
+days, such as the hub, follows the same rule. `alc update`, `--rollback`, and
+`alc doctor` always hash in full, and `doctor` reports a mismatch as a failing
+row with what to do. The record is a guard against damage and careless
+rewrites, not against a program that can already write to the install
+directory: one that also restores every time stamp is caught by the next full
+hash, within a day, rather than by the next command.
+
 Existing foreground/background/shared sessions and old hosts are not restarted
 or drained. New launches use their generation's hub/bridge. Runtime files are
 namespaced under `<config>/run/g/<shortid>`; legacy keeps `<config>/run`.
@@ -241,7 +266,8 @@ bootstrap the stable front. On Unix that one-time operation can atomically
 replace the old front. If Windows has it locked, the new transaction exits with
 an error and retains the verified payload for retry; it does not activate, kill
 user processes, or schedule a new finalizer. Subsequent manifest activation
-does not overwrite the front.
+does not overwrite the front; on Windows the activated generation replaces it
+afterwards by moving it aside, as described under [Update](#update).
 
 Wait for old processes to exit naturally and retry, or set a different
 `ALC_INSTALL_DIR` for a side-by-side installation and invoke that path explicitly.

@@ -1,0 +1,207 @@
+{
+  "alc": "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\bin\\alc-before.exe",
+  "seconds": 10,
+  "keys": 20,
+  "width": 2560,
+  "height": 1440,
+  "cpu_throttle": 1,
+  "css": null,
+  "when": "2026-12-04T14:55:37.294Z",
+  "spawn_start": {
+    "command": "cmd.exe /c exit (node spawnSync)",
+    "n": 15,
+    "min": 15,
+    "median": 15.6,
+    "p90": 17,
+    "p95": 22.3,
+    "max": 22.3
+  },
+  "scenarios": [
+    {
+      "name": "flood",
+      "grid": "120x30",
+      "quiet": {
+        "echo_shown": {
+          "n": 10,
+          "min": 7.7,
+          "median": 10.7,
+          "p90": 12.7,
+          "p95": 17.7,
+          "max": 17.7
+        },
+        "echo_net": {
+          "n": 10,
+          "min": 1.1,
+          "median": 3.8,
+          "p90": 5.9,
+          "p95": 11.3,
+          "max": 11.3
+        }
+      },
+      "load": {
+        "seconds": 10.2,
+        "mb_per_s": 25.5,
+        "messages_per_s": 4278,
+        "renders_per_s": 159.6,
+        "frames": {
+          "n": 1631,
+          "min": 6,
+          "median": 6.2,
+          "p90": 6.3,
+          "p95": 6.4,
+          "max": 6.5,
+          "over_50ms": 0,
+          "fps": 160
+        },
+        "longtasks": {
+          "count": 0,
+          "total_ms": 0,
+          "max_ms": 0
+        },
+        "main_thread_pct": 57.7,
+        "script_pct": 32.2,
+        "layout_pct": 5.7,
+        "style_pct": 2.5,
+        "heap_mb": 29.3,
+        "echo_net": {
+          "n": 20,
+          "min": 2.4,
+          "median": 9.2,
+          "p90": 27.8,
+          "p95": 28,
+          "max": 29.1
+        },
+        "echo_parsed": {
+          "n": 20,
+          "min": 2.6,
+          "median": 9.8,
+          "p90": 27.8,
+          "p95": 28,
+          "max": 29.2
+        },
+        "echo_shown": {
+          "n": 20,
+          "min": 7.4,
+          "median": 13.9,
+          "p90": 28.3,
+          "p95": 34,
+          "max": 34.4
+        },
+        "echo_missing": 0
+      },
+      "hidden": {
+        "state": "hidden",
+        "seconds": 8,
+        "received_mb": 210.99,
+        "main_thread_pct": 42,
+        "script_pct": 28.6,
+        "layout_pct": 0,
+        "style_pct": 0,
+        "heap_mb": 4.8,
+        "pending_bytes_at_return": 6042,
+        "current_after_ms": 14
+      }
+    },
+    {
+      "name": "tui",
+      "grid": "305x74",
+      "quiet": {
+        "echo_shown": {
+          "n": 10,
+          "min": 7.3,
+          "median": 11.9,
+          "p90": 15.3,
+          "p95": 18.9,
+          "max": 18.9
+        },
+        "echo_net": {
+          "n": 10,
+          "min": 0.9,
+          "median": 5.3,
+          "p90": 7.3,
+          "p95": 12.5,
+          "max": 12.5
+        }
+      },
+      "load": {
+        "seconds": 10.2,
+        "mb_per_s": 1.61,
+        "messages_per_s": 242,
+        "renders_per_s": 69.5,
+        "frames": {
+          "n": 560,
+          "min": 6.1,
+          "median": 18.8,
+          "p90": 31.3,
+          "p95": 37.5,
+          "max": 56.1,
+          "over_50ms": 1,
+          "fps": 55.1
+        },
+        "longtasks": {
+          "count": 1,
+          "total_ms": 54,
+          "max_ms": 54
+        },
+        "main_thread_pct": 86.3,
+        "script_pct": 15.8,
+        "layout_pct": 24.1,
+        "style_pct": 10.6,
+        "heap_mb": 5.4,
+        "echo_net": {
+          "n": 20,
+          "min": 23.7,
+          "median": 32.1,
+          "p90": 58.5,
+          "p95": 58.6,
+          "max": 78.8
+        },
+        "echo_parsed": {
+          "n": 20,
+          "min": 23.7,
+          "median": 32.2,
+          "p90": 58.7,
+          "p95": 59.4,
+          "max": 79.1
+        },
+        "echo_shown": {
+          "n": 20,
+          "min": 25,
+          "median": 36.6,
+          "p90": 60,
+          "p95": 68.8,
+          "max": 79.4
+        },
+        "echo_missing": 0
+      },
+      "hidden": {
+        "state": "hidden",
+        "seconds": 8,
+        "received_mb": 12.8,
+        "main_thread_pct": 4.2,
+        "script_pct": 2.8,
+        "layout_pct": 0,
+        "style_pct": 0,
+        "heap_mb": 4.2,
+        "pending_bytes_at_return": 0,
+        "current_after_ms": 61
+      }
+    }
+  ],
+  "version": "alc 3.2.0",
+  "hub_pid": 7156,
+  "chrome": "Chrome/158.0.8127.108",
+  "hub_stop": "exit 0 hub stopped (runtime dfbcd74cf3f1)",
+  "left": [],
+  "stops": [],
+  "left_after_stop": [],
+  "spawn_end": {
+    "command": "cmd.exe /c exit (node spawnSync)",
+    "n": 15,
+    "min": 14.9,
+    "median": 15.5,
+    "p90": 16.4,
+    "p95": 18.6,
+    "max": 18.6
+  }
+}

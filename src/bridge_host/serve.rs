@@ -611,11 +611,14 @@ async fn watch_idle(host: Arc<Host>) {
 pub(crate) fn run(config_dir: &Path) -> Result<u8> {
     crate::runtime::require_own_generation()?;
     let token = files::load_or_create_token(config_dir)?;
-    let _owner = crate::file_lock::FileLock::acquire_timeout(
-        &files::run_dir(config_dir).join("bridge.owner.lock"),
+    let mut owner = crate::file_lock::FileLock::acquire_timeout(
+        &super::owner_lock_path(config_dir),
         Duration::ZERO,
     )
     .context("a bridge already owns this runtime; its token and settings were left untouched")?;
+    // Who owns the runtime, until the owner lock says so below: a starter
+    // whose own bridge found this one here waits for this one.
+    let starting = super::StartingMark::write(config_dir);
     let (listener, port, token) = bind(config_dir, token)?;
     listener
         .set_nonblocking(true)
@@ -628,6 +631,12 @@ pub(crate) fn run(config_dir: &Path) -> Result<u8> {
         .enable_all()
         .build()
         .context("failed to start the bridge's runtime")?;
+    // On record as serving from here on: a starter that finds this process
+    // alive and its endpoint silent knows the start is over and the bridge is
+    // stuck, and waits for it only briefly (`SILENT_BRIDGE`). Held, and
+    // cleared, with the owner lock.
+    owner.record_holder();
+    drop(starting);
     runtime.block_on(async move {
         let listener = tokio::net::TcpListener::from_std(listener)
             .context("failed to hand the bridge's listener to its runtime")?;

@@ -20,6 +20,11 @@ use tempfile::TempDir;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+// Shared with tests/cli.rs, which also uses `Reaper::stop_with`.
+#[path = "support/reap.rs"]
+#[allow(dead_code, reason = "shared test support; this binary uses part of it")]
+mod reap;
+
 fn binary_name() -> &'static str {
     if cfg!(windows) { "alc.exe" } else { "alc" }
 }
@@ -138,8 +143,18 @@ fn compile_fixture(root: &Path, stamp: &str, version: &str) -> PathBuf {
                 }}
                 println!("alc {{VERSION}}");
             }} else if args.first().map(String::as_str) == Some("hold") {{
+                // Holds until the test releases it (a `<ready>.release` file
+                // appears), however long the step under test takes on a
+                // loaded machine. The cap only bounds a holder whose test
+                // crashed without releasing or killing it.
                 std::fs::write(&args[1], format!("{{VERSION}} {{BUILD}} {{}}", std::process::id())).unwrap();
-                std::thread::sleep(std::time::Duration::from_secs(60));
+                let release = format!("{{}}.release", args[1]);
+                let start = std::time::Instant::now();
+                while !std::path::Path::new(&release).exists()
+                    && start.elapsed() < std::time::Duration::from_secs(30 * 60)
+                {{
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }}
             }} else {{
                 println!("fixture {{VERSION}} {{BUILD}} {{args:?}}");
             }}
@@ -478,6 +493,8 @@ fn rollback_retains_generations_and_rechecks_installed_not_running_version() {
 #[test]
 fn concurrent_offline_apply_serializes_and_cannot_downgrade_newer_activation() {
     let install = Install::new();
+    // Children waited on in turn: a failure part-way leaves the rest running.
+    let _reap = reap::Reaper::new(install.directory.path());
     let next = install.bundle("next", &fixtures().next, "90.0.0");
     let newer = install.bundle("newer", &fixtures().newer, "91.0.0");
     let mut first = command(&install.pinned, &install.config);
@@ -843,11 +860,24 @@ fn damaged_generation_and_unknown_active_manifest_fail_closed() {
     );
 }
 
-struct OwnedChild(Child);
+/// A long-lived child, ended however the test ends. Killing it is not
+/// always enough: a front that spawns its generation leaves that generation
+/// running, so whatever is still running for the test's directory is reaped
+/// after it (`reap`).
+struct OwnedChild(Child, Option<reap::Reaper>);
+
+impl OwnedChild {
+    fn new(child: Child, directory: &Path) -> Self {
+        Self(child, Some(reap::Reaper::new(directory)))
+    }
+}
+
 impl Drop for OwnedChild {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+        // Then whatever the child left running: dropping the reaper reaps.
+        drop(self.1.take());
     }
 }
 
@@ -867,6 +897,22 @@ fn await_ready(path: &Path, child: &mut OwnedChild) {
     }
 }
 
+/// Lets a `hold` fixture go: it exits on its own once `<ready>.release`
+/// exists. Waits for that exit (generously: a loaded machine is slow to tear a
+/// process down); dropping the `OwnedChild` then kills and reaps whatever is
+/// still there, as before.
+fn release(holding: OwnedChild, ready: &Path) {
+    let mut holding = holding;
+    let mut release = ready.as_os_str().to_owned();
+    release.push(".release");
+    fs::write(PathBuf::from(release), b"").unwrap();
+    let start = Instant::now();
+    while holding.0.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(120) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(holding);
+}
+
 #[test]
 fn activation_does_not_stop_loaded_front_or_previous_payload() {
     let install = Install::new();
@@ -874,12 +920,13 @@ fn activation_does_not_stop_loaded_front_or_previous_payload() {
     let newer = install.bundle("newer", &fixtures().newer, "91.0.0");
     success(&install.apply(&next, false));
     let ready = install.directory.path().join("holding-ready");
-    let mut holding = OwnedChild(
+    let mut holding = OwnedChild::new(
         command(&install.front, &install.config)
             .arg("hold")
             .arg(&ready)
             .exec_spawn()
             .unwrap(),
+        install.directory.path(),
     );
     await_ready(&ready, &mut holding);
     let original_front = file_digest(&install.front);
@@ -900,6 +947,7 @@ fn activation_does_not_stop_loaded_front_or_previous_payload() {
             .join(binary_name())
             .is_file()
     );
+    release(holding, &ready);
 }
 
 #[test]
@@ -937,6 +985,973 @@ fn old_front_bootstrap_retains_old_content_and_uses_atomic_publication() {
     );
 }
 
+/// What dispatch did, in order, across every process of one command: each
+/// line of the debug-only `ALC_DISPATCH_TRACE` file is `<pid> <event>`.
+#[cfg(windows)]
+fn traced(command: &mut Command, trace: &Path) -> (Output, Vec<String>) {
+    let _ = fs::remove_file(trace);
+    let output = command
+        .env("ALC_DISPATCH_TRACE", trace)
+        .exec_output()
+        .unwrap();
+    let events = fs::read_to_string(trace)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1.to_owned())
+        .collect();
+    (output, events)
+}
+
+#[cfg(windows)]
+fn front_version(install: &Install) -> Vec<String> {
+    let trace = install.directory.path().join("trace");
+    let (output, events) = traced(
+        command(&install.front, &install.config).arg("--version"),
+        &trace,
+    );
+    success(&output);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        format!("alc {VERSION}")
+    );
+    events
+}
+
+/// Another build of this same alc: the same code and version, a different
+/// digest, as two builds of one release are. Bytes after a PE or ELF image
+/// are ignored by the loader.
+fn second_build(install: &Install, name: &str) -> PathBuf {
+    let directory = install.directory.path().join(name);
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join(binary_name());
+    let _guard = EXEC
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    fs::copy(Path::new(env!("CARGO_BIN_EXE_alc")), &path).unwrap();
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    file.write_all(name.as_bytes()).unwrap();
+    path
+}
+
+/// `alc doctor` is the routine full check now that starts trust the stamp
+/// record: a generation whose content no longer matches its digest is a
+/// failing row in the report, with what to do, and a failing exit code -
+/// not an error before anything is printed. And the full hash refreshes the
+/// record, so every later start refuses the file, as a per-start hash would
+/// have.
+#[test]
+fn doctor_reports_a_damaged_generation_as_a_failing_row() {
+    let install = Install::new();
+    let root = install.front.parent().unwrap().join(".alc");
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    success(&install.apply(&bundle, true));
+    let installed = file_digest(&second);
+    let generation = root
+        .join("generations")
+        .join(&installed)
+        .join(binary_name());
+    // Starts that record the generation's stamp (and, on Windows, relink
+    // the front and then run in-process from it).
+    for _ in 0..2 {
+        assert_eq!(
+            version(&install.front, &install.config),
+            format!("alc {VERSION}")
+        );
+    }
+
+    // Damaged in place, same size, in the appended bytes no loader reads.
+    let mut bytes = fs::read(&generation).unwrap();
+    *bytes.last_mut().unwrap() ^= 0xff;
+    let damaged = digest(&bytes);
+    {
+        let _guard = EXEC
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        fs::write(&generation, &bytes).unwrap();
+    }
+    let refused = |what: &str| {
+        let output = command(&install.front, &install.config)
+            .arg("--version")
+            .exec_output()
+            .unwrap();
+        assert!(!output.status.success(), "{what}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("checksum mismatch"), "{what}: {stderr}");
+    };
+    // The write moved the stamp, so the next start hashes and refuses.
+    refused("a stamp that changed");
+    // Damage no stamp shows: the record vouches for this state of the file
+    // with the installed digest, and starts trust it.
+    edit_json(&root.join("verified.json"), |json| {
+        for record in json["records"].as_array_mut().unwrap() {
+            if record["digest"] == damaged {
+                record["digest"] = json!(installed);
+            }
+        }
+    });
+    assert_eq!(
+        version(&install.front, &install.config),
+        format!("alc {VERSION}")
+    );
+
+    let config = install.directory.path().join("doctor-config");
+    let nothing = install.directory.path().join("empty-path");
+    fs::create_dir(&config).unwrap();
+    fs::create_dir(&nothing).unwrap();
+    let output = command(&install.front, &config)
+        .arg("doctor")
+        // No agent or developer state of the machine running the suite.
+        .env("PATH", &nothing)
+        .env("CLAUDE_CONFIG_DIR", config.join("claude-history"))
+        .env("CODEX_HOME", config.join("codex-history"))
+        .env("ALC_LITELLM_URL", "off")
+        .exec_output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("Agent binaries"),
+        "the report was printed: {stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("generation executable checksum mismatch"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("reinstall alc with its installer"),
+        "{stdout}\n{stderr}"
+    );
+    // The record now says what the file is: every start refuses it.
+    refused("after doctor's full hash");
+}
+
+#[cfg(windows)]
+fn front_record(install: &Install) -> Value {
+    serde_json::from_slice(
+        &fs::read(install.front.parent().unwrap().join(".alc/front.json")).unwrap(),
+    )
+    .unwrap()
+}
+
+#[cfg(windows)]
+fn trash(install: &Install) -> Vec<PathBuf> {
+    fs::read_dir(install.front.parent().unwrap().join(".alc/trash"))
+        .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+        .unwrap_or_default()
+}
+
+/// The deletion of a front a process was running can trail that process's
+/// exit by a moment on Windows; a deadline, not a wait.
+#[cfg(windows)]
+fn until(mut done: impl FnMut() -> bool, what: &str) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn an_update_relinks_the_front_on_the_first_command() {
+    let install = Install::new();
+    // A fresh install's front is the active generation's copy: one process.
+    assert_eq!(front_version(&install), ["in-process"]);
+
+    // A command still running in-process from that front while an update
+    // lands, as an agent's `alc mcp agy` does for a whole session.
+    let session_config = install.directory.path().join("session-config");
+    fs::create_dir(&session_config).unwrap();
+    let session_trace = install.directory.path().join("session-trace");
+    let mut session = OwnedChild::new(
+        command(&install.front, &session_config)
+            .args(["mcp", "agy"])
+            .env("ALC_DISPATCH_TRACE", &session_trace)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .exec_spawn()
+            .unwrap(),
+        install.directory.path(),
+    );
+    until(
+        || fs::read_to_string(&session_trace).is_ok_and(|text| text.contains("in-process")),
+        "the session did not start in-process",
+    );
+
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    success(&install.apply(&bundle, true));
+    // `update` did not touch the front: it was activated by other code.
+    assert_eq!(file_digest(&install.front), file_digest(&install.pinned));
+
+    // The first command: the front spawns the new generation, which relinks.
+    assert_eq!(front_version(&install), ["spawn", "generation", "relinked"]);
+    assert_eq!(file_digest(&install.front), file_digest(&second));
+    assert_eq!(front_record(&install)["digest"], file_digest(&second));
+    assert!(
+        session.0.try_wait().unwrap().is_none(),
+        "relinking stopped a running command"
+    );
+    // The running front was moved aside, not deleted.
+    assert_eq!(trash(&install).len(), 1);
+
+    // From then on, one process again; the old front goes once it is free.
+    assert_eq!(front_version(&install), ["in-process"]);
+    drop(session.0.stdin.take());
+    assert!(session.0.wait().unwrap().success());
+    until(
+        || {
+            front_version(&install);
+            trash(&install).is_empty()
+        },
+        "the old front was never deleted",
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn an_old_dispatcher_front_converges_on_the_first_command() {
+    let install = Install::new();
+    let root = install.front.parent().unwrap().join(".alc");
+    // A front from code older than in-process dispatch (on the machine this
+    // was written for, a 2.2.0 front no update ever rewrote): its front.json
+    // names its own digest. The stand-in is a fixture, which runs and holds.
+    copy_executable(&fixtures().old, &install.front);
+    edit_json(&root.join("front.json"), |json| {
+        json["digest"] = json!(file_digest(&fixtures().old));
+        json["version"] = json!("1.0.0");
+    });
+    let ready = install.directory.path().join("old-front-ready");
+    let mut holding = OwnedChild::new(
+        command(&install.front, &install.config)
+            .arg("hold")
+            .arg(&ready)
+            .exec_spawn()
+            .unwrap(),
+        install.directory.path(),
+    );
+    await_ready(&ready, &mut holding);
+
+    // That front would spawn the active generation; the generation, reached
+    // that way, replaces the front even though it is running.
+    let trace = install.directory.path().join("trace");
+    let (output, events) = traced(
+        command(&install.pinned, &install.config).arg("--version"),
+        &trace,
+    );
+    success(&output);
+    assert_eq!(events, ["generation", "relinked"]);
+    assert!(holding.0.try_wait().unwrap().is_none());
+    assert_eq!(file_digest(&install.front), file_digest(&install.pinned));
+    assert_eq!(
+        front_record(&install)["digest"],
+        file_digest(&install.pinned)
+    );
+    assert_eq!(front_record(&install)["version"], VERSION);
+    assert_eq!(trash(&install).len(), 1);
+    assert_eq!(front_version(&install), ["in-process"]);
+
+    release(holding, &ready);
+    until(
+        || {
+            front_version(&install);
+            trash(&install).is_empty()
+        },
+        "the old front was never deleted",
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn rollback_to_a_generation_without_relinking_keeps_spawning() {
+    let install = Install::new();
+    let next = install.bundle("next", &fixtures().next, "90.0.0");
+    let newer = install.bundle("newer", &fixtures().newer, "91.0.0");
+    success(&install.apply(&next, false));
+    success(&install.apply(&newer, false));
+    let rollback = command(&install.pinned, &install.config)
+        .args(["update", "--rollback", "previous", "--offline"])
+        .exec_output()
+        .unwrap();
+    success(&rollback);
+    assert_eq!(install.active()["current"]["version"], "90.0.0");
+    // The fixture generation predates in-process dispatch and never relinks:
+    // the front stays this alc and spawns it, which is the old behaviour.
+    let trace = install.directory.path().join("trace");
+    let (output, events) = traced(
+        command(&install.front, &install.config).arg("--version"),
+        &trace,
+    );
+    success(&output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "alc 90.0.0");
+    assert_eq!(events, ["spawn"]);
+    assert_eq!(file_digest(&install.front), file_digest(&install.pinned));
+}
+
+#[cfg(windows)]
+#[test]
+fn concurrent_first_commands_after_an_update_relink_once() {
+    let install = Install::new();
+    // Children waited on in turn: a failure part-way leaves the rest running.
+    let _reap = reap::Reaper::new(install.directory.path());
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    success(&install.apply(&bundle, true));
+    let traces: Vec<_> = (0..4)
+        .map(|index| install.directory.path().join(format!("trace-{index}")))
+        .collect();
+    let children: Vec<_> = traces
+        .iter()
+        .map(|trace| {
+            command(&install.front, &install.config)
+                .arg("--version")
+                .env("ALC_DISPATCH_TRACE", trace)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .exec_spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        success(&output);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!("alc {VERSION}")
+        );
+    }
+    let relinked = traces
+        .iter()
+        .map(|trace| {
+            fs::read_to_string(trace)
+                .unwrap()
+                .lines()
+                .filter(|line| line.ends_with(" relinked"))
+                .count()
+        })
+        .sum::<usize>();
+    // Every one of them either relinked, found it done, or found the lock
+    // taken - and one of them relinked.
+    assert_eq!(relinked, 1);
+    assert_eq!(file_digest(&install.front), file_digest(&second));
+    assert_eq!(front_version(&install), ["in-process"]);
+}
+
+/// A front process that started from the old front and is still on its way to
+/// deciding - image mapped, `main` not reached, which on a slow machine is
+/// seconds - when the new generation relinks: its file is renamed into trash
+/// and the new build's copy put at its path, with `front.json` naming the new
+/// build. The path, the record and the file now at the path all say "the new
+/// generation"; the code running is the old one. It must hand over to the new
+/// generation as a child rather than run in-process as it.
+///
+/// The two builds share a version, so what tells them apart is who does
+/// what: each process's trace lines carry its pid, and the paused process is
+/// the old build's image.
+#[cfg(windows)]
+#[test]
+fn a_front_replaced_while_it_starts_does_not_run_as_the_new_generation() {
+    let install = Install::new();
+    let root = install.front.parent().unwrap().join(".alc");
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    success(&install.apply(&bundle, true));
+    let pinned_second = root
+        .join("generations")
+        .join(file_digest(&second))
+        .join(binary_name());
+
+    // An old-front command, stopped (debug builds only) before it decides.
+    let ready = install.directory.path().join("paused-ready");
+    let paused_trace = install.directory.path().join("paused-trace");
+    let mut paused = OwnedChild::new(
+        command(&install.front, &install.config)
+            .arg("--version")
+            .env("ALC_DISPATCH_PAUSE", &ready)
+            .env("ALC_DISPATCH_TRACE", &paused_trace)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .exec_spawn()
+            .unwrap(),
+        install.directory.path(),
+    );
+    await_ready(&ready, &mut paused);
+    let paused_pid = paused.0.id();
+
+    // The new generation, reached another way, relinks under it.
+    let trace = install.directory.path().join("relink-trace");
+    let (output, events) = traced(
+        command(&pinned_second, &install.config).arg("--version"),
+        &trace,
+    );
+    success(&output);
+    assert_eq!(events, ["generation", "relinked"]);
+    assert_eq!(front_record(&install)["digest"], file_digest(&second));
+    assert_eq!(file_digest(&install.front), file_digest(&second));
+    let moved = trash(&install);
+    assert_eq!(moved.len(), 1, "the paused front was moved aside");
+    assert_eq!(
+        file_digest(&moved[0]),
+        file_digest(&install.pinned),
+        "and it is the old build"
+    );
+
+    // Now let it decide.
+    let mut go = ready.as_os_str().to_owned();
+    go.push(".go");
+    fs::write(PathBuf::from(go), b"").unwrap();
+    let mut stdout = String::new();
+    paused
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    let status = paused.0.wait().unwrap();
+    assert!(status.success(), "{status:?}");
+    assert_eq!(stdout.trim(), format!("alc {VERSION}"));
+
+    let lines = fs::read_to_string(&paused_trace).unwrap();
+    let by = |pid: u32| -> Vec<String> {
+        lines
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(who, _)| *who == pid.to_string())
+            .map(|(_, event)| event.to_owned())
+            .collect()
+    };
+    // The old image never claims the new generation; it hands over, and the
+    // new generation's own executable runs the command.
+    assert_eq!(by(paused_pid), ["spawn"], "{lines}");
+    let others: Vec<_> = lines
+        .lines()
+        .filter(|line| !line.starts_with(&format!("{paused_pid} ")))
+        .map(|line| line.split_once(' ').unwrap().1)
+        .collect();
+    assert_eq!(others, ["generation"], "{lines}");
+}
+
+/// The image proof is trusted only on a volume where the image name was
+/// shown to follow a rename (local NTFS). A front on any other file system
+/// spawns the generation, as before in-process dispatch; the debug-only
+/// `ALC_DISPATCH_FILE_SYSTEM` stands in for that volume.
+#[cfg(windows)]
+#[test]
+fn a_front_on_an_unproven_file_system_spawns() {
+    let install = Install::new();
+    let trace = install.directory.path().join("trace");
+    for file_system in ["exFAT", "FAT32", "ReFS"] {
+        let (output, events) = traced(
+            command(&install.front, &install.config)
+                .arg("--version")
+                .env("ALC_DISPATCH_FILE_SYSTEM", file_system),
+            &trace,
+        );
+        success(&output);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!("alc {VERSION}")
+        );
+        assert_eq!(events, ["spawn", "generation"], "{file_system}");
+    }
+    // The same front on this machine's NTFS: one process.
+    assert_eq!(front_version(&install), ["in-process"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_front_that_cannot_be_moved_keeps_spawning_and_backs_off() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let install = Install::new();
+    let root = install.front.parent().unwrap().join(".alc");
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    success(&install.apply(&bundle, true));
+    // As a scanner that opens the file without delete sharing does: it can
+    // still be run, but neither replaced nor renamed.
+    let scanner = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1) // FILE_SHARE_READ
+        .open(&install.front)
+        .unwrap();
+    assert_eq!(
+        front_version(&install),
+        ["spawn", "generation", "relink-failed"]
+    );
+    assert_eq!(file_digest(&install.front), file_digest(&install.pinned));
+    assert!(root.join("relink-failed").is_file());
+    let leftovers: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("front-stage-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    // Not tried again for a day, and the command still works.
+    assert_eq!(
+        front_version(&install),
+        ["spawn", "generation", "relink-deferred"]
+    );
+    drop(scanner);
+    assert_eq!(
+        front_version(&install),
+        ["spawn", "generation", "relink-deferred"]
+    );
+    // A day later it is.
+    let marker = fs::OpenOptions::new()
+        .write(true)
+        .open(root.join("relink-failed"))
+        .unwrap();
+    marker
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(25 * 60 * 60))
+        .unwrap();
+    drop(marker);
+    assert_eq!(front_version(&install), ["spawn", "generation", "relinked"]);
+    assert!(!root.join("relink-failed").exists());
+    assert_eq!(front_version(&install), ["in-process"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn interrupted_relinks_finish_on_the_next_run() {
+    let install = Install::new();
+    let root = install.front.parent().unwrap().join(".alc");
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    success(&install.apply(&bundle, true));
+    let pinned_second = root
+        .join("generations")
+        .join(file_digest(&second))
+        .join(binary_name());
+
+    // Interrupted while staging: a partial copy is left in .alc.
+    fs::write(root.join("front-stage-0123456789abcdef"), b"partial").unwrap();
+    assert_eq!(front_version(&install), ["spawn", "generation", "relinked"]);
+    assert!(!root.join("front-stage-0123456789abcdef").exists());
+    assert_eq!(file_digest(&install.front), file_digest(&second));
+
+    // Interrupted between moving the front aside and renaming the copy in:
+    // there is no front until the active generation next runs by another path.
+    fs::create_dir_all(root.join("trash")).unwrap();
+    fs::rename(&install.front, root.join("trash/alc-interrupted.exe")).unwrap();
+    edit_json(&root.join("front.json"), |json| {
+        json["digest"] = json!(file_digest(&install.pinned))
+    });
+    let trace = install.directory.path().join("trace");
+    let (output, events) = traced(
+        command(&pinned_second, &install.config).arg("--version"),
+        &trace,
+    );
+    success(&output);
+    assert_eq!(events, ["generation", "relinked"]);
+    assert_eq!(file_digest(&install.front), file_digest(&second));
+    assert!(trash(&install).is_empty());
+
+    // Interrupted after the copy is in place, before front.json: the front is
+    // not recognised, so it spawns, and that run only rewrites front.json.
+    edit_json(&root.join("front.json"), |json| {
+        json["digest"] = json!(file_digest(&install.pinned))
+    });
+    let before = fs::metadata(&install.front).unwrap().modified().unwrap();
+    assert_eq!(front_version(&install), ["spawn", "generation", "relinked"]);
+    assert_eq!(
+        fs::metadata(&install.front).unwrap().modified().unwrap(),
+        before,
+        "the front was copied again"
+    );
+    assert_eq!(front_record(&install)["digest"], file_digest(&second));
+    assert_eq!(front_version(&install), ["in-process"]);
+}
+
+/// The `front-stage-*` files in `.alc`.
+#[cfg(windows)]
+fn stages(root: &Path) -> usize {
+    fs::read_dir(root)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("front-stage-")
+        })
+        .count()
+}
+
+/// `alc doctor` from `executable`, with no agent or developer state of the
+/// machine running the suite. Its stdout.
+#[cfg(windows)]
+fn doctor(install: &Install, executable: &Path, name: &str, fail: Option<&str>) -> String {
+    let config = install.directory.path().join(name);
+    let nothing = install.directory.path().join(format!("{name}-path"));
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&nothing).unwrap();
+    let mut command = command(executable, &config);
+    command
+        .arg("doctor")
+        .env("PATH", &nothing)
+        .env("CLAUDE_CONFIG_DIR", config.join("claude-history"))
+        .env("CODEX_HOME", config.join("codex-history"))
+        .env("ALC_LITELLM_URL", "off");
+    if let Some(fail) = fail {
+        command.env("ALC_RELINK_FAIL", fail);
+    }
+    let output = command.exec_output().unwrap();
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// A relink that put the active generation's copy in place and then could
+/// not write `front.json` (injected, debug builds only) leaves the front's
+/// content right and its record stale. That is a record to repair, not a
+/// failure to back off from: the next command writes the record without
+/// copying, and `update --rollback`, which hashes the front in full, repairs
+/// it rather than refusing with "stable front checksum mismatch".
+#[cfg(windows)]
+#[test]
+fn a_relink_that_could_not_record_the_front_is_repaired_at_once() {
+    let install = Install::new();
+    let root = install.front.parent().unwrap().join(".alc");
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    success(&install.apply(&bundle, true));
+    let pinned_second = root
+        .join("generations")
+        .join(file_digest(&second))
+        .join(binary_name());
+    let trace = install.directory.path().join("trace");
+
+    let (output, events) = traced(
+        command(&pinned_second, &install.config)
+            .arg("--version")
+            .env("ALC_RELINK_FAIL", "record"),
+        &trace,
+    );
+    success(&output);
+    assert_eq!(events, ["generation", "relink-failed"]);
+    assert_eq!(file_digest(&install.front), file_digest(&second));
+    assert_eq!(
+        front_record(&install)["digest"],
+        file_digest(&install.pinned)
+    );
+    assert!(root.join("relink-failed").is_file());
+
+    // The next ordinary command: no back-off, no copy, only the record.
+    let before = fs::metadata(&install.front).unwrap().modified().unwrap();
+    assert_eq!(front_version(&install), ["spawn", "generation", "relinked"]);
+    assert_eq!(
+        fs::metadata(&install.front).unwrap().modified().unwrap(),
+        before,
+        "the front was copied again"
+    );
+    assert_eq!(front_record(&install)["digest"], file_digest(&second));
+    assert!(!root.join("relink-failed").exists());
+    assert_eq!(front_version(&install), ["in-process"]);
+
+    // The same state met by `update --rollback` (run by the generation it
+    // rolls back to, which never relinks the front first): the record is
+    // repaired and the rollback goes ahead.
+    edit_json(&root.join("front.json"), |json| {
+        json["digest"] = json!(file_digest(&install.pinned))
+    });
+    fs::write(root.join("relink-failed"), br#"{"failures":1}"#).unwrap();
+    let rollback = command(&install.pinned, &install.config)
+        .args(["update", "--rollback", "previous", "--offline"])
+        .exec_output()
+        .unwrap();
+    success(&rollback);
+    assert_eq!(
+        install.active()["current"]["digest"],
+        file_digest(&install.pinned)
+    );
+    assert!(!root.join("relink-failed").exists());
+    // The rolled-back generation is the one running: it relinked the front.
+    assert_eq!(file_digest(&install.front), file_digest(&install.pinned));
+    assert_eq!(
+        front_record(&install)["digest"],
+        file_digest(&install.pinned)
+    );
+
+    // Any other mismatch is still refused: a front that is neither what its
+    // record names nor the active generation. Asked of a generation that is
+    // not the active one, so nothing relinks the front first.
+    copy_executable(&fixtures().old, &install.front);
+    edit_json(&root.join("front.json"), |json| {
+        json["digest"] = json!(file_digest(&second))
+    });
+    let refused = command(&pinned_second, &install.config)
+        .args(["update", "--rollback", "previous", "--offline"])
+        .exec_output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("stable front checksum mismatch"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+}
+
+/// A relink that moved the front aside and could neither put the copy in
+/// its place nor move the old front back (injected) leaves no `alc.exe`.
+/// The back-off never applies without a front: the next run of the active
+/// generation by any other path relinks at once - here a credential helper,
+/// which something waits on - and `alc doctor` says the front is missing.
+#[cfg(windows)]
+#[test]
+fn a_relink_that_left_no_front_is_repaired_by_the_next_run() {
+    let install = Install::new();
+    let root = install.front.parent().unwrap().join(".alc");
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    success(&install.apply(&bundle, true));
+    let pinned_second = root
+        .join("generations")
+        .join(file_digest(&second))
+        .join(binary_name());
+    let trace = install.directory.path().join("trace");
+
+    let (output, events) = traced(
+        command(&pinned_second, &install.config)
+            .arg("--version")
+            .env("ALC_RELINK_FAIL", "place"),
+        &trace,
+    );
+    success(&output);
+    assert_eq!(events, ["generation", "relink-failed"]);
+    assert!(!install.front.exists(), "no front is left");
+    assert_eq!(trash(&install).len(), 1, "the old front is in trash");
+    assert_eq!(stages(&root), 0);
+    assert!(root.join("relink-failed").is_file());
+
+    // Doctor, while the relink keeps failing, says so and what to run.
+    let report = doctor(&install, &pinned_second, "doctor-missing", Some("place"));
+    assert!(report.contains("is missing"), "{report}");
+    let generation = format!(r#"generations\{}\alc.exe" --version"#, file_digest(&second));
+    assert!(report.contains(&generation), "{report}");
+    for line in report.lines().filter(|line| line.contains("alc front")) {
+        assert!(
+            !line.contains(r"\\?\"),
+            "paths as a person types them: {line}"
+        );
+    }
+    assert!(report.contains("failed 2 times in a row"), "{report}");
+
+    // The failure is fresh, and the next run is a helper something waits on:
+    // it puts the front back all the same.
+    let config = install.directory.path().join("helper-config");
+    fs::create_dir(&config).unwrap();
+    let (_, events, _) = helper_call(&pinned_second, &config, &trace);
+    assert_eq!(events, ["generation", "relinked"]);
+    assert_eq!(file_digest(&install.front), file_digest(&second));
+    assert_eq!(front_record(&install)["digest"], file_digest(&second));
+    assert!(!root.join("relink-failed").exists());
+    assert_eq!(front_version(&install), ["in-process"]);
+}
+
+/// Bytes a finished child read through file I/O, as Windows counts them.
+#[cfg(windows)]
+fn bytes_read(child: &Child) -> u64 {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Threading::{GetProcessIoCounters, IO_COUNTERS};
+    // SAFETY: an all-zero IO_COUNTERS is a valid value; the handle is the
+    // child's own, open until `child` is dropped.
+    let mut counters: IO_COUNTERS = unsafe { std::mem::zeroed() };
+    let answered = unsafe { GetProcessIoCounters(child.as_raw_handle(), &mut counters) };
+    assert_ne!(answered, 0, "{}", std::io::Error::last_os_error());
+    counters.ReadTransferCount
+}
+
+/// `alc claude-credential`, as Claude Code's `apiKeyHelper` runs it: the
+/// pinned generation's executable with the config directory spelled out.
+/// What it read and what dispatch did.
+#[cfg(windows)]
+fn helper_call(executable: &Path, config: &Path, trace: &Path) -> (Output, Vec<String>, u64) {
+    let _ = fs::remove_file(trace);
+    let mut child = command(executable, config)
+        .arg("--config-dir")
+        .arg(config)
+        .args(["claude-credential", "profile:nowhere"])
+        .env("ALC_DISPATCH_TRACE", trace)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .exec_spawn()
+        .unwrap();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_end(&mut stderr)
+        .unwrap();
+    let status = child.wait().unwrap();
+    let read = bytes_read(&child);
+    let events = fs::read_to_string(trace)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1.to_owned())
+        .collect();
+    (
+        Output {
+            status,
+            stdout,
+            stderr,
+        },
+        events,
+        read,
+    )
+}
+
+/// The relink after an update is an 80 MB copy and a full hash. A credential
+/// helper - which Claude Code waits on before a request - must not be the
+/// command that pays for it: it runs the new generation and leaves the
+/// relink to the next ordinary command, which does it.
+#[cfg(windows)]
+#[test]
+fn a_helper_call_after_an_update_leaves_the_relink_to_the_next_command() {
+    let install = Install::new();
+    let root = install.front.parent().unwrap().join(".alc");
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    success(&install.apply(&bundle, true));
+    let pinned_second = root
+        .join("generations")
+        .join(file_digest(&second))
+        .join(binary_name());
+    let size = fs::metadata(&second).unwrap().len();
+    let front_before = fs::metadata(&install.front).unwrap().modified().unwrap();
+    let record_before = front_record(&install);
+    // An empty configuration of the helper's own: the command answers that
+    // the profile does not exist, which only the generation's code can say.
+    let config = install.directory.path().join("helper-config");
+    fs::create_dir(&config).unwrap();
+    let trace = install.directory.path().join("helper-trace");
+
+    for _ in 0..2 {
+        let (output, events, read) = helper_call(&pinned_second, &config, &trace);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(
+            stderr.contains("no provider profile named 'nowhere'"),
+            "the new generation ran the command: {stderr}"
+        );
+        assert_eq!(events, ["generation", "relink-left"]);
+        eprintln!("the helper call read {read} bytes; the executable is {size}");
+        // Nothing copied, nothing hashed: far less than one executable read.
+        assert!(
+            read < size / 4,
+            "the helper read {read} bytes of a {size}-byte executable"
+        );
+        assert_eq!(
+            fs::metadata(&install.front).unwrap().modified().unwrap(),
+            front_before,
+            "the helper rewrote the front"
+        );
+        assert_eq!(front_record(&install), record_before);
+        assert_eq!(file_digest(&install.front), file_digest(&install.pinned));
+        let stages = fs::read_dir(&root)
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("front-stage-")
+            })
+            .count();
+        assert_eq!(stages, 0);
+        assert!(trash(&install).is_empty());
+    }
+
+    // The next ordinary command relinks, and the one after runs in-process.
+    assert_eq!(front_version(&install), ["spawn", "generation", "relinked"]);
+    assert_eq!(file_digest(&install.front), file_digest(&second));
+    assert_eq!(front_record(&install)["digest"], file_digest(&second));
+    assert_eq!(front_version(&install), ["in-process"]);
+
+    // With no front at all - a relink interrupted between its two renames -
+    // no ordinary command can run, so the helper puts it back.
+    fs::create_dir_all(root.join("trash")).unwrap();
+    fs::rename(&install.front, root.join("trash/alc-interrupted.exe")).unwrap();
+    edit_json(&root.join("front.json"), |json| {
+        json["digest"] = json!(file_digest(&install.pinned))
+    });
+    let (_, events, read) = helper_call(&pinned_second, &config, &trace);
+    eprintln!("the helper call that relinked read {read} bytes");
+    assert_eq!(events, ["generation", "relinked"]);
+    assert!(read >= size, "a relink copies and hashes the executable");
+    assert_eq!(file_digest(&install.front), file_digest(&second));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_pinned_runtime_behaves_the_same_in_process() {
+    let install = Install::new();
+    let config = install.directory.path().join("runtime-config");
+    fs::create_dir(&config).unwrap();
+    let generation = &file_digest(&install.pinned)[..12];
+    let trace = install.directory.path().join("trace");
+    let mut outputs = Vec::new();
+    for executable in [&install.front, &install.pinned] {
+        for runtime in [generation, "legacy"] {
+            let (output, events) = traced(
+                command(executable, &config)
+                    .args(["--config-dir"])
+                    .arg(&config)
+                    .args(["--runtime", runtime, "config", "path"]),
+                &trace,
+            );
+            assert_eq!(
+                events[0],
+                if executable == &install.front {
+                    "in-process"
+                } else {
+                    "generation"
+                }
+            );
+            outputs.push((runtime, output));
+        }
+    }
+    let (front, pinned) = outputs.split_at(2);
+    for ((runtime, front), (_, pinned)) in front.iter().zip(pinned) {
+        success(front);
+        assert_eq!(front.stdout, pinned.stdout, "--runtime {runtime}");
+        assert_eq!(front.stderr, pinned.stderr, "--runtime {runtime}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_development_build_runs_directly() {
+    let directory = tempfile::tempdir().unwrap();
+    let trace = directory.path().join("trace");
+    let (output, events) = traced(
+        command(Path::new(env!("CARGO_BIN_EXE_alc")), directory.path()).arg("--version"),
+        &trace,
+    );
+    success(&output);
+    assert_eq!(events, ["direct"]);
+    let beside = Path::new(env!("CARGO_BIN_EXE_alc"))
+        .parent()
+        .unwrap()
+        .join(".alc");
+    assert!(!beside.exists(), "a development build created {beside:?}");
+}
+
 #[cfg(windows)]
 #[test]
 fn locked_legacy_windows_front_reports_pending_preserves_payload_and_retries_synchronously() {
@@ -948,12 +1963,13 @@ fn locked_legacy_windows_front_reports_pending_preserves_payload_and_retries_syn
     let original = file_digest(&front);
     let config = directory.path().join("config");
     let ready = directory.path().join("ready");
-    let mut holding = OwnedChild(
+    let mut holding = OwnedChild::new(
         command(&front, &config)
             .arg("hold")
             .arg(&ready)
             .exec_spawn()
             .unwrap(),
+        directory.path(),
     );
     await_ready(&ready, &mut holding);
     let output = command(Path::new(env!("CARGO_BIN_EXE_alc")), &config)
@@ -978,7 +1994,7 @@ fn locked_legacy_windows_front_reports_pending_preserves_payload_and_retries_syn
         .join(file_digest(Path::new(env!("CARGO_BIN_EXE_alc"))))
         .join(binary_name());
     assert!(preserved.is_file());
-    drop(holding); // only our own fixture process, never user processes.
+    release(holding, &ready); // only our own fixture process, never user processes.
     let output = command(&preserved, &config)
         .arg("__install")
         .arg("--install-to")

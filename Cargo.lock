@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "all-code"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -52,6 +52,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "libc",
+ "memchr",
  "plotters",
  "portable-pty",
  "predicates",
@@ -64,6 +65,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "siphasher",
+ "socket2",
  "tar",
  "tempfile",
  "tokio",

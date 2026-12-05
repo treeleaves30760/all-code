@@ -9,7 +9,7 @@
 //! `cache_write_5m`/`cache_write_1h`. A selected override scope replaces the bundled
 //! scope, so omitted rates, tiers, or context bands never inherit guessed prices.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
@@ -84,7 +84,7 @@ pub(crate) enum CostStatus {
     Unknown,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct PriceSource {
     pub kind: String,
     pub id: String,
@@ -395,6 +395,49 @@ pub(crate) struct PriceBook {
     entries: Vec<Entry>,
     overrides: Vec<Entry>,
     snapshot_id: String,
+    entry_index: NameIndex,
+    override_index: NameIndex,
+}
+
+/// Which entries carry an exact (provider, name), in book order, so a record
+/// is priced by lookup rather than by scanning every entry. Matching is still
+/// exact: the index only narrows the entries `select_family` then checks.
+#[derive(Debug, Default)]
+struct NameIndex {
+    /// provider -> name -> entry positions.
+    by_name: HashMap<String, HashMap<String, Vec<usize>>>,
+    /// name -> providers that price it.
+    providers: HashMap<String, BTreeSet<String>>,
+}
+
+impl NameIndex {
+    fn new(entries: &[Entry]) -> Self {
+        let mut index = Self::default();
+        for (position, entry) in entries.iter().enumerate() {
+            for name in &entry.names {
+                index
+                    .by_name
+                    .entry(entry.provider.clone())
+                    .or_default()
+                    .entry(name.clone())
+                    .or_default()
+                    .push(position);
+                index
+                    .providers
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(entry.provider.clone());
+            }
+        }
+        index
+    }
+
+    fn get(&self, provider: &str, model: &str) -> &[usize] {
+        self.by_name
+            .get(provider)
+            .and_then(|names| names.get(model))
+            .map_or(&[], Vec::as_slice)
+    }
 }
 
 impl PriceBook {
@@ -471,6 +514,8 @@ impl PriceBook {
         }
         let snapshot_id = format!("{}:sha256:{}", metadata.id, hex_digest(&hasher.finalize()));
         Ok(Self {
+            entry_index: NameIndex::new(&entries),
+            override_index: NameIndex::new(&overrides),
             entries,
             overrides,
             snapshot_id,
@@ -555,6 +600,7 @@ impl PriceBook {
         if validate_entries(&entries).is_err() {
             return self;
         }
+        self.entry_index = NameIndex::new(&entries);
         self.entries = entries;
         self.snapshot_id = format!("{}+litellm-live-{date}:sha256:{hash}", self.snapshot_id);
         self
@@ -586,8 +632,15 @@ impl PriceBook {
             .or_else(|| {
                 (record.source == Source::Codex && record.endpoint.is_none()).then_some("openai")
             });
-        let override_family = override_provider
-            .and_then(|provider| select_family(&self.overrides, provider, model, record));
+        let override_family = override_provider.and_then(|provider| {
+            select_family(
+                &self.overrides,
+                &self.override_index,
+                provider,
+                model,
+                record,
+            )
+        });
         let family = if let Some(family) = override_family {
             estimate.assumptions.push("Exact user override scope replaces bundled rates; unspecified prices remain unknown.".to_owned());
             family
@@ -595,8 +648,14 @@ impl PriceBook {
             let Some(provider) = self.reference_provider(record, model, &mut estimate) else {
                 return estimate;
             };
-            let family = select_family(&self.overrides, provider, model, record)
-                .or_else(|| select_family(&self.entries, provider, model, record));
+            let family = select_family(
+                &self.overrides,
+                &self.override_index,
+                provider,
+                model,
+                record,
+            )
+            .or_else(|| select_family(&self.entries, &self.entry_index, provider, model, record));
             let Some(family) = family else {
                 estimate.reasons.push("no verified price for this exact provider/model; aliases are not fuzzy matched".to_owned());
                 return estimate;
@@ -827,17 +886,12 @@ impl PriceBook {
                     );
                     return None;
                 }
-                if record.source == Source::Claude {
-                    let providers: BTreeSet<_> = self
-                        .entries
-                        .iter()
-                        .filter(|entry| entry.names.contains(model))
-                        .map(|entry| entry.provider.as_str())
-                        .collect();
-                    if providers.len() == 1 {
-                        estimate.assumptions.push("Exact official model alias supplies native API-equivalent reference pricing only; actual provider attribution is still unknown.".to_owned());
-                        return providers.into_iter().next();
-                    }
+                if record.source == Source::Claude
+                    && let Some(providers) = self.entry_index.providers.get(model)
+                    && providers.len() == 1
+                {
+                    estimate.assumptions.push("Exact official model alias supplies native API-equivalent reference pricing only; actual provider attribution is still unknown.".to_owned());
+                    return providers.iter().next().map(String::as_str);
                 }
                 estimate.reasons.push(
                     "provider attribution is unknown and no unique exact native reference exists"
@@ -1034,17 +1088,23 @@ fn validate_entries(entries: &[Entry]) -> Result<()> {
 
 fn select_family<'a>(
     entries: &'a [Entry],
+    index: &NameIndex,
     provider: &str,
     model: &str,
     record: &UsageRecord,
 ) -> Option<Vec<&'a Entry>> {
-    let reference = entries
+    // Every entry that can match names (provider, model), and so does every
+    // member of the matching entry's family; both keep book order.
+    let candidates = index.get(provider, model);
+    let reference = candidates
         .iter()
+        .map(|position| &entries[*position])
         .filter(|entry| entry.matches_identity(provider, model, record))
         .max_by_key(|entry| entry.specificity())?;
     Some(
-        entries
+        candidates
             .iter()
+            .map(|position| &entries[*position])
             .filter(|entry| entry.same_family(reference))
             .collect(),
     )

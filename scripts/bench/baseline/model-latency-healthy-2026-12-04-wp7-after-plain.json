@@ -1,0 +1,210 @@
+{
+  "alc": "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp7\\bin\\alc-wp7.exe",
+  "version": "alc 3.2.0",
+  "mux": null,
+  "trials": 20,
+  "wait_ms": 15000,
+  "poll_ms": 10,
+  "when": "2026-12-04T07:12:48.219Z",
+  "share_pid": 22960,
+  "hub_pid": 6760,
+  "launch_model": "sonnet",
+  "final_model": "Bench 20",
+  "polls": 560,
+  "polls_not_modified": 539,
+  "etag": true,
+  "output": {
+    "n": 20,
+    "min": -0.1,
+    "median": 0.1,
+    "p90": 15.7,
+    "max": 16
+  },
+  "card": {
+    "n": 20,
+    "min": 8.1,
+    "median": 9,
+    "p90": 20.1,
+    "max": 20.3
+  },
+  "card_missing": 0,
+  "poll": {
+    "n": 20,
+    "min": 15.3,
+    "median": 16.4,
+    "p90": 31.4,
+    "max": 32
+  },
+  "poll_missing": 0,
+  "card_minus_output": {
+    "n": 20,
+    "min": 4.1,
+    "median": 8.2,
+    "p90": 8.7,
+    "max": 8.9
+  },
+  "rows": [
+    {
+      "trial": 1,
+      "model": "Bench 1",
+      "output_ms": 15.1,
+      "card_ms": 19.2,
+      "poll_ms": 31.4,
+      "card_minus_output_ms": 4.2
+    },
+    {
+      "trial": 2,
+      "model": "Bench 2",
+      "output_ms": 15,
+      "card_ms": 19.1,
+      "poll_ms": 31.4,
+      "card_minus_output_ms": 4.1
+    },
+    {
+      "trial": 3,
+      "model": "Bench 3",
+      "output_ms": 15.1,
+      "card_ms": 19.4,
+      "poll_ms": 30.9,
+      "card_minus_output_ms": 4.2
+    },
+    {
+      "trial": 4,
+      "model": "Bench 4",
+      "output_ms": 15.8,
+      "card_ms": 20.3,
+      "poll_ms": 31.7,
+      "card_minus_output_ms": 4.4
+    },
+    {
+      "trial": 5,
+      "model": "Bench 5",
+      "output_ms": 15.1,
+      "card_ms": 19.4,
+      "poll_ms": 31.3,
+      "card_minus_output_ms": 4.4
+    },
+    {
+      "trial": 6,
+      "model": "Bench 6",
+      "output_ms": 16,
+      "card_ms": 20.3,
+      "poll_ms": 32,
+      "card_minus_output_ms": 4.2
+    },
+    {
+      "trial": 7,
+      "model": "Bench 7",
+      "output_ms": 15.4,
+      "card_ms": 19.7,
+      "poll_ms": 31.1,
+      "card_minus_output_ms": 4.3
+    },
+    {
+      "trial": 8,
+      "model": "Bench 8",
+      "output_ms": 15.3,
+      "card_ms": 19.6,
+      "poll_ms": 30.8,
+      "card_minus_output_ms": 4.3
+    },
+    {
+      "trial": 9,
+      "model": "Bench 9",
+      "output_ms": 15.7,
+      "card_ms": 20.1,
+      "poll_ms": 31.1,
+      "card_minus_output_ms": 4.4
+    },
+    {
+      "trial": 10,
+      "model": "Bench 10",
+      "output_ms": -0.1,
+      "card_ms": 8.6,
+      "poll_ms": 16.5,
+      "card_minus_output_ms": 8.7
+    },
+    {
+      "trial": 11,
+      "model": "Bench 11",
+      "output_ms": 0.1,
+      "card_ms": 8.1,
+      "poll_ms": 15.5,
+      "card_minus_output_ms": 8
+    },
+    {
+      "trial": 12,
+      "model": "Bench 12",
+      "output_ms": 0.1,
+      "card_ms": 9,
+      "poll_ms": 16,
+      "card_minus_output_ms": 8.9
+    },
+    {
+      "trial": 13,
+      "model": "Bench 13",
+      "output_ms": 0.1,
+      "card_ms": 8.7,
+      "poll_ms": 15.7,
+      "card_minus_output_ms": 8.6
+    },
+    {
+      "trial": 14,
+      "model": "Bench 14",
+      "output_ms": 0.1,
+      "card_ms": 8.5,
+      "poll_ms": 15.8,
+      "card_minus_output_ms": 8.4
+    },
+    {
+      "trial": 15,
+      "model": "Bench 15",
+      "output_ms": 0,
+      "card_ms": 8.9,
+      "poll_ms": 15.5,
+      "card_minus_output_ms": 8.9
+    },
+    {
+      "trial": 16,
+      "model": "Bench 16",
+      "output_ms": 0,
+      "card_ms": 8.7,
+      "poll_ms": 16.3,
+      "card_minus_output_ms": 8.6
+    },
+    {
+      "trial": 17,
+      "model": "Bench 17",
+      "output_ms": 0,
+      "card_ms": 8.7,
+      "poll_ms": 15.7,
+      "card_minus_output_ms": 8.7
+    },
+    {
+      "trial": 18,
+      "model": "Bench 18",
+      "output_ms": 0,
+      "card_ms": 8.5,
+      "poll_ms": 15.3,
+      "card_minus_output_ms": 8.5
+    },
+    {
+      "trial": 19,
+      "model": "Bench 19",
+      "output_ms": 0,
+      "card_ms": 8.5,
+      "poll_ms": 15.4,
+      "card_minus_output_ms": 8.6
+    },
+    {
+      "trial": 20,
+      "model": "Bench 20",
+      "output_ms": 0.1,
+      "card_ms": 8.6,
+      "poll_ms": 15.5,
+      "card_minus_output_ms": 8.5
+    }
+  ],
+  "hub_stop": "exit 0 hub stopped (runtime c55b774e8916)",
+  "left": []
+}

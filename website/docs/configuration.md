@@ -76,7 +76,10 @@ global owner selector for host management, not an account/config override.
 
 The install directory is separate: its full-binary `alc` entry point reads
 adjacent `.alc/active.json` and dispatches to `.alc/generations/<digest>/alc`
-(`alc.exe` on Windows). Generations are retained; do not remove payloads or
+(`alc.exe` on Windows); on Windows the entry point is kept a copy of the active
+generation and runs it in the same process. `.alc` also holds `front.json`,
+`verified.json` (recorded executable digests) and, briefly, `trash/` (replaced
+entry points still running). Generations are retained; do not remove payloads or
 settings a background session still needs. [Updating](./getting-started.md#update)
 explains local bundles, rollback, and one-time migration.
 

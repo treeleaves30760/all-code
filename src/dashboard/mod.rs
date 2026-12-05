@@ -69,7 +69,18 @@ impl Drop for Screen {
 
 thread_local! {
     /// Where this thread's report text goes while a view is loading it.
-    static SINK: RefCell<Option<Sender<String>>> = const { RefCell::new(None) };
+    // The initializer is already `const { .. }`. Clippy 0.1.96 (Rust 1.96)
+    // reports `missing_const_for_thread_local` for every `const { .. }`
+    // thread_local - on the whole macro and with no suggestion - while a
+    // genuinely non-const one gets the span and a `const { .. }` fix, so this
+    // is the lint's false positive, not a missed const. `allow` rather than
+    // `expect`: a toolchain without the bug would fail the gate on an unmet
+    // expectation. Scoped to this one item, which can be seen to be const.
+    #[allow(
+        clippy::missing_const_for_thread_local,
+        reason = "false positive on an initializer that is already const"
+    )]
+    static SINK:RefCell<Option<Sender<String>>> = const { RefCell::new(None) };
 }
 
 /// Writes report text: to the view loading it on this thread, else stdout.

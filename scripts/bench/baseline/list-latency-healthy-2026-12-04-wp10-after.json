@@ -1,0 +1,616 @@
+{
+  "alc": "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\bin\\alc-after.exe",
+  "trials": 20,
+  "poll_ms": 5,
+  "when": "2026-12-04T14:50:58.782Z",
+  "spawn_start": {
+    "command": "cmd.exe /c exit (node spawnSync)",
+    "n": 15,
+    "min": 16,
+    "median": 16.6,
+    "p90": 17.5,
+    "p95": 22.2,
+    "max": 22.2
+  },
+  "rows": [
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w01",
+      "hub_ms": 383.5,
+      "dom_ms": 382.4,
+      "latency_ms": -1.1,
+      "latency_hi_ms": 8.4
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w01=bench-1",
+      "hub_ms": 31.2,
+      "dom_ms": 31,
+      "latency_ms": -0.2,
+      "latency_hi_ms": 15.2
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w01",
+      "hub_ms": 172.4,
+      "dom_ms": 158,
+      "latency_ms": -14.4,
+      "latency_hi_ms": 2.2
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w02",
+      "hub_ms": 368.3,
+      "dom_ms": 367.4,
+      "latency_ms": -1,
+      "latency_hi_ms": 7
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w02=bench-2",
+      "hub_ms": 31.5,
+      "dom_ms": 31.2,
+      "latency_ms": -0.3,
+      "latency_hi_ms": 15.2
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w02",
+      "hub_ms": 154.9,
+      "dom_ms": 141.8,
+      "latency_ms": -13.1,
+      "latency_hi_ms": 3.3
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w03",
+      "hub_ms": 365.5,
+      "dom_ms": 364.7,
+      "latency_ms": -0.8,
+      "latency_hi_ms": 7.8
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w03=bench-3",
+      "hub_ms": 47.8,
+      "dom_ms": 34.1,
+      "latency_ms": -13.7,
+      "latency_hi_ms": 2.4
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w03",
+      "hub_ms": 140.8,
+      "dom_ms": 126.3,
+      "latency_ms": -14.5,
+      "latency_hi_ms": 2.1
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w04",
+      "hub_ms": 366.8,
+      "dom_ms": 366,
+      "latency_ms": -0.9,
+      "latency_hi_ms": 5.3
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w04=bench-4",
+      "hub_ms": 47.2,
+      "dom_ms": 32.8,
+      "latency_ms": -14.4,
+      "latency_hi_ms": 1.6
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w04",
+      "hub_ms": 128.4,
+      "dom_ms": 127.5,
+      "latency_ms": -0.9,
+      "latency_hi_ms": 4.8
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w05",
+      "hub_ms": 359,
+      "dom_ms": 358.3,
+      "latency_ms": -0.7,
+      "latency_hi_ms": 15.7
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w05=bench-5",
+      "hub_ms": 31.5,
+      "dom_ms": 31.8,
+      "latency_ms": 0.3,
+      "latency_hi_ms": 16.3
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w05",
+      "hub_ms": 150.6,
+      "dom_ms": 149.2,
+      "latency_ms": -1.4,
+      "latency_hi_ms": 7.8
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w06",
+      "hub_ms": 389.3,
+      "dom_ms": 375.4,
+      "latency_ms": -14,
+      "latency_hi_ms": 2.4
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w06=bench-6",
+      "hub_ms": 47.2,
+      "dom_ms": 31.2,
+      "latency_ms": -16,
+      "latency_hi_ms": 1
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w06",
+      "hub_ms": 108.2,
+      "dom_ms": 106.9,
+      "latency_ms": -1.2,
+      "latency_hi_ms": 11.3
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w07",
+      "hub_ms": 356.3,
+      "dom_ms": 355.7,
+      "latency_ms": -0.6,
+      "latency_hi_ms": 13.3
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w07=bench-7",
+      "hub_ms": 30.9,
+      "dom_ms": 31.3,
+      "latency_ms": 0.3,
+      "latency_hi_ms": 16.5
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w07",
+      "hub_ms": 150.9,
+      "dom_ms": 149.8,
+      "latency_ms": -1.1,
+      "latency_hi_ms": 8.1
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w08",
+      "hub_ms": 362.3,
+      "dom_ms": 362.4,
+      "latency_ms": 0.1,
+      "latency_hi_ms": 16.7
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w08=bench-8",
+      "hub_ms": 47.3,
+      "dom_ms": 34,
+      "latency_ms": -13.3,
+      "latency_hi_ms": 3
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w08",
+      "hub_ms": 119.6,
+      "dom_ms": 118.9,
+      "latency_ms": -0.7,
+      "latency_hi_ms": 9.9
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w09",
+      "hub_ms": 359,
+      "dom_ms": 358.7,
+      "latency_ms": -0.3,
+      "latency_hi_ms": 16
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w09=bench-9",
+      "hub_ms": 31.2,
+      "dom_ms": 31.8,
+      "latency_ms": 0.6,
+      "latency_hi_ms": 16.3
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w09",
+      "hub_ms": 151.3,
+      "dom_ms": 150.5,
+      "latency_ms": -0.8,
+      "latency_hi_ms": 8
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w10",
+      "hub_ms": 404.4,
+      "dom_ms": 390.5,
+      "latency_ms": -13.9,
+      "latency_hi_ms": 2.9
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w10=bench-10",
+      "hub_ms": 46.9,
+      "dom_ms": 32.2,
+      "latency_ms": -14.7,
+      "latency_hi_ms": 2
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w10",
+      "hub_ms": 103.7,
+      "dom_ms": 103.1,
+      "latency_ms": -0.6,
+      "latency_hi_ms": 9.4
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w11",
+      "hub_ms": 383,
+      "dom_ms": 382.2,
+      "latency_ms": -0.8,
+      "latency_hi_ms": 8.1
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w11=bench-11",
+      "hub_ms": 46.9,
+      "dom_ms": 32,
+      "latency_ms": -14.9,
+      "latency_hi_ms": 1.5
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w11",
+      "hub_ms": 126.1,
+      "dom_ms": 125.4,
+      "latency_ms": -0.7,
+      "latency_hi_ms": 15.2
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w12",
+      "hub_ms": 373.8,
+      "dom_ms": 373.1,
+      "latency_ms": -0.7,
+      "latency_hi_ms": 15.5
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w12=bench-12",
+      "hub_ms": 29.9,
+      "dom_ms": 30.1,
+      "latency_ms": 0.2,
+      "latency_hi_ms": 14.7
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w12",
+      "hub_ms": 150.8,
+      "dom_ms": 150.1,
+      "latency_ms": -0.7,
+      "latency_hi_ms": 11.3
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w13",
+      "hub_ms": 359.6,
+      "dom_ms": 359.1,
+      "latency_ms": -0.5,
+      "latency_hi_ms": 15.3
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w13=bench-13",
+      "hub_ms": 29.4,
+      "dom_ms": 29.6,
+      "latency_ms": 0.2,
+      "latency_hi_ms": 14.4
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w13",
+      "hub_ms": 152.8,
+      "dom_ms": 151.8,
+      "latency_ms": -1,
+      "latency_hi_ms": 12.3
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w14",
+      "hub_ms": 372.6,
+      "dom_ms": 372.3,
+      "latency_ms": -0.3,
+      "latency_hi_ms": 15.4
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w14=bench-14",
+      "hub_ms": 29.7,
+      "dom_ms": 30.4,
+      "latency_ms": 0.7,
+      "latency_hi_ms": 15
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w14",
+      "hub_ms": 152.9,
+      "dom_ms": 151.8,
+      "latency_ms": -1.1,
+      "latency_hi_ms": 10.8
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w15",
+      "hub_ms": 370.3,
+      "dom_ms": 367.4,
+      "latency_ms": -2.9,
+      "latency_hi_ms": 3.1
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w15=bench-15",
+      "hub_ms": 47.5,
+      "dom_ms": 33.9,
+      "latency_ms": -13.7,
+      "latency_hi_ms": 2.7
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w15",
+      "hub_ms": 123.1,
+      "dom_ms": 122,
+      "latency_ms": -1.1,
+      "latency_hi_ms": 12.4
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w16",
+      "hub_ms": 358.2,
+      "dom_ms": 357.9,
+      "latency_ms": -0.3,
+      "latency_hi_ms": 15.2
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w16=bench-16",
+      "hub_ms": 31.5,
+      "dom_ms": 30.9,
+      "latency_ms": -0.6,
+      "latency_hi_ms": 15.1
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w16",
+      "hub_ms": 149.7,
+      "dom_ms": 149.3,
+      "latency_ms": -0.5,
+      "latency_hi_ms": 9.3
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w17",
+      "hub_ms": 359.8,
+      "dom_ms": 359.1,
+      "latency_ms": -0.7,
+      "latency_hi_ms": 15.9
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w17=bench-17",
+      "hub_ms": 36.1,
+      "dom_ms": 35.2,
+      "latency_ms": -0.9,
+      "latency_hi_ms": 5.2
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w17",
+      "hub_ms": 149,
+      "dom_ms": 148,
+      "latency_ms": -0.9,
+      "latency_hi_ms": 7.8
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w18",
+      "hub_ms": 367.4,
+      "dom_ms": 366.5,
+      "latency_ms": -0.9,
+      "latency_hi_ms": 8.5
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w18=bench-18",
+      "hub_ms": 30.1,
+      "dom_ms": 30.5,
+      "latency_ms": 0.5,
+      "latency_hi_ms": 15.1
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w18",
+      "hub_ms": 172.8,
+      "dom_ms": 159.6,
+      "latency_ms": -13.2,
+      "latency_hi_ms": 2.4
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w19",
+      "hub_ms": 366.3,
+      "dom_ms": 365.6,
+      "latency_ms": -0.7,
+      "latency_hi_ms": 8
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w19=bench-19",
+      "hub_ms": 31.7,
+      "dom_ms": 32.9,
+      "latency_ms": 1.1,
+      "latency_hi_ms": 17.1
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w19",
+      "hub_ms": 172.2,
+      "dom_ms": 158.1,
+      "latency_ms": -14.1,
+      "latency_hi_ms": 2.3
+    },
+    {
+      "kind": "new",
+      "key": "new:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w20",
+      "hub_ms": 364.9,
+      "dom_ms": 363.8,
+      "latency_ms": -1.1,
+      "latency_hi_ms": 5.1
+    },
+    {
+      "kind": "renamed",
+      "key": "name:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w20=bench-20",
+      "hub_ms": 47.7,
+      "dom_ms": 34.5,
+      "latency_ms": -13.2,
+      "latency_hi_ms": 2.8
+    },
+    {
+      "kind": "ended",
+      "key": "exited:C:\\Users\\User\\AppData\\Local\\Temp\\claude\\s\\931545230300\\scratchpad\\alc-wp10-run\\final-list-after\\work\\w20",
+      "hub_ms": 126.5,
+      "dom_ms": 125.5,
+      "latency_ms": -1,
+      "latency_hi_ms": 15.7
+    }
+  ],
+  "new": {
+    "latency": {
+      "n": 20,
+      "min": -14,
+      "median": -0.7,
+      "p90": -0.3,
+      "p95": -0.3,
+      "max": 0.1
+    },
+    "latency_hi": {
+      "n": 20,
+      "min": 2.4,
+      "median": 8.5,
+      "p90": 15.9,
+      "p95": 16,
+      "max": 16.7
+    },
+    "missing": 0
+  },
+  "renamed": {
+    "latency": {
+      "n": 20,
+      "min": -16,
+      "median": -0.4,
+      "p90": 0.6,
+      "p95": 0.7,
+      "max": 1.1
+    },
+    "latency_hi": {
+      "n": 20,
+      "min": 1,
+      "median": 14.6,
+      "p90": 16.3,
+      "p95": 16.5,
+      "max": 17.1
+    },
+    "missing": 0
+  },
+  "ended": {
+    "latency": {
+      "n": 20,
+      "min": -14.5,
+      "median": -1,
+      "p90": -0.7,
+      "p95": -0.6,
+      "max": -0.5
+    },
+    "latency_hi": {
+      "n": 20,
+      "min": 2.1,
+      "median": 8.7,
+      "p90": 12.4,
+      "p95": 15.2,
+      "max": 15.7
+    },
+    "missing": 0
+  },
+  "all": {
+    "latency": {
+      "n": 60,
+      "min": -16,
+      "median": -0.9,
+      "p90": 0.2,
+      "p95": 0.5,
+      "max": 1.1
+    },
+    "latency_hi": {
+      "n": 60,
+      "min": 1,
+      "median": 8.9,
+      "p90": 15.9,
+      "p95": 16.3,
+      "max": 17.1
+    }
+  },
+  "reconnect": {
+    "sockets_closed": 1,
+    "rename_exit": 0,
+    "hub_knew_ms": 34,
+    "page_showed_ms": 254
+  },
+  "idle_visible": {
+    "seconds": 30,
+    "state": "visible",
+    "total": 7,
+    "by_path": {
+      "/api/web": 7
+    }
+  },
+  "idle_hidden": {
+    "seconds": 30,
+    "state": "hidden",
+    "total": 0,
+    "by_path": {}
+  },
+  "idle_back": {
+    "state": "visible",
+    "total": 3,
+    "by_path": {
+      "/api/sessions": 1,
+      "/api/web": 2
+    }
+  },
+  "version": "alc 3.2.0",
+  "hub_pid": 37160,
+  "chrome": "Chrome/158.0.8127.108",
+  "hub_stop": "exit 0 hub stopped (runtime 23a294699b91)",
+  "left": [],
+  "stops": [],
+  "left_after_stop": [],
+  "spawn_end": {
+    "command": "cmd.exe /c exit (node spawnSync)",
+    "n": 15,
+    "min": 15,
+    "median": 15.7,
+    "p90": 17.5,
+    "p95": 22.4,
+    "max": 22.4
+  }
+}

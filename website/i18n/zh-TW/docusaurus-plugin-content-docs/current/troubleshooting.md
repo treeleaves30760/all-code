@@ -316,7 +316,8 @@ host／session 可以繼續跑。即使是有量測的失敗／取消或沒有 u
 請用 2.0.1 以上的安裝器建立穩定入口。舊入口被鎖住時會明確失敗，保留已驗證 payload
 供重試，不排程新 finalizer、不殺行程，也不切換 active。等舊行程自然結束，
 或改用另一個 `ALC_INSTALL_DIR` 並排安裝，明確呼叫該路徑。完成首次建立後，
-更新只啟用 manifest，不替換入口。
+更新只啟用 manifest，不替換入口；Windows 上新世代第一次執行時才把入口換成自己的
+副本（見[更新](./getting-started.md#更新)）。
 
 ## 本機更新 bundle 驗證失敗
 
@@ -347,8 +348,11 @@ bundle 裡的腳本；請為此平台取得新的已驗證 bundle。驗證失敗
 
 `--mux` 讓 agent 跑在 pairmux 裡，需要 PATH 上有 **1.10.0 以上**的 pairmux，或
 `ALC_PAIRMUX` 指定的執行檔。完全找不到時，alc 會直接說，並附上安裝指令；找到的版本
-太舊時，它會說 `` pairmux X.Y.Z is at … but `--mux` needs 1.10.0 or newer ``。照當初
-安裝的方式安裝或升級，然後開一個新的終端機：
+太舊時，它會說 `` `--mux` needs pairmux 1.10.0 or newer, and the pairmux alc found is X.Y.Z, at … ``，
+後面接著能修好這個安裝的那一個指令：用 uv 裝的是 `uv tool upgrade pairmux`，Homebrew
+cask 是 `brew upgrade --cask pairmux`，其他來源是 `uv tool install --force pairmux`；
+若是 `ALC_PAIRMUX` 指定的，則是把 `ALC_PAIRMUX` 指向較新的版本。安裝或升級後，開一個
+新的終端機：
 
 ```sh
 uv tool install pairmux                                  # or: uv tool upgrade pairmux
@@ -356,7 +360,7 @@ brew install --cask treeleaves30760/pairmux/pairmux      # macOS (or: brew upgra
 ```
 
 或使用 [pairmux.treeleaves30760.com](https://pairmux.treeleaves30760.com) 上的安裝器。
-`alc doctor` 的 **pairmux** 那一列會告訴你找到哪一版，`alc --dry-run --share --mux <agent>`
+`alc doctor` 的 **pairmux** 那一列會告訴你找到哪一版、在哪裡，以及同樣的修法，`alc --dry-run --share --mux <agent>`
 則會印出一行 `mux:`，說明 session 能不能啟動。不想裝的話，拿掉 `--mux` 就好，
 [遠端控制](./remote-control.md)不靠它也能用，只是尺寸會是你終端機的，頁面則把 agent
 的畫面縮放到放得下。
@@ -365,6 +369,18 @@ brew install --cask treeleaves30760/pairmux/pairmux      # macOS (or: brew upgra
 
 這個 hub 是較舊、還不認得 `--mux` 的 alc 啟動的。等它的 session 都結束後執行
 `alc hub stop` 再試一次，或拿掉這個旗標。
+
+## `--mux` session 很久才出現，或一直沒出現
+
+`--mux` 啟動的每一步都在等某個 pairmux 指令——`pairmux version`、`pairmux new`
+（它同時會啟動這個 session 的伺服器）、hub 自己的 attach，以及失敗時的
+`pairmux kill`——而每一步都有上限：短的 30 秒，`pairmux new` 90 秒，停止 60 秒。
+超過上限的那一步會被停掉，`alc --share --mux` 會印出是哪一步，而不是一直等下去。
+等了五秒之後，alc 會說它在等，並說 hub 的日誌在哪裡：runtime 的 run 目錄裡的
+`hub.log`（訊息裡有完整路徑）。hub 會在那裡為 `--mux` 啟動的每一步寫一行花了多久，
+五秒後還在跑的步驟也寫一行，每次失敗的啟動和原因也都寫下來——所以很慢或卡住的
+啟動事後可以讀回來。日誌只有 alc 和 pairmux 自己的訊息，絕不包含啟動的環境變數或
+參數，大小維持在約半 MB。
 
 ## 輸出裡的機密資料
 
@@ -385,6 +401,17 @@ profile、模型清單來源、一行說明其他 agent 透過 `alc mcp agy` 把
 [本機模型](./local-models.md)），檢查 `--mux` 會用到的 pairmux，以及遠端控制的
 現況 —— 最後印出一份問題摘要，每一項都附上修法；只要找到其中一個問題，就會以
 非零狀態結束。
+
+較慢的檢查（Codex 的版本與登入、每台本機模型伺服器、pairmux）會同時進行，報告仍
+依上述順序印出，所以 `doctor` 花的時間約等於最慢的那一項，而不是全部加總。
+沒在執行的本機伺服器，查一下幾乎不花時間：在 Windows 上，連到本機一個沒人監聽的
+連接埠，通常要重試兩秒才會被拒絕；alc 詢問時不做這些重試，答案約一毫秒就回來。
+有在執行、只是回應慢的伺服器，仍有完整的逾時時間。用本機設定檔啟動 agent 時會先向
+伺服器詢問 context window，也是一樣。
+`doctor` 也會完整重新雜湊執行中的 alc 執行檔：一般指令最多採信已記錄的雜湊一天，
+而且只在檔案大小、各時間戳與識別都沒變的期間（見[更新](./getting-started.md#更新)），
+而 `doctor` 與 `alc update`、`--rollback` 一樣，是從頭檢查是否不符的地方。不符時，
+「Agent binaries」底下的 `alc` 會是失敗列並附上處理方式，`doctor` 以 1 結束。
 
 ## `provider '…' falls back to '…', which cannot be used`
 

@@ -47,7 +47,8 @@ PATH，Windows 則會。支援 Windows PowerShell 5.1 與 PowerShell 7，包含
 安裝器驗證 payload，再執行 alc 內部安裝交易。`alc` 仍是完整執行檔的穩定入口，
 旁邊的 `.alc/active.json` 選定 `.alc/generations/<digest>/alc`（Windows 為
 `alc.exe`）。完成首次遷移後，後續啟用只切換 manifest，不替換 Windows 鎖住的
-入口。請把旁邊的 `.alc` 目錄與入口一起保留。
+入口（之後由新啟用的世代把它移開、換成自己的副本，見[更新](#更新)）。請把旁邊的
+`.alc` 目錄與入口一起保留。
 
 ### 選用的 pairmux 補裝
 
@@ -183,6 +184,22 @@ alc update --rollback previous --offline
 執行中的世代不會跟著新的 active 選擇走；helper 與 daemon 使用雜湊釘住的
 執行檔路徑。
 
+Windows 上啟動行程的成本高，因此入口會保持為目前啟用世代的副本，由
+`.alc/front.json` 記錄是哪一個；這樣的入口直接以該世代的身分執行指令，不再多啟動
+第二個行程。更新或 rollback 之後的第一個指令仍經過舊入口；接著新啟用的世代會把
+入口換成自己的副本，仍在執行中的舊入口則移到 `.alc/trash`，等沒有行程在用之後由
+後續指令清掉。入口無法替換時（例如被掃毒程式佔住），指令仍經由第二個行程正常運作，
+一天後再重試。比這個行為更舊的世代不會替換入口，所以 rollback 到這種世代之後，
+指令又會是兩個行程。macOS 與 Linux 本來就原地替換入口行程，沒有改變。
+
+每個指令都會用 SHA-256 摘要核對選定的執行檔。結果記在 `.alc/verified.json`，以
+檔案大小、寫入時間、檔案識別，以及 Windows 上的 NTFS 變更時間（一般工具改不回去）
+為鍵；之後的指令在這些都沒變、而且紀錄未滿一天之前直接採信，滿一天就重新完整雜湊。
+常駐好幾天的行程（例如 hub）也遵守同一條規則。`alc update`、`--rollback` 與
+`alc doctor` 一律完整雜湊，`doctor` 會把不符顯示為失敗列並說明處理方式。這份紀錄防
+的是損毀與不小心的改寫，不是本來就能寫入安裝目錄的程式：連所有時間戳都改回去的竄
+改，會在一天內的下一次完整雜湊被發現，而不是下一個指令。
+
 既有前景／背景／共享 session 與舊 host 不會被重啟或 drain。新啟動使用自己
 世代的 hub／橋接。Runtime 檔放在 `<config>/run/g/<shortid>` 命名空間，legacy
 保留 `<config>/run`。真實 provider 設定、憑證、共享政策與用量帳本仍共用。
@@ -224,7 +241,8 @@ alc --runtime legacy hub stop --drain
 舊 2.0.0 updater，尤其 Windows 的退出後 finalizer，無法被下載的 2.0.1 payload
 追溯修復。請用 2.0.1 以上的安裝器建立穩定入口。Unix 的首次操作可以原子替換舊入口；
 Windows 若鎖住入口，新交易會以錯誤結束，保留驗證過的 payload 供重試，不啟用、
-不殺使用者行程，也不排程新的 finalizer。後續切換 manifest 不覆寫入口。
+不殺使用者行程，也不排程新的 finalizer。後續切換 manifest 不覆寫入口；Windows 上
+之後由啟用的世代把它移開再替換，見[更新](#更新)。
 
 等舊行程自然結束後重試，或用不同的 `ALC_INSTALL_DIR` 並排安裝，明確呼叫該路徑。
 待處理不等於完成；不要只為了更新而停止執行中的工作。

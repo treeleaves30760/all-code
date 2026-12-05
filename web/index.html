@@ -275,6 +275,16 @@
           <div>
             <h1 id="usageHeading" class="page-title"></h1>
             <p id="usageSub" class="page-sub"></p>
+            <!-- How current the figures below are, in words: the age keeps
+                 counting, and "Not current" / "Could not refresh" /
+                 "refreshing…" say what the dot's colour also says. Read
+                 on demand; state changes are announced by the live region
+                 beside it, not every second of the count. -->
+            <p id="usageFresh" class="status fresh" data-state="none" hidden>
+              <span class="status-dot" aria-hidden="true"></span>
+              <span id="usageFreshText"></span>
+            </p>
+            <span id="usageFreshSay" class="sr-only" role="status" aria-live="polite"></span>
           </div>
           <div id="rangePick" class="segmented" role="radiogroup"></div>
         </div>

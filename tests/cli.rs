@@ -11,27 +11,47 @@ use std::thread;
 /// deadline the same bug is a failure with output attached.
 const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 
+#[path = "support/reap.rs"]
+mod reap;
+
 fn alc(temp: &tempfile::TempDir) -> Command {
+    alc_in(temp.path())
+}
+
+/// `alc` for a config directory given by path, for a guard that outlives
+/// the borrow of its `TempDir`.
+fn alc_in(config: &std::path::Path) -> Command {
     let mut command = Command::cargo_bin("alc").expect("alc binary");
-    command.env("ALC_CONFIG_DIR", temp.path());
+    command.env("ALC_CONFIG_DIR", config);
     // These compatibility fixtures exercise the original singleton paths.
     // Mixed-generation ownership is covered by runtime_hosts.rs.
     command.args(["--runtime", "legacy"]);
     // Reports can read native histories. Never discover a developer's sessions.
-    command.env("CLAUDE_CONFIG_DIR", temp.path().join("claude-history"));
-    command.env("CODEX_HOME", temp.path().join("codex-history"));
+    command.env("CLAUDE_CONFIG_DIR", config.join("claude-history"));
+    command.env("CODEX_HOME", config.join("codex-history"));
     // Never fetch LiteLLM's live price map from a test.
     command.env("ALC_LITELLM_URL", "off");
     // Never read the login of the machine running the suite: no keyring, and
     // agy's fallback file is one this test owns (absent unless it writes it).
     // alc honours both only in debug builds, which is what cargo_bin runs.
     command.env("ALC_AGY_NO_KEYRING", "1");
-    command.env("ALC_AGY_CREDENTIAL_FILE", temp.path().join("agy-login"));
+    command.env("ALC_AGY_CREDENTIAL_FILE", config.join("agy-login"));
     // Which bridge a run uses changes the models it offers and what it calls
     // its adapter, so a developer who has been exercising the native one must
     // not see different results from CI.
     command.timeout(COMMAND_TIMEOUT);
     command
+}
+
+/// Stops the hub a test starts under `temp`, and anything else it left
+/// running there, however the test ends - a hub start that timed out, or an
+/// assertion between start and stop, included (`reap`). Declare it after
+/// `temp`, so it runs before the directory is removed.
+fn hub_guard(temp: &tempfile::TempDir) -> reap::Reaper {
+    let config = temp.path().to_owned();
+    reap::Reaper::new(temp.path()).stop_with(move || {
+        let _ = alc_in(&config).args(["hub", "stop"]).output();
+    })
 }
 
 fn serve_once(body: String) -> (String, thread::JoinHandle<()>) {
@@ -710,6 +730,99 @@ fn a_dry_run_without_pairmux_names_the_install() {
         .stdout(predicate::str::contains("drop the flag"));
 }
 
+/// A pairmux that answers `version` with `version`, and does nothing else.
+fn stub_pairmux(dir: &std::path::Path, version: &str) -> std::path::PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    #[cfg(windows)]
+    {
+        let path = dir.join("pairmux.cmd");
+        std::fs::write(&path, format!("@echo {version}\r\n")).unwrap();
+        path
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("pairmux");
+        std::fs::write(&path, format!("#!/bin/sh\necho {version}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+}
+
+/// A pairmux too old for `--mux` is named with its version and where it is,
+/// next to the version needed and the one thing that fixes it - at launch
+/// (here through `--dry-run`, which resolves it the same way) and in
+/// `alc doctor`.
+#[test]
+fn a_pairmux_too_old_says_what_was_found_where_and_how_to_fix_it() {
+    let temp = tempfile::tempdir().unwrap();
+    // Named by ALC_PAIRMUX: the fix is the variable, not an upgrade.
+    let named = stub_pairmux(&temp.path().join("named"), "1.7.0");
+    let named_text = named.display().to_string();
+    alc(&temp)
+        .env("OPENROUTER_API_KEY", "key-for-this-test-only")
+        .env("ALC_PAIRMUX", &named)
+        .args(["--openrouter", "--share", "--mux", "--dry-run", "opencode"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("mux: WOULD FAIL"))
+        .stdout(predicate::str::contains(format!(
+            "the pairmux alc found is 1.7.0, at {named_text} (named by ALC_PAIRMUX)"
+        )))
+        .stdout(predicate::str::contains("needs pairmux 1.10.0 or newer"))
+        .stdout(predicate::str::contains(
+            "Point ALC_PAIRMUX at pairmux 1.10.0 or newer",
+        ));
+    alc(&temp)
+        .env("ALC_PAIRMUX", &named)
+        .args(["doctor"])
+        .assert()
+        .stdout(predicate::str::contains(format!(
+            "1.7.0 at {named_text} · `--mux` needs 1.10.0 or newer · point ALC_PAIRMUX at a newer pairmux"
+        )));
+
+    // Found on PATH, where uv installed it: uv upgrades it.
+    let bin = temp.path().join("uv-bin");
+    let on_path = stub_pairmux(&bin, "1.7.0");
+    let tools = temp.path().join("uv-tools");
+    std::fs::create_dir_all(tools.join("pairmux")).unwrap();
+    std::fs::write(tools.join("pairmux").join("uv-receipt.toml"), "").unwrap();
+    let uv = |command: &mut assert_cmd::Command| {
+        command
+            .env("PATH", &bin)
+            .env_remove("ALC_PAIRMUX")
+            .env("UV_TOOL_DIR", &tools)
+            .env("UV_TOOL_BIN_DIR", &bin);
+    };
+    let mut launch = alc(&temp);
+    uv(&mut launch);
+    launch
+        .env("OPENROUTER_API_KEY", "key-for-this-test-only")
+        .args(["--openrouter", "--share", "--mux", "--dry-run", "opencode"])
+        .assert()
+        .success()
+        // `.cmd` or `.CMD`, as PATH lookup spells it on Windows.
+        .stdout(predicate::str::contains(format!(
+            "the pairmux alc found is 1.7.0, at {}",
+            on_path.with_extension("").display()
+        )))
+        .stdout(predicate::str::contains(
+            "Run `uv tool upgrade pairmux`, then retry.",
+        ));
+    let mut doctor = alc(&temp);
+    uv(&mut doctor);
+    doctor
+        .args(["doctor"])
+        .assert()
+        .stdout(predicate::str::contains(format!(
+            "1.7.0 at {}",
+            on_path.with_extension("").display()
+        )))
+        .stdout(predicate::str::contains(
+            " · `--mux` needs 1.10.0 or newer · run `uv tool upgrade pairmux`",
+        ));
+}
+
 /// `trailing_var_arg` hands everything after the first agent argument to the
 /// agent, so `alc claude "review this" --mux` would otherwise send the flag
 /// to the model as prompt text. Every spelling is alc's own.
@@ -969,6 +1082,7 @@ fn ephemeral_remote(temp: &tempfile::TempDir) {
 #[test]
 fn the_page_link_is_recoverable_after_it_scrolls_away() {
     let temp = tempfile::tempdir().unwrap();
+    let _hub = hub_guard(&temp);
     ephemeral_remote(&temp);
     alc(&temp).args(["hub", "start"]).assert().success();
 
@@ -993,6 +1107,7 @@ fn the_page_link_is_recoverable_after_it_scrolls_away() {
 #[test]
 fn a_tunnel_hostname_is_offered_as_a_link_too() {
     let temp = tempfile::tempdir().unwrap();
+    let _hub = hub_guard(&temp);
     ephemeral_remote(&temp);
     alc(&temp)
         .args(["remote", "allow-host", "box.tail1a2b.ts.net"])
@@ -1047,6 +1162,7 @@ fn status_for_host(port: u16, host: &str) -> String {
 #[test]
 fn an_allowed_host_reaches_a_running_hub_without_a_restart() {
     let temp = tempfile::tempdir().unwrap();
+    let _hub = hub_guard(&temp);
     ephemeral_remote(&temp);
     alc(&temp).args(["hub", "start"]).assert().success();
     let port = page_port(&temp);
@@ -1075,6 +1191,7 @@ fn an_allowed_host_reaches_a_running_hub_without_a_restart() {
 #[test]
 fn a_piped_qr_prints_exactly_what_url_prints() {
     let temp = tempfile::tempdir().unwrap();
+    let _hub = hub_guard(&temp);
     ephemeral_remote(&temp);
     alc(&temp).args(["hub", "start"]).assert().success();
 
@@ -1178,6 +1295,7 @@ fn session_commands_explain_themselves_when_no_hub_is_running() {
 #[test]
 fn a_hub_starts_answers_and_stops() {
     let temp = tempfile::tempdir().unwrap();
+    let _hub = hub_guard(&temp);
     ephemeral_remote(&temp);
 
     alc(&temp)
@@ -1212,6 +1330,7 @@ fn a_hub_starts_answers_and_stops() {
 #[test]
 fn concurrent_starts_produce_exactly_one_hub() {
     let temp = tempfile::tempdir().unwrap();
+    let _hub = hub_guard(&temp);
     ephemeral_remote(&temp);
 
     let handles: Vec<_> = (0..4)
@@ -2725,6 +2844,149 @@ fn usage_reports_every_codex_login_when_two_profiles_name_two_homes() {
         .stdout(predicate::str::contains("codex-work"));
 }
 
+/// The parse cache changes nothing in the report: a cold run, a warm run and
+/// a `--no-cache` run print the same statistics, and the cache lives in the
+/// config directory.
+#[test]
+fn usage_statistics_are_the_same_with_and_without_the_parse_cache() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage-native");
+    let projects = temp.path().join("claude-history/projects/demo");
+    let sessions = temp.path().join("codex-history/sessions/2026");
+    std::fs::create_dir_all(&projects).expect("claude dir");
+    std::fs::create_dir_all(&sessions).expect("codex dir");
+    std::fs::copy(
+        fixtures.join("claude/primary.jsonl"),
+        projects.join("a.jsonl"),
+    )
+    .expect("copy");
+    std::fs::copy(
+        fixtures.join("claude-malformed.jsonl"),
+        projects.join("b.jsonl"),
+    )
+    .expect("copy");
+    std::fs::copy(
+        fixtures.join("codex-legacy.jsonl"),
+        sessions.join("a.jsonl"),
+    )
+    .expect("copy");
+    std::fs::copy(
+        fixtures.join("codex-requests.jsonl"),
+        sessions.join("b.jsonl"),
+    )
+    .expect("copy");
+
+    let statistics = |extra: &[&str]| {
+        let output = alc(&temp)
+            .args(["usage", "--offline", "--json"])
+            .args(extra)
+            .output()
+            .expect("run usage");
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+        report["statistics"].clone()
+    };
+    let cold = statistics(&[]);
+    // One file per source, named for the format and this build.
+    let caches: Vec<String> = std::fs::read_dir(temp.path().join("cache"))
+        .expect("cache dir")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    for source in ["claude", "codex"] {
+        let prefix = format!("usage-{source}.v3.");
+        assert_eq!(
+            caches
+                .iter()
+                .filter(|name| name.starts_with(&prefix) && name.ends_with(".bin"))
+                .count(),
+            1,
+            "{caches:?}"
+        );
+    }
+    assert!(cold["records"].as_u64().expect("records") > 0, "{cold}");
+    assert_eq!(statistics(&[]), cold);
+    assert_eq!(statistics(&["--no-cache"]), cold);
+    assert_eq!(statistics(&[]), cold);
+}
+
+/// Each login's quota is asked for at the same time, not one after another.
+///
+/// The stand-in holds every request until a second one has arrived (or three
+/// seconds pass, well inside the eight-second quota timeout), and records how
+/// many it held at once. One login at a time can never have two waiting.
+#[test]
+fn usage_asks_every_login_at_once() {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir().expect("temp dir");
+    let first = codex_home(temp.path(), "me@example.com");
+    let second = codex_home(temp.path(), "work@example.com");
+    alc(&temp).args(["config", "init"]).assert().success();
+    for (name, home) in [("codex", &first), ("codex-work", &second)] {
+        alc(&temp)
+            .args([
+                "config",
+                "upsert",
+                name,
+                "--kind",
+                "codex",
+                "--codex-home",
+                home.to_str().expect("utf-8 path"),
+            ])
+            .assert()
+            .success();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake quota server");
+    let address = listener.local_addr().expect("fake quota address");
+    // (requests arrived, requests waiting now, most waiting at once)
+    let state = Arc::new((Mutex::new((0_usize, 0_usize, 0_usize)), Condvar::new()));
+    let server_state = Arc::clone(&state);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                continue;
+            };
+            let state = Arc::clone(&server_state);
+            thread::spawn(move || {
+                read_request(&mut stream);
+                let (lock, arrived) = &*state;
+                let mut counts = lock.lock().expect("server state");
+                counts.0 += 1;
+                counts.1 += 1;
+                counts.2 = counts.2.max(counts.1);
+                arrived.notify_all();
+                let (mut counts, _) = arrived
+                    .wait_timeout_while(counts, Duration::from_secs(3), |counts| counts.0 < 2)
+                    .expect("server state");
+                counts.1 -= 1;
+                drop(counts);
+                respond(
+                    stream,
+                    "200 OK",
+                    r#"{"plan_type":"plus","rate_limit":{"allowed":true,"limit_reached":false,
+                        "primary_window":{"used_percent":63,"limit_window_seconds":18000,"reset_after_seconds":7800}},
+                        "credits":{"has_credits":false,"unlimited":false}}"#,
+                );
+            });
+        }
+    });
+
+    alc(&temp)
+        .env("ALC_USAGE_API_BASE", format!("http://{address}"))
+        .env("ALC_ASCII", "1")
+        .args(["usage", "--provider", "codex"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("me@example.com"))
+        .stdout(predicate::str::contains("work@example.com"));
+    let counts = state.0.lock().expect("server state");
+    assert_eq!(counts.0, 2, "each login is asked exactly once");
+    assert_eq!(counts.2, 2, "both logins were asked at the same time");
+}
+
 #[test]
 fn usage_reads_a_claude_login_from_the_directory_a_profile_pins() {
     let temp = tempfile::tempdir().expect("temp dir");
@@ -2904,12 +3166,15 @@ fn a_dry_run_records_no_launch() {
 
 /// Stops a bridge a test started, however the test ends: a detached process
 /// outliving its test would hold the temporary directory open on Windows and
-/// linger on every platform.
+/// linger on every platform. What `bridge stop` does not end - a bridge that
+/// never answered, its children - is killed (`reap`).
 struct StopTheBridge<'a>(&'a tempfile::TempDir);
 
 impl Drop for StopTheBridge<'_> {
     fn drop(&mut self) {
         let _ = alc(self.0).args(["bridge", "stop"]).output();
+        // Dropping it is what reaps.
+        drop(reap::Reaper::new(self.0.path()));
     }
 }
 
