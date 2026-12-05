@@ -206,7 +206,7 @@ Edit `mods/my-prompts/mod.json` to give it a name, then `mod.js`:
 alc.define('my-prompts', (mod) => {
   const send = (text) => {
     if (!alc.current()) return alc.toast('Open a session first', 'warn');
-    if (alc.type(text)) alc.key('\r');
+    alc.submit(text);
   };
 
   // A button on the key bar under the terminal.
@@ -348,7 +348,7 @@ alc.define('counter', (mod) => {
 | `alc.sessions()` / `alc.current()` | session cards / the open one |
 | `alc.open(target)` | `sessions`, `usage`, `settings`, a mod tab, or `session:<id>` |
 | `alc.api('/api/…')` | the page's JSON routes: sessions, usage, usage history, web, caps |
-| `alc.type(text)` / `alc.key(data)` | paste into / send raw bytes to the open session |
+| `alc.type(text)` / `alc.submit(text)` / `alc.key(data)` | paste into / paste and press Enter in / send raw bytes to the open session |
 | `alc.toast(text, level)` | `info`, `warn` or `error` |
 | `alc.h(tag, props, ...children)` | a small element builder |
 | `alc.settings()` / `alc.theme()` | the settings in effect / `{id, mode}` |

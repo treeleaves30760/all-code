@@ -51,6 +51,7 @@ mod scrub;
 mod server;
 mod session;
 mod settings;
+mod submit;
 mod tunnel;
 mod utf8;
 mod web;

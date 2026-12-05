@@ -1384,6 +1384,21 @@ test('every string the page uses exists, and every string is used', () => {
   assert.deepEqual(unused, [], 'defined but never used');
 });
 
+/* ------------------------------------------------------------- composer */
+
+/* The send button submits: the frame asks the hub to press Enter after the
+ * text, rather than carrying an '\r' of its own (Codex takes an Enter that
+ * close behind a paste for a line break in it), and the text goes as typed. */
+test('the send button asks the hub to submit the text it pastes', () => {
+  assert.equal(typeof core.promptFrame, 'function');
+  assert.deepEqual(core.promptFrame('Reply with ALPHA', true), { t: 'paste', data: 'Reply with ALPHA', submit: true });
+  assert.deepEqual(core.promptFrame('two\nlines\n', true), { t: 'paste', data: 'two\nlines\n', submit: true });
+  // `alc.type`: a paste and nothing more.
+  assert.deepEqual(core.promptFrame('just paste', false), { t: 'paste', data: 'just paste' });
+  for (const empty of ['', null, undefined]) assert.equal(core.promptFrame(empty, true), null);
+  assert.ok(!JSON.stringify(core.promptFrame('x', true)).includes('\\r'));
+});
+
 /* ------------------------------------------------------ away from desk */
 
 /* The quick actions are key presses, and exactly these three: a phone

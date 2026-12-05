@@ -49,6 +49,11 @@ pub(crate) enum ClientFrame {
     /// multi-line prompt does not submit itself line by line.
     Paste {
         data: String,
+        /// Press Enter after it, once the agent has taken the text
+        /// (`Session::submit`): the page's send button. Not simply an `\r`
+        /// at the end, which Codex takes for a line break in the paste.
+        #[serde(default)]
+        submit: bool,
     },
     Resize {
         cols: u16,

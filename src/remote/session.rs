@@ -14,10 +14,13 @@
 //! read or write its own value, and nothing else is taken while one is.
 //! `fanout` takes its own lock internally and must never be held while any
 //! of the above is. Nothing here may take two of these in the other order.
+//! `submitter` is held while input is written (the pty's writer, the
+//! `--mux` input queue) and never while any lock above is; the submit thread
+//! takes `output_watch` and `vt` one at a time, never together.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -37,6 +40,7 @@ use crate::remote::pty::{PtyCommand, PtyHost};
 use crate::remote::ring::SeqRing;
 use crate::remote::screen::{ModeScanner, semicolon_colours};
 use crate::remote::scrub::SecretScrubber;
+use crate::remote::submit;
 use crate::remote::utf8::Utf8Chunker;
 use crate::remote::wire::{
     ExitInfo, NoticeLevel, OP_OUTPUT, OP_SNAPSHOT, ServerFrame, SessionCard, SessionState,
@@ -294,6 +298,45 @@ impl ScreenSignal {
     }
 }
 
+/// When the agent last printed, for a submit waiting to press Enter
+/// (`Session::submit`). The pump pays one atomic load per chunk while nobody
+/// waits; while somebody does, a lock and a wake-up.
+#[derive(Debug, Default)]
+struct OutputWatch {
+    waiting: AtomicUsize,
+    /// The last output while somebody waited, and how many chunks so far.
+    last: Mutex<(Option<Instant>, u64)>,
+    cond: std::sync::Condvar,
+}
+
+impl OutputWatch {
+    fn mark(&self) {
+        if self.waiting.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        if let Ok(mut last) = self.last.lock() {
+            last.0 = Some(Instant::now());
+            last.1 += 1;
+        }
+        self.cond.notify_all();
+    }
+}
+
+/// Input that arrived while a submit was between its text and its Enter,
+/// delivered in order right after that Enter.
+#[derive(Debug)]
+enum Held {
+    Bytes(Vec<u8>),
+    Submit(String),
+}
+
+/// Whether a submit is in flight, and what waits behind it.
+#[derive(Debug, Default)]
+struct Submitter {
+    busy: bool,
+    held: std::collections::VecDeque<Held>,
+}
+
 /// Paces the screen watcher's reads: up to `SCREEN_BURST` at once, then one
 /// per `SCREEN_POLL` (a token bucket). However the output is shaped - one
 /// long stream, or a spinner repainting every 80 ms - reads average no more
@@ -415,6 +458,16 @@ pub(crate) struct Session {
     /// A `--mux` session's keystrokes on their way to `pairmux send`,
     /// delivered by a worker of the session's own (`input`).
     input: Option<Arc<InputQueue>>,
+    /// A submit between its text and its Enter holds every other input
+    /// back until the Enter is written (`submit`), so nothing typed
+    /// meanwhile lands inside the prompt. `submitted` wakes a caller of
+    /// `input_confirmed` waiting for that.
+    submitter: Mutex<Submitter>,
+    submitted: std::sync::Condvar,
+    /// Output times for a waiting submit.
+    output_watch: OutputWatch,
+    /// This session, for the thread a submit runs on.
+    me: std::sync::OnceLock<Weak<Session>>,
     seq: AtomicU64,
     warned_clipboard: AtomicBool,
     /// Set by the pump when its pty closes, so `Session::start` can tell a
@@ -532,6 +585,10 @@ impl Session {
                 ))
             }),
             mux,
+            submitter: Mutex::new(Submitter::default()),
+            submitted: std::sync::Condvar::new(),
+            output_watch: OutputWatch::default(),
+            me: std::sync::OnceLock::new(),
             killing: Mutex::new(None),
             nudge: Mutex::new(false),
             nudged: std::sync::Condvar::new(),
@@ -542,6 +599,7 @@ impl Session {
             guards: Mutex::new(Some(guards)),
             list: std::sync::OnceLock::new(),
         });
+        let _ = session.me.set(Arc::downgrade(&session));
 
         let pump = Arc::clone(&session);
         thread::Builder::new()
@@ -901,6 +959,7 @@ impl Session {
                 seq
             };
             self.screen.mark();
+            self.output_watch.mark();
             self.fanout
                 .broadcast(Frame::Binary(encode_binary(OP_OUTPUT, seq, &masked)));
         }
@@ -1469,7 +1528,23 @@ impl Session {
     /// every viewer, as a failed `send` always was; an error here means the
     /// session has ended. Past `input::CAPACITY` bytes waiting, this waits
     /// for room rather than drop anything.
+    ///
+    /// While a submit waits for its Enter (`submit`), the bytes are held and
+    /// delivered, in order, right after that Enter.
     pub(crate) fn input(&self, data: &[u8]) -> Result<()> {
+        let Ok(mut submitter) = self.submitter.lock() else {
+            anyhow::bail!("the session has ended");
+        };
+        if submitter.busy {
+            submitter.held.push_back(Held::Bytes(data.to_vec()));
+            return Ok(());
+        }
+        // Under the lock, so a submit's flush cannot overtake it.
+        self.deliver(data)
+    }
+
+    /// `input` without the hold: what the submit thread itself writes.
+    fn deliver(&self, data: &[u8]) -> Result<()> {
         match self.input.as_ref() {
             Some(queue) => queue
                 .push(data.to_vec(), Ack::Notify)
@@ -1479,8 +1554,18 @@ impl Session {
     }
 
     /// `input`, returning once the bytes have reached the agent - or failed
-    /// to, with why - for a caller that acts on the answer.
+    /// to, with why - for a caller that acts on the answer. Behind a submit
+    /// in flight, it waits for that submit's Enter first.
     pub(crate) fn input_confirmed(&self, data: &[u8]) -> Result<()> {
+        let Ok(mut submitter) = self.submitter.lock() else {
+            anyhow::bail!("the session has ended");
+        };
+        while submitter.busy {
+            submitter = match self.submitted.wait(submitter) {
+                Ok(submitter) => submitter,
+                Err(_) => anyhow::bail!("the session has ended"),
+            };
+        }
         let Some(queue) = self.input.as_ref() else {
             return self.pty.write(data);
         };
@@ -1488,6 +1573,24 @@ impl Session {
         queue
             .push(data.to_vec(), Ack::Wait(reply))
             .map_err(|_| anyhow::anyhow!("the session has ended"))?;
+        // Queued in order; the wait for pairmux need not hold anybody up.
+        drop(submitter);
+        Self::outcome(&outcome)
+    }
+
+    /// `deliver`, returning once the bytes have reached the agent.
+    fn deliver_confirmed(&self, data: &[u8]) -> Result<()> {
+        let Some(queue) = self.input.as_ref() else {
+            return self.pty.write(data);
+        };
+        let (reply, outcome) = std::sync::mpsc::sync_channel(1);
+        queue
+            .push(data.to_vec(), Ack::Wait(reply))
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?;
+        Self::outcome(&outcome)
+    }
+
+    fn outcome(outcome: &std::sync::mpsc::Receiver<Result<(), String>>) -> Result<()> {
         match outcome.recv() {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(anyhow::anyhow!(error)),
@@ -1502,6 +1605,12 @@ impl Session {
     /// Markers and text are one write, so nothing another viewer types can
     /// land between them.
     pub(crate) fn paste(&self, data: &str) -> Result<()> {
+        self.input(&self.pasted(data))
+    }
+
+    /// `data` as a paste is written: in bracketed-paste markers when the
+    /// agent has that mode on.
+    fn pasted(&self, data: &str) -> Vec<u8> {
         let bracketed = self
             .modes
             .lock()
@@ -1512,10 +1621,145 @@ impl Session {
             pasted.extend_from_slice(b"\x1b[200~");
             pasted.extend_from_slice(data.as_bytes());
             pasted.extend_from_slice(b"\x1b[201~");
-            self.input(&pasted)
+            pasted
         } else {
-            self.input(data.as_bytes())
+            data.as_bytes().to_vec()
         }
+    }
+
+    /// Sends composed text and submits it: the page's send button. The text
+    /// goes as `paste` does; the Enter follows once the agent has taken the
+    /// text (`submit::enter_due`), which is what Codex needs - an Enter
+    /// right behind a paste is a line break in it to Codex. Line breaks at
+    /// the end of the text are dropped, so the Enter is the only one.
+    ///
+    /// Returns at once; a thread of the session's own does the waiting, so
+    /// the page's connection keeps writing output meanwhile. Whatever is
+    /// typed or sent before the Enter is written waits for it and follows
+    /// in order (`input`), another submit included.
+    pub(crate) fn submit(&self, data: &str) -> Result<()> {
+        let text = submit::trimmed(data).to_owned();
+        let Ok(mut submitter) = self.submitter.lock() else {
+            anyhow::bail!("the session has ended");
+        };
+        if submitter.busy {
+            submitter.held.push_back(Held::Submit(text));
+            return Ok(());
+        }
+        let Some(me) = self.me.get().and_then(Weak::upgrade) else {
+            anyhow::bail!("the session has ended");
+        };
+        submitter.busy = true;
+        drop(submitter);
+        let started = thread::Builder::new()
+            .name(format!("alc-submit-{}", self.id))
+            .spawn(move || me.run_submits(text));
+        if let Err(error) = started {
+            self.end_submits();
+            return Err(error).context("failed to start the session's send thread");
+        }
+        Ok(())
+    }
+
+    /// Submits `text`, then delivers what was held meanwhile, submitting
+    /// each held prompt in its turn, until nothing is left.
+    fn run_submits(self: Arc<Self>, mut text: String) {
+        'next: loop {
+            if self.submit_one(&text).is_err() {
+                self.notify(NoticeLevel::Error, "the agent is no longer accepting input");
+            }
+            let Ok(mut submitter) = self.submitter.lock() else {
+                return;
+            };
+            while let Some(held) = submitter.held.pop_front() {
+                match held {
+                    Held::Bytes(bytes) => {
+                        if self.deliver(&bytes).is_err() {
+                            self.notify(
+                                NoticeLevel::Error,
+                                "the agent is no longer accepting input",
+                            );
+                        }
+                    }
+                    Held::Submit(next) => {
+                        text = next;
+                        continue 'next;
+                    }
+                }
+            }
+            submitter.busy = false;
+            drop(submitter);
+            self.submitted.notify_all();
+            return;
+        }
+    }
+
+    /// Marks no submit in flight, delivering what was held.
+    fn end_submits(&self) {
+        if let Ok(mut submitter) = self.submitter.lock() {
+            submitter.busy = false;
+            for held in std::mem::take(&mut submitter.held) {
+                let _ = match held {
+                    Held::Bytes(bytes) => self.deliver(&bytes),
+                    Held::Submit(text) => self.deliver(&self.pasted(&text)),
+                };
+            }
+        }
+        self.submitted.notify_all();
+    }
+
+    /// One prompt: its text, the wait `submit::enter_due` decides, Enter.
+    fn submit_one(&self, text: &str) -> Result<()> {
+        let needle = submit::needle(text);
+        let echoes = |rows: Option<Vec<String>>| match (&needle, rows) {
+            (Some(needle), Some(rows)) => submit::count(&rows, needle),
+            _ => 0,
+        };
+        let before = echoes(needle.as_ref().and_then(|_| self.visible_rows()));
+
+        let watch = &self.output_watch;
+        watch.waiting.fetch_add(1, Ordering::AcqRel);
+        struct Waiting<'a>(&'a AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let _waiting = Waiting(&watch.waiting);
+        let start = watch.last.lock().map(|last| last.1).unwrap_or(0);
+
+        if !text.is_empty() {
+            self.deliver_confirmed(&self.pasted(text))?;
+        }
+        let written = Instant::now();
+        loop {
+            let Ok((last, chunks)) = watch.last.lock().map(|last| *last) else {
+                break;
+            };
+            // Only output since the text went in can be its echo.
+            let output = (chunks > start).then_some(last).flatten();
+            let echoed =
+                output.is_some() && needle.is_some() && echoes(self.visible_rows()) > before;
+            let seen = submit::Seen {
+                written,
+                last_output: output,
+                echoed,
+            };
+            let Some(due) = submit::enter_due(seen, Instant::now()) else {
+                break;
+            };
+            let Ok(guard) = watch.last.lock() else {
+                break;
+            };
+            if guard.1 != chunks {
+                continue;
+            }
+            let wait = due.saturating_duration_since(Instant::now());
+            if watch.cond.wait_timeout(guard, wait).is_err() {
+                break;
+            }
+        }
+        self.deliver(b"\r")
     }
 
     /// Puts the session at a browser viewer's size, if that viewer holds it
@@ -2754,5 +2998,222 @@ mod mux_handover {
         }
         assert!(!alive(), "the agent outlived a session that never started");
         assert!(live.mux.probe(&found.binary).is_none());
+    }
+}
+
+/// The page's send button against a stand-in that takes input the way Codex
+/// does: an Enter that comes within `STUB_WINDOW` of the text before it is a
+/// line break in that text, not a submit. The stand-in is this test binary
+/// itself, run again as the agent (`codex_like_stub`), so it reads real key
+/// events through the platform's terminal (ConPTY on Windows) like Codex.
+#[cfg(test)]
+mod submit_stub {
+    use super::*;
+    use std::ffi::OsString;
+    use std::io::Write;
+
+    const STUB_ENV: &str = "ALC_TEST_CODEX_LIKE_STUB";
+    /// Codex holds a burst for about 100 ms before it draws it (measured on
+    /// 0.171.0); the stand-in does the same.
+    const STUB_WINDOW: Duration = Duration::from_millis(100);
+
+    /// The stand-in agent. Does nothing in an ordinary test run.
+    #[test]
+    fn codex_like_stub() {
+        if std::env::var_os(STUB_ENV).is_none() {
+            return;
+        }
+        use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+        let _ = crossterm::terminal::enable_raw_mode();
+        let mut out = std::io::stdout();
+        let _ = write!(out, "\x1b[?2004hstub ready\r\n");
+        let _ = out.flush();
+        let mut buffer = String::new();
+        let mut last: Option<Instant> = None;
+        let mut drawn = true;
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while Instant::now() < deadline {
+            if !event::poll(Duration::from_millis(5)).unwrap_or(false) {
+                // The burst is over: draw what was typed, as Codex does.
+                if !drawn && last.is_some_and(|at| at.elapsed() >= STUB_WINDOW) {
+                    let _ = write!(out, "\r\x1b[2K> {}", buffer.replace('\n', "\\n"));
+                    let _ = out.flush();
+                    drawn = true;
+                }
+                continue;
+            }
+            match event::read() {
+                Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => match key.code {
+                    KeyCode::Char(c) => {
+                        buffer.push(c);
+                        last = Some(Instant::now());
+                        drawn = false;
+                    }
+                    KeyCode::Enter if last.is_some_and(|at| at.elapsed() < STUB_WINDOW) => {
+                        buffer.push('\n');
+                        last = Some(Instant::now());
+                        drawn = false;
+                    }
+                    KeyCode::Enter => {
+                        let _ = write!(
+                            out,
+                            "\r\x1b[2KSUBMITTED[{}]\r\n",
+                            buffer.replace('\n', "\\n")
+                        );
+                        let _ = out.flush();
+                        buffer.clear();
+                        last = None;
+                        drawn = true;
+                    }
+                    _ => {}
+                },
+                Ok(Event::Paste(text)) => {
+                    buffer.push_str(&text);
+                    last = Some(Instant::now());
+                    drawn = false;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    struct Running(Arc<Session>);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+        }
+    }
+
+    fn screen(session: &Session) -> String {
+        session.visible_rows().unwrap_or_default().join("\n")
+    }
+
+    fn wait_for(session: &Session, what: &str, within: Duration) -> Option<Duration> {
+        let started = Instant::now();
+        while started.elapsed() < within {
+            if screen(session).contains(what) {
+                return Some(started.elapsed());
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        None
+    }
+
+    /// A plain session running the stand-in, ready for input. Generous
+    /// waits: a process start can take seconds on a loaded Windows machine.
+    fn stub() -> Running {
+        let mut spec = LaunchSpec::for_test();
+        spec.agent = Agent::Codex;
+        spec.args = [
+            "--exact",
+            "remote::session::submit_stub::codex_like_stub",
+            "--nocapture",
+            "--test-threads=1",
+            "--quiet",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        spec.env.insert(STUB_ENV.into(), "1".into());
+        let program = std::env::current_exe().unwrap();
+        let command = PtyCommand::agent(&program, &spec);
+        let session = Session::start(
+            SessionSpec {
+                id: "codex-SUBMITST01".to_owned(),
+                name: "codex@test".to_owned(),
+                cols: 100,
+                rows: 12,
+                scrollback_bytes: 64 * 1024,
+                permission: PermState::unknown(),
+            },
+            command,
+            spec,
+            &std::env::temp_dir(),
+            SessionGuards::none(),
+            None,
+        )
+        .unwrap();
+        let running = Running(session);
+        assert!(
+            wait_for(&running.0, "stub ready", Duration::from_secs(60)).is_some(),
+            "the stand-in did not start: {}",
+            screen(&running.0)
+        );
+        running
+    }
+
+    /// The stand-in models the defect: text and Enter back to back (what a
+    /// page sending `\r` right after its paste would do) leave the text in
+    /// the input line with a line break, and nothing is submitted.
+    #[test]
+    fn an_enter_right_behind_the_text_is_a_line_break_to_codex() {
+        let running = stub();
+        let session = &running.0;
+        session.paste("hello from the page").unwrap();
+        session.input(b"\r").unwrap();
+        assert!(
+            wait_for(session, "hello from the page\\n", Duration::from_secs(10)).is_some(),
+            "{}",
+            screen(session)
+        );
+        thread::sleep(Duration::from_millis(300));
+        assert!(
+            !screen(session).contains("SUBMITTED"),
+            "{}",
+            screen(session)
+        );
+    }
+
+    /// The send button: the text, then one Enter once the agent has it.
+    #[test]
+    fn submit_sends_the_text_and_then_one_enter() {
+        let running = stub();
+        let session = &running.0;
+        let started = Instant::now();
+        session.submit("hello from the page\n").unwrap();
+        let took = wait_for(
+            session,
+            "SUBMITTED[hello from the page]",
+            Duration::from_secs(10),
+        )
+        .map(|_| started.elapsed());
+        assert!(took.is_some(), "not submitted: {}", screen(session));
+        eprintln!("submitted after {took:?}");
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            screen(session).matches("SUBMITTED").count(),
+            1,
+            "{}",
+            screen(session)
+        );
+    }
+
+    /// What is typed while a submit waits for its Enter lands after that
+    /// Enter, in order, and a second submit gets its own Enter.
+    #[test]
+    fn input_during_a_submit_waits_for_its_enter() {
+        let running = stub();
+        let session = &running.0;
+        session.submit("first prompt here").unwrap();
+        session.input(b"typed ").unwrap();
+        session.submit("second prompt here").unwrap();
+        assert!(
+            wait_for(
+                session,
+                "SUBMITTED[typed second prompt here]",
+                Duration::from_secs(10)
+            )
+            .is_some(),
+            "{}",
+            screen(session)
+        );
+        let shown = screen(session);
+        let first = shown.find("SUBMITTED[first prompt here]");
+        assert!(first.is_some(), "{shown}");
+        assert!(
+            first < shown.find("SUBMITTED[typed second prompt here]"),
+            "{shown}"
+        );
     }
 }

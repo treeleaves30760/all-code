@@ -12,7 +12,7 @@ alc.define('quick-prompts', (mod) => {
 
   function send(text) {
     if (!alc.current()) return alc.toast(zh ? '請先開啟 session' : 'Open a session first', 'warn');
-    if (alc.type(text)) alc.key('\r');
+    alc.submit(text);
     return undefined;
   }
 
@@ -63,7 +63,8 @@ alc.define('quick-prompts', (mod) => {
         disabled: !alc.canType,
         onclick: () => {
           if (!alc.current()) return alc.toast(zh ? '請先開啟 session' : 'Open a session first', 'warn');
-          if (alc.type(prompt.text) && ctx.options.enter) alc.key('\r');
+          if (ctx.options.enter) alc.submit(prompt.text);
+          else alc.type(prompt.text);
           return undefined;
         },
       }, prompt.label))));

@@ -202,6 +202,7 @@ alc.define('my-mod', (mod) => {
 | `alc.api(path)` | authenticated `GET` of a same-origin JSON route (see Routes) |
 | `alc.toast(text, level)` | a short message; level `info` (default), `warn`, `error` |
 | `alc.type(text)` | paste text into the open session; returns `false` if it could not |
+| `alc.submit(text)` | paste text and press Enter after it, once the agent has the text (what the send button does); returns `false` if it could not. Use it rather than `type` then `key('\r')`: Codex takes an Enter right behind a paste for a line break |
 | `alc.key(data)` | send raw bytes to the open session (`'\r'`, `'\x1b'`, `'\x03'`) |
 | `alc.h(tag, props, ...children)` | small DOM helper: `alc.h('button', {class: 'btn', onclick}, 'Go')` |
 | `alc.settings()` | a copy of `settings.json` as loaded |

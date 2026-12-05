@@ -2291,11 +2291,15 @@ fn apply(session: &Session, viewer: u64, frame: ClientFrame, grade: Grade) -> bo
                 session.notify(NoticeLevel::Error, "the agent is no longer accepting input");
             }
         }
-        ClientFrame::Paste { data } => {
+        ClientFrame::Paste { data, submit } => {
             if !operator {
                 return false;
             }
-            if session.paste(&data).is_err() {
+            let sent = match submit {
+                true => session.submit(&data),
+                false => session.paste(&data),
+            };
+            if sent.is_err() {
                 session.notify(NoticeLevel::Error, "the agent is no longer accepting input");
             }
         }

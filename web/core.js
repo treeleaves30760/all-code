@@ -2614,6 +2614,20 @@
     return changed.sort();
   }
 
+  /* ------------------------------------------------------------- composer */
+
+  /* The frame that sends a composed prompt. One paste, not a stream of
+   * keystrokes: a mobile IME rewrites what it has already emitted, which a
+   * raw terminal cannot take back. With `submit` the hub presses Enter after
+   * it - not an '\r' appended here, which Codex reads as a line break inside
+   * the paste: the hub waits until the agent has taken the text. Null when
+   * there is nothing to send. */
+  function promptFrame(text, submit) {
+    const data = String(text == null ? '' : text);
+    if (!data) return null;
+    return submit ? { t: 'paste', data, submit: true } : { t: 'paste', data };
+  }
+
   /* ------------------------------------------------------ away from desk */
 
   /* What a phone does most while the agent works: answer what it asked.
@@ -2732,6 +2746,7 @@
     STRINGS,
     QUICK_ACTIONS,
     createQuickGate,
+    promptFrame,
     dictationSupport,
     dictationLang,
     mergeDictation,

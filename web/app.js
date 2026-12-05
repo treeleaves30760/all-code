@@ -2364,11 +2364,11 @@
     // A recognizer still listening would write its last words back into
     // the box this is about to clear.
     stopDictation();
-    const text = el.compose.value;
-    if (!text) return;
-    // One paste, not a stream of keystrokes: a mobile IME rewrites what it
-    // has already emitted, which a raw terminal cannot take back.
-    if (!send({ t: 'paste', data: text })) {
+    // The text and then Enter: the button submits the prompt
+    // (core.promptFrame says why the hub, not the page, presses the Enter).
+    const frame = core.promptFrame(el.compose.value, true);
+    if (!frame) return;
+    if (!send(frame)) {
       // Keep what was written: silently clearing the box loses a prompt the
       // user may have spent a minute on.
       toast(connection.value === 'ended' ? T.ended : T.reconnecting, 'warn');

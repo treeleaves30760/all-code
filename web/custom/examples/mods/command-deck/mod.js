@@ -38,7 +38,8 @@ alc.define('command-deck', (mod) => {
           class: 'btn small deck-cmd',
           disabled: !alc.canType || !!card.exit,
           onclick: () => {
-            if (alc.type(cmd) && ctx.options.enter) alc.key('\r');
+            if (ctx.options.enter) alc.submit(cmd);
+            else alc.type(cmd);
           },
         }, cmd))));
     },

@@ -163,7 +163,7 @@ alc.define('hello', (mod) => {
       root.append(alc.h('div', { class: 'panel' }, `${running} sessions running`));
     },
   });
-  mod.addKey({ label: 'Continue', run: () => alc.type('continue') && alc.key('\r') });
+  mod.addKey({ label: 'Continue', run: () => alc.submit('continue') });
   mod.addSessionChip((card) => (card.viewers > 1 ? { text: 'shared', tone: 'accent' } : null));
 });
 ```
