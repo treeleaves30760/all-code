@@ -77,7 +77,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 ureq = "3.4"
 unicode-width = "0.2"
 which = "8.0"
-zip = { version = "8.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.7", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 flate2 = "1.1"
