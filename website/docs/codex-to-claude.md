@@ -8,9 +8,11 @@ keywords:
   - claude code with gpt
   - codex subscription
   - chatgpt plan coding agent
+  - gpt-6.2-sol
+  - gpt-6.2-astra
+  - gpt-6.1-terra
   - gpt-6.1-sol
   - gpt-6-astra
-  - gpt-6.1-terra
   - gpt-6-sol
   - gpt-6-luna
   - reasoning effort
@@ -55,16 +57,16 @@ Claude Code lists these in its own `/model` picker:
 
 | Model | Use case | Codex default effort |
 | --- | --- | --- |
-| `gpt-6.1-sol` | GPT-6.1 Sol. Latest workhorse for coding and everyday work; recommended starting point | `low` |
-| `gpt-6-astra` | GPT-6. Complex, demanding work | `medium` |
-| `gpt-6.1-terra` | GPT-6.1 Terra. Balanced everyday coding with the 500K window | `low` |
-| `gpt-6-sol` | GPT-6. Everyday coding and agentic work | `medium` |
-| `gpt-5.6-sol` | Previous generation; complex professional work | `low` |
-| `gpt-5.6-terra` | Previous generation; balanced everyday coding | `medium` |
+| `gpt-6.2-sol` | GPT-6.2 Sol. Fast, go-to model for coding and everyday work; recommended starting point | `low` |
+| `gpt-6.2-astra` | GPT-6.2 Astra. The most capable model, for complex coding and professional work | `low` |
+| `gpt-6.1-terra` | GPT-6.1 Terra. Efficient; strong at visual understanding and computer use, with the 500K window | `low` |
+| `gpt-6.1-sol` | Previous generation; coding and everyday work, with the 500K window | `low` |
+| `gpt-6-astra` | Previous generation; complex coding and professional work | `medium` |
+| `gpt-6-sol` | Legacy; everyday coding and agentic work | `medium` |
 | `gpt-5.6-luna` | Previous generation; fast, affordable work | `medium` |
 | `gpt-6-luna` | GPT-6. Fast and the cheapest; quick fixes and high-volume work | `medium` |
 
-See OpenAI's [GPT-6.1 Sol reference](https://developers.openai.com/api/docs/models/gpt-6.1-sol)
+See OpenAI's [GPT-6.2 Sol reference](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
 and [GPT-6 Luna reference](https://developers.openai.com/api/docs/models/gpt-6-luna)
 for current upstream details.
 
@@ -76,10 +78,10 @@ on the day alc catches up.
 ## Every Claude model becomes a Codex model
 
 Under `alc --codex claude` no request reaches a Claude model: the `/model`
-picker lists these seven, plus any models discovery adds. Every alias Claude
+picker lists these, plus any models discovery adds. Every alias Claude
 Code has — `opus`, `sonnet`, `haiku`, `fable`, `best`, `opusplan` — lands on a
 Codex model, and a Claude model named in full is answered by the same tier.
-`opus` and `fable` use GPT-6.1 Sol; `haiku` and small-fast work stay on GPT-6 Luna;
+`opus` and `fable` use GPT-6.2 Sol; `haiku` and small-fast work stay on GPT-6 Luna;
 `sonnet` follows the session's starting model.
 Claude Code's own background work goes the same way, so a title or a summary is
 Codex quota rather than a request to Anthropic. [Background
@@ -98,8 +100,9 @@ rather than letting the request be refused mid-session.
 
 ## Context window
 
-Each model starts on the window Codex itself gives it: 500K tokens for GPT-6.1
-Sol and GPT-6.1 Terra, 272K for the others. Every one of them can run with up to 872K, and
+Each model starts on the window Codex itself gives it: 500K tokens for GPT-6.2
+Sol, GPT-6.1 Sol and GPT-6.1 Terra, 272K for the others (GPT-6.2 Astra
+included). Every one of them can run with up to 872K, and
 `--context max` asks for that:
 
 ```sh
@@ -122,12 +125,12 @@ off a Codex provider.
 
 ## Starting somewhere else
 
-An unconfigured session starts on GPT-6.1 Sol at `low` effort. A model or effort
+An unconfigured session starts on GPT-6.2 Sol at `low` effort. A model or effort
 you already selected on the alc profile or in your Codex config still wins.
 
 ```sh
 alc --codex claude --model gpt-6-luna --effort low
-alc --codex claude --model gpt-6.1-sol --effort low --save
+alc --codex claude --model gpt-6.2-astra --effort low --save
 alc --codex claude --context max --save
 ```
 

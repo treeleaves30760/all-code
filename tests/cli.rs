@@ -1589,7 +1589,7 @@ fn agy_runs_on_the_codex_login_through_the_bridge() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "command: agy --model gpt-6.1-sol-",
+            "command: agy --model gpt-6.2-sol-",
         ))
         .stdout(predicate::str::contains("adapter:"));
 }
@@ -1872,7 +1872,7 @@ fn context_can_be_chosen_for_one_run_and_saved() {
 /// Codex home is a fresh directory, so the developer's own
 /// `~/.codex/config.toml` cannot decide the answer.
 #[test]
-fn codex_to_claude_starts_on_gpt_6_1_sol_when_nothing_names_a_model() {
+fn codex_to_claude_starts_on_gpt_6_2_sol_when_nothing_names_a_model() {
     let temp = tempfile::tempdir().unwrap();
     let codex_home = tempfile::tempdir().unwrap();
     alc(&temp)
@@ -1880,7 +1880,7 @@ fn codex_to_claude_starts_on_gpt_6_1_sol_when_nothing_names_a_model() {
         .args(["--codex", "--dry-run", "claude"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("--model gpt-6.1-sol"))
+        .stdout(predicate::str::contains("--model gpt-6.2-sol"))
         .stdout(predicate::str::contains("--effort low"));
 }
 
@@ -2013,13 +2013,14 @@ fn codex_to_claude_offers_every_gpt_model_inside_claude_code() {
         .args(["--codex", "--dry-run", "claude"])
         .assert()
         .success()
+        .stdout(predicate::str::contains("\"model\":\"gpt-6.2-sol\""))
+        .stdout(predicate::str::contains("\"model\":\"gpt-6.2-astra\""))
+        .stdout(predicate::str::contains("\"model\":\"gpt-6.1-terra\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6.1-sol\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6-astra\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6-sol\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6-luna\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-5.6-luna\""))
-        .stdout(predicate::str::contains("\"model\":\"gpt-5.6-terra\""))
-        .stdout(predicate::str::contains("\"model\":\"gpt-5.6-sol\""))
         .stdout(predicate::str::contains("\"replaceBuiltInOptions\":true"));
 }
 
@@ -2076,12 +2077,12 @@ fn a_cache_written_by_an_older_alc_cannot_hide_a_model_alc_ships() {
         .args(["--codex", "--dry-run", "claude"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("\"model\":\"gpt-6.1-sol\""))
-        .stdout(predicate::str::contains("\"model\":\"gpt-6-astra\""))
+        .stdout(predicate::str::contains("\"model\":\"gpt-6.2-sol\""))
+        .stdout(predicate::str::contains("\"model\":\"gpt-6.2-astra\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6-sol\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6-luna\""))
         .stdout(predicate::str::contains(
-            "catalog: gpt-6.1-sol, gpt-6-astra, gpt-6.1-terra, gpt-6-sol, gpt-6-luna restored from the catalog alc ships",
+            "catalog: gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra, gpt-6-sol, gpt-6-luna restored from the catalog alc ships",
         ));
 }
 
@@ -2365,8 +2366,8 @@ fn bundled_model_catalog_is_available_offline() {
         .stdout(predicate::str::contains("gpt-6-sol"))
         .stdout(predicate::str::contains("gpt-6-luna"))
         .stdout(predicate::str::contains("gpt-5.6-luna"))
-        .stdout(predicate::str::contains("gpt-5.6-terra"))
-        .stdout(predicate::str::contains("gpt-5.6-sol"))
+        .stdout(predicate::str::contains("gpt-6.2-sol"))
+        .stdout(predicate::str::contains("gpt-6.2-astra"))
         .stdout(predicate::str::contains("Codex context: 500K (max 872K)"))
         .stdout(predicate::str::contains("low, medium, high, xhigh, max"));
 }

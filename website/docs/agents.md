@@ -219,8 +219,8 @@ handles permissions.
 
 `alc --codex agy` starts alc's bridge and points agy's `CLOUD_CODE_URL` at it.
 The bridge adds the Codex models to agy's own model list, one entry per
-reasoning effort (`gpt-6.1-sol-high`): agy's `/model` picker shows them as
-`GPT-6.1-Sol · Codex`, with agy's own effort slider from `low` to `max`, and
+reasoning effort (`gpt-6.2-sol-high`): agy's `/model` picker shows them as
+`GPT-6.2-Sol · Codex`, with agy's own effort slider from `low` to `max`, and
 Codex's `ultra` runs as `max`. Turns on a Codex model go to your `codex login`.
 Everything else agy asks — its own Gemini, Claude and GPT-OSS models, login
 checks, quota, and helper turns such as titles and checkpoints — is relayed to
@@ -241,7 +241,7 @@ alc --codex agy --model gemini-3.8-flash-low   # a --model of your own wins
 ```
 
 The session starts on the codex profile's model at its effort, passed as
-`--model gpt-6.1-sol-<effort>`. Turns on a Codex model are recorded as agent
+`--model gpt-6.2-sol-<effort>`. Turns on a Codex model are recorded as agent
 `agy` on the codex profile, so [`alc usage` and `alc tps`](./usage.md) count
 them. Any other provider with an API reaches agy the same way, through the
 bridge's translation ([Any provider, any

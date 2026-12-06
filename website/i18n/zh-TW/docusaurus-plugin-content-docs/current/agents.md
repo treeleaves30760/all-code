@@ -211,7 +211,7 @@ MCP 伺服器把工作交給 agy，`alc claude --with-agy` 則會替 Claude Code
 
 `alc --codex agy` 會啟動 alc 的橋接，並把 agy 的 `CLOUD_CODE_URL` 指向它。橋接
 會把 Codex 的模型加進 agy 自己的模型清單，每個推理強度一筆
-（`gpt-6.1-sol-high`）：agy 的 `/model` 選單會顯示成 `GPT-6.1-Sol · Codex`，
+（`gpt-6.2-sol-high`）：agy 的 `/model` 選單會顯示成 `GPT-6.2-Sol · Codex`，
 搭配 agy 自己從 `low` 到 `max` 的強度滑桿，Codex 的 `ultra` 則以 `max` 執行。
 Codex 模型上的每一輪都送到你的 `codex login`。agy 問的其他所有東西 —— 它自己的
 Gemini、Claude 與 GPT-OSS 模型、登入檢查、額度，以及標題、checkpoint 這類輔助
@@ -230,7 +230,7 @@ alc --codex agy                                   # 用 codex profile 的模型�
 alc --codex agy --model gemini-3.8-flash-low   # 你自己的 --model 優先
 ```
 
-session 一開始用 codex profile 的模型與強度，以 `--model gpt-6.1-sol-<effort>`
+session 一開始用 codex profile 的模型與強度，以 `--model gpt-6.2-sol-<effort>`
 傳入。Codex 模型上的每一輪會以 agent `agy`、codex profile 記錄下來，所以
 [`alc usage` 與 `alc tps`](./usage.md) 都會算進去。其他有 API 的 provider 也以
 同樣方式透過橋接的轉譯接上 agy（見[任何 provider 接任何 agent](./providers.md#任何-provider-接任何-agent)）：
