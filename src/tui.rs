@@ -1760,14 +1760,14 @@ mod tests {
 
     #[test]
     fn choosing_a_model_fills_in_the_provider_form() {
-        let mut app = app_editing_codex("gpt-5.6-sol");
+        let mut app = app_editing_codex("gpt-6-astra");
         press(&mut app, KeyCode::Right);
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Enter);
 
         let form = app.edit.as_ref().expect("edit form");
-        assert_eq!(form.provider.model, "gpt-5.6-terra");
+        assert_eq!(form.provider.model, "gpt-6-sol");
         assert_eq!(
             form.provider.reasoning_effort,
             Some(ReasoningEffort::Medium)

@@ -4,9 +4,57 @@
   "source": "built-in fallback",
   "models": [
     {
+      "id": "gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "description": "Fast, go-to model for coding and everyday work.",
+      "context_window": 500000,
+      "max_context_window": 872000,
+      "default_effort": "low",
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ]
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "name": "GPT-6.2 Astra",
+      "description": "Our most capable model for complex coding and professional work.",
+      "context_window": 272000,
+      "max_context_window": 872000,
+      "default_effort": "low",
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ]
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "name": "GPT-6.1 Terra",
+      "description": "Efficient model that excels at visual understanding and computer use.",
+      "context_window": 500000,
+      "max_context_window": 872000,
+      "default_effort": "low",
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ]
+    },
+    {
       "id": "gpt-6.1-sol",
       "name": "GPT-6.1 Sol",
-      "description": "Latest workhorse model for coding and everyday work.",
+      "description": "Previous generation model for coding and everyday work.",
       "context_window": 500000,
       "max_context_window": 872000,
       "default_effort": "low",
@@ -22,26 +70,10 @@
     {
       "id": "gpt-6-astra",
       "name": "GPT-6 Astra",
-      "description": "Frontier intelligence for the most demanding work.",
+      "description": "Previous generation model for complex coding and professional work.",
       "context_window": 272000,
       "max_context_window": 872000,
       "default_effort": "medium",
-      "supported_efforts": [
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-        "ultra"
-      ]
-    },
-    {
-      "id": "gpt-6.1-terra",
-      "name": "GPT-6.1 Terra",
-      "description": "GPT-6.1 Terra Codex model.",
-      "context_window": 500000,
-      "max_context_window": 872000,
-      "default_effort": "low",
       "supported_efforts": [
         "low",
         "medium",
@@ -54,39 +86,7 @@
     {
       "id": "gpt-6-sol",
       "name": "GPT-6 Sol",
-      "description": "Previous generation workhorse model.",
-      "context_window": 272000,
-      "max_context_window": 872000,
-      "default_effort": "medium",
-      "supported_efforts": [
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-        "ultra"
-      ]
-    },
-    {
-      "id": "gpt-5.6-sol",
-      "name": "GPT-5.6 Sol",
-      "description": "Older generation workhorse model.",
-      "context_window": 272000,
-      "max_context_window": 872000,
-      "default_effort": "low",
-      "supported_efforts": [
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-        "ultra"
-      ]
-    },
-    {
-      "id": "gpt-5.6-terra",
-      "name": "GPT-5.6 Terra",
-      "description": "Older balanced model for straightforward work.",
+      "description": "Legacy model for coding and everyday work.",
       "context_window": 272000,
       "max_context_window": 872000,
       "default_effort": "medium",
@@ -102,7 +102,7 @@
     {
       "id": "gpt-5.6-luna",
       "name": "GPT-5.6 Luna",
-      "description": "Older fast and efficient model.",
+      "description": "Legacy fast model for simpler tasks.",
       "context_window": 272000,
       "max_context_window": 872000,
       "default_effort": "medium",

@@ -28,7 +28,7 @@ pub(crate) fn resolve_codex_model(provider: &Provider) -> Result<String> {
             }
         }
     }
-    Ok("gpt-6.1-sol".to_owned())
+    Ok("gpt-6.2-sol".to_owned())
 }
 
 pub(crate) fn normalize_codex_model(model: &str) -> String {
@@ -226,14 +226,14 @@ mod tests {
     }
 
     /// Nothing names a model - not the profile, not the Codex config it
-    /// reads - so a new session starts on GPT-6.1 Sol.
+    /// reads - so a new session starts on GPT-6.2 Sol.
     #[test]
-    fn a_codex_profile_that_names_no_model_starts_on_gpt_6_1_sol() {
+    fn a_codex_profile_that_names_no_model_starts_on_gpt_6_2_sol() {
         let home = tempfile::tempdir().unwrap();
         let mut provider = Provider::for_kind(ProviderKind::Codex);
         provider.codex_home = Some(home.path().display().to_string());
 
-        assert_eq!(resolve_codex_model(&provider).unwrap(), "gpt-6.1-sol");
+        assert_eq!(resolve_codex_model(&provider).unwrap(), "gpt-6.2-sol");
     }
 
     #[test]

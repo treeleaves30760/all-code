@@ -46,8 +46,9 @@ const REFRESH_INTERVAL_SECONDS: u64 = 24 * 60 * 60;
 /// whatever version the caller declares, so this number decides how much of
 /// the catalog comes back. GPT-6.1 Sol's upstream row literally carries
 /// 0.153.0, and 0.159.1 was the first stable Codex bundle containing it. The
-/// floor is 0.167.0, the client that last filled `models_cache.json` with the
-/// catalog alc ships (GPT-6.1 Terra included) on 2026-11-12. What a row says it needs and what alc declares answer
+/// floor is 0.173.0, the client that last filled `models_cache.json` with the
+/// catalog alc ships (GPT-6.2 Sol and Astra included) on 2026-12-06. What a
+/// row says it needs and what alc declares answer
 /// different questions and are kept separate. A user whose Codex is newer
 /// still asks as that newer client; this is a floor, not a pin.
 ///
@@ -59,7 +60,7 @@ const REFRESH_INTERVAL_SECONDS: u64 = 24 * 60 * 60;
 /// `codex debug models`. So the weekly job checks this constant directly,
 /// against the version of the Codex it just installed from npm, and says so
 /// when alc has fallen behind it.
-const CODEX_CLIENT_VERSION_FLOOR: &str = "0.167.0";
+const CODEX_CLIENT_VERSION_FLOOR: &str = "0.173.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -775,23 +776,23 @@ fn refresh_due(catalog: &ModelCatalog, stamp: Option<&str>, now: u64) -> bool {
 mod tests {
     use super::*;
 
-    /// Trimmed real-answer fixture, captured from chatgpt.com on 2026-10-13
-    /// with client 0.160.0; GPT-6.1 Terra's row from the 2026-11-13 answer
-    /// to client 0.167.0. Only the per-model prompt text and fields alc
-    /// never reads are gone. Sol's literal upstream minimum is not alc's
-    /// operational client-version floor.
+    /// Trimmed real-answer fixture, captured from chatgpt.com on 2026-12-06
+    /// with client 0.173.0 - the answer that brought GPT-6.2 Sol and Astra.
+    /// Only the per-model prompt text and fields alc never reads are gone.
+    /// The rows no longer carry a `minimal_client_version`.
     const CODEX_CURRENT: &str = r#"{"models":[
-      {"slug":"gpt-6.1-sol","display_name":"GPT-6.1-Sol","description":"Latest workhorse model for coding and everyday work.","context_window":500000,"max_context_window":872000,"default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":1,"minimal_client_version":"0.153.0"},
-      {"slug":"gpt-6-astra","display_name":"GPT-6-Astra","description":"Frontier intelligence for the most demanding work.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":1,"minimal_client_version":"0.153.0"},
-      {"slug":"gpt-6.1-terra","display_name":"GPT-6.1 Terra","description":"GPT-6.1 Terra Codex model.","context_window":500000,"max_context_window":872000,"default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":1,"minimal_client_version":"0.153.0"},
-      {"slug":"gpt-6-sol","display_name":"GPT-6-Sol","description":"Previous generation workhorse model.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":2,"minimal_client_version":"0.155.0"},
-      {"slug":"gpt-6-luna","display_name":"GPT-6-Luna","description":"Fast and affordable model for easier tasks.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"visibility":"list","priority":3,"minimal_client_version":"0.155.0"},
-      {"slug":"gpt-reserve","display_name":"GPT-Reserve","description":"Fast and affordable agentic coding model.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"visibility":"hide","priority":3,"minimal_client_version":"0.144.0"},
-      {"slug":"gpt-5.6-sol","display_name":"GPT-5.6-Sol","description":"Older generation workhorse model.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":4,"minimal_client_version":"0.144.0"},
-      {"slug":"gpt-5.6-terra","display_name":"GPT-5.6-Terra","description":"Older balanced model for straightforward work.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":7,"minimal_client_version":"0.144.0"},
-      {"slug":"gpt-5.6-luna","display_name":"GPT-5.6-Luna","description":"Older fast and efficient model.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"visibility":"list","priority":8,"minimal_client_version":"0.144.0"},
-      {"slug":"gpt-5.5","display_name":"GPT-5.5","description":"Legacy coding model.","context_window":272000,"max_context_window":272000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"}],"visibility":"hide","priority":12,"minimal_client_version":"0.124.0"},
-      {"slug":"codex-auto-review","display_name":"Codex Auto Review","description":"Automatic approval review model for Codex.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"visibility":"hide","priority":43,"minimal_client_version":"0.98.0"}
+      {"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","description":"Fast, go-to model for coding and everyday work.","context_window":500000,"max_context_window":872000,"default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":1},
+      {"slug":"gpt-6.2-astra","display_name":"GPT-6.2-Astra","description":"Our most capable model for complex coding and professional work.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":2},
+      {"slug":"gpt-6.1-terra","display_name":"GPT-6.1 Terra","description":"Efficient model that excels at visual understanding and computer use.","context_window":500000,"max_context_window":872000,"default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":3},
+      {"slug":"gpt-reserve","display_name":"GPT-Reserve","description":"Fast and affordable agentic coding model.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"visibility":"hide","priority":4},
+      {"slug":"gpt-6.1-sol","display_name":"GPT-6.1-Sol","description":"Previous generation model for coding and everyday work.","context_window":500000,"max_context_window":872000,"default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":5},
+      {"slug":"gpt-6-astra","display_name":"GPT-6-Astra","description":"Previous generation model for complex coding and professional work.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":6},
+      {"slug":"gpt-6-sol","display_name":"GPT-6-Sol","description":"Legacy model for coding and everyday work.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":7},
+      {"slug":"gpt-6-luna","display_name":"GPT-6-Luna","description":"Fast and affordable model for easier tasks.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"visibility":"list","priority":8},
+      {"slug":"gpt-5.6-sol","display_name":"GPT-5.6-Sol","description":"Legacy model for coding and everyday work.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"hide","priority":9},
+      {"slug":"gpt-5.6-terra","display_name":"GPT-5.6-Terra","description":"Legacy balanced model for agentic coding.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"hide","priority":10},
+      {"slug":"gpt-5.6-luna","display_name":"GPT-5.6-Luna","description":"Legacy fast model for simpler tasks.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"visibility":"list","priority":11},
+      {"slug":"codex-auto-review","display_name":"Codex Auto Review","description":"Automatic approval review model for Codex.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"visibility":"hide","priority":12}
     ]}"#;
 
     /// What `codex debug models` answered on 0.154.0 before GPT-6 Sol
@@ -816,16 +817,20 @@ mod tests {
       {"slug":"gpt-5.5","display_name":"GPT-5.5","description":"Previous generation.","context_window":272000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}],"visibility":"list","priority":12}
     ]}"#;
 
-    /// [`CODEX_CURRENT`] with GPT-5.5 still listed, as every answer before
-    /// 2026-10-13 had it: a superseded generation ranked below everything alc
-    /// ships, which is the row the ordering rules have to hold against now
-    /// that chatgpt.com hides it.
+    /// GPT-5.5's row as answers before 2026-10-13 listed it, ranked below
+    /// every model alc ships now.
+    const GPT_5_5_LISTED: &str = r#"{"slug":"gpt-5.5","display_name":"GPT-5.5","description":"Legacy coding model.","context_window":272000,"max_context_window":272000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"}],"visibility":"list","priority":13,"minimal_client_version":"0.124.0"}"#;
+
+    /// [`CODEX_CURRENT`] with GPT-5.5 still listed: a superseded generation
+    /// ranked below everything alc ships, which is the row the ordering
+    /// rules have to hold against now that chatgpt.com no longer sends it.
     fn codex_current_listing_gpt_5_5() -> String {
-        let listed = CODEX_CURRENT.replace(
-            "\"visibility\":\"hide\",\"priority\":12",
-            "\"visibility\":\"list\",\"priority\":12",
+        let listed = CODEX_CURRENT.replacen(
+            "{\"models\":[",
+            &format!("{{\"models\":[{GPT_5_5_LISTED},"),
+            1,
         );
-        assert_ne!(listed, CODEX_CURRENT, "the fixture no longer hides GPT-5.5");
+        assert_ne!(listed, CODEX_CURRENT, "the fixture changed shape");
         listed
     }
 
@@ -871,12 +876,12 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6.1-terra",
                 "gpt-6.1-sol",
                 "gpt-6-astra",
-                "gpt-6.1-terra",
                 "gpt-6-sol",
-                "gpt-5.6-sol",
-                "gpt-5.6-terra",
                 "gpt-5.6-luna",
                 "gpt-6-luna"
             ]
@@ -911,15 +916,15 @@ mod tests {
     }
 
     #[test]
-    fn gpt_6_1_sol_is_offered_offline_with_its_own_metadata() {
+    fn gpt_6_2_sol_is_offered_offline_with_its_own_metadata() {
         let catalog = ModelCatalog::built_in();
         let sol = catalog
-            .find("gpt-6.1-sol")
-            .expect("GPT-6.1 Sol offered offline");
-        assert_eq!(sol.name, "GPT-6.1 Sol");
+            .find("gpt-6.2-sol")
+            .expect("GPT-6.2 Sol offered offline");
+        assert_eq!(sol.name, "GPT-6.2 Sol");
         assert_eq!(
             sol.description,
-            "Latest workhorse model for coding and everyday work."
+            "Fast, go-to model for coding and everyday work."
         );
         assert_eq!(sol.context_window, 500_000);
         assert_eq!(sol.default_effort, ReasoningEffort::Low);
@@ -937,11 +942,11 @@ mod tests {
     }
 
     #[test]
-    fn discovery_enriches_gpt_6_1_sol_without_moving_it_out_of_the_first_slot() {
+    fn discovery_enriches_gpt_6_2_sol_without_moving_it_out_of_the_first_slot() {
         let catalog = catalog_from(CODEX_CURRENT);
-        let sol = catalog.find("gpt-6.1-sol").expect("upstream Sol");
-        assert_eq!(ids(&catalog)[0], "gpt-6.1-sol");
-        assert_eq!(sol.name, "GPT-6.1-Sol");
+        let sol = catalog.find("gpt-6.2-sol").expect("upstream Sol");
+        assert_eq!(ids(&catalog)[0], "gpt-6.2-sol");
+        assert_eq!(sol.name, "GPT-6.2-Sol");
         assert_eq!(sol.priority, Some(1));
         assert_eq!(sol.default_effort, ReasoningEffort::Low);
         assert!(catalog.unreported.is_empty());
@@ -1005,13 +1010,15 @@ mod tests {
                 .map(|model| model.context_window),
             Some(272_000)
         );
-        assert_eq!(ids(&catalog)[0], "gpt-6.1-sol");
+        assert_eq!(ids(&catalog)[0], "gpt-6.2-sol");
         assert_eq!(
             catalog.unreported,
             [
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6.1-terra",
                 "gpt-6.1-sol",
                 "gpt-6-astra",
-                "gpt-6.1-terra",
                 "gpt-6-sol",
                 "gpt-6-luna"
             ]
@@ -1024,15 +1031,15 @@ mod tests {
         let mut pruned = ModelCatalog::built_in();
         pruned
             .models
-            .retain(|model| !["gpt-6.1-sol", "gpt-6-astra"].contains(&model.id.as_str()));
+            .retain(|model| !["gpt-6.2-sol", "gpt-6.2-astra"].contains(&model.id.as_str()));
         pruned.source = "installed Codex CLI (`codex debug models`)".to_owned();
         write_cache(dir.path(), &pruned).unwrap();
 
         // No refresh, no network and no Codex: the plain load path repairs
         // it, which is what fixes the machine the report came from.
         let loaded = ModelCatalog::load(dir.path());
-        assert_eq!(ids(&loaded)[0], "gpt-6.1-sol");
-        assert_eq!(loaded.unreported, ["gpt-6.1-sol", "gpt-6-astra"]);
+        assert_eq!(ids(&loaded)[0], "gpt-6.2-sol");
+        assert_eq!(loaded.unreported, ["gpt-6.2-sol", "gpt-6.2-astra"]);
     }
 
     #[test]
@@ -1052,12 +1059,12 @@ mod tests {
         assert_eq!(
             ids(&catalog),
             [
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6.1-terra",
                 "gpt-6.1-sol",
                 "gpt-6-astra",
-                "gpt-6.1-terra",
                 "gpt-6-sol",
-                "gpt-5.6-sol",
-                "gpt-5.6-terra",
                 "gpt-5.6-luna",
                 "gpt-6-luna"
             ]
@@ -1071,12 +1078,19 @@ mod tests {
     #[test]
     fn the_order_alc_ships_survives_a_source_that_lists_another_model_first() {
         let catalog = catalog_from(CODEX_BEFORE_GPT_6_SOL);
-        assert_eq!(ids(&catalog)[0], "gpt-6.1-sol");
-        // Astra came from the source, listed after Sol; only the models that
-        // answer predates were put back by alc.
+        assert_eq!(ids(&catalog)[0], "gpt-6.2-sol");
+        // GPT-6 Astra came from the source; only the models that answer
+        // predates were put back by alc.
         assert_eq!(
             catalog.unreported,
-            ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"]
+            [
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6.1-terra",
+                "gpt-6.1-sol",
+                "gpt-6-sol",
+                "gpt-6-luna"
+            ]
         );
     }
 
@@ -1089,7 +1103,7 @@ mod tests {
     fn a_new_model_is_ranked_among_the_models_alc_ships() {
         let json = codex_current_listing_gpt_5_5()
             .replace("\"gpt-5.5\"", "\"gpt-7-nova\"")
-            .replace("\"priority\":12", "\"priority\":5")
+            .replace("\"priority\":13", "\"priority\":4")
             .replace("\"context_window\":272000,\"max_context_window\":272000,\"default_reasoning_level\":\"medium\",\"supported_reasoning_levels\":[{\"effort\":\"low\"},{\"effort\":\"medium\"},{\"effort\":\"high\"},{\"effort\":\"xhigh\"}]", "\"context_window\":400000,\"max_context_window\":1000000,\"default_reasoning_level\":\"high\",\"supported_reasoning_levels\":[{\"effort\":\"low\"},{\"effort\":\"medium\"},{\"effort\":\"high\"}]");
         let catalog = catalog_from(&json);
         let entry = catalog
@@ -1098,18 +1112,18 @@ mod tests {
         assert_eq!(entry.context_window, 400_000);
         assert_eq!(entry.max_context_window, 1_000_000);
         assert_eq!(entry.default_effort, ReasoningEffort::High);
-        // Priority 5 sits between GPT-5.6 Sol (4) and Terra (7), and the
-        // cheapest model alc ships keeps the last slot.
+        // Priority 4 sits between GPT-6.1 Terra (3) and GPT-6.1 Sol (5), and
+        // the cheapest model alc ships keeps the last slot.
         assert_eq!(
             ids(&catalog),
             [
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6.1-terra",
+                "gpt-7-nova",
                 "gpt-6.1-sol",
                 "gpt-6-astra",
-                "gpt-6.1-terra",
                 "gpt-6-sol",
-                "gpt-5.6-sol",
-                "gpt-7-nova",
-                "gpt-5.6-terra",
                 "gpt-5.6-luna",
                 "gpt-6-luna"
             ]
@@ -1140,12 +1154,12 @@ mod tests {
         assert_eq!(
             ids(&loaded),
             [
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6.1-terra",
                 "gpt-6.1-sol",
                 "gpt-6-astra",
-                "gpt-6.1-terra",
                 "gpt-6-sol",
-                "gpt-5.6-sol",
-                "gpt-5.6-terra",
                 "gpt-5.6-luna",
                 "gpt-7-nova",
                 "gpt-6-luna"
@@ -1161,10 +1175,10 @@ mod tests {
         for priority in ["1", "5", "8"] {
             let json = codex_current_listing_gpt_5_5()
                 .replace("\"gpt-5.5\"", "\"gpt-7-nova\"")
-                .replace("\"priority\":12", &format!("\"priority\":{priority}"));
+                .replace("\"priority\":13", &format!("\"priority\":{priority}"));
             let catalog = catalog_from(&json);
             assert!(catalog.find("gpt-7-nova").is_some());
-            assert_eq!(*ids(&catalog).first().unwrap(), "gpt-6.1-sol");
+            assert_eq!(*ids(&catalog).first().unwrap(), "gpt-6.2-sol");
             assert_eq!(*ids(&catalog).last().unwrap(), "gpt-6-luna");
         }
     }
@@ -1190,9 +1204,11 @@ mod tests {
         assert_eq!(
             catalog.unreported,
             [
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6.1-terra",
                 "gpt-6.1-sol",
                 "gpt-6-astra",
-                "gpt-6.1-terra",
                 "gpt-6-sol",
                 "gpt-6-luna"
             ]
@@ -1242,7 +1258,7 @@ mod tests {
     fn a_sync_that_fails_is_not_retried_by_every_later_command() {
         let dir = tempfile::tempdir().unwrap();
         let mut stale = ModelCatalog::built_in();
-        stale.models.retain(|model| model.id != "gpt-6.1-sol");
+        stale.models.retain(|model| model.id != "gpt-6.2-sol");
         stale.codex_cache_stamp = Some("0.149.1".to_owned());
         write_cache(dir.path(), &stale).unwrap();
 
@@ -1256,8 +1272,8 @@ mod tests {
         assert_eq!(attempts, 1);
         assert_eq!(kept.codex_cache_stamp.as_deref(), Some("0.154.0"));
         // The floor still holds: a failed sync costs freshness, never a model.
-        assert_eq!(ids(&kept)[0], "gpt-6.1-sol");
-        assert_eq!(kept.unreported, ["gpt-6.1-sol"]);
+        assert_eq!(ids(&kept)[0], "gpt-6.2-sol");
+        assert_eq!(kept.unreported, ["gpt-6.2-sol"]);
 
         let again =
             ModelCatalog::refresh_if_due(dir.path(), Some("0.154.0".to_owned()), now + 60, || {
@@ -1317,8 +1333,12 @@ mod tests {
                 let minimum = rows
                     .iter()
                     .find(|row| row["slug"] == id.as_str())
-                    .and_then(|row| row["minimal_client_version"].as_str())
-                    .unwrap_or_else(|| panic!("{id} has no minimal_client_version"));
+                    .unwrap_or_else(|| panic!("{id} is not in chatgpt.com's answer"));
+                // A row with no minimum is listed to every client; the
+                // 2026-12-06 answer carries none.
+                let Some(minimum) = minimum["minimal_client_version"].as_str() else {
+                    continue;
+                };
                 let minimum = semver::Version::parse(minimum).unwrap();
                 assert!(
                     declared >= minimum,
@@ -1330,8 +1350,8 @@ mod tests {
     }
 
     /// 0.159.1 was the first stable Codex bundle containing GPT-6.1 Sol, and
-    /// 0.167.0 the client the shipped catalog (with GPT-6.1 Terra) was
-    /// captured with. The
+    /// 0.173.0 the client the shipped catalog (with GPT-6.2 Sol and Astra)
+    /// was captured with. The
     /// operational floor is deliberately newer than the row's literal
     /// upstream minimum, so an old or missing Codex cannot under-declare.
     #[test]
@@ -1344,13 +1364,14 @@ mod tests {
             Some("0.159.1"),
             Some("0.160.0"),
             Some("0.163.0"),
-            Some("0.167.0-alpha.1"),
             Some("0.167.0"),
+            Some("0.173.0-alpha.1"),
+            Some("0.173.0"),
             Some("not-a-version"),
         ] {
-            assert_eq!(declared_client_version(stamp), "0.167.0", "{stamp:?}");
+            assert_eq!(declared_client_version(stamp), "0.173.0", "{stamp:?}");
         }
-        assert_eq!(declared_client_version(Some("0.167.2")), "0.167.2");
+        assert_eq!(declared_client_version(Some("0.174.0")), "0.174.0");
     }
 
     #[test]
@@ -1377,17 +1398,16 @@ mod tests {
     #[test]
     fn the_bundled_catalog_carries_the_live_windows() {
         let catalog = ModelCatalog::built_in();
-        for id in ["gpt-6.1-sol", "gpt-6.1-terra"] {
+        for id in ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra"] {
             let model = catalog.find(id).unwrap();
             assert_eq!(model.context_window, 500_000, "{id}");
             assert_eq!(model.max_context_window, 872_000, "{id}");
         }
         for id in [
+            "gpt-6.2-astra",
             "gpt-6-astra",
             "gpt-6-sol",
             "gpt-6-luna",
-            "gpt-5.6-sol",
-            "gpt-5.6-terra",
             "gpt-5.6-luna",
         ] {
             let model = catalog.find(id).unwrap();

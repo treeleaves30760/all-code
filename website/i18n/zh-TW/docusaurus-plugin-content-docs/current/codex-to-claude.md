@@ -8,9 +8,11 @@ keywords:
   - claude code with gpt
   - codex subscription
   - chatgpt plan coding agent
+  - gpt-6.2-sol
+  - gpt-6.2-astra
+  - gpt-6.1-terra
   - gpt-6.1-sol
   - gpt-6-astra
-  - gpt-6.1-terra
   - gpt-6-sol
   - gpt-6-luna
   - reasoning effort
@@ -53,17 +55,17 @@ Claude Code 會把這幾個列進它自己的 `/model` 選單：
 
 | 模型 | 適合的情境 | Codex 預設強度 |
 | --- | --- | --- |
-| `gpt-6.1-sol` | GPT-6.1 Sol。最新的主力模型，適合寫程式與日常工作，建議從這個開始 | `low` |
-| `gpt-6-astra` | GPT-6。適合複雜吃重的工作 | `medium` |
-| `gpt-6.1-terra` | GPT-6.1 Terra。日常寫程式的均衡選擇，同樣有 500K 視窗 | `low` |
-| `gpt-6-sol` | GPT-6。日常寫程式與代理式工作 | `medium` |
-| `gpt-5.6-sol` | 上一代，適合複雜的專業工作 | `low` |
-| `gpt-5.6-terra` | 上一代，日常寫程式的均衡選擇 | `medium` |
+| `gpt-6.2-sol` | GPT-6.2 Sol。快速、適合寫程式與日常工作的首選，建議從這個開始 | `low` |
+| `gpt-6.2-astra` | GPT-6.2 Astra。能力最強，適合複雜的程式與專業工作 | `low` |
+| `gpt-6.1-terra` | GPT-6.1 Terra。有效率，擅長視覺理解與 computer use，同樣有 500K 視窗 | `low` |
+| `gpt-6.1-sol` | 上一代，寫程式與日常工作，有 500K 視窗 | `low` |
+| `gpt-6-astra` | 上一代，複雜的程式與專業工作 | `medium` |
+| `gpt-6-sol` | 舊版，日常寫程式與代理式工作 | `medium` |
 | `gpt-5.6-luna` | 上一代，快、便宜 | `medium` |
 | `gpt-6-luna` | GPT-6。快、最便宜，適合快速修正與大量的例行工作 | `medium` |
 
 上游的最新細節可參考 OpenAI 的
-[GPT-6.1 Sol 說明](https://developers.openai.com/api/docs/models/gpt-6.1-sol)與
+[GPT-6.2 Sol 說明](https://developers.openai.com/api/docs/models/gpt-6.2-sol)與
 [GPT-6 Luna 說明](https://developers.openai.com/api/docs/models/gpt-6-luna)。
 
 橋接本身不保留任何允許清單：收到什麼 slug 就往上游送，由 chatgpt.com 決定，
@@ -73,10 +75,10 @@ Claude Code 會把這幾個列進它自己的 `/model` 選單：
 ## 每一個 Claude 模型都變成 Codex 模型
 
 在 `alc --codex claude` 底下，沒有任何一個請求會送到 Claude 模型：`/model`
-選單列出這七個，以及同步時新增的模型。Claude Code 所有的別名 —— `opus`、
+選單列出上面這些，以及同步時新增的模型。Claude Code 所有的別名 —— `opus`、
 `sonnet`、`haiku`、`fable`、`best`、`opusplan` —— 都會落在 Codex 模型上，而
 指名完整名稱的 Claude 模型，則由同一級的 Codex 模型來回答。`opus` 與 `fable`
-使用 GPT-6.1 Sol；`haiku` 與 small-fast 工作維持 GPT-6 Luna；`sonnet` 跟著
+使用 GPT-6.2 Sol；`haiku` 與 small-fast 工作維持 GPT-6 Luna；`sonnet` 跟著
 session 的起始模型。Claude Code 自己的背景工作也走同一條路，所以一個標題或
 一份摘要花掉的是 Codex 的額度，而不是一個送去 Anthropic
 的請求。[背景
@@ -95,8 +97,8 @@ session](./background-sessions.md#每一個-claude-模型都變成-codex-模型)
 
 ## Context window
 
-每個模型一開始用的是 Codex 自己給它的 window：GPT-6.1 Sol 與 GPT-6.1 Terra 是
-500K token，其他模型是 272K。它們每一個都能用到 872K，`--context max` 就是要這個：
+每個模型一開始用的是 Codex 自己給它的 window：GPT-6.2 Sol、GPT-6.1 Sol 與
+GPT-6.1 Terra 是 500K token，其他模型（包括 GPT-6.2 Astra）是 272K。它們每一個都能用到 872K，`--context max` 就是要這個：
 
 ```sh
 alc --codex claude --context max         # 只有這一次
@@ -117,12 +119,12 @@ profile 的選擇會套用到橋接上的每一個 agent，不只 Claude Code。
 
 ## 換一個起點
 
-沒有設定過的 session 會以 GPT-6.1 Sol、`low` 強度啟動。你已在 alc profile 或
+沒有設定過的 session 會以 GPT-6.2 Sol、`low` 強度啟動。你已在 alc profile 或
 Codex 設定裡選好的模型與強度仍然優先。
 
 ```sh
 alc --codex claude --model gpt-6-luna --effort low
-alc --codex claude --model gpt-6.1-sol --effort low --save
+alc --codex claude --model gpt-6.2-astra --effort low --save
 alc --codex claude --context max --save
 ```
 

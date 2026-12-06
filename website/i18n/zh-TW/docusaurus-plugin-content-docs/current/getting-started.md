@@ -109,7 +109,7 @@ error: Codex credentials were not found at ~/.codex/auth.json; run `codex login`
 error: 'claude' is not installed or not on PATH; install it first, then retry `alc claude`: cannot find binary path
 ```
 
-Claude Code 會以 `gpt-6.1-sol` 搭配 `low` 推理強度啟動 —— 或是你自己
+Claude Code 會以 `gpt-6.2-sol` 搭配 `low` 推理強度啟動 —— 或是你自己
 `~/.codex/config.toml` 裡指定的那一組 —— 用的是該模型在 Codex 上真正的
 context window，而 `/model` 選單裡會列出每一個 GPT 模型。模型、推理強度
 分級，以及同一個登入上的其他 agent，都在 [Codex 橋接](./codex-to-claude.md)。

@@ -345,10 +345,12 @@ fn draw_efforts(frame: &mut ratatui::Frame, app: &PickerApp, area: Rect) {
 fn beginner_model_hint(model: &str) -> &'static str {
     match model {
         "gpt-6-luna" => "Best for quick fixes, repetitive work, and keeping usage low.",
-        "gpt-6.1-sol" => "Best starting point for most coding sessions.",
+        "gpt-6.2-sol" => "Best starting point for most coding sessions.",
+        "gpt-6.2-astra" => "Best for the most complex work: coding, computer use, and research.",
         "gpt-6.1-terra" => "A balanced choice for everyday coding at lower usage.",
-        "gpt-6-sol" => "Workhorse for everyday coding and agentic work.",
-        "gpt-6-astra" => "Best for the most complex work: coding, computer use, and research.",
+        "gpt-6.1-sol" => "Previous generation. Workhorse for everyday coding.",
+        "gpt-6-astra" => "Previous generation. Complex coding and professional work.",
+        "gpt-6-sol" => "Legacy. Workhorse for everyday coding and agentic work.",
         "gpt-5.6-luna" => "Previous generation. Quick, routine work at low usage.",
         "gpt-5.6-terra" => "Previous generation. A balanced choice for everyday coding.",
         "gpt-5.6-sol" => "Previous generation. Architecture, hard debugging, and large refactors.",
@@ -444,13 +446,13 @@ mod tests {
     }
 
     #[test]
-    fn the_starting_point_hint_moves_to_gpt_6_1_sol() {
-        assert!(beginner_model_hint("gpt-6.1-sol").contains("starting point"));
-        assert!(!beginner_model_hint("gpt-6-sol").contains("starting point"));
+    fn the_starting_point_hint_moves_to_gpt_6_2_sol() {
+        assert!(beginner_model_hint("gpt-6.2-sol").contains("starting point"));
+        assert!(!beginner_model_hint("gpt-6.1-sol").contains("starting point"));
     }
 
     #[test]
-    fn gpt_6_1_sol_is_the_pickers_starting_point_with_low_effort() {
+    fn gpt_6_2_sol_is_the_pickers_starting_point_with_low_effort() {
         let mut app = PickerApp::new(
             ModelCatalog::built_in(),
             PickerRequest {
@@ -460,10 +462,9 @@ mod tests {
                 choose_effort: true,
             },
         );
-        // Sol 6.1 is three rows above the previous default, ahead of Astra
-        // and Terra 6.1.
-        app.move_selected(-3);
-        assert_eq!(app.selected_model().unwrap().id, "gpt-6.1-sol");
+        // Sol 6.2 heads the list, five rows above GPT-6 Sol.
+        app.move_selected(-5);
+        assert_eq!(app.selected_model().unwrap().id, "gpt-6.2-sol");
         assert!(rendered(&app).contains("starting point"));
         assert!(!beginner_model_hint("gpt-6-sol").contains("starting point"));
         app.advance();
@@ -474,7 +475,7 @@ mod tests {
         let screen = rendered(&app);
         assert!(
             screen.contains("1. low  [recommended]"),
-            "GPT-6.1 Sol must recommend low rather than medium: {screen}"
+            "GPT-6.2 Sol must recommend low rather than medium: {screen}"
         );
         assert!(!screen.contains("2. medium  [recommended]"));
     }
@@ -598,7 +599,7 @@ mod tests {
         let mut app = PickerApp::new(
             catalog,
             PickerRequest {
-                model: "gpt-5.6-sol".into(),
+                model: "gpt-6-sol".into(),
                 effort: ReasoningEffort::Max,
                 choose_model: true,
                 choose_effort: true,
@@ -617,7 +618,7 @@ mod tests {
         let mut app = PickerApp::new(
             catalog,
             PickerRequest {
-                model: "gpt-5.6-terra".into(),
+                model: "gpt-6-astra".into(),
                 effort: ReasoningEffort::Medium,
                 choose_model: true,
                 choose_effort: true,
@@ -627,7 +628,7 @@ mod tests {
         app.advance();
         assert_eq!(
             app.selected_model().unwrap().id,
-            "gpt-5.6-sol",
+            "gpt-6.1-sol",
             "the catalog lists the most capable model first"
         );
         assert_eq!(
