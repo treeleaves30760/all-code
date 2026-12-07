@@ -713,7 +713,12 @@ fn extract_zip_file(bytes: &[u8], destination: &Path) -> Result<()> {
         let mut entry = archive
             .by_index(index)
             .context("could not read release ZIP entry")?;
-        if entry.name() != runtime::binary_name() {
+        // zip 9 decodes the name on demand, and fails only for a name that
+        // is neither UTF-8 nor CP437: a malformed archive, refused whole.
+        let name = entry
+            .name()
+            .context("could not read a release ZIP entry's name")?;
+        if name != runtime::binary_name() {
             continue;
         }
         ensure!(!found, "release ZIP contains duplicate executable entries");
