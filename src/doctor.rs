@@ -236,19 +236,15 @@ fn binaries(
                 // diagnose. `doctor` can afford the spawn; a launch cannot.
                 // The spawn was started with the report; its answer is used
                 // only when it asked the same binary this row names.
-                let version = (agent == Agent::Codex)
-                    .then(|| match codex.take().map(answer) {
+                if agent == Agent::Codex {
+                    let version = match codex.take().map(answer) {
                         Some(Some((probed, version))) if probed == path => version,
                         _ => codex_version(&path),
-                    })
-                    .flatten()
-                    .map(|version| theme.paint(Tone::Dim, &format!("{GUTTER}({version})")))
-                    .unwrap_or_default();
-                rows.push(Row::new(
-                    Status::Good,
-                    agent,
-                    format!("{}{version}", path.display()),
-                ));
+                    };
+                    rows.push(codex_row(theme, &path, version.as_deref()));
+                    continue;
+                }
+                rows.push(Row::new(Status::Good, agent, path.display().to_string()));
             }
             None => {
                 let name = binary.to_string_lossy().into_owned();
@@ -864,6 +860,56 @@ fn antigravity_rows(config: &Config, theme: &Theme, facts: &AgyFacts) -> Vec<Row
         ),
     ));
     rows
+}
+
+/// The Codex row of the binaries section: where it is and the version it
+/// printed. Below [`MINIMUM_VERSION`](crate::agents::codex::MINIMUM_VERSION)
+/// the row is a warning naming both versions and the upgrade; a row, not an
+/// issue, because launching an older Codex still works as it always did.
+/// A version that cannot be read, or does not parse, is reported exactly as
+/// before: alc cannot say it is too old.
+fn codex_row(theme: &Theme, path: &Path, version: Option<&str>) -> Row {
+    let Some(version) = version else {
+        return Row::new(Status::Good, Agent::Codex, path.display().to_string());
+    };
+    if codex_older_than_minimum(version) {
+        let minimum = crate::agents::codex::MINIMUM_VERSION;
+        return Row::new(
+            Status::Warn,
+            Agent::Codex,
+            format!(
+                "{}{}",
+                path.display(),
+                theme.paint(
+                    Tone::Warn,
+                    &format!(
+                        "{GUTTER}({version}) · alc supports Codex {minimum} or newer · run `codex update`"
+                    )
+                )
+            ),
+        );
+    }
+    Row::new(
+        Status::Good,
+        Agent::Codex,
+        format!(
+            "{}{}",
+            path.display(),
+            theme.paint(Tone::Dim, &format!("{GUTTER}({version})"))
+        ),
+    )
+}
+
+/// Read as semver, a leading `v` tolerated. A pre-release counts as older
+/// than its release, as semver orders it (`0.171.0-alpha.1` < `0.171.0`);
+/// build metadata does not count. Anything that does not parse is not
+/// called old.
+fn codex_older_than_minimum(version: &str) -> bool {
+    let parse = |text: &str| semver::Version::parse(text.strip_prefix('v').unwrap_or(text)).ok();
+    match (parse(version), parse(crate::agents::codex::MINIMUM_VERSION)) {
+        (Some(installed), Some(minimum)) => installed.cmp_precedence(&minimum).is_lt(),
+        _ => false,
+    }
 }
 
 /// The installed Codex's own version string, for the one row that reports it.
@@ -1753,6 +1799,56 @@ mod tests {
             repaired_default_model_rows(&plain(), &[]).is_empty(),
             "nothing repaired, nothing said"
         );
+    }
+
+    #[test]
+    fn a_codex_older_than_the_minimum_is_a_warning_naming_both_versions_and_the_upgrade() {
+        let path = Path::new("/bin/codex");
+        for older in ["0.170.0", "0.169.1", "0.171.0-alpha.1", "v0.170.9", "0.9.0"] {
+            let row = codex_row(&plain(), path, Some(older));
+            assert!(row.status == Some(Status::Warn), "{older}");
+            assert_eq!(
+                row.detail,
+                format!(
+                    "{}  ({older}) · alc supports Codex {} or newer · run `codex update`",
+                    path.display(),
+                    crate::agents::codex::MINIMUM_VERSION
+                ),
+            );
+        }
+    }
+
+    /// Equal, newer, unreadable or unparsable: the row is what it was before
+    /// the minimum existed, byte for byte.
+    #[test]
+    fn a_codex_at_or_above_the_minimum_or_unreadable_reads_as_it_always_did() {
+        let path = Path::new("/bin/codex");
+        let minimum = crate::agents::codex::MINIMUM_VERSION;
+        for fine in [
+            minimum,
+            "0.171.0+build.7",
+            "v0.171.0",
+            "0.171.1",
+            "0.174.0",
+            "1.0.0",
+            "0.172.0-alpha.3",
+            // Not semver: alc cannot say it is old, so it does not.
+            "0.170",
+            "dev",
+            "0.170.0.1",
+        ] {
+            let row = codex_row(&plain(), path, Some(fine));
+            assert!(row.status == Some(Status::Good), "{fine}");
+            assert_eq!(row.detail, format!("{}  ({fine})", path.display()));
+        }
+        let unread = codex_row(&plain(), path, None);
+        assert!(unread.status == Some(Status::Good));
+        assert_eq!(unread.detail, path.display().to_string());
+    }
+
+    #[test]
+    fn the_minimum_codex_version_is_semver() {
+        semver::Version::parse(crate::agents::codex::MINIMUM_VERSION).unwrap();
     }
 
     #[test]

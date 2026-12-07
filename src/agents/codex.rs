@@ -8,6 +8,18 @@ use crate::launch::{
     has_option, key_or_error, openai_style_base_url, toml_string,
 };
 
+/// The oldest Codex CLI alc supports. alc follows Codex forward as it gains
+/// models rather than carrying old releases; upgrading is `codex update`.
+///
+/// 0.171.0 is the first Codex whose own model catalog has GPT-6.2 Sol and
+/// Astra, with Sol as its default (Codex's 0.171.0 release notes, #62106),
+/// and the oldest release alc has been run against: 3.3.0 was operated with
+/// the real Codex CLI 0.171.0 and 0.174.0, and the page reads the model from
+/// the status line 0.171 draws, because 0.171 no longer draws the header
+/// older releases named it in. An older Codex is only warned about by
+/// `alc doctor`; launching it is unchanged.
+pub(crate) const MINIMUM_VERSION: &str = "0.171.0";
+
 pub(crate) fn build(
     spec: &mut LaunchSpec,
     store: &Store,
