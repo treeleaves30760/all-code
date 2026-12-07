@@ -3,7 +3,37 @@
 What should be built next, in order. Finished work leaves this file; its record is the
 development changelog.
 
-## Now: nothing is being built
+## Now: work package 17, awaiting review (branch `wp/web-push`)
+
+**An idle page sends no periodic request.** Measured in `scripts/bench/baseline/README.md`
+(work package 17):
+
+- The page's folder is pushed: the hub sends `{"t":"web","rev":…}` on the list socket after the
+  first list and whenever the folder's revision moves, and the page fetches `/api/web` only
+  then, at boot, and when the tab is seen again. A change through the hub reaches another page
+  in 7.7 ms median (was 1.6 s, up to 4 s); a file saved by hand in 33 ms on Windows, where the
+  hub watches the folder with `ReadDirectoryChangesW` (was 1.4 s, up to 4 s). Elsewhere, and on
+  Windows where the folder cannot be watched, the hub walks it every 500 ms. Nothing is watched
+  or walked while no page holds a list socket. The frame carries the revision only. Without a
+  push (no socket, an older hub) the page polls every 4 s while seen, as before.
+- The open file's 4 s look is answered `304` with no body while the file's size and time are
+  unchanged (`files::stamp`), and the page redraws nothing.
+- Account cards' "resets in" countdowns tick on the usage marker's one-second clock.
+
+Open, from this package:
+
+- **The periodic walk is not cheap on Windows** (723 µs a walk with ten mods, 87 ms a minute at
+  500 ms: more than one polling page cost). It runs only where `ReadDirectoryChangesW` cannot be
+  had (a missing folder, a share that refuses), and on Unix, where it has not been timed. On
+  Linux, inotify through `libc` (already a dependency) would make it free; macOS would need
+  kqueue per directory or FSEvents.
+- **Seen only in headless Chrome on this machine.** Not seen: a headed browser by eye, a phone,
+  a proxy or tunnel that refuses WebSockets (the fallback is unit-tested only), Linux and macOS
+  at run time.
+- While a page is open, the hub holds a handle on `web/` (every sharing mode granted), so the
+  folder itself cannot be renamed or removed until the page closes; its files can.
+- The open file's tag is size and modification time: a rewrite to the same size within the
+  file system's time resolution would be missed until the next change.
 
 On `main` since 2026-12-08 and not yet in a release (work package 16):
 
@@ -85,9 +115,6 @@ What that work left unfinished, besides the list under Next:
   through the stale front (two processes). The list of global options that take a value in
   `front::waited_on` is written out by hand; a misread only moves the relink to another
   command, but tie it to the argument parser if that list grows.
-- **Page timers left as they were:** `/api/web` is still polled every 4 s while the tab is
-  seen; pushing it needs the hub to watch the folder. (The usage report no longer is fetched in
-  a hidden tab: work package 13.)
 - **Left by work package 13 (usage when hidden):** really hidden tabs were seen once, in one
   headed Chrome on Windows (another tab in front, and the window minimised); not seen: a
   phone's background tab, a window hidden only by another window over it, a page the browser
@@ -97,8 +124,7 @@ What that work left unfinished, besides the list under Next:
   report, marked "Not current". Mods get the `usage` event only from the ordinary answer, so a
   mod sees nothing until that rebuild lands. The quota-meter example reads `generated_at` by
   the browser's clock (`alc.api` hides the `x-alc-age` header); give mods the age if a second
-  one needs it. Account cards' "resets in" countdowns are still drawn only when figures
-  arrive, not on the marker's one-second clock.
+  one needs it.
 - **Left by work package 14:** the send button's Enter was checked with the real Codex 0.171.0
   and 0.174.0 (plain and `--mux`) and a Codex-like stand-in; Claude Code and the other agents were not run
   (an Enter 30-150 ms after a paste is what they get from a person, but it is unseen). The

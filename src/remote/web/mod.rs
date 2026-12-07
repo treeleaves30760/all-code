@@ -12,9 +12,10 @@
 //! └── examples/        mods and a theme to copy from; never loaded
 //! ```
 //!
-//! The page picks the folder up live: it polls `revision`, swaps settings,
-//! themes and stylesheets in place, and offers a reload when a script
-//! changed. Nothing here is sandboxed. A mod is JavaScript that runs in the
+//! The page picks the folder up live: the hub pushes `revision` when it
+//! moves (`web_watch`; the page polls it where it cannot be pushed), and the
+//! page swaps settings, themes and stylesheets in place, and offers a reload
+//! when a script changed. Nothing here is sandboxed. A mod is JavaScript that runs in the
 //! page with that page's token, which is the same trust a person extends to
 //! a shell script they put on their own PATH - so the folder belongs to the
 //! account running the hub, and AGENTS.md says to read a mod before
@@ -95,7 +96,8 @@ pub(crate) struct Snapshot {
     pub settings: WebSettings,
     pub mods: Vec<ModInfo>,
     pub themes: Vec<ThemeInfo>,
-    /// Changes whenever any file in the folder does; the page polls it.
+    /// Changes whenever any file the page reads from the folder does; the
+    /// hub pushes it to every open page (`web_watch`).
     pub revision: String,
     /// Where the folder is, for an operator. Empty for a viewer.
     pub dir: String,

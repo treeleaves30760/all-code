@@ -166,7 +166,9 @@ Read ~/.config/alc/web/AGENTS.md, then make me an alc page mod that adds a
 ```
 
 `AGENTS.md` 會告訴 agent 資料夾的結構、每一個 API 呼叫、主題 token，並要它最後跑
-`alc remote web check`。頁面幾秒內就會注意到新的檔案。
+`alc remote web check`。檔案一存好頁面就會注意到，通常遠不到一秒：hub 會盯著這個
+資料夾並通知每個開著的頁面。mod 的 `settings` 事件也是同樣的時機；放在背景的分頁則在
+切回來時才收到。
 
 ## 自己動手寫
 

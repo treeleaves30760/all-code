@@ -180,7 +180,9 @@ Read ~/.config/alc/web/AGENTS.md, then make me an alc page mod that adds a
 
 `AGENTS.md` tells the agent the folder layout, every API call, the theme
 tokens, and to finish with `alc remote web check`. The page notices the new
-files within a few seconds.
+files as soon as they are saved, usually well under a second: the hub watches the
+folder and tells every open page. A mod's `settings` event follows the same
+timing; a tab in the background gets it when it is seen again.
 
 ## Write one by hand
 
