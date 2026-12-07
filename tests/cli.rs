@@ -854,6 +854,107 @@ fn a_dash_p_meant_for_the_agent_is_explained() {
         .stderr(predicate::str::contains("alc --codex claude -- -p"));
 }
 
+/// A Codex that answers `--version` with `codex-cli <version>` (or, with
+/// `None`, prints nothing and fails), echoes any other arguments after
+/// `ran:`, and does nothing else.
+fn stub_codex(dir: &std::path::Path, version: Option<&str>) -> std::path::PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    #[cfg(windows)]
+    {
+        let path = dir.join("codex.cmd");
+        let body = match version {
+            Some(version) => format!(
+                "@if \"%1\"==\"--version\" (echo codex-cli {version}) else (echo ran: %*)\r\n"
+            ),
+            None => "@exit /b 1\r\n".to_owned(),
+        };
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("codex");
+        let body = match version {
+            Some(version) => format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo \"codex-cli {version}\"; else echo \"ran: $*\"; fi\n"
+            ),
+            None => "#!/bin/sh\nexit 1\n".to_owned(),
+        };
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+}
+
+/// `alc doctor`'s codex row, as printed, for the Codex at `stub`; with the
+/// doctor's exit code, which an old Codex must not change.
+fn doctor_codex_row(temp: &tempfile::TempDir, stub: &std::path::Path) -> (String, Option<i32>) {
+    let output = alc(temp)
+        .env("ALC_CODEX_BIN", stub)
+        .env("NO_COLOR", "1")
+        .args(["doctor"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let row = doctor_section(&text, "Agent binaries")
+        .lines()
+        .find(|line| line.contains(&stub.display().to_string()))
+        .unwrap_or_else(|| panic!("no codex row in {text}"))
+        .to_owned();
+    (row, output.status.code())
+}
+
+/// alc supports Codex from a stated minimum up. Doctor warns below it, with
+/// both versions and the one command that upgrades; at or above it, or when
+/// Codex prints no version, the row is what it always was. Only a row: the
+/// exit code does not change, and launching an old Codex still works.
+#[test]
+fn doctor_warns_about_a_codex_older_than_the_minimum_and_launching_it_still_works() {
+    let temp = tempfile::tempdir().unwrap();
+    let minimum = "0.171.0";
+
+    let older = stub_codex(&temp.path().join("older"), Some("0.170.0"));
+    let (row, older_exit) = doctor_codex_row(&temp, &older);
+    assert!(
+        row.ends_with(&format!(
+            "{}  (0.170.0) · alc supports Codex {minimum} or newer · run `codex update`",
+            older.display()
+        )),
+        "{row}"
+    );
+    assert!(row.trim_start().starts_with('!'), "{row}");
+
+    for version in [minimum, "0.174.0", "0.171.0-alpha.1"] {
+        let stub = stub_codex(&temp.path().join(version), Some(version));
+        let (row, exit) = doctor_codex_row(&temp, &stub);
+        let expected = if version.contains('-') {
+            // A pre-release of the minimum comes before it, as semver says.
+            format!(
+                "{}  ({version}) · alc supports Codex {minimum} or newer · run `codex update`",
+                stub.display()
+            )
+        } else {
+            format!("{}  ({version})", stub.display())
+        };
+        assert!(row.ends_with(&expected), "{row}");
+        assert_eq!(exit, older_exit, "a warning row, not an issue");
+    }
+
+    let unreadable = stub_codex(&temp.path().join("unreadable"), None);
+    let (row, exit) = doctor_codex_row(&temp, &unreadable);
+    assert!(row.ends_with(&unreadable.display().to_string()), "{row}");
+    assert_eq!(exit, older_exit);
+
+    // The launch is not gated: the old Codex runs, with its arguments.
+    alc(&temp)
+        .env("ALC_CODEX_BIN", &older)
+        .args(["--codex", "codex", "exec", "hello"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ran: exec hello"));
+}
+
 /// A row, never an issue: a user who never types `--mux` must not start
 /// failing `alc doctor` because the feature exists.
 #[test]
