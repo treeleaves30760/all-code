@@ -2,8 +2,9 @@
 
 This folder changes how the alc remote-control page looks and what it can do.
 alc writes this file and `examples/`; it never touches anything else here.
-The page reloads what changed within a few seconds of a save: settings, themes
-and stylesheets apply in place, and a changed script asks the viewer to reload.
+The page reloads what changed as soon as it is saved (usually well under a
+second; the hub watches the folder and tells the page): settings, themes and
+stylesheets apply in place, and a changed script asks the viewer to reload.
 
 ```text
 web/
@@ -328,7 +329,7 @@ Events for `alc.on`:
 | `detach` | — |
 | `page` | the page id now on screen |
 | `usage` | the account report, when the usage page loads it: at once when the page opens or the tab is seen again, then every minute while it is on screen in a tab that is seen - never while the tab is hidden |
-| `settings` | the settings object, after any change |
+| `settings` | the settings object, after any change: within milliseconds of one made through a page, usually under a second after one saved to the folder by hand (up to four seconds where the page cannot hold its socket to the hub). A tab that is hidden gets it when it is seen again |
 
 Session card fields: `id`, `name`, `agent`, `provider`, `model`, `effort`, `cwd`,
 `state`, `started_at` (unix

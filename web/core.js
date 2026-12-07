@@ -682,6 +682,105 @@
     return { poll: false, ask: now - (s.askedAt || 0) >= LIST_CHECK_MS, drop: false, ages: !s.hidden, notify: true };
   }
 
+  /* The page's folder - settings, themes, mods, layouts, backgrounds -
+   * followed.
+   *
+   * A hub that pushes it sends `{"t":"web","rev":…}` on the list socket after
+   * the first list and whenever the folder's revision moves: a change made
+   * through the hub reaches every other page within milliseconds, one made
+   * on disk by hand within a fraction of a second (`web_watch.rs`). The page
+   * then fetches `/api/web` only when the pushed revision is not the one it
+   * holds, and only while the tab is seen: a hidden tab asks nothing, and
+   * catches up when it is seen again.
+   *
+   * Without that push - the socket is not up, it dropped, or the hub is older
+   * and sends no `web` frame - the page polls `/api/web` every WEB_POLL_MS
+   * while seen, as it always did (`tick`).
+   *
+   * Fetches never overlap: one asked for while another is out runs once
+   * after it, and only if a frame has said there is something newer than
+   * what the first brought back. So a frame cannot set off more than one
+   * extra fetch, whatever the hub's revision and the answer's disagree on. */
+  const WEB_POLL_MS = 4000;
+
+  function createWebFollow({ pull, held, hidden }) {
+    let live = false;
+    let pushed = '';
+    let pulling = null;
+    let again = false;
+    let firstDone = false;
+
+    function behind() {
+      return !!pushed && pushed !== held();
+    }
+
+    function run(first) {
+      if (pulling) {
+        again = true;
+        return pulling;
+      }
+      pulling = (async () => {
+        try {
+          let isFirst = first;
+          for (;;) {
+            again = false;
+            try {
+              await pull(isFirst);
+            } catch {
+              // A failed fetch is retried by the next frame, tick or return.
+            }
+            isFirst = false;
+            if (!again || hidden() || !behind()) break;
+          }
+        } finally {
+          pulling = null;
+          firstDone = true;
+        }
+      })();
+      return pulling;
+    }
+
+    return {
+      /* The page's first fetch, before anything else may fetch. */
+      boot() {
+        return run(true);
+      },
+      /* A `web` frame from the hub. */
+      frame(rev) {
+        live = true;
+        pushed = typeof rev === 'string' ? rev : '';
+        if (pulling) {
+          again = true;
+          return pulling;
+        }
+        if (!firstDone || hidden() || !behind()) return Promise.resolve();
+        return run(false);
+      },
+      /* The socket that carried the frames is gone: poll until a new one
+       * says otherwise. */
+      lost() {
+        live = false;
+        pushed = '';
+      },
+      /* The fallback poll's turn. */
+      tick() {
+        if (live || hidden()) return Promise.resolve();
+        return run(false);
+      },
+      /* The tab is seen again: fetch, as the page always has on return. */
+      visible() {
+        if (hidden()) return Promise.resolve();
+        return run(false);
+      },
+      get live() {
+        return live;
+      },
+      get pushed() {
+        return pushed;
+      },
+    };
+  }
+
   /* A list of cards with `fresh` in place of the card it updates. The same
    * array when no card has its id or that card is already equal, so a caller
    * can tell whether anything needs redrawing by identity. */
@@ -894,8 +993,16 @@
       leftPercent: Math.round(100 - used),
       level: quotaLevel(used),
       left: fill(t.left, { p: Math.round(100 - used) }),
-      resets: resetsAt ? fill(t.resetsIn, { t: formatCountdown(resetsAt - nowSeconds) }) : '',
+      resets: describeReset(resetsAt, nowSeconds, t),
     };
+  }
+
+  /* "resets in 2h 5m" for a window that resets at `resetsAt` (Unix
+   * seconds), or '' for one that does not say. Its own function because the
+   * account cards redraw only this, every second, on the usage pane's clock. */
+  function describeReset(resetsAt, nowSeconds, t) {
+    const at = Number(resetsAt);
+    return at ? fill(t.resetsIn, { t: formatCountdown(at - nowSeconds) }) : '';
   }
 
   /* What an account is, as chips. A per-model window nobody has touched is
@@ -3047,6 +3154,8 @@
     FLOW_LAG_MS,
     FLOW_SCREEN_MS,
     LIST_TICK_MS,
+    WEB_POLL_MS,
+    createWebFollow,
     LIST_CHECK_MS,
     LIST_SILENCE_MS,
     patchCards,
@@ -3063,6 +3172,7 @@
     formatCountdown,
     compactCount,
     describeWindow,
+    describeReset,
     describeAccount,
     accountWindows,
     accountNote,

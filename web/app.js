@@ -340,6 +340,12 @@
   /* `card` frames newer than the last list frame, per list connection
    * (`core.createListOrder`). */
   const listOrder = core.createListOrder();
+  /* The page folder's revision as this socket last pushed it (`web`
+   * frames), null while no socket has: shell.js follows the folder from it
+   * (`core.createWebFollow`), and polls while it is null. Kept here as well
+   * as handed on, because a frame can arrive before shell.js has loaded. */
+  let webPushed = null;
+  let webFollower = null;
 
   function connectList() {
     if (listSocket || !token.value || !window.WebSocket) return;
@@ -373,6 +379,11 @@
         ws.send(JSON.stringify({ t: 'pong' }));
         return;
       }
+      if (frame.t === 'web') {
+        webPushed = typeof frame.rev === 'string' ? frame.rev : '';
+        if (webFollower) webFollower.frame(webPushed);
+        return;
+      }
       if (frame.t !== 'sessions') return;
       listLive = true;
       listGreeted = true;
@@ -393,6 +404,10 @@
     listSocket = null;
     listLive = false;
     listOrder.lost();
+    if (webPushed !== null) {
+      webPushed = null;
+      if (webFollower) webFollower.lost();
+    }
     refresh();
     listAttempt = Math.min(listAttempt + 1, 6);
     // A hub that has never answered on this route after a few tries is one
@@ -588,6 +603,21 @@
     if (said !== freshSaid) {
       freshSaid = said;
       el.usageFreshSay.textContent = text;
+    }
+    drawCountdowns(now);
+  }
+
+  /* The account cards' "resets in" countdowns, on the marker's clock: every
+   * second while the pane is on screen in a seen tab, and not otherwise,
+   * since that clock runs only then (`syncFreshTicker`). Only the text that
+   * changed is touched, so a minute-long countdown changes its node once a
+   * minute. */
+  function drawCountdowns(now) {
+    if (document.body.dataset.pane !== 'usage' || document.hidden) return;
+    const nowSeconds = Math.floor(now / 1000);
+    for (const node of el.accounts.querySelectorAll('.meter-resets[data-resets-at]')) {
+      const text = core.describeReset(node.dataset.resetsAt, nowSeconds, T);
+      if (node.textContent !== text) node.textContent = text;
     }
   }
   function syncFreshTicker() {
@@ -1992,17 +2022,23 @@
   /* Bumped per folder load, so only the latest walk draws the list. */
   let folderGeneration = 0;
   let fileTimer = 0;
+  /* `{key, etag}` of the open file as last drawn: its session and path, and
+   * the hub's tag for it (`files::stamp`). */
+  let fileTag = null;
 
   /* Its own fetch rather than `api`: that one forgets the token on a 403,
    * and a viewer link being refused files is not a dead link. */
-  async function filesApi(kind, path) {
+  async function filesApi(kind, path, tagged) {
     const card = attached.value;
     if (!card) throw new Error('detached');
     const url = `/api/sessions/${encodeURIComponent(card.id)}/${kind}?path=${encodeURIComponent(path)}`;
-    const response = await fetch(url, {
-      headers: { Authorization: `Bearer ${token.value || ''}` },
-      cache: 'no-store',
-    });
+    const headers = { Authorization: `Bearer ${token.value || ''}` };
+    // The open file's look again: the hub answers 304, with no body and
+    // without reading the file, when its size and time are as they were.
+    if (tagged && tagged.etag) headers['If-None-Match'] = tagged.etag;
+    const response = await fetch(url, { headers, cache: 'no-store' });
+    if (tagged) tagged.etag = response.headers.get('etag') || '';
+    if (response.status === 304 && tagged) return null;
     if (response.status === 403) throw new Error(T.filesDenied);
     let body = null;
     try {
@@ -2161,10 +2197,15 @@
       fileText = null;
       markCurrent();
     }
+    // The tag of what is on screen, sent back by a quiet look at the same
+    // file in the same session; a new look at a file starts without one.
+    const key = `${attached.value ? attached.value.id : ''}\n${path}`;
+    const tagged = { etag: quiet && fileTag && fileTag.key === key ? fileTag.etag : '' };
     let view;
     try {
-      view = await filesApi('file', path);
+      view = await filesApi('file', path, tagged);
     } catch (error) {
+      fileTag = null;
       if (mine !== filesGeneration || openFile !== path) return;
       if (!quiet) {
         el.code.hidden = true;
@@ -2177,6 +2218,9 @@
       return;
     }
     if (mine !== filesGeneration || openFile !== path) return;
+    // Unchanged since the last look: nothing moved, nothing to redraw.
+    if (view === null) return;
+    fileTag = tagged.etag ? { key, etag: tagged.etag } : null;
     el.viewerEmpty.hidden = true;
     el.viewerHead.hidden = false;
     setText(el.viewerName, view.path);
@@ -2205,6 +2249,7 @@
   function closeFile() {
     openFile = null;
     fileText = null;
+    fileTag = null;
     el.code.hidden = true;
     el.viewerHead.hidden = true;
     viewerNote('');
@@ -2300,6 +2345,8 @@
           const resets = document.createElement('span');
           resets.className = 'meter-resets';
           resets.textContent = described.resets;
+          // Counted down on the pane's one-second clock (`drawCountdowns`).
+          if (described.resets) resets.dataset.resetsAt = String(window.resets_at);
 
           /* The whole phrase, not the bare figure. `{p}% left` and `剩 {p}%`
            * put the number in different places, and a percentage on its own
@@ -2866,6 +2913,13 @@
       if (document.body.dataset.pane === 'view') el.railToggle.click();
     },
     lastCards: () => lastCards,
+    /* shell.js: told of each `web` frame on the list socket and of the
+     * socket's loss. Not part of `alc`: mods see the folder through the
+     * `settings` and `web` events, as before. */
+    followWeb: (follower) => {
+      webFollower = follower;
+      if (webPushed !== null) follower.frame(webPushed);
+    },
     cardSlot,
     fit: {
       wants: () => wantsFit(attached.value),

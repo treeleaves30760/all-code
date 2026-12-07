@@ -21,6 +21,12 @@
 //! Being told too often is harmless (a list that has not changed is not
 //! sent), so anything that might have changed a card says so. Being told too
 //! rarely is what the page's slow check over the same socket is for.
+//!
+//! The same socket tells the page when the page's own folder changed
+//! (`web_watch`): one `{"t":"web","rev":"…"}` frame after the first list, and
+//! another whenever the folder's revision moves. The folder's generation is
+//! woken on the same condition variable as the list's, so a feed waits on one
+//! thing for both.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -28,6 +34,7 @@ use std::time::Duration;
 
 use crate::remote::fanout::{Frame, Frames};
 use crate::remote::server::Registry;
+use crate::remote::web_watch::{Subscription, WebWatch};
 
 /// A number that grows whenever a card in the list may have changed, and a
 /// way to wait for it to.
@@ -102,21 +109,53 @@ pub(crate) struct ListFeed {
     /// not move. Sent only if it differs from what the page has.
     asked: AtomicBool,
     closed: AtomicBool,
+    /// The page's folder, when this feed also says that it changed.
+    web: Option<WebFeed>,
+}
+
+/// One page's view of the page's folder: which of its generations it was
+/// last told of. Holding the subscription is what keeps the watch running.
+struct WebFeed {
+    watch: Arc<WebWatch>,
+    _subscription: Subscription,
+    sent: Mutex<Option<u64>>,
 }
 
 impl ListFeed {
+    /// A feed of the list alone. The server's feeds carry the folder too
+    /// (`with_web`); this is the list's own behaviour, for its tests.
+    #[cfg(test)]
     pub(crate) fn new(registry: Arc<Registry>) -> Arc<Self> {
+        Self::build(registry, None)
+    }
+
+    /// A feed that also tells its page when the page's folder changed.
+    pub(crate) fn with_web(registry: Arc<Registry>, watch: &Arc<WebWatch>) -> Arc<Self> {
+        let web = WebFeed {
+            watch: Arc::clone(watch),
+            _subscription: watch.subscribe(),
+            sent: Mutex::new(None),
+        };
+        Self::build(registry, Some(web))
+    }
+
+    fn build(registry: Arc<Registry>, web: Option<WebFeed>) -> Arc<Self> {
         Arc::new(Self {
             registry,
             seen: Mutex::new(None),
             last: Mutex::new(String::new()),
             asked: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            web,
         })
     }
 
-    /// The page's slow check: compare what it has with the list now.
+    /// The page's slow check: compare what it has with the list now, and
+    /// look at the page's folder if nothing else is watching it.
     pub(crate) fn ask(&self) {
+        if let Some(web) = &self.web {
+            web.watch.safety_check();
+        }
         self.asked.store(true, Ordering::Release);
         self.registry.list_signal().wake_all();
     }
@@ -130,7 +169,34 @@ impl ListFeed {
     /// Whether the page asked for the list or has gone: what, besides a new
     /// generation, ends this feed's wait.
     fn woken(&self) -> bool {
-        self.closed.load(Ordering::Acquire) || self.asked.load(Ordering::Acquire)
+        self.closed.load(Ordering::Acquire)
+            || self.asked.load(Ordering::Acquire)
+            || self.web.as_ref().is_some_and(|web| {
+                let generation = web.watch.generation();
+                // Generation 0 is a revision not yet read (`take_web`).
+                generation != 0 && web.sent.lock().is_ok_and(|sent| *sent != Some(generation))
+            })
+    }
+
+    /// The folder frame to send now, if the folder's generation moved since
+    /// this page was last told. Only the revision: what the folder holds is
+    /// read through `/api/web`, shaped by the page's grade.
+    fn take_web(&self) -> Option<String> {
+        let web = self.web.as_ref()?;
+        let (generation, revision) = web.watch.current();
+        // Not read yet: another page's socket, connecting at the same moment,
+        // counted itself first and is reading the revision now. Its read moves
+        // the generation and wakes this feed, which then sends the real one;
+        // a page is never told an empty revision.
+        if generation == 0 {
+            return None;
+        }
+        let mut sent = web.sent.lock().ok()?;
+        if *sent == Some(generation) {
+            return None;
+        }
+        *sent = Some(generation);
+        Some(serde_json::json!({ "t": "web", "rev": revision }).to_string())
     }
 
     /// The list frame to send now, if the list differs from what this page
@@ -171,6 +237,11 @@ impl Frames for Arc<ListFeed> {
                     return Some(Arc::new(Frame::Text(frame)));
                 }
                 continue;
+            }
+            // After the list, so a page that just connected is sent the list
+            // first, as before, and then the folder's revision.
+            if let Some(frame) = self.take_web() {
+                return Some(Arc::new(Frame::Text(frame)));
             }
             signal.wait_past(generation, CLOSED_CHECK, || self.woken());
         }
@@ -227,6 +298,84 @@ mod tests {
         feed.close();
         assert!(waiter.join().unwrap(), "a closed feed returns None");
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    fn text(frame: Option<Arc<Frame>>) -> serde_json::Value {
+        let frame = frame.expect("a frame");
+        let Frame::Text(text) = &*frame else {
+            panic!("expected text")
+        };
+        serde_json::from_str(text).unwrap()
+    }
+
+    /// A page is sent the list, then the folder's revision; then a frame
+    /// whenever the folder changes, and nothing else.
+    #[test]
+    fn a_feed_with_the_folder_sends_its_revision_after_the_list_and_on_each_change() {
+        use crate::remote::web::WebDir;
+        use crate::remote::web_watch::{Mode, WebWatch};
+
+        let temp = tempfile::tempdir().unwrap();
+        let web = WebDir::new(temp.path());
+        web.scaffold().unwrap();
+        let registry = Arc::new(Registry::default());
+        let watch = WebWatch::with_mode(web.clone(), registry.list_signal_shared(), Mode::Stat);
+        let feed = ListFeed::with_web(Arc::clone(&registry), &watch);
+        assert_eq!(text(feed.next_frame())["t"], "sessions");
+        let first = text(feed.next_frame());
+        assert_eq!(first["t"], "web");
+        assert_eq!(first["rev"], web.revision());
+        assert_eq!(
+            first.as_object().unwrap().len(),
+            2,
+            "the revision only: {first}"
+        );
+
+        let waiter = {
+            let feed = Arc::clone(&feed);
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                (text(feed.next_frame()), started.elapsed())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(web.root().join("settings.json"), r#"{"theme":"paper"}"#).unwrap();
+        assert!(watch.check());
+        let (frame, waited) = waiter.join().unwrap();
+        assert_eq!(frame["t"], "web");
+        assert_eq!(frame["rev"], web.revision());
+        assert!(waited < Duration::from_secs(4), "woke after {waited:?}");
+        feed.close();
+        assert!(feed.next_frame().is_none());
+    }
+
+    /// Two pages connecting at once: the second subscribes while the first
+    /// has counted itself but not yet read the folder's revision. The second
+    /// must not be told the unread (empty) revision; it is told the real one
+    /// the moment the first's read lands.
+    #[test]
+    fn a_page_connecting_while_the_revision_is_first_read_is_never_told_an_empty_one() {
+        use crate::remote::web::WebDir;
+        use crate::remote::web_watch::{Mode, WebWatch};
+
+        let temp = tempfile::tempdir().unwrap();
+        let web = WebDir::new(temp.path());
+        web.scaffold().unwrap();
+        let registry = Arc::new(Registry::default());
+        let watch = WebWatch::with_mode(web.clone(), registry.list_signal_shared(), Mode::Stat);
+        watch.count_without_reading();
+        let feed = ListFeed::with_web(Arc::clone(&registry), &watch);
+        assert_eq!(text(feed.next_frame())["t"], "sessions");
+        let waiter = {
+            let feed = Arc::clone(&feed);
+            std::thread::spawn(move || text(feed.next_frame()))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        watch.finish_first_read();
+        let frame = waiter.join().unwrap();
+        assert_eq!(frame["t"], "web");
+        assert_eq!(frame["rev"], web.revision(), "told {frame}");
+        feed.close();
     }
 
     /// The wake-up condition is part of what the wait checks under its lock,

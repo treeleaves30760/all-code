@@ -77,7 +77,8 @@ The Usage tab draws the statistics `alc usage` prints, over the last 7, 30 or
 - a stacked daily chart of input, cache read, cache write and output — or cost
   — with the figures for a day on hover or tap;
 - the hours of the day you work in, and models, agents and providers ranked;
-- below them, each login's quota windows and the launch ledger, as before.
+- below them, each login's quota windows and the launch ledger, as before. A
+  window's "resets in" counts down every second while the tab is on screen.
 
 The hub reads alc's own `usage.jsonl` plus the Claude Code and Codex histories
 on its machine, prices them offline from the bundled and cached price maps,
@@ -187,12 +188,17 @@ and settings; `api('/api/…')` for the page's own JSON routes; `toast`, `type`,
 `key`, `open`, `settings`, `theme`; and `mod.save(state)` to keep state in
 `settings.json`. `web/AGENTS.md` is the full reference.
 
-The page notices a saved file within about four seconds: settings, themes and
-stylesheets apply in place, and a changed script brings up a **Reload** button,
-because a script only runs under the hash the hub computed when it served the
-page. Turning a mod on or off in Settings works the same way. A mod that throws
-is marked **Error** in Settings with its message, and the rest of the page
-carries on.
+The page notices a saved file at once: the hub watches the folder while a page
+is open and tells every open page when it changes, a change made in Settings or
+the studio within milliseconds and one saved by hand typically within a fraction of a
+second. Settings, themes and stylesheets apply in place, and a changed script
+brings up a **Reload** button, because a script only runs under the hash the
+hub computed when it served the page. Turning a mod on or off in Settings works
+the same way. A tab in the background asks for nothing and catches up when you
+come back to it. Where the page cannot hold its connection to the hub open (a
+proxy that refuses WebSockets, or an older hub), it looks every four seconds
+instead, as it always did. A mod that throws is marked **Error** in Settings
+with its message, and the rest of the page carries on.
 
 ## Reaching it from a phone
 

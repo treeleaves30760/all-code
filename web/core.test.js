@@ -2367,3 +2367,189 @@ test('usage: the page asks for usage only through the schedule', () => {
   assert.doesNotMatch(dashboard, /shell\.on\('usage'/);
   assert.match(dashboard, /shell\.followUsage\(/);
 });
+
+/* ------------------------------------------------------ the page's folder */
+
+/* A follower over a fake page: `pull` records each fetch and resolves when
+ * the test says, setting what the page then holds. */
+function webFollower({ hidden = false } = {}) {
+  const page = { held: '', hidden, pulls: [], pending: [] };
+  page.follow = core.createWebFollow({
+    pull: (first) =>
+      new Promise((resolve) => {
+        page.pulls.push(first);
+        page.pending.push((revision) => {
+          page.held = revision;
+          resolve();
+        });
+      }),
+    held: () => page.held,
+    hidden: () => page.hidden,
+  });
+  // Answers the oldest fetch still out with `revision`, then lets the
+  // follower's own continuation run.
+  page.answer = async (revision) => {
+    page.pending.shift()(revision);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+  return page;
+}
+
+test('the folder: fetched at boot, then only when a pushed revision is not the one held', async () => {
+  const page = webFollower();
+  page.follow.boot();
+  assert.deepEqual(page.pulls, [true]);
+  await page.answer('r1');
+  // Live: the poll's turn fetches nothing; the same revision fetches nothing.
+  page.follow.frame('r1');
+  assert.equal(page.follow.live, true);
+  page.follow.tick();
+  assert.equal(page.pulls.length, 1);
+  // A new revision: one fetch.
+  page.follow.frame('r2');
+  assert.deepEqual(page.pulls, [true, false]);
+  await page.answer('r2');
+  page.follow.frame('r2');
+  assert.equal(page.pulls.length, 2);
+});
+
+test('the folder: without a push the page polls while seen, as it always did', async () => {
+  const page = webFollower();
+  page.follow.boot();
+  await page.answer('r1');
+  assert.equal(page.follow.live, false);
+  page.follow.tick();
+  assert.equal(page.pulls.length, 2);
+  await page.answer('r1');
+  // Hidden: the poll asks nothing.
+  page.hidden = true;
+  page.follow.tick();
+  assert.equal(page.pulls.length, 2);
+  // A socket that pushed and then dropped: back to polling.
+  page.hidden = false;
+  page.follow.frame('r1');
+  page.follow.tick();
+  assert.equal(page.pulls.length, 2);
+  page.follow.lost();
+  assert.equal(page.follow.live, false);
+  page.follow.tick();
+  assert.equal(page.pulls.length, 3);
+  assert.ok(core.WEB_POLL_MS === 4000, 'the fallback is the four seconds the page always polled at');
+});
+
+test('the folder: a hidden page asks nothing for a push, and catches up when seen', async () => {
+  const page = webFollower();
+  page.follow.boot();
+  await page.answer('r1');
+  page.hidden = true;
+  page.follow.frame('r2');
+  page.follow.frame('r3');
+  assert.equal(page.pulls.length, 1);
+  page.follow.visible(); // still hidden: nothing
+  assert.equal(page.pulls.length, 1);
+  page.hidden = false;
+  page.follow.visible();
+  assert.equal(page.pulls.length, 2);
+  await page.answer('r3');
+});
+
+test('the folder: fetches never overlap, and a frame sets off at most one more', async () => {
+  const page = webFollower();
+  // A frame before the first fetch has even started waits for it.
+  page.follow.frame('r1');
+  assert.equal(page.pulls.length, 0);
+  page.follow.boot();
+  page.follow.frame('r2'); // while the boot fetch is out
+  page.follow.frame('r3');
+  assert.equal(page.pulls.length, 1);
+  await page.answer('r2'); // the boot fetch saw r2; r3 was pushed since
+  assert.deepEqual(page.pulls, [true, false]);
+  await page.answer('r3');
+  assert.equal(page.pulls.length, 2);
+  // The hub's watch lags what the route answers (a pushed revision older
+  // than the one fetched): one more fetch at most, never a loop.
+  page.follow.frame('r4');
+  assert.equal(page.pulls.length, 3);
+  page.follow.frame('r5'); // pushed while that fetch is out
+  await page.answer('r6'); // the route already shows a later state
+  assert.equal(page.pulls.length, 4, 'one more, for the frame that came while it was out');
+  await page.answer('r6');
+  assert.equal(page.pulls.length, 4, 'and no more: nothing new was pushed');
+});
+
+test('the folder: a failed fetch does not wedge the follower', async () => {
+  let fail = true;
+  let pulls = 0;
+  const follow = core.createWebFollow({
+    pull: async () => {
+      pulls += 1;
+      if (fail) throw new Error('offline');
+    },
+    held: () => '',
+    hidden: () => false,
+  });
+  await follow.boot();
+  fail = false;
+  await follow.tick();
+  assert.equal(pulls, 2);
+});
+
+test('the folder is followed through the follower, with no timer of its own while pushed', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const shell = fs.readFileSync(path.join(__dirname, 'shell.js'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  // No unconditional four-second poll: the only interval is the follower's
+  // fallback, started and stopped by whether a push is coming.
+  assert.doesNotMatch(shell, /setInterval\(\(\) => \{\s*if \(!document\.hidden\) pull/);
+  assert.match(shell, /core\.createWebFollow\(/);
+  assert.match(shell, /setInterval\(\(\) => follow\.tick\(\), core\.WEB_POLL_MS\)/);
+  assert.match(shell, /shell\.followWeb\(/);
+  // The list socket hands `web` frames on, and says when it is lost.
+  assert.match(app, /frame\.t === 'web'/);
+  assert.match(app.slice(app.indexOf('function listLost()'), app.indexOf('function listLost()') + 400), /webFollower\.lost\(\)/);
+});
+
+/* ---------------------------------------------------- the open file, again */
+
+test("the open file's look again sends the hub's tag and draws nothing on a 304", () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const app = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const api = app.slice(app.indexOf('async function filesApi('), app.indexOf('function filesAvailable('));
+  assert.match(api, /If-None-Match/);
+  assert.match(api, /response\.status === 304 && tagged\) return null/);
+  const show = app.slice(app.indexOf('async function showFile('), app.indexOf('function closeFile('));
+  assert.match(show, /if \(view === null\) return;/);
+  // Still the four-second look, while seen: no push for it.
+  assert.match(app, /fileTimer = setInterval\(/);
+});
+
+/* ------------------------------------------------- account card countdowns */
+
+test('a reset countdown is drawn from the time alone, in both languages', () => {
+  const en = core.strings('en');
+  assert.equal(core.describeReset(1000 + 3 * 3600 + 5 * 60, 1000, en), 'resets in 3h 5m');
+  assert.equal(core.describeReset(1000 + 59, 1000, en), 'resets in 59s');
+  assert.equal(core.describeReset(1000 + 58, 1001, en), 'resets in 57s');
+  assert.equal(core.describeReset(900, 1000, en), 'resets in 0s', 'never negative');
+  assert.equal(core.describeReset('1060', 1000, en), 'resets in 1m', 'read from a data attribute');
+  assert.equal(core.describeReset(0, 1000, en), '');
+  assert.equal(core.describeReset(undefined, 1000, en), '');
+  assert.equal(core.describeReset(1000 + 120, 1000, core.strings('zh-TW')), '2m 後重置');
+  const window = { name: '5h', scope: null, used_percent: 10, resets_at: 1000 + 600 };
+  assert.equal(core.describeWindow(window, 1000, en).resets, core.describeReset(1600, 1000, en));
+});
+
+test("account countdowns tick on the usage marker's clock and no other", () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const app = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const draw = app.slice(app.indexOf('function drawFresh()'), app.indexOf('function syncFreshTicker()'));
+  assert.match(draw, /drawCountdowns\(now\)/);
+  assert.match(draw, /document\.body\.dataset\.pane !== 'usage' \|\| document\.hidden/);
+  // No new timer: the three the page had (the list's clock, the marker's
+  // second, the open file's look) are all there are.
+  assert.equal((app.match(/setInterval\(/g) || []).length, 3);
+  assert.match(app, /resets\.dataset\.resetsAt = /);
+});

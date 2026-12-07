@@ -35,6 +35,7 @@ use crate::remote::session::Session;
 use crate::remote::settings::{Bind, RemoteSettings, Secrets};
 use crate::remote::web::{self, ModFile, WebDir};
 use crate::remote::web_install;
+use crate::remote::web_watch::WebWatch;
 use crate::remote::wire::{ClientFrame, Hello, NoticeLevel, ServerFrame};
 
 /// How long a peer may take to send a complete request head before the
@@ -102,6 +103,12 @@ impl Registry {
 
     pub(crate) fn list_signal(&self) -> &ListSignal {
         &self.list
+    }
+
+    /// The list's signal, for what wakes list sockets from elsewhere (the
+    /// page's folder, `web_watch`).
+    pub(crate) fn list_signal_shared(&self) -> Arc<ListSignal> {
+        Arc::clone(&self.list)
     }
 
     pub(crate) fn get(&self, id: &str) -> Option<Arc<Session>> {
@@ -573,6 +580,9 @@ struct Serving {
     history: HistoryCache,
     /// The page's settings, themes and mods.
     web: WebDir,
+    /// The folder's revision, kept while a page is connected, and pushed to
+    /// every list socket when it moves.
+    web_watch: Arc<WebWatch>,
     /// The index's policy and the folder revision it was built at. `/` needs
     /// no token, so hashing every mod on each request would let anyone who
     /// can reach the port make the hub read them over and over.
@@ -730,17 +740,20 @@ impl Server {
         // read-only config directory only costs the scaffold, not the hub.
         let web = WebDir::new(config_dir);
         let _ = web.scaffold();
+        let registry = Arc::new(Registry::default());
+        let web_watch = WebWatch::new(web.clone(), registry.list_signal_shared());
 
         Ok(Self {
             listener,
             context: Arc::new(Serving {
                 guard,
-                registry: Arc::new(Registry::default()),
+                registry,
                 gate: EscalationGate::new(config_dir)?,
                 ceiling,
                 usage: UsageCache::new(config_dir),
                 history: HistoryCache::new(config_dir),
                 web,
+                web_watch,
                 policy: Mutex::new(None),
                 budget: Budget::new(settings.max_connections),
             }),
@@ -754,6 +767,11 @@ impl Server {
 
     pub(crate) fn registry(&self) -> Arc<Registry> {
         Arc::clone(&self.context.registry)
+    }
+
+    #[cfg(test)]
+    fn web_watch(&self) -> Arc<WebWatch> {
+        Arc::clone(&self.context.web_watch)
     }
 
     /// The handle a hub uses to change which names this server answers to
@@ -1147,7 +1165,12 @@ fn serve_http(
                 b"this link can watch but not change the page",
             );
         }
-        return match web_write(request, &context.web) {
+        let written = web_write(request, &context.web);
+        // Every other open page hears of the change now, not at its next
+        // look: before this page is answered, so by the time it is, they
+        // have been told (`web_watch`). Free when no page is connected.
+        context.web_watch.check();
+        return match written {
             Ok(Some(body)) => respond(
                 stream,
                 200,
@@ -1552,6 +1575,19 @@ fn serve_http(
                 );
             };
             let relative = request.query_param("path").unwrap_or_default();
+            // An open file is looked at again every four seconds; one that
+            // has not changed is answered from its size and time alone, with
+            // no body and without reading it (`files::stamp`).
+            let tag = if listing {
+                None
+            } else {
+                files::stamp(session.cwd(), &relative, session.secrets()).ok()
+            };
+            if let Some(tag) = &tag
+                && matches_tag(request, tag)
+            {
+                return respond_tagged(stream, 304, tag, b"");
+            }
             let answer = if listing {
                 files::list(session.cwd(), &relative)
                     .and_then(|body| Ok(serde_json::to_vec(&body)?))
@@ -1560,7 +1596,10 @@ fn serve_http(
                     .and_then(|body| Ok(serde_json::to_vec(&body)?))
             };
             match answer {
-                Ok(body) => respond(stream, 200, "application/json; charset=utf-8", None, &body),
+                Ok(body) => match &tag {
+                    Some(tag) => respond_tagged(stream, 200, tag, &body),
+                    None => respond(stream, 200, "application/json; charset=utf-8", None, &body),
+                },
                 // The messages are alc's own fixed sentences (see `files`),
                 // never an OS error quoting a path outside the root.
                 Err(error) => {
@@ -1691,6 +1730,26 @@ fn respond_json_with(
             extra,
         },
         if not_modified { b"" } else { body },
+    )
+}
+
+/// A JSON answer under a validator the route worked out itself, from what
+/// decides the body rather than from the body (`files::stamp`); a `304`
+/// carries the tag and no body.
+fn respond_tagged(out: &impl Reply, status: u16, tag: &str, body: &[u8]) -> Result<()> {
+    let policy = web::content_security_policy(&[]);
+    send(
+        out,
+        &Head {
+            status,
+            content_type: "application/json; charset=utf-8",
+            encoding: None,
+            policy: &policy,
+            cache: "no-store",
+            etag: Some(tag),
+            extra: &[],
+        },
+        body,
     )
 }
 
@@ -1978,7 +2037,7 @@ fn serve_list(stream: TcpStream, context: &Serving) {
         let _ = socket.flush();
         return;
     }
-    let feed = ListFeed::new(Arc::clone(&context.registry));
+    let feed = ListFeed::with_web(Arc::clone(&context.registry), &context.web_watch);
     let listener = ListListener(Arc::clone(&feed));
     drive(socket, Arc::clone(&feed), &listener, PACE);
     feed.close();
@@ -3191,6 +3250,204 @@ mod tests {
                 Ok(_) => {}
             }
         }
+    }
+
+    const VIEWER: &str = "viewer-token-for-tests-000000";
+
+    /// The next folder frame on a list socket, answering pings on the way.
+    fn next_web(client: &mut ListClient) -> serde_json::Value {
+        loop {
+            match client.read().expect("the list socket ended") {
+                Message::Text(text) => {
+                    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if value["t"] == "web" {
+                        return value;
+                    }
+                }
+                Message::Close(_) => panic!("the list socket closed"),
+                _ => {}
+            }
+        }
+    }
+
+    /// `GET /api/web`'s revision, as `token` is answered it.
+    fn web_revision(address: SocketAddr, token: &str) -> String {
+        let mut stream = connect(address);
+        let answer = ask(
+            &mut stream,
+            &get(
+                address,
+                "/api/web",
+                &format!("Authorization: Bearer {token}\r\nConnection: close\r\n"),
+            ),
+        );
+        assert_eq!(answer.status, 200);
+        let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+        body["revision"].as_str().unwrap().to_owned()
+    }
+
+    fn post_web(address: SocketAddr, token: &str, path: &str, body: &str) -> Answer {
+        let mut stream = connect(address);
+        ask(
+            &mut stream,
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://{address}\r\n\
+                 Authorization: Bearer {token}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                address.port(),
+                body.len()
+            ),
+        )
+    }
+
+    /// The page's folder, pushed: every list socket is told the folder's
+    /// revision after the first list, and again the moment a change through
+    /// the hub (a settings save) or on disk (a file written by hand) moves it.
+    /// Both grades get the same frame - the revision and nothing else, the
+    /// revision either grade's `/api/web` answers with - so a viewer is not
+    /// told anything its own snapshot does not hold.
+    #[test]
+    fn the_page_folder_is_pushed_to_both_grades_as_a_revision_only() {
+        let (temp, server) = bound(Bind::Loopback, false);
+        let address = server.address();
+        server.serve();
+
+        let mut operator = list_socket(address, OPERATOR);
+        let mut viewer = list_socket(address, VIEWER);
+        // Connected at once, under load the second can subscribe while the
+        // first is still reading the revision; it must still be told the
+        // revision itself, never an unread (empty) one first.
+        let first = next_web(&mut viewer);
+        assert_eq!(first, next_web(&mut operator));
+        assert_eq!(
+            first
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["rev", "t"]
+        );
+        let revision = web_revision(address, VIEWER);
+        assert_eq!(first["rev"], revision);
+        assert_eq!(revision, web_revision(address, OPERATOR));
+
+        // A change through the hub: the other pages have been told before
+        // the page that made it is answered.
+        let started = Instant::now();
+        let saved = post_web(
+            address,
+            OPERATOR,
+            "/api/web/settings",
+            r#"{"theme":"fjord"}"#,
+        );
+        assert_eq!(saved.status, 200);
+        let saved = web_revision(address, VIEWER);
+        assert_ne!(saved, first["rev"]);
+        // The folder's own watch may also report the write; whichever frame
+        // comes, the page ends up told the revision it would fetch.
+        let until = |page: &mut ListClient, revision: &str| loop {
+            let frame = next_web(page);
+            if frame["rev"] == revision {
+                break frame;
+            }
+        };
+        let pushed = until(&mut viewer, &saved);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(5), "took {took:?}");
+        assert_eq!(pushed, until(&mut operator, &saved));
+
+        // A viewer's refused save changes nothing and pushes nothing new;
+        // the next frame is the disk change below.
+        let refused = post_web(address, VIEWER, "/api/web/settings", r#"{"theme":"paper"}"#);
+        assert_eq!(refused.status, 403);
+
+        // A change on disk, made by hand.
+        let mods = temp.path().join("web/mods/by-hand");
+        std::fs::create_dir_all(&mods).unwrap();
+        let started = Instant::now();
+        std::fs::write(mods.join("mod.css"), "body{}").unwrap();
+        let written = web_revision(address, VIEWER);
+        assert_ne!(written, saved);
+        until(&mut viewer, &written);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(5), "took {took:?}");
+    }
+
+    /// Nothing watches the folder while no page holds a list socket: the
+    /// watch starts with the first and stops with the last.
+    #[test]
+    fn the_folder_is_watched_only_while_a_list_socket_is_open() {
+        let (_temp, server) = bound(Bind::Loopback, false);
+        let address = server.address();
+        let watch = server.web_watch();
+        server.serve();
+        assert_eq!(watch.running(), 0);
+        let wait_for = |what: &str, test: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !test() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // A plain request starts nothing.
+        web_revision(address, OPERATOR);
+        assert_eq!(watch.running(), 0);
+
+        let mut page = list_socket(address, OPERATOR);
+        next_web(&mut page);
+        wait_for("the watch to start", &|| watch.running() == 1);
+        page.close(None).unwrap();
+        while page.read().is_ok() {}
+        drop(page);
+        wait_for("the watch to stop", &|| watch.running() == 0);
+    }
+
+    /// The open file's four-second look: an unchanged file is answered `304`
+    /// with no body, a changed one in full under a new tag.
+    #[test]
+    fn an_open_file_unchanged_since_the_last_look_is_answered_without_a_body() {
+        let (_temp, server) = bound(Bind::Loopback, false);
+        let address = server.address();
+        let registry = server.registry();
+        server.serve();
+        let session = test_session("codex-FILETAG001");
+        registry.insert(Arc::clone(&session.0));
+        // The test session runs in the temp folder; a file of this test's own.
+        let name = format!("alc-file-tag-{}.txt", std::process::id());
+        let file = std::env::temp_dir().join(&name);
+        std::fs::write(&file, "one\n").unwrap();
+        let look = |tag: Option<&str>| {
+            let mut stream = connect(address);
+            let condition = tag
+                .map(|tag| format!("If-None-Match: {tag}\r\n"))
+                .unwrap_or_default();
+            ask(
+                &mut stream,
+                &get(
+                    address,
+                    &format!("/api/sessions/codex-FILETAG001/file?path={name}"),
+                    &format!(
+                        "Authorization: Bearer {OPERATOR}\r\n{condition}Connection: close\r\n"
+                    ),
+                ),
+            )
+        };
+        let first = look(None);
+        assert_eq!(first.status, 200);
+        assert!(String::from_utf8_lossy(&first.body).contains("one"));
+        let tag = first.header("etag").expect("tagged").to_owned();
+        let again = look(Some(&tag));
+        assert_eq!(again.status, 304);
+        assert!(again.body.is_empty());
+        assert_eq!(again.header("etag"), Some(tag.as_str()));
+
+        std::fs::write(&file, "two, longer\n").unwrap();
+        let changed = look(Some(&tag));
+        assert_eq!(changed.status, 200);
+        assert!(String::from_utf8_lossy(&changed.body).contains("two"));
+        assert_ne!(changed.header("etag"), Some(tag.as_str()));
+        let _ = std::fs::remove_file(&file);
     }
 
     /// A page holds a list socket for its whole life on top of its session

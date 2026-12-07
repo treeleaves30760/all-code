@@ -186,6 +186,36 @@ pub(crate) fn read(root: &Path, relative: &str, secrets: &[String]) -> Result<Fi
     })
 }
 
+/// A validator for what `read` would answer, without reading the file: the
+/// resolved path, its size and modification time, and the secrets it is
+/// masked with. The page's four-second look at an open file sends it back,
+/// and an unchanged file is answered `304` with no body.
+///
+/// Taken before the file is read, so a change landing between the two gives
+/// a body newer than its tag, never the reverse: the next look then sees a
+/// different tag and is sent the file again.
+pub(crate) fn stamp(root: &Path, relative: &str, secrets: &[String]) -> Result<String> {
+    let (_, target) = resolve(root, relative)?;
+    let metadata = fs::metadata(&target).context("no such file")?;
+    if !metadata.is_file() {
+        bail!("not a file");
+    }
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|time| time.as_nanos())
+        .unwrap_or_default();
+    let path = target.to_string_lossy();
+    let mut parts: Vec<&[u8]> = vec![&b"file-v1"[..], path.as_bytes()];
+    let size = metadata.len().to_le_bytes();
+    let modified = modified.to_le_bytes();
+    let cap = MAX_FILE_BYTES.to_le_bytes();
+    parts.extend([&size[..], &modified[..], &cap[..]]);
+    parts.extend(secrets.iter().map(String::as_bytes));
+    Ok(crate::remote::assets::strong_etag(&parts))
+}
+
 /// The canonical root, and the canonical target under it.
 fn resolve(root: &Path, relative: &str) -> Result<(PathBuf, PathBuf)> {
     let root = fs::canonicalize(root).context("the session's folder is gone")?;
@@ -291,6 +321,23 @@ mod tests {
             assert!(list(dir.path(), path).is_err(), "{path} listed");
             assert!(read(dir.path(), path, &[]).is_err(), "{path} read");
         }
+    }
+
+    #[test]
+    fn a_files_stamp_holds_while_it_is_unchanged_and_moves_when_it_changes() {
+        let dir = fixture();
+        let first = stamp(dir.path(), "src/main.rs", &[]).unwrap();
+        assert_eq!(first, stamp(dir.path(), "./src/main.rs", &[]).unwrap());
+        // Masked with other secrets, the same bytes are a different answer.
+        assert_ne!(
+            first,
+            stamp(dir.path(), "src/main.rs", &["k".to_owned()]).unwrap()
+        );
+        fs::write(dir.path().join("src/main.rs"), "fn main() { changed(); }\n").unwrap();
+        assert_ne!(first, stamp(dir.path(), "src/main.rs", &[]).unwrap());
+        // Refused exactly where reading it would be.
+        assert!(stamp(dir.path(), "src", &[]).is_err());
+        assert!(stamp(dir.path(), "../x", &[]).is_err());
     }
 
     #[cfg(unix)]

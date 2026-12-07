@@ -1,8 +1,10 @@
 /* The page's frame: tabs, the command palette, the settings page, themes,
  * and the host that loads mods from the hub's web/ folder.
  *
- * Settings and themes are files on the hub (see web/custom/AGENTS.md), so
- * the page polls one cheap route for a revision and applies what changed.
+ * Settings and themes are files on the hub (see web/custom/AGENTS.md). The
+ * hub says on the list socket when the folder's revision moves, and the page
+ * then fetches one route and applies what changed; with no such socket it
+ * polls that route instead (`core.createWebFollow`).
  * Mods run under a content-security policy that names each enabled script's
  * hash, which the server computes when it serves the index - so a mod is
  * loaded from the exact bytes on disk or not at all, and a script edited
@@ -1477,13 +1479,39 @@
 
   /* -------------------------------------------------------------- boot */
 
+  /* Fetched when the hub says the folder changed, at boot, and when the tab
+   * is seen again; polled every four seconds only while no push is coming
+   * (`core.createWebFollow`). */
+  const follow = core.createWebFollow({
+    pull: (first) => pull(first),
+    held: () => web.revision,
+    hidden: () => document.hidden,
+  });
+  let pollTimer = 0;
+  function syncPoll() {
+    if (follow.live && pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = 0;
+    } else if (!follow.live && !pollTimer) {
+      pollTimer = setInterval(() => follow.tick(), core.WEB_POLL_MS);
+    }
+  }
+
   drawNav();
   applyLook();
-  pull(true);
-  setInterval(() => {
-    if (!document.hidden) pull(false);
-  }, 4000);
+  follow.boot();
+  syncPoll();
+  shell.followWeb({
+    frame: (rev) => {
+      follow.frame(rev);
+      syncPoll();
+    },
+    lost: () => {
+      follow.lost();
+      syncPoll();
+    },
+  });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) pull(false);
+    if (!document.hidden) follow.visible();
   });
 })();
