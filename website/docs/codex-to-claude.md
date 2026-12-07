@@ -179,8 +179,10 @@ cannot happen, and the catalog bundled into the binary is a floor neither of
 them can drop below: a synced list may add models, never remove one. The sync
 runs once a day, and again as soon as Codex is upgraded.
 
-alc declares at least Codex client version `0.160.0`, the client the bundled
-catalog was captured with, or your installed version if newer. This operational
+alc declares at least Codex client version `0.173.0`, the client the bundled
+catalog was captured with, or your installed version if newer. It is what alc
+tells chatgpt.com, not the oldest Codex CLI alc supports, which is `0.171.0`
+([Agents](./agents.md#codex-cli)). This operational
 floor is separate from the upstream model row's literal `minimal_client_version`
 of `0.153.0`; you do not need to upgrade Codex just to see the bundled model.
 

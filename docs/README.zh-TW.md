@@ -55,6 +55,10 @@ alc codex                                            # Codex CLI 本身，用它
 Code 可以在 session 進行中換模型；OpenCode、Pi、Copilot CLI、Goose、Qwen Code
 與 Kimi Code CLI 則在啟動時選定一個。
 
+alc 支援 Codex CLI **0.171.0 以上**的版本，並隨 Codex 為新模型更新而跟進，不為
+舊版保留相容；升級只要 `codex update`。已安裝的 Codex 比這個版本舊時，
+`alc doctor` 會提出警告；仍然可以啟動。
+
 → [Codex 橋接](https://treeleaves30760.github.io/all-code/zh-TW/codex-to-claude)：
 模型表、推理強度、context window，以及轉接器拿你的憑證做了什麼。
 

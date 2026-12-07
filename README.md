@@ -56,6 +56,10 @@ The same `codex login` drives every agent alc launches, with no second key.
 Claude Code switches models mid-session; OpenCode, Pi, Copilot CLI, Goose, Qwen
 Code and Kimi Code CLI pick one at launch.
 
+alc supports Codex CLI **0.171.0 or newer** and follows Codex forward as it adds
+models, rather than keeping older releases working: `codex update` upgrades it.
+`alc doctor` warns when the installed Codex is older; launching it still works.
+
 → [Codex bridge](https://treeleaves30760.github.io/all-code/codex-to-claude):
 the model table, effort tiers, context windows, and what the adapter does with
 your credentials.

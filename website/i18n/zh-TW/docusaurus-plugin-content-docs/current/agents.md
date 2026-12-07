@@ -68,6 +68,11 @@ ollama`。
 Codex CLI 是唯一完全不經過橋接的 agent：`codex` kind 的 profile 直接用你原生
 的登入執行它。
 
+alc 支援 Codex CLI **0.171.0 以上**的版本，這是第一個自己的模型清單就有 GPT-6.2
+Sol 與 Astra 的版本。alc 隨 Codex 為新模型更新而跟進，不為舊版保留相容；升級只要
+`codex update`。較舊的 Codex 仍然可以啟動，`alc doctor` 會在它那一列標出警告，
+並寫出兩個版本。
+
 ```sh
 alc codex
 alc --openrouter codex
