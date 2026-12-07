@@ -230,3 +230,46 @@ second it cannot keep up with, only the screens. The tui load still enters and l
 | `terminal-load-healthy-2026-12-05-wp11a-prestretch-cpu4x.json` | the first version at 4x with the new counts (fails the new marker check: 18 in the tui) |
 | `terminal-load-healthy-2026-12-05-wp11a-stretch-cpu4x.json` | the stretch at 4x, `--assert`, all checks pass |
 | `terminal-load-healthy-2026-12-05-wp11a-stretch.json` | the stretch at 1x, `--assert`, all checks pass |
+
+## Healthy machine, work package 17 (2026-12-08): the page's folder, pushed
+
+before = `main` at `cf40fe3` (3.4.0), a release build (sha256 `9f71fd51…`); after = `wp/web-push`
+(sha256 `9a8e4ad6…`). Both run as release binaries from the session's scratch folder through this
+tree's `web-push.mjs`, in Chrome 158 headless, one stub session (`StubAgent.cs`, `model` mode), one
+page. Same sandbox rules as WP10 (`ALC_CONFIG_DIR` set to the run's config dir as well);
+`left_after_stop: []` and `stops: []` in both files, both hubs stopped with `hub stop --drain`
+(exit 0). Spawn baseline (node `spawnSync` of `cmd /c exit`), median: before 17.8 / 19.2 ms,
+after 19.1 / 18.5 ms (start / end).
+
+`node scripts/bench/web-push.mjs --alc <alc.exe> --root <fresh dir> --out <file>` (defaults:
+60 s per idle window, 10 trials of each change).
+
+| Case | before | after |
+|---|---|---|
+| Requests from an idle, visible page in 60 s | 16 (`/api/web` every 4 s) | **0** |
+| Requests from an idle, hidden page in 60 s | 0 | 0 |
+| Requests when the tab is seen again | 2 `/api/web` | 1 `/api/web` |
+| A change through the hub (`POST /api/web/settings` by another client) to the page's `web` event, median (p95, max) | 1556 ms (3169, 3169) | **7.7 ms (18.3, 18.3)** |
+| A file written by hand under `web/mods/` to the page's `web` event, median (p95, max) | 1448 ms (3793, 3793) | **32.7 ms (33.7, 33.7)** (20 ms of it is the settle wait after the notification) |
+| Hub, idle visible page: CPU megacycles / other I/O operations per minute | 72.1 / 1090 | **27.9 / 7.8** |
+| Hub, idle hidden page | 22.8 / 8.8 | 25.5 / 6.8 |
+| Hub, no page at all | 27.3 / 2.9 | 21.9 / 2.9 |
+
+The hub's CPU is read as cycles (`QueryProcessCycleTime`): kernel and user time come in 15.6 ms
+clock ticks, too coarse here (both builds read 0-61 ms per minute in the same states). At the
+2.1 GHz base clock 72.1 megacycles is about 34 ms; the session's own upkeep (the no-page row,
+22-27 megacycles) is in every row. Read and write operation counts stayed 0: the hub's socket
+and folder I/O are counted as "other". So the poll cost the hub about 45-50 megacycles and about
+1,080 operations a minute per seen page; the push costs nothing measurable above the session's
+own upkeep with a page open, seen or hidden.
+
+The periodic check that the Unix build uses (and Windows, where the folder cannot be watched)
+was timed separately (`cargo test --release --bin alc -- --ignored
+web_watch::tests::one_walk_of_the_folder --nocapture`): one walk of a folder with the shipped
+examples and ten mods takes 723 µs on this Windows machine, so 87 ms a minute at one walk per
+500 ms. That is more than one polling page cost the hub here, which is why Windows watches the
+folder instead. It has not been measured on Linux or macOS, where a walk opens no handles.
+
+| File | What |
+|---|---|
+| `web-push-healthy-2026-12-08-wp17-{before,after}.json` | `web-push.mjs`, defaults. An earlier after run (not kept) had the page's 30 s list check walk the folder too: 50 other operations a minute with a page open, seen or hidden; that check now walks only when no watch thread runs |

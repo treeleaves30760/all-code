@@ -1,0 +1,195 @@
+{
+  "alc": "release build, sha256 9f71fd51 (main cf40fe3)",
+  "idle_seconds": 60,
+  "trials": 10,
+  "when": "2026-12-07T17:06:44.689Z",
+  "spawn_start": {
+    "command": "cmd.exe /c exit (node spawnSync)",
+    "n": 15,
+    "min": 16.8,
+    "median": 17.8,
+    "p90": 23.6,
+    "p95": 25,
+    "max": 25
+  },
+  "idle_visible": {
+    "state": "visible",
+    "requests": {
+      "total": 16,
+      "per_min": 15.3,
+      "by_path": {
+        "/api/web": 16
+      }
+    },
+    "hub": {
+      "seconds": 61.5,
+      "cpu_ms_per_min_ticks": 61,
+      "megacycles_per_min": 72.1,
+      "cpu_ms_per_min_at_ghz": 34.3,
+      "clock_ghz": 2.1,
+      "reads_per_min": 0,
+      "writes_per_min": 0,
+      "other_ops_per_min": 1090.3
+    }
+  },
+  "idle_hidden": {
+    "state": "hidden",
+    "requests": {
+      "total": 0,
+      "per_min": 0,
+      "by_path": {}
+    },
+    "hub": {
+      "seconds": 61.4,
+      "cpu_ms_per_min_ticks": 15.3,
+      "megacycles_per_min": 22.8,
+      "cpu_ms_per_min_at_ghz": 10.8,
+      "clock_ghz": 2.1,
+      "reads_per_min": 0,
+      "writes_per_min": 0,
+      "other_ops_per_min": 8.8
+    }
+  },
+  "back": {
+    "state": "visible",
+    "requests": {
+      "total": 2,
+      "per_min": 59.9,
+      "by_path": {
+        "/api/web": 2
+      }
+    }
+  },
+  "rows": [
+    {
+      "kind": "api",
+      "page_ms": 2895.8
+    },
+    {
+      "kind": "api",
+      "page_ms": 3169.3
+    },
+    {
+      "kind": "api",
+      "page_ms": 1063.8
+    },
+    {
+      "kind": "api",
+      "page_ms": 1264.9
+    },
+    {
+      "kind": "api",
+      "page_ms": 1546.3
+    },
+    {
+      "kind": "api",
+      "page_ms": 2710
+    },
+    {
+      "kind": "api",
+      "page_ms": 1312.2
+    },
+    {
+      "kind": "api",
+      "page_ms": 1565.6
+    },
+    {
+      "kind": "api",
+      "page_ms": 1980.9
+    },
+    {
+      "kind": "api",
+      "page_ms": 1531.5
+    },
+    {
+      "kind": "disk",
+      "page_ms": 360.8
+    },
+    {
+      "kind": "disk",
+      "page_ms": 1291.3
+    },
+    {
+      "kind": "disk",
+      "page_ms": 1604.7
+    },
+    {
+      "kind": "disk",
+      "page_ms": 3253.4
+    },
+    {
+      "kind": "disk",
+      "page_ms": 1734.9
+    },
+    {
+      "kind": "disk",
+      "page_ms": 130.6
+    },
+    {
+      "kind": "disk",
+      "page_ms": 577.6
+    },
+    {
+      "kind": "disk",
+      "page_ms": 3792.9
+    },
+    {
+      "kind": "disk",
+      "page_ms": 1265.7
+    },
+    {
+      "kind": "disk",
+      "page_ms": 1844.2
+    }
+  ],
+  "api": {
+    "page_ms": {
+      "n": 10,
+      "min": 1063.8,
+      "median": 1555.9,
+      "p90": 2895.8,
+      "p95": 3169.3,
+      "max": 3169.3
+    },
+    "missing": 0
+  },
+  "disk": {
+    "page_ms": {
+      "n": 10,
+      "min": 130.6,
+      "median": 1448,
+      "p90": 3253.4,
+      "p95": 3792.9,
+      "max": 3792.9
+    },
+    "missing": 0
+  },
+  "no_page": {
+    "hub": {
+      "seconds": 61.5,
+      "cpu_ms_per_min_ticks": 15.3,
+      "megacycles_per_min": 27.3,
+      "cpu_ms_per_min_at_ghz": 13,
+      "clock_ghz": 2.1,
+      "reads_per_min": 0,
+      "writes_per_min": 0,
+      "other_ops_per_min": 2.9
+    }
+  },
+  "version": "alc 3.4.0",
+  "hub_pid": 30760,
+  "chrome": "Chrome/158.0.8127.108",
+  "hub_stop": "exit 0 hub stopped (runtime 9f71fd511fe7)",
+  "left": [],
+  "stops": [],
+  "left_after_stop": [],
+  "spawn_end": {
+    "command": "cmd.exe /c exit (node spawnSync)",
+    "n": 15,
+    "min": 17.8,
+    "median": 19.2,
+    "p90": 20,
+    "p95": 20.1,
+    "max": 20.1
+  }
+}
