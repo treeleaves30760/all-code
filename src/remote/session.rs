@@ -248,6 +248,17 @@ struct ScreenSignal {
     /// Every time the watcher thread resumed, from a wait or a nap: what an
     /// idle session must keep at zero.
     wakes: AtomicU64,
+    #[cfg(test)]
+    log: Mutex<Vec<(Instant, &'static str)>>,
+    /// For tests: true while the watcher sleeps in `wait` with nothing to
+    /// read - what "idle" means for the watcher.
+    #[cfg(test)]
+    asleep: AtomicBool,
+    /// For tests: added to every pacing nap (`pace`), the one between a read
+    /// and the next, standing in for a watcher thread a loaded machine wakes
+    /// late from it.
+    #[cfg(test)]
+    late: Mutex<Duration>,
 }
 
 impl ScreenSignal {
@@ -282,8 +293,25 @@ impl ScreenSignal {
                 return None;
             }
             waited = true;
+            #[cfg(test)]
+            self.asleep.store(true, Ordering::Release);
             closed = self.cond.wait(closed).ok()?;
+            #[cfg(test)]
+            self.asleep.store(false, Ordering::Release);
             self.wakes.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            self.note(if self.changed.load(Ordering::Acquire) {
+                "wait: changed"
+            } else {
+                "wait: nothing"
+            });
+        }
+    }
+
+    #[cfg(test)]
+    fn note(&self, what: &'static str) {
+        if let Ok(mut log) = self.log.lock() {
+            log.push((Instant::now(), what));
         }
     }
 
@@ -295,6 +323,16 @@ impl ScreenSignal {
     fn nap(&self, time: Duration) {
         thread::sleep(time);
         self.wakes.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        self.note("nap");
+    }
+
+    /// A nap that keeps reads to their ration (`ScreenPacer`); the same as
+    /// `nap` but for what tests may add to it (`late`).
+    fn pace(&self, time: Duration) {
+        #[cfg(test)]
+        thread::sleep(self.late.lock().map_or(Duration::ZERO, |late| *late));
+        self.nap(time);
     }
 }
 
@@ -1282,7 +1320,7 @@ impl Session {
                     if wait.is_zero() {
                         break;
                     }
-                    signal.nap(wait);
+                    signal.pace(wait);
                 }
                 // Taken now, so that only output after this read wakes the
                 // watcher again.
@@ -1307,7 +1345,7 @@ impl Session {
                 if due.is_zero() {
                     break;
                 }
-                signal.nap(due);
+                signal.pace(due);
                 if !signal.take_change() {
                     break;
                 }
@@ -1322,6 +1360,41 @@ impl Session {
     fn screen_cost(&self) -> (u64, u64) {
         let reads = self.probe.lock().map(|seen| seen.reads).unwrap_or(0);
         (reads, self.screen.wakes.load(Ordering::Relaxed))
+    }
+
+    /// For tests: the watcher has read everything the agent has printed and
+    /// is asleep waiting for more - from here on, a quiet agent must cost it
+    /// nothing.
+    #[cfg(test)]
+    fn watcher_caught_up(&self) -> bool {
+        let read = self.probe.lock().map_or(None, |seen| seen.seq);
+        read == Some(self.seq())
+            && self.screen.asleep.load(Ordering::Acquire)
+            && !self.screen.changed.load(Ordering::Acquire)
+    }
+
+    /// For tests: see `ScreenSignal::late`.
+    #[cfg(test)]
+    fn watcher_scheduled_late(&self, late: Duration) {
+        if let Ok(mut slot) = self.screen.late.lock() {
+            *slot = late;
+        }
+    }
+
+    /// For tests: the watcher's wake-ups, as milliseconds after `since`.
+    #[cfg(test)]
+    fn watcher_log(&self, since: Instant) -> Vec<String> {
+        self.screen.log.lock().map_or_else(
+            |_| Vec::new(),
+            |log| {
+                log.iter()
+                    .map(|(at, what)| {
+                        let ms = at.saturating_duration_since(since).as_millis();
+                        format!("{ms} ms {what}")
+                    })
+                    .collect()
+            },
+        )
     }
 
     /// The agent is now running on `model` with `effort` - `None` for either
@@ -2254,15 +2327,36 @@ mod card_push {
     /// no read and no wake-up, however long it waits.
     #[test]
     fn an_idle_session_costs_the_screen_watcher_nothing() {
+        let started = Instant::now();
         let session = running(Agent::Claude, None, PermState::unknown());
         let session = &session.0;
-        first_read(session);
-        // Whatever the terminal still had to say after the first line.
-        thread::sleep(Duration::from_millis(500));
-        let before = session.screen_cost();
+        // Woken late from every pacing nap, as a loaded machine can wake it.
+        session.watcher_scheduled_late(Duration::from_millis(400));
+        // Idle starts once the stand-in has printed all it will print (its
+        // last line, `ready`, is on the screen: the console's title comes in
+        // a burst of its own before it, and a loaded machine can hold the
+        // line back for longer than any fixed wait) and the watcher has read
+        // it and is asleep waiting for more. Not a time after the first
+        // read: until then the watcher is catching up, which is not idle.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !(session.snapshot().contains("ready") && session.watcher_caught_up()) {
+            assert!(
+                Instant::now() < deadline,
+                "the stand-in's line was never read: {:?}",
+                session.watcher_log(started)
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let (seq_before, before) = (session.seq(), session.screen_cost());
         thread::sleep(Duration::from_millis(1500));
-        let after = session.screen_cost();
-        assert_eq!(before, after, "(reads, wakes) while idle");
+        let (seq_after, after) = (session.seq(), session.screen_cost());
+        assert_eq!(seq_before, seq_after, "the stand-in printed again");
+        assert_eq!(
+            before,
+            after,
+            "(reads, wakes) while idle; watcher: {:?}",
+            session.watcher_log(started)
+        );
     }
 
     /// An agent printing without pause is read no more often than the old

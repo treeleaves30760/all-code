@@ -3,7 +3,43 @@
 What should be built next, in order. Finished work leaves this file; its record is the
 development changelog.
 
-## Now: nothing is being built
+## Now: work package 18, awaiting review (branch `wp/steady-tests`)
+
+The unit tests that failed now and then, each with its cause shown, not guessed:
+
+- **A connection's slot outlived the connection (a product fault).** The thread serving a
+  connection closed it, then gave its slot under `max_connections` back; a client that asked
+  again the moment it saw the close - after a refusal, or a request answered with
+  `Connection: close` - could be refused "too many connections". The slot is now released
+  before the socket is closed (`server::serve`). Shown by
+  `a_connection_that_has_ended_no_longer_holds_its_slot`, which makes the serving thread slow
+  to give the slot back and fails without the fix; it is what failed
+  `a_list_socket_does_not_take_a_slot_from_requests`.
+- **The idle-watcher test measured catching up (a test fault).** The stand-in prints its
+  console title and its line in two bursts; the test took "500 ms after the first read" as idle,
+  so a line held back by a loaded machine was counted as idle work. It now waits until the line
+  is on the screen and the watcher has read it and sleeps, and still demands zero reads and
+  wake-ups for 1.5 s, with the watcher's pacing naps made 400 ms late on purpose. The watcher
+  itself does nothing while a session is idle.
+- **The `kimi` tests shared the process's `ALC_KIMI_CONFIG` (a test fault).** One test pointed
+  it at a temporary file and deleted it while the others read it unlocked. Tests now get the
+  path per thread; production still reads the variable or `~/.kimi/config.toml`, through a pure
+  function that is tested on its own. No test reads the real `~/.kimi/config.toml` any more.
+- The same fault in `remote::settings`: the token race test read `ALC_REMOTE_OPERATOR` without
+  the lock the override test holds; it takes it now.
+
+Left open by this package:
+
+- **When a WebSocket ends, its socket is shut down before its slot is given back** (`drive`
+  shuts it to stop the reader thread). A page reconnecting at the very limit could be refused
+  once. Fixing it means handing the slot to `drive` without breaking the list budget's
+  accounting.
+- `agents::pi` sets `PI_CODING_AGENT_DIR` in one test while others read it unlocked; the
+  readers only compute a path and assert nothing on it, so it cannot fail a test today. The
+  same per-thread path would remove it.
+- **`config::rename_retry_tests::a_destination_held_past_the_patience_fails_saying_what_and_how_long`**
+  failed once (of 30 runs under load): the destination was still "kept open" after the
+  test's 0.3 s patience. Not yet looked into.
 
 On `main` since 2026-12-08 and not yet in a release (work package 17): **an idle page sends no
 periodic request.** Measured in `scripts/bench/baseline/README.md` (work package 17):
@@ -75,17 +111,6 @@ What that work left unfinished, besides the list under Next:
 
 ## Next
 
-- **The unit tests that fail now and then** (each seen about once in ten to thirty runs of
-  `cargo test --bin alc` under load):
-  - `remote::session::card_push::an_idle_session_costs_the_screen_watcher_nothing`: seen on
-    `main` at `cf40fe3` as well (1 of 10); what wakes the watcher is not yet known.
-  - The `agents::kimi` tests: one test sets `ALC_KIMI_CONFIG` to a temporary file it later
-    deletes while sibling tests read the variable unlocked (read from the code; the failing path
-    is such a temporary `config.toml`).
-  - `remote::server::tests::a_list_socket_does_not_take_a_slot_from_requests`: a refused list
-    socket keeps its connection slot until `handle()` returns, so the next request can be
-    refused as "too many connections" (read from the code; the failure is a reset at that
-    request).
 - **A damaged active generation cannot be repaired by reinstalling over it** ("existing
   generation metadata does not match"); `doctor` has to tell the user to delete the generation
   folder first. Give `update`/install a repair path.

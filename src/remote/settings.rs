@@ -526,7 +526,7 @@ mod tests {
     /// override — cargo runs them on threads of one process.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    fn lock() -> std::sync::MutexGuard<'static, ()> {
+    pub(super) fn lock() -> std::sync::MutexGuard<'static, ()> {
         ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -760,6 +760,9 @@ mod race_tests {
     /// request it made would be refused for a mismatch.
     #[test]
     fn processes_racing_to_create_the_tokens_converge_on_one_set() {
+        // Every loader reads `ALC_REMOTE_OPERATOR`, which the override test
+        // sets while it holds this lock.
+        let _guard = super::tests::lock();
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().to_owned();
         let handles: Vec<_> = (0..8)
