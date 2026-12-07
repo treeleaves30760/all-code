@@ -56,6 +56,7 @@ mod tunnel;
 mod utf8;
 mod web;
 mod web_install;
+mod web_watch;
 #[cfg(windows)]
 pub(crate) mod win;
 mod wire;
