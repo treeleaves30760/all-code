@@ -607,6 +607,12 @@ struct Budget {
     /// Open list sockets.
     lists: AtomicUsize,
     max: usize,
+    /// For tests: how long a connection's thread waits, once the connection
+    /// is served, before it gives its slot back. Stands in for a thread that
+    /// is slow to get there (a loaded machine), so a test can find out
+    /// whether a client can see its connection end while the slot is held.
+    #[cfg(test)]
+    linger: Mutex<Duration>,
 }
 
 impl Budget {
@@ -615,6 +621,16 @@ impl Budget {
             connections: AtomicUsize::new(0),
             lists: AtomicUsize::new(0),
             max,
+            #[cfg(test)]
+            linger: Mutex::new(Duration::ZERO),
+        }
+    }
+
+    #[cfg(test)]
+    fn linger(&self) {
+        let pause = self.linger.lock().map_or(Duration::ZERO, |pause| *pause);
+        if !pause.is_zero() {
+            thread::sleep(pause);
         }
     }
 
@@ -769,6 +785,14 @@ impl Server {
         Arc::clone(&self.context.registry)
     }
 
+    /// For tests: see `Budget::linger`.
+    #[cfg(test)]
+    fn linger_before_release(&self, pause: Duration) {
+        if let Ok(mut linger) = self.context.budget.linger.lock() {
+            *linger = pause;
+        }
+    }
+
     #[cfg(test)]
     fn web_watch(&self) -> Arc<WebWatch> {
         Arc::clone(&self.context.web_watch)
@@ -813,8 +837,16 @@ impl Server {
                             // spare: an idle kept connection holds a slot, and
                             // a page's WebSocket must never be refused for one.
                             let room = || context.budget.room();
-                            handle(stream, &context, &room);
+                            handle(&stream, &context, &room);
+                            #[cfg(test)]
+                            context.budget.linger();
+                            // The slot first, the socket after: a client
+                            // sees its connection end only once the slot is
+                            // free, so one that asks again at once - after a
+                            // refusal, or a request that closed - is not
+                            // refused for the slot it just left.
                             context.budget.release();
+                            drop(stream);
                         });
                     if spawned.is_err() {
                         self.context.budget.release();
@@ -954,18 +986,18 @@ fn lan_addresses() -> Vec<String> {
 /// nothing behind it in the read buffer is followed by another. Anything
 /// else - an error, a refusal, a pipelined request - closes, because past
 /// that point where the next request starts is no longer known for certain.
-fn handle(stream: TcpStream, context: &Serving, room: &dyn Fn() -> bool) {
+fn handle(stream: &TcpStream, context: &Serving, room: &dyn Fn() -> bool) {
     let _ = stream.set_nodelay(true);
     // Every answer and every WebSocket frame on this connection, the
     // handshake included. See `WRITE_STALL`.
     let _ = stream.set_write_timeout(Some(WRITE_STALL));
     let mut first = true;
     loop {
-        if !first && !await_next_request(&stream) {
+        if !first && !await_next_request(stream) {
             return;
         }
         first = false;
-        if !handle_one(&stream, context, room) {
+        if !handle_one(stream, context, room) {
             return;
         }
     }
@@ -3529,6 +3561,70 @@ mod tests {
         );
         assert_eq!(answer.status, 200);
         let _ = session.0.kill();
+    }
+
+    /// A connection's slot is free by the time its client sees it end: a
+    /// client that was refused, or was answered and closed, and asks again
+    /// at once is not refused for the slot it just left. The thread serving
+    /// a connection is made slow to give the slot back (`Budget::linger`),
+    /// as a loaded machine makes it; the peer must not see the end before.
+    #[test]
+    fn a_connection_that_has_ended_no_longer_holds_its_slot() {
+        let secrets = Secrets {
+            ctl: "ctl-token-for-tests-only-0000".to_owned(),
+            operator: OPERATOR.to_owned(),
+            viewer: VIEWER.to_owned(),
+        };
+        let settings = RemoteSettings {
+            port: 0,
+            max_connections: 1,
+            ..RemoteSettings::default()
+        };
+        let config = tempfile::tempdir().unwrap();
+        let server = Server::bind(config.path(), &settings, &secrets, false).unwrap();
+        let address = server.address();
+        server.linger_before_release(Duration::from_millis(400));
+        server.serve();
+        // A request read to the end of its connection, so the client has
+        // seen the server close it; the answer's first line.
+        let sessions = || {
+            let mut stream = connect(address);
+            stream
+                .write_all(
+                    get(
+                        address,
+                        "/api/sessions",
+                        &format!("Authorization: Bearer {OPERATOR}\r\nConnection: close\r\n"),
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            let mut answer = Vec::new();
+            let read = stream.read_to_end(&mut answer);
+            let text = String::from_utf8_lossy(&answer);
+            format!("{} {read:?}", text.lines().next().unwrap_or("(nothing)"))
+        };
+        let ok = |answer: String| answer.starts_with("HTTP/1.1 200 ");
+
+        // Answered and closed, then asked again at once.
+        assert!(ok(sessions()));
+        let again = sessions();
+        assert!(
+            ok(again.clone()),
+            "refused for the slot the last request left: {again}"
+        );
+
+        // The one list slot taken; a second list socket is refused, and a
+        // request made the moment that refusal ends goes through.
+        let mut page = list_socket(address, OPERATOR);
+        next_list(&mut page);
+        let refused = request_raw_upgrade(address);
+        assert!(refused.starts_with("HTTP/1.1 503"), "{refused}");
+        let after = sessions();
+        assert!(
+            ok(after.clone()),
+            "refused for the refused socket's slot: {after}"
+        );
     }
 
     /// A list socket's handshake, sent by hand, and what came back.

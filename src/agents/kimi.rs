@@ -140,11 +140,34 @@ fn queue_config_file(
 /// The user's Kimi config path: `ALC_KIMI_CONFIG` when set to a non-empty
 /// value, else `<home>/.kimi/config.toml`. Pure path arithmetic; never
 /// touches disk itself.
+#[cfg(not(test))]
 fn user_config_path() -> Option<PathBuf> {
-    if let Some(value) = env::var_os("ALC_KIMI_CONFIG").filter(|value| !value.is_empty()) {
+    configured_path()
+}
+
+/// What this process's environment and home folder say (`config_path`).
+#[cfg_attr(test, allow(dead_code))]
+fn configured_path() -> Option<PathBuf> {
+    config_path(env::var_os("ALC_KIMI_CONFIG"), home_dir())
+}
+
+/// Under test the path is whatever the test running on this thread set
+/// (`tests::with_config`), and none otherwise: no test reads the process's
+/// `ALC_KIMI_CONFIG`, which tests running beside it would see change, or the
+/// real `~/.kimi/config.toml` of whoever runs them. What production reads is
+/// `config_path`, tested on its own.
+#[cfg(test)]
+fn user_config_path() -> Option<PathBuf> {
+    tests::CONFIG.with(|config| config.borrow().clone())
+}
+
+/// `ALC_KIMI_CONFIG`'s value when it is set and not empty, else `home`'s
+/// `.kimi/config.toml`.
+fn config_path(variable: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(value) = variable.filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(value));
     }
-    home_dir().map(|home| home.join(".kimi/config.toml"))
+    home.map(|home| home.join(".kimi/config.toml"))
 }
 
 /// Reads `path`'s contents when it names an existing file; `None` when there
@@ -278,21 +301,27 @@ mod tests {
     use crate::launch::{self, BridgeApi};
     use crate::model_catalog::ModelCatalog;
 
-    /// Guards `ALC_KIMI_CONFIG` mutation. Exactly one test in this module
-    /// (`alc_kimi_config_override_is_honored`) mutates that variable; every
-    /// other test only reaches `user_config_path()` indirectly (through
-    /// `launch::build`/`apply_bridge`) and only asserts on `contains(..)`
-    /// substrings of the merged output, never on its full text or on the
-    /// resolved path itself — so a read racing an unsynchronized mutation
-    /// cannot fail a sibling assertion here today, the same reasoning
-    /// `src/agents/pi.rs` documents for its own `ENV_LOCK`. This lock does
-    /// not make those reads synchronized with the mutation — `std::env`
-    /// offers no such thing, and readers here don't take the lock. Its real
-    /// job is to serialize the mutating test against itself and against any
-    /// *future* env-mutating test added to this module, since
-    /// `set_var`/`remove_var` are `unsafe` precisely because unsynchronized
-    /// concurrent mutation across threads is unsound.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // The Kimi config path `user_config_path` gives the test running on this
+    // thread; none unless it set one (`with_config`). Per thread, so tests
+    // running side by side cannot see each other's.
+    thread_local! {
+        // Clippy's false positive on an initializer that is already const;
+        // see `dashboard`'s thread_local.
+        #[allow(
+            clippy::missing_const_for_thread_local,
+            reason = "false positive on an initializer that is already const"
+        )]
+        pub(super) static CONFIG: std::cell::RefCell<Option<PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `body` with `path` as the user's Kimi config, for this thread.
+    fn with_config<T>(path: &Path, body: impl FnOnce() -> T) -> T {
+        CONFIG.with(|config| *config.borrow_mut() = Some(path.to_owned()));
+        let result = body();
+        CONFIG.with(|config| *config.borrow_mut() = None);
+        result
+    }
 
     fn store(config: Config, credentials: Credentials) -> Store {
         Store {
@@ -610,62 +639,59 @@ api_key = "existing-key"
     }
 
     // (7) ALC_KIMI_CONFIG overrides the default `<home>/.kimi/config.toml`
-    // path; the merge must read that overridden path's existing content.
-    // This is the only test in the module that mutates ALC_KIMI_CONFIG; see
-    // ENV_LOCK's doc comment for why holding it for the whole body is enough.
+    // path. Tested on the pure function production calls with the
+    // variable's value, so no test sets the process's environment, which
+    // tests running beside it would read.
     #[test]
     fn alc_kimi_config_override_is_honored() {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = env::var_os("ALC_KIMI_CONFIG");
-
-        // SAFETY: serialized by ENV_LOCK; this is the only test in the
-        // module that mutates ALC_KIMI_CONFIG.
-        unsafe { env::remove_var("ALC_KIMI_CONFIG") };
+        let home = PathBuf::from("home");
         assert_eq!(
-            user_config_path(),
-            home_dir().map(|home| home.join(".kimi/config.toml")),
+            config_path(None, Some(home.clone())),
+            Some(home.join(".kimi/config.toml")),
             "unset falls back to home/.kimi/config.toml"
         );
+        assert_eq!(
+            config_path(Some(OsString::new()), Some(home.clone())),
+            Some(home.join(".kimi/config.toml")),
+            "empty counts as unset"
+        );
+        assert_eq!(
+            config_path(Some(OsString::from("mine.toml")), Some(home)),
+            Some(PathBuf::from("mine.toml"))
+        );
+        assert_eq!(config_path(None, None), None);
+    }
 
+    // (8) The merge reads the user's config at the path in effect.
+    #[test]
+    fn the_merge_reads_the_users_existing_config() {
         let temp = tempfile::tempdir().unwrap();
         let config_path = temp.path().join("config.toml");
         std::fs::write(&config_path, "[loop_control]\nmax_iterations = 7\n").unwrap();
-        // SAFETY: see above.
-        unsafe { env::set_var("ALC_KIMI_CONFIG", &config_path) };
-        assert_eq!(user_config_path(), Some(config_path.clone()));
 
         let mut credentials = Credentials::default();
         credentials
             .api_keys
             .insert("openai".into(), "secret".into());
-        let spec = launch::build(
-            &store(Config::default(), credentials),
-            Agent::Kimi,
-            Some("openai"),
-            &[],
-            &LaunchOverrides::default(),
-        )
+        let spec = with_config(&config_path, || {
+            launch::build(
+                &store(Config::default(), credentials),
+                Agent::Kimi,
+                Some("openai"),
+                &[],
+                &LaunchOverrides::default(),
+            )
+        })
         .unwrap();
 
         let (write_path, contents, ..) = only_write_temp(&spec);
         assert!(
             contents.contains("max_iterations = 7"),
-            "the merge must have read the overridden path's existing content"
+            "the merge must have read the user's existing content"
         );
         assert!(
             !write_path.exists(),
             "building a spec must never perform file I/O; writes happen only in execute()"
         );
-
-        // SAFETY: see above. Restores whatever ALC_KIMI_CONFIG held before
-        // this test ran instead of assuming it was unset.
-        unsafe {
-            match &previous {
-                Some(value) => env::set_var("ALC_KIMI_CONFIG", value),
-                None => env::remove_var("ALC_KIMI_CONFIG"),
-            }
-        }
     }
 }

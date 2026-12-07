@@ -5,6 +5,19 @@ development changelog.
 
 ## Now: nothing is being built
 
+On `main` since 2026-12-08 and not yet in a release (work package 18): **the unit tests that
+failed now and then are steady**, each cause shown rather than guessed. One was alc's own: the
+thread serving a connection closed it before giving its slot under `max_connections` back, so a
+client that asked again the moment it saw the close could be refused "too many connections"; the
+slot is now released first (`a_connection_that_has_ended_no_longer_holds_its_slot` fails without
+it). The rest were tests: the idle-watcher test took "500 ms after the first read" as idle; the
+`kimi` tests shared the process's `ALC_KIMI_CONFIG` (now a per-thread path under test, the
+variable read through a tested pure function in production), as `remote::settings`' token race
+test shared `ALC_REMOTE_OPERATOR` without its lock; and the held-file test expected the patience
+where the message rightly says the time alc waited (a save waits at most its 3 s patience plus
+one try's file-system time, traced under load). 30 runs one at a time and 30 in parallel, all
+clean.
+
 On `main` since 2026-12-08 and not yet in a release (work package 17): **an idle page sends no
 periodic request.** Measured in `scripts/bench/baseline/README.md` (work package 17):
 
@@ -75,20 +88,16 @@ What that work left unfinished, besides the list under Next:
 
 ## Next
 
-- **The unit tests that fail now and then** (each seen about once in ten to thirty runs of
-  `cargo test --bin alc` under load):
-  - `remote::session::card_push::an_idle_session_costs_the_screen_watcher_nothing`: seen on
-    `main` at `cf40fe3` as well (1 of 10); what wakes the watcher is not yet known.
-  - The `agents::kimi` tests: one test sets `ALC_KIMI_CONFIG` to a temporary file it later
-    deletes while sibling tests read the variable unlocked (read from the code; the failing path
-    is such a temporary `config.toml`).
-  - `remote::server::tests::a_list_socket_does_not_take_a_slot_from_requests`: a refused list
-    socket keeps its connection slot until `handle()` returns, so the next request can be
-    refused as "too many connections" (read from the code; the failure is a reset at that
-    request).
 - **A damaged active generation cannot be repaired by reinstalling over it** ("existing
   generation metadata does not match"); `doctor` has to tell the user to delete the generation
   folder first. Give `update`/install a repair path.
+- **Left by work package 18:** when a WebSocket ends, its socket is shut down before its slot is
+  given back (`drive` shuts it to stop the reader thread). What a user could see: with every
+  connection in use, a page whose session socket just closed and that reconnects at once can be
+  refused one attempt and retry after its back-off. Fixing it means handing the slot to `drive`
+  without breaking the list budget's accounting. And `agents::pi` sets `PI_CODING_AGENT_DIR` in
+  one test while others read it unlocked; the readers only compute a path and assert nothing on
+  it, so it cannot fail a test today; the per-thread path `agents::kimi` now uses would remove it.
 - **Left by work package 17:** the periodic walk of the page's folder is not cheap on Windows
   (723 µs a walk with ten mods, 87 ms a minute at 500 ms: more than one polling page cost); it
   runs only where `ReadDirectoryChangesW` cannot be had (a missing folder, a share that
