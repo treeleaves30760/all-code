@@ -1651,13 +1651,31 @@ mod rename_retry_tests {
         let path = temp.path().join("ctl.token");
         fs::write(&path, b"old").unwrap();
         let held = hold(&path);
+        let started = Instant::now();
         let error = atomic_write_within(&path, b"new", true, Duration::from_millis(200))
             .unwrap_err()
             .to_string();
+        let took = started.elapsed();
         drop(held);
+        // It names the file and says how long alc really waited: at least
+        // the patience, and no more than the call took. Not exactly the
+        // patience: the last try starts before it runs out, and on a loaded
+        // machine one refused rename alone can take tens of milliseconds.
+        let says = format!("kept {} open for ", path.display());
+        let waited: f64 = error
+            .split(&says)
+            .nth(1)
+            .and_then(|rest| rest.split('s').next())
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or_else(|| panic!("no time in: {error}"));
         assert!(
-            error.contains(&format!("kept {} open for 0.2s", path.display())),
-            "{error}"
+            waited >= 0.2,
+            "said {waited}s, less than the patience: {error}"
+        );
+        let most = (took.as_secs_f64() * 10.0).ceil() / 10.0;
+        assert!(
+            waited <= most,
+            "said {waited}s, but the call took {took:?}: {error}"
         );
         assert!(error.contains("retry"), "{error}");
         // Never a partial destination, and no copy of the secret left behind.

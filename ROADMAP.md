@@ -27,19 +27,24 @@ The unit tests that failed now and then, each with its cause shown, not guessed:
   function that is tested on its own. No test reads the real `~/.kimi/config.toml` any more.
 - The same fault in `remote::settings`: the token race test read `ALC_REMOTE_OPERATOR` without
   the lock the override test holds; it takes it now.
+- **The held-file test expected the patience where the message says the time waited (a test
+  fault).** "Another program kept … open for 0.3s" after a 0.2 s patience is right: the message
+  says how long alc really waited, to a tenth of a second. Traced under load, every pause slept
+  what it asked; what runs past the patience is the last try, started before it ran out, whose
+  refused rename alone took 15-88 ms on the loaded machine (0 ms idle). So a save waits at most
+  its patience (3 s) plus one try's file-system time, never an extra pause. The test now demands
+  a time no shorter than the patience and no longer than the call took.
 
 Left open by this package:
 
 - **When a WebSocket ends, its socket is shut down before its slot is given back** (`drive`
-  shuts it to stop the reader thread). A page reconnecting at the very limit could be refused
-  once. Fixing it means handing the slot to `drive` without breaking the list budget's
-  accounting.
+  shuts it to stop the reader thread). What a user could see: with every connection in use, a
+  page whose session socket just closed and that reconnects at once can be refused one attempt
+  and retry after its back-off. Fixing it means handing the slot to `drive` without breaking
+  the list budget's accounting.
 - `agents::pi` sets `PI_CODING_AGENT_DIR` in one test while others read it unlocked; the
   readers only compute a path and assert nothing on it, so it cannot fail a test today. The
   same per-thread path would remove it.
-- **`config::rename_retry_tests::a_destination_held_past_the_patience_fails_saying_what_and_how_long`**
-  failed once (of 30 runs under load): the destination was still "kept open" after the
-  test's 0.3 s patience. Not yet looked into.
 
 On `main` since 2026-12-08 and not yet in a release (work package 17): **an idle page sends no
 periodic request.** Measured in `scripts/bench/baseline/README.md` (work package 17):
