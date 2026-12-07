@@ -97,7 +97,8 @@ pub(crate) struct WebWatch {
 }
 
 struct State {
-    /// Moves whenever `revision` changes.
+    /// Moves whenever `revision` changes. 0 until the revision is first
+    /// read (a revision is never empty, so the first read always moves it).
     generation: u64,
     revision: String,
     subscribers: usize,
@@ -236,6 +237,21 @@ impl WebWatch {
     #[cfg(test)]
     pub(crate) fn checks(&self) -> u64 {
         self.checks.load(Ordering::Relaxed)
+    }
+
+    /// For tests: the first page's `subscribe` stopped between counting
+    /// itself and reading the revision, as a concurrent connection can see
+    /// it. `finish_first_read` is the read it then makes.
+    #[cfg(test)]
+    pub(crate) fn count_without_reading(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.subscribers += 1;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_first_read(&self) {
+        self.recompute();
     }
 
     #[cfg(test)]

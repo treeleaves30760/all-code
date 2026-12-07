@@ -3314,6 +3314,9 @@ mod tests {
 
         let mut operator = list_socket(address, OPERATOR);
         let mut viewer = list_socket(address, VIEWER);
+        // Connected at once, under load the second can subscribe while the
+        // first is still reading the revision; it must still be told the
+        // revision itself, never an unread (empty) one first.
         let first = next_web(&mut viewer);
         assert_eq!(first, next_web(&mut operator));
         assert_eq!(

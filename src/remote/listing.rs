@@ -172,9 +172,9 @@ impl ListFeed {
         self.closed.load(Ordering::Acquire)
             || self.asked.load(Ordering::Acquire)
             || self.web.as_ref().is_some_and(|web| {
-                web.sent
-                    .lock()
-                    .is_ok_and(|sent| *sent != Some(web.watch.generation()))
+                let generation = web.watch.generation();
+                // Generation 0 is a revision not yet read (`take_web`).
+                generation != 0 && web.sent.lock().is_ok_and(|sent| *sent != Some(generation))
             })
     }
 
@@ -184,6 +184,13 @@ impl ListFeed {
     fn take_web(&self) -> Option<String> {
         let web = self.web.as_ref()?;
         let (generation, revision) = web.watch.current();
+        // Not read yet: another page's socket, connecting at the same moment,
+        // counted itself first and is reading the revision now. Its read moves
+        // the generation and wakes this feed, which then sends the real one;
+        // a page is never told an empty revision.
+        if generation == 0 {
+            return None;
+        }
         let mut sent = web.sent.lock().ok()?;
         if *sent == Some(generation) {
             return None;
@@ -340,6 +347,35 @@ mod tests {
         assert!(waited < Duration::from_secs(4), "woke after {waited:?}");
         feed.close();
         assert!(feed.next_frame().is_none());
+    }
+
+    /// Two pages connecting at once: the second subscribes while the first
+    /// has counted itself but not yet read the folder's revision. The second
+    /// must not be told the unread (empty) revision; it is told the real one
+    /// the moment the first's read lands.
+    #[test]
+    fn a_page_connecting_while_the_revision_is_first_read_is_never_told_an_empty_one() {
+        use crate::remote::web::WebDir;
+        use crate::remote::web_watch::{Mode, WebWatch};
+
+        let temp = tempfile::tempdir().unwrap();
+        let web = WebDir::new(temp.path());
+        web.scaffold().unwrap();
+        let registry = Arc::new(Registry::default());
+        let watch = WebWatch::with_mode(web.clone(), registry.list_signal_shared(), Mode::Stat);
+        watch.count_without_reading();
+        let feed = ListFeed::with_web(Arc::clone(&registry), &watch);
+        assert_eq!(text(feed.next_frame())["t"], "sessions");
+        let waiter = {
+            let feed = Arc::clone(&feed);
+            std::thread::spawn(move || text(feed.next_frame()))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        watch.finish_first_read();
+        let frame = waiter.join().unwrap();
+        assert_eq!(frame["t"], "web");
+        assert_eq!(frame["rev"], web.revision(), "told {frame}");
+        feed.close();
     }
 
     /// The wake-up condition is part of what the wait checks under its lock,
