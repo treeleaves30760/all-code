@@ -3,7 +3,24 @@
 What should be built next, in order. Finished work leaves this file; its record is the
 development changelog.
 
-## Now: nothing is being built
+## Now: a stated minimum Codex, and zip 9 (work package 16, awaiting review)
+
+On branch `wp/codex-minimum`, not merged:
+
+- **alc supports Codex CLI 0.171.0 or newer** (the owner's rule, 2026-12-07: follow Codex
+  forward as it gains models, do not carry old releases; upgrading is `codex update`). The
+  minimum is `agents::codex::MINIMUM_VERSION`; `alc doctor` marks an older Codex's row with a
+  warning naming both versions and `codex update`, and changes nothing else. Launching is not
+  gated. Still owed: the owner's one check against the real Codex.
+- **`zip` 8.6 → 9.7.3**, one source line (`ZipFile::name` now returns a `Result`). It supersedes
+  Dependabot's pull request #85, which the owner closes after merging this.
+
+Raise the minimum, in the same pass, whenever alc starts to depend on something a newer Codex
+brings: a model in the shipped catalog that an older Codex cannot run, a screen layout the page
+reads, a flag alc passes. The declared client version alc tells chatgpt.com
+(`CODEX_CLIENT_VERSION_FLOOR`, 0.173.0) is a different number and need not move with it.
+
+## Before that: the 20x work
 
 The owner's target was "about 20x more responsive, with no feature removed". That work shipped
 as **3.3.0** on 2026-12-05 (pull request #82). What was built, how it was measured and every
@@ -30,11 +47,10 @@ What that work left unfinished, besides the list under Next:
   of alc's left to remove.
 - **`/model` on a real screen:** seen with the real Codex CLI (0.171.0 and 0.174.0, plain and
   `--mux`). A real Claude Code screen is still owed; only the owner may run it.
-- **The local gate is not CI's.** CI builds with the current stable Rust and warnings as
-  errors; the development machine's Rust was four versions older, and the release pull request
-  failed CI on a newly deprecated method the local gate could not see. Until the local gate can
-  run CI's compiler (the owner decides whether to install it), a branch is not ready before CI
-  has run on it.
+- **The local gate now runs CI's compiler** (Rust 1.100.1 since 2026-12-07; the whole gate was
+  clean on `main` at 3.4.0 with it, and the 1.88 MSRV check runs locally too). It is still not
+  CI: the machine's toolchain is `windows-gnu` where CI's Windows jobs use MSVC, and Linux and
+  macOS are only type-checked here, so a branch is still not ready before CI has run on it.
 - **Linux and macOS** were first linked and tested by CI on that pull request (all green);
   nothing there has been timed or operated by hand.
 
