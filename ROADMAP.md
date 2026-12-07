@@ -3,10 +3,10 @@
 What should be built next, in order. Finished work leaves this file; its record is the
 development changelog.
 
-## Now: work package 17, awaiting review (branch `wp/web-push`)
+## Now: nothing is being built
 
-**An idle page sends no periodic request.** Measured in `scripts/bench/baseline/README.md`
-(work package 17):
+On `main` since 2026-12-08 and not yet in a release (work package 17): **an idle page sends no
+periodic request.** Measured in `scripts/bench/baseline/README.md` (work package 17):
 
 - The page's folder is pushed: the hub sends `{"t":"web","rev":…}` on the list socket after the
   first list and whenever the folder's revision moves, and the page fetches `/api/web` only
@@ -20,22 +20,10 @@ development changelog.
   unchanged (`files::stamp`), and the page redraws nothing.
 - Account cards' "resets in" countdowns tick on the usage marker's one-second clock.
 
-Open, from this package:
+Operated in a headed Chrome as well as measured headless: an idle seen page made no request in
+85 s, and a change in another tab or on disk reached operator and viewer tabs in 7-29 ms.
 
-- **The periodic walk is not cheap on Windows** (723 µs a walk with ten mods, 87 ms a minute at
-  500 ms: more than one polling page cost). It runs only where `ReadDirectoryChangesW` cannot be
-  had (a missing folder, a share that refuses), and on Unix, where it has not been timed. On
-  Linux, inotify through `libc` (already a dependency) would make it free; macOS would need
-  kqueue per directory or FSEvents.
-- **Seen only in headless Chrome on this machine.** Not seen: a headed browser by eye, a phone,
-  a proxy or tunnel that refuses WebSockets (the fallback is unit-tested only), Linux and macOS
-  at run time.
-- While a page is open, the hub holds a handle on `web/` (every sharing mode granted), so the
-  folder itself cannot be renamed or removed until the page closes; its files can.
-- The open file's tag is size and modification time: a rewrite to the same size within the
-  file system's time resolution would be missed until the next change.
-
-On `main` since 2026-12-08 and not yet in a release (work package 16):
+Also on `main` and not yet in a release (work package 16):
 
 - **alc supports Codex CLI 0.171.0 or newer** (the owner's rule, 2026-12-07: follow Codex
   forward as it gains models, do not carry old releases; upgrading is `codex update`). The
@@ -87,6 +75,30 @@ What that work left unfinished, besides the list under Next:
 
 ## Next
 
+- **The unit tests that fail now and then** (each seen about once in ten to thirty runs of
+  `cargo test --bin alc` under load):
+  - `remote::session::card_push::an_idle_session_costs_the_screen_watcher_nothing`: seen on
+    `main` at `cf40fe3` as well (1 of 10); what wakes the watcher is not yet known.
+  - The `agents::kimi` tests: one test sets `ALC_KIMI_CONFIG` to a temporary file it later
+    deletes while sibling tests read the variable unlocked (read from the code; the failing path
+    is such a temporary `config.toml`).
+  - `remote::server::tests::a_list_socket_does_not_take_a_slot_from_requests`: a refused list
+    socket keeps its connection slot until `handle()` returns, so the next request can be
+    refused as "too many connections" (read from the code; the failure is a reset at that
+    request).
+- **A damaged active generation cannot be repaired by reinstalling over it** ("existing
+  generation metadata does not match"); `doctor` has to tell the user to delete the generation
+  folder first. Give `update`/install a repair path.
+- **Left by work package 17:** the periodic walk of the page's folder is not cheap on Windows
+  (723 µs a walk with ten mods, 87 ms a minute at 500 ms: more than one polling page cost); it
+  runs only where `ReadDirectoryChangesW` cannot be had (a missing folder, a share that
+  refuses), and on Unix, where it has not been timed. On Linux, inotify through `libc` (already
+  a dependency) would make it free; macOS would need kqueue per directory or FSEvents. Not seen:
+  a phone, a proxy or tunnel that refuses WebSockets (the fallback is unit-tested only), Linux
+  and macOS at run time. While a page is open the hub holds a handle on `web/` (every sharing
+  mode granted), so the folder itself cannot be renamed or removed until the page closes; its
+  files can. The open file's tag is size and modification time: a rewrite to the same size
+  within the file system's time resolution would be missed until the next change.
 - **Left by work package 12, for the owner to confirm or undo:** an empty `HOME`/`APPDATA`
   counts as unset; the permission label follows what the screen shows even when alc set the
   mode at launch; the hub's "fell behind" repair keeps the scrollback. And what it could not
@@ -150,9 +162,6 @@ What that work left unfinished, besides the list under Next:
   twice the start-up time, always correct). Repeat the rename experiment on a ReFS volume
   (does `QueryFullProcessImageNameW` follow a rename of the running image there?) and accept
   ReFS if it holds.
-- **A damaged active generation cannot be repaired by reinstalling over it** ("existing
-  generation metadata does not match"); `doctor` has to tell the user to delete the generation
-  folder first. Give `update`/install a repair path.
 - **Differences under about 2 ms on `alc usage` cannot be attributed on the development
   machine.** Builds of one tree that differ only by an unused function measured up to 2 ms
   apart on the unchanged state (code layout). To judge a change of that size, compare stage
