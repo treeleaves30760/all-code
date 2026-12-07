@@ -3,48 +3,20 @@
 What should be built next, in order. Finished work leaves this file; its record is the
 development changelog.
 
-## Now: work package 18, awaiting review (branch `wp/steady-tests`)
+## Now: nothing is being built
 
-The unit tests that failed now and then, each with its cause shown, not guessed:
-
-- **A connection's slot outlived the connection (a product fault).** The thread serving a
-  connection closed it, then gave its slot under `max_connections` back; a client that asked
-  again the moment it saw the close - after a refusal, or a request answered with
-  `Connection: close` - could be refused "too many connections". The slot is now released
-  before the socket is closed (`server::serve`). Shown by
-  `a_connection_that_has_ended_no_longer_holds_its_slot`, which makes the serving thread slow
-  to give the slot back and fails without the fix; it is what failed
-  `a_list_socket_does_not_take_a_slot_from_requests`.
-- **The idle-watcher test measured catching up (a test fault).** The stand-in prints its
-  console title and its line in two bursts; the test took "500 ms after the first read" as idle,
-  so a line held back by a loaded machine was counted as idle work. It now waits until the line
-  is on the screen and the watcher has read it and sleeps, and still demands zero reads and
-  wake-ups for 1.5 s, with the watcher's pacing naps made 400 ms late on purpose. The watcher
-  itself does nothing while a session is idle.
-- **The `kimi` tests shared the process's `ALC_KIMI_CONFIG` (a test fault).** One test pointed
-  it at a temporary file and deleted it while the others read it unlocked. Tests now get the
-  path per thread; production still reads the variable or `~/.kimi/config.toml`, through a pure
-  function that is tested on its own. No test reads the real `~/.kimi/config.toml` any more.
-- The same fault in `remote::settings`: the token race test read `ALC_REMOTE_OPERATOR` without
-  the lock the override test holds; it takes it now.
-- **The held-file test expected the patience where the message says the time waited (a test
-  fault).** "Another program kept … open for 0.3s" after a 0.2 s patience is right: the message
-  says how long alc really waited, to a tenth of a second. Traced under load, every pause slept
-  what it asked; what runs past the patience is the last try, started before it ran out, whose
-  refused rename alone took 15-88 ms on the loaded machine (0 ms idle). So a save waits at most
-  its patience (3 s) plus one try's file-system time, never an extra pause. The test now demands
-  a time no shorter than the patience and no longer than the call took.
-
-Left open by this package:
-
-- **When a WebSocket ends, its socket is shut down before its slot is given back** (`drive`
-  shuts it to stop the reader thread). What a user could see: with every connection in use, a
-  page whose session socket just closed and that reconnects at once can be refused one attempt
-  and retry after its back-off. Fixing it means handing the slot to `drive` without breaking
-  the list budget's accounting.
-- `agents::pi` sets `PI_CODING_AGENT_DIR` in one test while others read it unlocked; the
-  readers only compute a path and assert nothing on it, so it cannot fail a test today. The
-  same per-thread path would remove it.
+On `main` since 2026-12-08 and not yet in a release (work package 18): **the unit tests that
+failed now and then are steady**, each cause shown rather than guessed. One was alc's own: the
+thread serving a connection closed it before giving its slot under `max_connections` back, so a
+client that asked again the moment it saw the close could be refused "too many connections"; the
+slot is now released first (`a_connection_that_has_ended_no_longer_holds_its_slot` fails without
+it). The rest were tests: the idle-watcher test took "500 ms after the first read" as idle; the
+`kimi` tests shared the process's `ALC_KIMI_CONFIG` (now a per-thread path under test, the
+variable read through a tested pure function in production), as `remote::settings`' token race
+test shared `ALC_REMOTE_OPERATOR` without its lock; and the held-file test expected the patience
+where the message rightly says the time alc waited (a save waits at most its 3 s patience plus
+one try's file-system time, traced under load). 30 runs one at a time and 30 in parallel, all
+clean.
 
 On `main` since 2026-12-08 and not yet in a release (work package 17): **an idle page sends no
 periodic request.** Measured in `scripts/bench/baseline/README.md` (work package 17):
@@ -119,6 +91,13 @@ What that work left unfinished, besides the list under Next:
 - **A damaged active generation cannot be repaired by reinstalling over it** ("existing
   generation metadata does not match"); `doctor` has to tell the user to delete the generation
   folder first. Give `update`/install a repair path.
+- **Left by work package 18:** when a WebSocket ends, its socket is shut down before its slot is
+  given back (`drive` shuts it to stop the reader thread). What a user could see: with every
+  connection in use, a page whose session socket just closed and that reconnects at once can be
+  refused one attempt and retry after its back-off. Fixing it means handing the slot to `drive`
+  without breaking the list budget's accounting. And `agents::pi` sets `PI_CODING_AGENT_DIR` in
+  one test while others read it unlocked; the readers only compute a path and assert nothing on
+  it, so it cannot fail a test today; the per-thread path `agents::kimi` now uses would remove it.
 - **Left by work package 17:** the periodic walk of the page's folder is not cheap on Windows
   (723 µs a walk with ten mods, 87 ms a minute at 500 ms: more than one polling page cost); it
   runs only where `ReadDirectoryChangesW` cannot be had (a missing folder, a share that
