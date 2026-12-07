@@ -28,7 +28,7 @@
 //!   folder cannot be watched (it is missing, or a network share refuses), the
 //!   revision is recomputed every `STAT_EVERY`.
 //! - A page's slow check over its list socket (`{"t":"list"}`, every thirty
-//!   seconds) checks too: the safety net for a change the watch missed.
+//!   seconds) checks too, when no watch thread could be started.
 //!
 //! Nothing here runs while no page is connected. The watch starts with the
 //! first list socket and stops with the last; with none, `check` does
@@ -181,6 +181,17 @@ impl WebWatch {
     pub(crate) fn check(&self) -> bool {
         let watched = self.state.lock().is_ok_and(|state| state.subscribers > 0);
         watched && self.recompute()
+    }
+
+    /// The page's slow check (`{"t":"list"}`, every thirty seconds): looks
+    /// at the folder only when no watch thread is running (one could not be
+    /// started). A running watch already looks on every notification, or
+    /// every `STAT_EVERY`, so walking the folder here too would only add a
+    /// walk per page per half minute, in hidden tabs as well.
+    pub(crate) fn safety_check(&self) {
+        if self.running.load(Ordering::Acquire) == 0 {
+            self.check();
+        }
     }
 
     fn recompute(&self) -> bool {
@@ -620,6 +631,57 @@ mod tests {
         assert!(watch.check());
         assert_eq!(watch.generation(), generation + 1);
         assert!(!watch.check());
+    }
+
+    /// What one round of the periodic check costs: a walk of a folder with
+    /// the shipped examples and ten mods. Run by hand for the numbers behind
+    /// `STAT_EVERY`: `cargo test --release --bin alc -- --ignored
+    /// web_watch::tests::one_walk_of_the_folder --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn one_walk_of_the_folder() {
+        let (_temp, web) = folder();
+        for id in 0..10 {
+            let dir = web.root().join(format!("mods/m{id}"));
+            fs::create_dir_all(&dir).unwrap();
+            for file in ["mod.json", "mod.js", "mod.css"] {
+                fs::write(dir.join(file), "{}").unwrap();
+            }
+        }
+        web.revision();
+        let rounds = 2000;
+        let started = Instant::now();
+        for _ in 0..rounds {
+            web.revision();
+        }
+        let each = started.elapsed() / rounds;
+        println!(
+            "one walk: {each:?}; at STAT_EVERY {STAT_EVERY:?}, {:?} of wall time per minute",
+            each * (60_000 / STAT_EVERY.as_millis() as u32)
+        );
+    }
+
+    #[test]
+    fn the_pages_slow_check_walks_the_folder_only_when_nothing_watches_it() {
+        let (_temp, web) = folder();
+        let watch = WebWatch::with_mode(web.clone(), Arc::default(), Mode::Stat);
+        let page = watch.subscribe();
+        wait_for("the watch to start", || watch.running() == 1);
+        let checks = watch.checks();
+        watch.safety_check();
+        // Only the stat loop's own rounds may have run meanwhile.
+        let rounds = watch.stat_rounds.load(Ordering::Relaxed);
+        assert!(
+            watch.checks() <= checks + rounds,
+            "a walk for the slow check"
+        );
+        drop(page);
+        wait_for("the watch to stop", || watch.running() == 0);
+        // A subscriber whose watch is not running (here: none left) gets
+        // nothing from it either: `check` needs a page.
+        let checks = watch.checks();
+        watch.safety_check();
+        assert_eq!(watch.checks(), checks);
     }
 
     #[test]

@@ -151,10 +151,10 @@ impl ListFeed {
     }
 
     /// The page's slow check: compare what it has with the list now, and
-    /// look at the page's folder in case its watch missed a change.
+    /// look at the page's folder if nothing else is watching it.
     pub(crate) fn ask(&self) {
         if let Some(web) = &self.web {
-            web.watch.check();
+            web.watch.safety_check();
         }
         self.asked.store(true, Ordering::Release);
         self.registry.list_signal().wake_all();
