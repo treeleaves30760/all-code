@@ -3,17 +3,18 @@
 What should be built next, in order. Finished work leaves this file; its record is the
 development changelog.
 
-## Now: a stated minimum Codex, and zip 9 (work package 16, awaiting review)
+## Now: nothing is being built
 
-On branch `wp/codex-minimum`, not merged:
+On `main` since 2026-12-08 and not yet in a release (work package 16):
 
 - **alc supports Codex CLI 0.171.0 or newer** (the owner's rule, 2026-12-07: follow Codex
   forward as it gains models, do not carry old releases; upgrading is `codex update`). The
   minimum is `agents::codex::MINIMUM_VERSION`; `alc doctor` marks an older Codex's row with a
   warning naming both versions and `codex update`, and changes nothing else. Launching is not
-  gated. Still owed: the owner's one check against the real Codex.
-- **`zip` 8.6 → 9.7.3**, one source line (`ZipFile::name` now returns a `Result`). It supersedes
-  Dependabot's pull request #85, which the owner closes after merging this.
+  gated. Seen with the real Codex CLI 0.174.0: its row reads as before, with
+  no warning; the warning itself has only been seen with stand-ins.
+- **`zip` 8.6 → 9.7.3**, one source line (`ZipFile::name` now returns a `Result`). It superseded
+  Dependabot's pull request #85.
 
 Raise the minimum, in the same pass, whenever alc starts to depend on something a newer Codex
 brings: a model in the shipped catalog that an older Codex cannot run, a screen layout the page
