@@ -202,8 +202,9 @@ fn installed_version() -> Result<(Version, Option<String>)> {
         .context("install entrypoint has no parent directory")?
         .join(".alc");
     if let Some(installed) = runtime::read_installed(&root)? {
-        let version = Version::parse(&installed.active.current.version)
-            .context("invalid installed active version")?;
+        // With damage, the version that can be trusted (`Installed::version`).
+        let version =
+            Version::parse(installed.version()).context("invalid installed active version")?;
         return Ok((version, installed.damage));
     }
     Ok((packaged_version(&front)?, None))
@@ -1015,18 +1016,17 @@ fn recover_pending_activation(front: &Path) -> Result<bool> {
     runtime::require_directory(&root)?;
     let _lock = FileLock::acquire(&root.join("publish.lock"))?;
     runtime::require_layout(&root)?;
-    let (active, damage) = split_installed(runtime::read_installed(&root)?);
-    let marker = read_marker(&root, active.as_ref())?;
+    let (active, damage) = split_installed(runtime::read_installed(&root)?)?;
+    let marker = read_marker(&root, active.as_ref(), damage.as_ref())?;
     let stable = runtime::read_front(&root, &front, active.as_ref())?;
     if finish_pending_activation(
         &root,
         active.as_ref(),
-        damage.is_some(),
+        damage.as_ref(),
         marker.finishable(),
         stable.as_ref(),
-    )? && damage.is_some()
-    {
-        set_aside_replaced(&root, active.as_ref().map(|active| &active.current));
+    )? {
+        set_aside_replaced(&root, damage.as_ref());
     }
     Ok(stable.is_none() && marker.manifest.is_some())
 }
@@ -1037,17 +1037,23 @@ fn recover_pending_activation(front: &Path) -> Result<bool> {
 /// here). A process may still run its executable, so it is renamed, not
 /// deleted; the sweep removes it once nothing does. Best effort, and said.
 /// Caller holds `publish.lock`.
-fn set_aside_replaced(root: &Path, damaged: Option<&GenerationRecord>) {
+fn set_aside_replaced(root: &Path, damaged: Option<&Damaged>) {
     let Some(damaged) = damaged else {
         return;
     };
+    // A copy that verifies by itself is never touched: only its record was
+    // wrong. (`set_aside_damaged` asks the generation alone again.)
+    if damaged.sound {
+        return;
+    }
+    let digest = &damaged.record.digest;
     let in_use = match runtime::read_installed(root) {
         Ok(Some(installed)) => {
-            installed.active.current.digest == damaged.digest
+            installed.active.current.digest == *digest
                 || installed
                     .active
                     .previous
-                    .is_some_and(|previous| previous.digest == damaged.digest)
+                    .is_some_and(|previous| previous.digest == *digest)
         }
         // Nothing to compare with: leave it.
         _ => true,
@@ -1055,7 +1061,7 @@ fn set_aside_replaced(root: &Path, damaged: Option<&GenerationRecord>) {
     if in_use {
         return;
     }
-    match runtime::set_aside_damaged(root, damaged) {
+    match runtime::set_aside_damaged(root, digest) {
         Ok(true) => println!(
             "The damaged copy of alc {} was set aside; it is removed once nothing runs it.",
             damaged.version
@@ -1088,7 +1094,18 @@ impl Marker {
 /// kept for its record of what was installed before, and the publication
 /// that follows replaces it and the generation it names. Caller holds
 /// `publish.lock`.
-fn read_marker(root: &Path, active: Option<&ActiveManifest>) -> Result<Marker> {
+///
+/// Over a damaged active installation (`damaged`), a marker whose generation
+/// verifies is finished only when it is exactly what a publication there
+/// writes (`replaces_damaged`). Any other - an older release, one that does
+/// not follow on from what is installed - is abandoned too (said, removed)
+/// rather than refused on every run: the update under way decides what
+/// becomes active, through the downgrade rule.
+fn read_marker(
+    root: &Path,
+    active: Option<&ActiveManifest>,
+    damaged: Option<&Damaged>,
+) -> Result<Marker> {
     let Some(pending) = runtime::read_pending(root)? else {
         return Ok(Marker {
             manifest: None,
@@ -1096,6 +1113,23 @@ fn read_marker(root: &Path, active: Option<&ActiveManifest>) -> Result<Marker> {
         });
     };
     let Some(problem) = pending.damage else {
+        if let (Some(active), Some(damaged)) = (active, damaged) {
+            let marker = &pending.active;
+            let follows = marker.current == active.current
+                || marker.previous.as_ref() == Some(&active.current)
+                || replaces_damaged(active, damaged, marker);
+            if !follows {
+                println!(
+                    "An unfinished update to alc {} was abandoned: the installed alc {} is damaged, and that update is not what installing over it would write (an older release, or one that does not follow on from it).",
+                    marker.current.version, damaged.version
+                );
+                cancel_pending_activation(root)?;
+                return Ok(Marker {
+                    manifest: None,
+                    damaged: false,
+                });
+            }
+        }
         return Ok(Marker {
             manifest: Some(pending.active),
             damaged: false,
@@ -1121,7 +1155,7 @@ fn read_marker(root: &Path, active: Option<&ActiveManifest>) -> Result<Marker> {
 fn finish_pending_activation(
     root: &Path,
     active: Option<&ActiveManifest>,
-    active_damaged: bool,
+    damaged: Option<&Damaged>,
     marker: Option<&ActiveManifest>,
     stable: Option<&FrontManifest>,
 ) -> Result<bool> {
@@ -1131,11 +1165,10 @@ fn finish_pending_activation(
     if let Some(active) = active {
         // A release that replaces a damaged active one keeps the damaged
         // one out of --rollback: its marker extends what came before it.
-        let replaces_damaged = active_damaged && marker.previous == active.previous;
         ensure!(
             marker.current == active.current
                 || marker.previous.as_ref() == Some(&active.current)
-                || replaces_damaged,
+                || damaged.is_some_and(|damaged| replaces_damaged(active, damaged, marker)),
             "pending activation does not extend the installed generation"
         );
     }
@@ -1158,13 +1191,54 @@ fn cancel_pending_activation(root: &Path) -> Result<()> {
     runtime::sync_directory(root)
 }
 
+/// A damaged active installation, as read under the lock.
+#[derive(Clone)]
+struct Damaged {
+    /// The record `active.json` holds for it.
+    record: GenerationRecord,
+    /// What its full check found.
+    problem: String,
+    /// The version as far as anything can be trusted
+    /// (`runtime::Installed::version`): the generation's own manifest when
+    /// the generation verifies by itself, otherwise `active.json`'s record.
+    version: Version,
+    /// The generation verifies by itself: only `active.json`'s record of it
+    /// is wrong, and the copy is never set aside.
+    sound: bool,
+}
+
 fn split_installed(
     installed: Option<runtime::Installed>,
-) -> (Option<ActiveManifest>, Option<String>) {
-    match installed {
-        Some(installed) => (Some(installed.active), installed.damage),
-        None => (None, None),
-    }
+) -> Result<(Option<ActiveManifest>, Option<Damaged>)> {
+    let Some(installed) = installed else {
+        return Ok((None, None));
+    };
+    let damaged = match &installed.damage {
+        Some(problem) => Some(Damaged {
+            record: installed.active.current.clone(),
+            problem: problem.clone(),
+            version: Version::parse(installed.version())
+                .context("invalid installed active version")?,
+            sound: installed.sound.is_some(),
+        }),
+        None => None,
+    };
+    Ok((Some(installed.active), damaged))
+}
+
+/// Whether `marker` is exactly what a publication over the damaged active
+/// installation `active` writes: its generation verified in full when it
+/// was read (`read_marker`, and `write_active` checks it again), its
+/// `previous` is the active one's with the new generation left out, and its
+/// version is not older than the damaged one's - so finishing it neither
+/// skips the downgrade rule nor activates anything a publication would not.
+fn replaces_damaged(active: &ActiveManifest, damaged: &Damaged, marker: &ActiveManifest) -> bool {
+    let previous = active
+        .previous
+        .clone()
+        .filter(|previous| previous.digest != marker.current.digest);
+    marker.previous == previous
+        && Version::parse(&marker.current.version).is_ok_and(|version| version >= damaged.version)
 }
 
 fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) -> Result<()> {
@@ -1197,26 +1271,24 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
     // in progress. The compiled/running version is not the installed version.
     // A damaged active generation is read, not refused: installing its own
     // release replaces it (`runtime::publish_generation`).
-    let (mut active, mut damage) = split_installed(runtime::read_installed(&root)?);
-    // The damaged generation, if any: once another is active, it is set aside.
-    let damaged_active = damage
-        .as_ref()
-        .and(active.as_ref())
-        .map(|active| active.current.clone());
+    let (mut active, mut damage) = split_installed(runtime::read_installed(&root)?)?;
+    // The damaged generation, if any: once another is active, it is set
+    // aside (unless only its record was wrong).
+    let damaged_active = damage.clone();
     // A durable marker records the intended activation before an initial front
     // rename. Recover before version comparisons, including same-version retries.
-    let marker = read_marker(&root, active.as_ref())?;
+    let marker = read_marker(&root, active.as_ref(), damage.as_ref())?;
     let front_manifest = runtime::read_front(&root, &front, active.as_ref())?;
     let finished = finish_pending_activation(
         &root,
         active.as_ref(),
-        damage.is_some(),
+        damage.as_ref(),
         marker.finishable(),
         front_manifest.as_ref(),
     )?;
     let mut activation_marker = marker.manifest;
     if finished {
-        (active, damage) = split_installed(runtime::read_installed(&root)?);
+        (active, damage) = split_installed(runtime::read_installed(&root)?)?;
         activation_marker = None;
     }
     let existing = if let Some(active) = &active {
@@ -1233,14 +1305,19 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
         None
     };
     if let Some(existing) = &existing {
-        let installed = Version::parse(&existing.version)?;
-        if let Some(problem) = &damage {
+        // A damaged installation's version is the one that can be trusted:
+        // its own manifest's when only `active.json`'s record is wrong.
+        let installed = match &damage {
+            Some(damaged) => damaged.version.clone(),
+            None => Version::parse(&existing.version)?,
+        };
+        if let Some(damaged) = &damage {
             // Not up to date, whatever the version: its own release, or a
             // newer one, replaces it.
             ensure!(
                 payload.version >= installed,
                 "{}",
-                cannot_repair(&installed, problem, &payload.version)
+                cannot_repair(&installed, &damaged.problem, &payload.version)
             );
         } else if payload.version < installed || (payload.version == installed && !force) {
             print_no_update(&installed, &payload.version);
@@ -1284,13 +1361,20 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
         Some(active) => Some(active.current.clone()),
         None => existing.filter(|existing| existing.digest != next.digest),
     };
-    if let (Some(active), Some(problem)) = (&active, &damage)
+    if let (Some(active), Some(damaged)) = (&active, &damage)
         && active.current.digest != next.digest
     {
-        println!(
-            "The active alc {} was damaged ({problem}); alc {} takes its place, and the damaged copy is set aside, not offered for --rollback.",
-            active.current.version, next.version
-        );
+        if damaged.sound {
+            println!(
+                "The record of the active alc {} in active.json was wrong ({}); its copy verifies and is kept, unchanged. alc {} takes its place.",
+                damaged.version, damaged.problem, next.version
+            );
+        } else {
+            println!(
+                "The active alc {} was damaged ({}); alc {} takes its place, and the damaged copy is set aside, not offered for --rollback.",
+                active.current.version, damaged.problem, next.version
+            );
+        }
     }
     let activation = ActiveManifest {
         schema: runtime::FORMAT_VERSION,
@@ -1420,7 +1504,7 @@ fn rollback_to(front: &Path, selector: &str) -> Result<()> {
             "the active alc {} is damaged ({problem}), and --rollback does not move away from a \
              damaged installation. Run `alc update` to replace it with a verified copy (or run \
              the alc installer again), then roll back if you still want to",
-            installed.active.current.version
+            installed.version()
         );
     }
     let active = installed.active;

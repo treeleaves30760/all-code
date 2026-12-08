@@ -1808,9 +1808,16 @@ fn a_damaged_install_runs_only_update_and_doctor_however_the_line_is_written() {
 /// A newer release installed over a damaged one sets the damaged generation
 /// aside (gone once nothing runs it); the healthy generation before it is
 /// kept and is what --rollback offers. A repair by its own release keeps
-/// `previous` as it was. Interrupted at each step first, it still ends so.
+/// `previous` as it was. Interrupted at any one step first - each from a
+/// freshly damaged install of its own - it still ends so.
 #[test]
 fn a_newer_release_over_a_damaged_one_sets_it_aside_and_keeps_rollback() {
+    for step in [None, Some("staged"), Some("placed"), Some("marked")] {
+        newer_over_damaged(step);
+    }
+}
+
+fn newer_over_damaged(step: Option<&str>) {
     let install = Install::new();
     let installed = file_digest(&install.pinned);
     let next = install.bundle("next", &fixtures().next, "90.0.0");
@@ -1828,9 +1835,9 @@ fn a_newer_release_over_a_damaged_one_sets_it_aside_and_keeps_rollback() {
     assert_eq!(active["current"]["digest"], next_digest.as_str());
     assert_eq!(active["previous"]["digest"], installed.as_str());
 
-    // A newer release over it, killed at each step before it runs whole.
+    // A newer release over it, killed at this one step before it runs whole.
     append_damage(&next_generation);
-    for step in ["staged", "placed", "marked"] {
+    if let Some(step) = step {
         let output = command(&install.pinned, &install.config)
             .args(["update", "--from"])
             .arg(&newer)
@@ -1843,16 +1850,20 @@ fn a_newer_release_over_a_damaged_one_sets_it_aside_and_keeps_rollback() {
     let output = install.apply(&newer, false);
     success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("set aside"), "{stdout}");
+    assert!(stdout.contains("set aside"), "{step:?}: {stdout}");
     let active = install.active();
-    assert_eq!(active["current"]["version"], "91.0.0");
+    assert_eq!(active["current"]["version"], "91.0.0", "{step:?}");
     // The damaged one is not offered for --rollback; the one before it is.
-    assert_eq!(active["previous"]["digest"], installed.as_str());
+    assert_eq!(active["previous"]["digest"], installed.as_str(), "{step:?}");
     assert!(
         !next_directory.exists(),
-        "the damaged generation is still there"
+        "{step:?}: the damaged generation is still there"
     );
-    assert!(strays(&install).is_empty(), "{:?}", strays(&install));
+    assert!(
+        strays(&install).is_empty(),
+        "{step:?}: {:?}",
+        strays(&install)
+    );
     assert!(install.pinned.is_file());
 
     let rollback = command(&install.pinned, &install.config)
@@ -1864,6 +1875,155 @@ fn a_newer_release_over_a_damaged_one_sets_it_aside_and_keeps_rollback() {
         version(&install.front, &install.config),
         format!("alc {VERSION}")
     );
+}
+
+/// The state of the first review finding: rolled back from a newer release N
+/// to the installed one D (active: D, previous: N), D damaged since, and an
+/// update to N killed after writing its marker (current N, previous none).
+/// Returns N's bundle.
+fn rolled_back_damaged_and_killed(install: &Install) -> PathBuf {
+    let next = install.bundle("next", &fixtures().next, "90.0.0");
+    success(&install.apply(&next, false));
+    success(
+        &command(&install.pinned, &install.config)
+            .args(["update", "--rollback", "previous", "--offline"])
+            .exec_output()
+            .unwrap(),
+    );
+    damage(install, "a changed executable");
+    let output = command(&install.front, &install.config)
+        .args(["update", "--from"])
+        .arg(&next)
+        .arg("--offline")
+        .env("ALC_PUBLISH_CRASH", "marked")
+        .exec_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(86), "{output:?}");
+    let marker: Value = serde_json::from_slice(
+        &fs::read(install.front.parent().unwrap().join(".alc/activation.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(marker["current"]["version"], "90.0.0");
+    assert_eq!(marker["previous"], Value::Null);
+    next
+}
+
+/// From that state each way back finishes the update: `--from`, the
+/// installer, and an online `alc update`. None is refused with "pending
+/// activation does not extend the installed generation".
+#[test]
+fn a_marker_over_a_damaged_rolled_back_install_is_finished_every_way() {
+    let finished = |install: &Install, output: Output, how: &str| {
+        success(&output);
+        let root = install.front.parent().unwrap().join(".alc");
+        assert!(!root.join("activation.json").exists(), "{how}");
+        assert_eq!(install.active()["current"]["version"], "90.0.0", "{how}");
+        assert_eq!(
+            version(&install.front, &install.config),
+            "alc 90.0.0",
+            "{how}"
+        );
+    };
+
+    let install = Install::new();
+    let next = rolled_back_damaged_and_killed(&install);
+    let output = update_from(&install, &install.front, &next);
+    finished(&install, output, "--from");
+
+    let install = Install::new();
+    rolled_back_damaged_and_killed(&install);
+    let output = install_over(&install);
+    finished(&install, output, "the installer");
+
+    let install = Install::new();
+    rolled_back_damaged_and_killed(&install);
+    let bytes = archive(&fixtures().next);
+    let asset = asset_name();
+    let checksum = digest(&bytes);
+    let server = TestServer::new(move |path, base| match path {
+        "/latest" => serde_json::to_vec(&json!({
+            "tag_name": "v90.0.0",
+            "html_url": "https://example.invalid/release",
+            "assets": [
+                { "name": asset, "browser_download_url": format!("{base}/archive") },
+                { "name": "checksums.txt", "browser_download_url": format!("{base}/checksums") }
+            ]
+        }))
+        .unwrap(),
+        "/checksums" => format!("{checksum}  {asset}\n").into_bytes(),
+        "/archive" => bytes.clone(),
+        _ => panic!("unexpected updater path {path}"),
+    });
+    let output = command(&install.front, &install.config)
+        .arg("update")
+        .env("ALC_UPDATE_API_URL", format!("{}/latest", server.address))
+        .exec_output()
+        .unwrap();
+    finished(&install, output, "online");
+}
+
+/// Over a damaged active installation, a marker that would make an older
+/// generation active - one that verifies, and whose `previous` the looser
+/// rule accepted - is not finished: it is abandoned, said, and the update
+/// under way decides what becomes active, through the downgrade rule.
+#[test]
+fn a_marker_naming_an_older_generation_is_not_finished_over_a_damaged_one() {
+    let install = Install::new();
+    let next = install.bundle("next", &fixtures().next, "90.0.0");
+    success(&install.apply(&next, false));
+    let root = install.front.parent().unwrap().join(".alc");
+    let active = install.active();
+    // current: the older, verifying generation; previous: as active's.
+    let marker = json!({
+        "schema": 1,
+        "current": active["previous"].clone(),
+        "previous": active["previous"].clone(),
+    });
+    fs::write(
+        root.join("activation.json"),
+        serde_json::to_vec(&marker).unwrap(),
+    )
+    .unwrap();
+    let next_digest = file_digest(&fixtures().next);
+    append_damage(
+        &root
+            .join("generations")
+            .join(&next_digest)
+            .join(binary_name()),
+    );
+
+    let output = update_from(&install, &install.front, &next);
+    success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("was abandoned"), "{stdout}");
+    assert!(stdout.contains("Repaired alc 90.0.0"), "{stdout}");
+    assert_eq!(install.active()["current"]["digest"], next_digest.as_str());
+    assert!(!root.join("activation.json").exists());
+}
+
+/// When only `active.json`'s record is wrong, the generation verifies by
+/// itself: a newer release takes its place and the copy - bytes, times,
+/// folder - is never touched; the output names the record, not the copy.
+#[test]
+fn a_generation_whose_record_alone_is_wrong_is_never_set_aside() {
+    let install = Install::new();
+    let next = install.bundle("next", &fixtures().next, "90.0.0");
+    let directory = install.pinned.parent().unwrap().to_path_buf();
+    edit_json(
+        &install.front.parent().unwrap().join(".alc/active.json"),
+        |json| json["current"]["version"] = json!("1.2.3"),
+    );
+    let before = snapshot(&directory);
+    thread::sleep(Duration::from_millis(50));
+    let output = install.apply(&next, false);
+    success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("active.json was wrong"), "{stdout}");
+    assert!(stdout.contains("verifies and is kept"), "{stdout}");
+    assert!(!stdout.contains("damaged copy"), "{stdout}");
+    assert_eq!(install.active()["current"]["version"], "90.0.0");
+    assert_eq!(snapshot(&directory), before);
+    assert!(strays(&install).is_empty(), "{:?}", strays(&install));
 }
 
 /// A damaged installation is never downgraded - not by `--from` an older

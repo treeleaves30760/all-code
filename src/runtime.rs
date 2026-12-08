@@ -913,6 +913,24 @@ pub(crate) struct Installed {
     /// full check found it damaged ([`is_damage`]); `update` then replaces
     /// it rather than refusing.
     pub damage: Option<String>,
+    /// With `damage`: the generation's own record when the generation
+    /// verifies by itself (its executable against its digest, its own
+    /// manifest) - the damaged part is then only the record `active.json`
+    /// holds for it, and the copy is sound.
+    pub sound: Option<GenerationRecord>,
+}
+
+impl Installed {
+    /// The installed version as far as anything can be trusted: the
+    /// generation's own manifest when it verifies by itself, otherwise what
+    /// `active.json` records.
+    pub(crate) fn version(&self) -> &str {
+        self.sound
+            .as_ref()
+            .map_or(self.active.current.version.as_str(), |record| {
+                record.version.as_str()
+            })
+    }
 }
 
 /// For update: `active.json` as [`read_active`] reads it, except that a
@@ -940,7 +958,16 @@ fn read_installed_at(root: &Path, path: &Path) -> Result<Option<Installed>> {
         Err(error) if is_damage(&error) => Some(format!("{error:#}")),
         Err(error) => return Err(error),
     };
-    Ok(Some(Installed { active, damage }))
+    // Only the record wrong, or the copy too: asked of the generation alone.
+    let sound = match &damage {
+        Some(_) => read_generation(root, &active.current.digest).ok(),
+        None => None,
+    };
+    Ok(Some(Installed {
+        active,
+        damage,
+        sound,
+    }))
 }
 
 /// For update and rollback, under `publish.lock`: the front is hashed in
@@ -1246,8 +1273,9 @@ pub(crate) fn require_layout(root: &Path) -> Result<()> {
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_dir() && !is_link(&metadata) => {}
             Ok(_) => bail!(
-                "{} is a link or not a folder, and alc does not follow links inside its install; \
-                 put a real folder in its place (move what the link points to there) and try again",
+                "{} is not an ordinary folder (a link, a junction or a cloud placeholder), and \
+                 alc does not go through one inside its install; put an ordinary folder in its \
+                 place (move what it holds there) and try again",
                 shown(&path)
             ),
             Err(error) if error.kind() == io::ErrorKind::NotFound && path != root => {}
@@ -1259,28 +1287,33 @@ pub(crate) fn require_layout(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Moves the generation `record.digest` under the swept prefix, if it is
-/// there and fails its full check now; `true` when it was moved. One that
-/// verifies is left alone. A rename, not a deletion: a process may still run
-/// its executable, and the sweep removes it once nothing does. Caller holds
+/// Moves the generation `digest` under the swept prefix, if it is there and
+/// fails its full check now *by itself* - its executable against its digest
+/// and its own manifest, not against any record `active.json` holds for it;
+/// `true` when it was moved. One that verifies is left alone, whatever was
+/// recorded about it. A rename, not a deletion: a process may still run its
+/// executable, and the sweep removes it once nothing does. An error that is
+/// not damage (it could not be read just now) leaves it too. Caller holds
 /// `publish.lock` and has made sure it is neither active nor the rollback
 /// generation.
-pub(crate) fn set_aside_damaged(root: &Path, record: &GenerationRecord) -> Result<bool> {
+pub(crate) fn set_aside_damaged(root: &Path, digest: &str) -> Result<bool> {
     require_layout(root)?;
     let generations = root.join("generations");
-    let directory = generations.join(&record.digest);
+    let directory = generations.join(digest);
     match fs::symlink_metadata(&directory) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
     }
-    if inspect_generation(root, record)?.is_none() {
-        return Ok(false);
+    match read_generation(root, digest) {
+        Ok(_) => return Ok(false),
+        Err(error) if is_damage(&error) => {}
+        Err(error) => return Err(error),
     }
     let aside = tempfile::Builder::new()
         .prefix(REPLACED_PREFIX)
         .tempdir_in(&generations)?;
-    fs::rename(&directory, aside.path().join(&record.digest))
+    fs::rename(&directory, aside.path().join(digest))
         .with_context(|| format!("could not move {} aside", shown(&directory)))?;
     sync_directory(&generations)?;
     // Removed now unless a process runs its executable; the sweep then
@@ -1983,13 +2016,19 @@ mod tests {
         .unwrap();
 
         let error = require_layout(&root).unwrap_err();
-        assert!(format!("{error:#}").contains("is a link"), "{error:#}");
+        assert!(
+            format!("{error:#}").contains("is not an ordinary folder"),
+            "{error:#}"
+        );
         sweep_generations(&root);
         let error = read_installed(&root).unwrap_err();
-        assert!(format!("{error:#}").contains("is a link"), "{error:#}");
+        assert!(
+            format!("{error:#}").contains("is not an ordinary folder"),
+            "{error:#}"
+        );
         let _lock = FileLock::acquire(&root.join("publish.lock")).unwrap();
         assert!(publish_generation(&root, &source, &record).is_err());
-        assert!(set_aside_damaged(&root, &record).is_err());
+        assert!(set_aside_damaged(&root, &record.digest).is_err());
         assert!(elsewhere.join(".publish-keep").is_dir());
         assert!(elsewhere.join(".replaced-keep").is_file());
     }
@@ -2020,13 +2059,13 @@ mod tests {
         let published = publish_generation(&root, &source, &record).unwrap();
         let directory = root.join("generations").join(&record.digest);
         let before = snapshot(&directory);
-        assert!(!set_aside_damaged(&root, &record).unwrap());
+        assert!(!set_aside_damaged(&root, &record.digest).unwrap());
         assert_eq!(snapshot(&directory), before);
         fs::write(&published.exe, b"corrupt").unwrap();
-        assert!(set_aside_damaged(&root, &record).unwrap());
+        assert!(set_aside_damaged(&root, &record.digest).unwrap());
         assert!(!directory.exists());
         assert!(strays(&root).is_empty(), "{:?}", strays(&root));
-        assert!(!set_aside_damaged(&root, &record).unwrap());
+        assert!(!set_aside_damaged(&root, &record.digest).unwrap());
     }
 
     /// A development or standalone binary pinned under the config's
