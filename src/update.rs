@@ -1027,6 +1027,9 @@ fn recover_pending_activation(front: &Path) -> Result<bool> {
         stable.as_ref(),
     )? {
         set_aside_replaced(&root, damage.as_ref());
+        if let Some(finished) = marker.finishable() {
+            refresh_front(&root, &front, finished);
+        }
     }
     Ok(stable.is_none() && marker.manifest.is_some())
 }
@@ -1339,6 +1342,10 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
                 runtime::sync_directory(&root)?;
             }
             set_aside_replaced(&root, damaged_active.as_ref());
+            // A pending activation finished by this run is an activation.
+            if finished && let Some(active) = &active {
+                refresh_front(&root, &front, active);
+            }
             return Ok(());
         }
     }
@@ -1428,6 +1435,7 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
     runtime::write_active(&root, &activation)?;
     cancel_pending_activation(&root)?;
     set_aside_replaced(&root, damaged_active.as_ref());
+    refresh_front(&root, &front, &activation);
     relink_if_running(&root, &activation);
     println!("Activated alc {} at {}.", next.version, front.display());
     println!(
@@ -1452,6 +1460,172 @@ fn relink_if_running(root: &Path, activation: &ActiveManifest) {
     let _ = (root, activation);
 }
 
+/// On macOS and Linux, after an activation: the front becomes a copy of the
+/// generation just activated, so code the front runs itself (refusing
+/// commands for a damaged install, running `update` and `doctor` for it)
+/// follows updates as it does on Windows. See "The Unix front" in
+/// `runtime/front.rs` for the states this leaves. Never fatal: the activation
+/// stands, and a front that could not be refreshed is said in one line and
+/// tried again at the next activation. Windows keeps its own relink
+/// (`relink_if_running`). Caller holds `publish.lock`.
+fn refresh_front(root: &Path, front: &Path, activation: &ActiveManifest) {
+    #[cfg(unix)]
+    {
+        if refresh_disabled_for_test() {
+            return;
+        }
+        remove_stale_front_stages(front);
+        if let Err(error) = refresh_unix_front(root, front, activation) {
+            println!(
+                "The front {} could not be refreshed to alc {} ({error:#}); it still starts the active alc, and the next update tries again.",
+                front.display(),
+                activation.current.version
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (root, front, activation);
+}
+
+/// Debug builds only: `ALC_FRONT_REFRESH=off` leaves the front as the first
+/// install made it. The test suite's stand-in releases are not alc and
+/// cannot be a front; tests of the refresh itself turn it back on. Release
+/// builds ignore the variable.
+#[cfg(unix)]
+fn refresh_disabled_for_test() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        env::var("ALC_FRONT_REFRESH").is_ok_and(|value| value == "off")
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
+/// Replaces a verified front whose `front.json` names another generation
+/// with a copy of `activation`'s, in the order that leaves every interruption
+/// recoverable:
+///
+/// 1. stage a complete copy in the front's directory, mode 0755, flushed,
+///    hashed in full against the generation's digest;
+/// 2. one rename over the front (a process running the old front keeps its
+///    inode), then flush the directory, so the rename is durable before
+///    anything records it;
+/// 3. `front.json`, written atomically and flushed.
+///
+/// Killed after 1, a stray stage is left and the front is untouched (the
+/// next refresh removes the stage). Killed after 2, the front is the active
+/// generation's copy under the old record: `runtime::read_front`, which every
+/// update and rollback runs first under the lock, recognises exactly that
+/// state and writes the record. Killed after 3, it is done.
+#[cfg(unix)]
+fn refresh_unix_front(root: &Path, front: &Path, activation: &ActiveManifest) -> Result<()> {
+    let next = &activation.current;
+    // No record: a first install, which `bootstrap_front` finishes.
+    let Some(record) = runtime::read_front_record(root)? else {
+        return Ok(());
+    };
+    if record.digest == next.digest {
+        return Ok(());
+    }
+    // The front stays the newest code it has been: after a rollback, an
+    // activation of something older than the front leaves it.
+    if let (Ok(front_version), Ok(next_version)) = (
+        Version::parse(&record.version),
+        Version::parse(&next.version),
+    ) && front_version > next_version
+    {
+        return Ok(());
+    }
+    let metadata = fs::symlink_metadata(front)
+        .with_context(|| format!("could not inspect {}", front.display()))?;
+    ensure!(
+        !metadata.file_type().is_symlink(),
+        "it is a symbolic link, which whatever made it owns"
+    );
+    // Only alc's own front: the file must still be the copy `front.json`
+    // records (the update read it so under this lock; checked again here).
+    ensure!(
+        runtime::file_digest(front)? == record.digest,
+        "it is no longer the copy .alc/front.json records"
+    );
+    let parent = front.parent().context("install entrypoint has no parent")?;
+    let published = runtime::generation_exe(root, &next.digest);
+    let (_stage, staged) =
+        stage_front(parent, &published).context("could not stage a copy in its directory")?;
+    ensure!(
+        runtime::file_digest(&staged)? == next.digest,
+        "the staged copy does not match alc {}",
+        next.version
+    );
+    runtime::crash_for_test("front-staged");
+    fs::rename(&staged, front).context("could not replace it")?;
+    runtime::sync_directory(parent)?;
+    runtime::crash_for_test("front-placed");
+    runtime::write_front(
+        root,
+        &FrontManifest {
+            schema: runtime::FORMAT_VERSION,
+            dispatcher: 1,
+            digest: next.digest.clone(),
+            version: next.version.clone(),
+            platform: next.platform.clone(),
+        },
+    )
+    .context(
+        "it was replaced, but .alc/front.json could not be written; the next update records it",
+    )?;
+    runtime::crash_for_test("front-recorded");
+    Ok(())
+}
+
+/// Removes the stages a refresh or a first install killed part-way left in
+/// the front's directory: `.alc-front-*` directories (never a link), with
+/// the one file a stage holds. Anything else in such a directory keeps it.
+/// Caller holds `publish.lock`, which every staging takes.
+#[cfg(unix)]
+fn remove_stale_front_stages(front: &Path) {
+    let Some(parent) = front.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_stage = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(FRONT_STAGE_PREFIX));
+        let is_directory = entry
+            .file_type()
+            .is_ok_and(|kind| kind.is_dir() && !kind.is_symlink());
+        if is_stage && is_directory {
+            let _ = fs::remove_file(entry.path().join(runtime::binary_name()));
+            let _ = fs::remove_dir(entry.path());
+        }
+    }
+}
+
+/// Where a new front is staged before one rename puts it in place: a fresh
+/// `.alc-front-*` directory in the front's own directory (so the rename never
+/// crosses a file system), holding a complete, flushed copy of `published`
+/// with the permissions a first install gives the front.
+const FRONT_STAGE_PREFIX: &str = ".alc-front-";
+
+fn stage_front(parent: &Path, published: &Path) -> Result<(tempfile::TempDir, PathBuf)> {
+    let stage = tempfile::Builder::new()
+        .prefix(FRONT_STAGE_PREFIX)
+        .tempdir_in(parent)?;
+    let staged = stage.path().join(runtime::binary_name());
+    runtime::copy_new(published, &staged)?;
+    runtime::make_executable(&staged)?;
+    // The mode as well as the bytes, before a rename can publish them.
+    #[cfg(unix)]
+    fs::File::open(&staged)?.sync_all()?;
+    Ok((stage, staged))
+}
+
 fn bootstrap_front(
     front: &Path,
     root: &Path,
@@ -1459,12 +1633,7 @@ fn bootstrap_front(
     next: &GenerationRecord,
 ) -> Result<()> {
     let parent = front.parent().context("install entrypoint has no parent")?;
-    let stage = tempfile::Builder::new()
-        .prefix(".alc-front-")
-        .tempdir_in(parent)?;
-    let staged = stage.path().join(runtime::binary_name());
-    runtime::copy_new(published, &staged)?;
-    runtime::make_executable(&staged)?;
+    let (_stage, staged) = stage_front(parent, published)?;
     if let Err(error) = fs::rename(&staged, front) {
         #[cfg(windows)]
         {

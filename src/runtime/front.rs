@@ -62,6 +62,37 @@
 //! | A front that is an older dispatcher (frozen at 2.2.0 here) | It spawns the active generation as it always did; that generation relinks the front, so old installs converge on the first command after updating, with no migration. | `an_old_dispatcher_front_converges_on_the_first_command` |
 //! | Active generation changed without a relink (older code updated) | `front.json` names another digest: spawn, then the new generation relinks if it has this code. | `an_update_relinks_the_front_on_the_first_command` |
 //! | `front.json` missing (an unfinished first install) | Never in-process and never relinked: finishing the bootstrap is `update`'s job, unchanged. | `locked_legacy_windows_front_reports_pending_preserves_payload_and_retries_synchronously` |
+//!
+//! # The Unix front
+//!
+//! This module is Windows only; the Unix front is described here so the two
+//! are read together. On macOS and Linux the front `exec`s the active
+//! generation, one process either way, and an ordinary command reads
+//! `active.json` and the generation's stamp record exactly as before: it
+//! never reads `front.json` or hashes the front. What the front runs itself
+//! (refusing commands for a damaged install, running `update` and `doctor`
+//! for it) is its own code, so it is refreshed where Windows relinks: after
+//! each activation, under `publish.lock`, by the update or install that made
+//! it (`update::refresh_front`) - online `update`, `update --from`, the
+//! installer's `__install`, and finishing a pending activation. Any alc that
+//! can be activated is a dispatcher, so the code doing it need not be the
+//! generation it copies (unlike the Windows relink, which also runs commands
+//! in-process). Only a front that hashes to what `front.json` records, is not
+//! a symbolic link, and is not newer than the generation (by version) is
+//! replaced: a staged copy in the front's own directory, one rename over the
+//! front, the directory flushed, then `front.json`. The front is the resolved
+//! path, as for a first install (`install_front`, and `publish_and_activate`
+//! canonicalises `--install-to`): a link on `PATH` to it stays a link to the
+//! refreshed file, and the link check only refuses a link swapped in since.
+//!
+//! | Situation | What happens | Covered by |
+//! |---|---|---|
+//! | An install whose front is older code | The next activation replaces it, by update or installer; a process running the old front keeps its inode. | `an_update_refreshes_an_older_unix_front`, `the_installer_refreshes_an_older_unix_front` |
+//! | Killed after staging | A stray `.alc-front-*` directory beside the front, the front untouched; the next refresh removes it. | `an_interrupted_unix_front_refresh_finishes_on_the_next_run` |
+//! | Killed after the rename, before `front.json` | The front is the active generation's copy under the old record: `runtime::read_front`'s rule for the same Windows state writes the record. | same |
+//! | The front cannot be replaced (a read-only directory or store) | The activation stands; one line says the front could not be refreshed and why; the next activation tries again. Commands keep working: the old front still `exec`s the active generation. | `an_unwritable_front_directory_leaves_the_update_standing` |
+//! | A front that does not hash to `front.json` | Refused before anything is activated (`stable front checksum mismatch`), as before. | `a_unix_front_that_does_not_verify_is_left_alone` |
+//! | Rollback | Like Windows, the front stays the newest copy it has been: rolling back changes `active.json` only, and `front.json` naming another generation is healthy (the front execs whichever is active). The next activation refreshes it again, unless the front is newer than what it activates. | `a_rollback_leaves_the_unix_front_and_the_next_update_refreshes_it` |
 
 use std::fs;
 use std::io;
