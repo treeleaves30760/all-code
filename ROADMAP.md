@@ -23,8 +23,16 @@ which also removes the stages and replaced copies a crash leaves. A process runn
 executable keeps running (Windows renames a directory holding a running image); its copy goes at
 a later update. Two repairs, or a repair and an update, are serialised by the lock. An update
 still never downgrades: if the latest release is older than the damaged one, it says which
-release to install. Also: `agents::pi`'s tests read `PI_CODING_AGENT_DIR` through a pure
-`config_path` and a per-thread path, as `agents::kimi` does.
+release to install (`--check` says the same). A newer release over a damaged one sets the damaged
+generation aside (rename, then removal once nothing runs it) and keeps the one before it for
+`--rollback`. A pending `activation.json` naming a damaged generation no longer blocks the repair:
+with an installation to fall back on it is abandoned, said. Whether the front may run a command
+is decided after clap has parsed it, not on a scan of the raw words. A linked `.alc` or
+`generations` is refused as a link, before anything is listed or swept through it. The same rule
+holds for development and standalone binaries pinned under the config's `runtime/.alc`
+(`materialize_exe`): a damaged pinned copy is replaced at the next spawn, where it used to be
+refused. Also: `agents::pi`'s tests read `PI_CODING_AGENT_DIR` through a pure `config_path` and
+a per-thread path, as `agents::kimi` does.
 
 **3.5.0** was released on 2026-12-08. It ships work packages 16 to 20 (pull requests #86, #87,
 #88, #90 and #91), described below until the next pass moves them out of this file.
@@ -143,12 +151,20 @@ What that work left unfinished, besides the list under Next:
   type-checked, not run (the directory rename and the exec path there are untested at run time).
   Not repaired: a damaged *front* (`stable front checksum mismatch` still stops an update or
   reinstall), an `active.json` that cannot be read (it fails closed: an unknown schema may be a
-  newer alc's), and `--rollback` while the active generation is damaged (refused as before; a
-  damaged generation is no longer offered as `previous` after a repair by a newer release). On
-  Unix the front is never relinked, so a front older than this change cannot run `update` for a
-  damaged install; the installer can. A repair interrupted between its two renames leaves no
-  generation directory for that moment (the next run publishes it); Linux's
-  `renameat2(RENAME_EXCHANGE)` would close that window there, Windows has no directory exchange.
+  newer alc's), and `--rollback` while the active generation is damaged (refused, with the
+  advice to repair first). On Unix the front is never relinked, so a front older than this
+  change cannot run `update` for a damaged install; the installer can. Refreshing the Unix front
+  during a repair by the installer is proposed, not built. When the front runs `update` or
+  `doctor` for a damaged install it runs its own compiled code, which may be older (on Unix, the
+  first version installed); `doctor` says so in one line, leaves out the hub and
+  background-session rows (they would describe the front's runtime scope) and does not finish
+  stale Claude Code default records. The version the downgrade rule uses comes from
+  `active.json` even when that record is the damaged part: a wrong, higher version makes the
+  refusal name a release that may not exist (nothing verifiable records the version of a
+  damaged executable). A repair interrupted between its two renames leaves no generation
+  directory for that moment: a command started then is refused with the repair advice and runs
+  nothing; the next run publishes it. Linux's `renameat2(RENAME_EXCHANGE)` would close that
+  window there; Windows has no directory exchange.
 - **Left by work package 19:** a connection refused because every slot is in use is answered
   `503` without its request being read, so on Windows the client may get a reset (10053/10054)
   instead of the `503`: the page retries either way, but sees a failed connection rather than
