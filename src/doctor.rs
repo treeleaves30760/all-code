@@ -53,6 +53,24 @@ pub fn run(store: &Store) -> Result<bool> {
         let probes = Probes::start(scope, store, codex_bridge_enabled);
 
         outln!("{}", theme.paint(Tone::Head, "alc doctor"));
+        // A front running for a damaged install is its own, perhaps older,
+        // code: it says so, leaves out what would describe its own runtime
+        // rather than the installed one's, and repairs nothing itself.
+        let damaged = crate::runtime::running_for_damaged();
+        if let Some((version, _)) = damaged {
+            outln!(
+                "{}",
+                theme.paint(
+                    Tone::Warn,
+                    &format!(
+                        "Running from the install's front (alc {}) because the installed alc \
+                         {version} is damaged; hub and background-session rows are left out, \
+                         and nothing is repaired here.",
+                        env!("CARGO_PKG_VERSION")
+                    )
+                )
+            );
+        }
         environment(store, &theme, &mut issues);
         binaries(store, &theme, &mut issues, probes.codex_version);
         profiles(store, &theme, &mut issues);
@@ -61,11 +79,15 @@ pub fn run(store: &Store) -> Result<bool> {
             codex_bridge(store, &theme, &mut issues, login);
         }
         antigravity(store, &theme);
-        claude_code_default_model(store, &theme, &mut issues);
-        background_sessions(store, &theme);
+        claude_code_default_model(store, &theme, &mut issues, damaged.is_none());
+        if damaged.is_none() {
+            background_sessions(store, &theme);
+        }
         local_models(&theme, &mut issues, probes.ollama);
         openai_servers(&theme, &mut issues, probes.openai);
-        remote(&theme, &mut issues, probes.remote);
+        if let Some(report) = probes.remote {
+            remote(&theme, &mut issues, report);
+        }
         summary(&theme, &issues);
     });
 
@@ -116,7 +138,9 @@ struct Probes<'scope> {
         &'scope Provider,
         Pending<'scope, Option<OpenAiAnswer>>,
     )>,
-    remote: Pending<'scope, crate::remote::RemoteReport>,
+    /// Not asked from a front running for a damaged install: it would
+    /// describe the front's runtime, not the installed one's.
+    remote: Option<Pending<'scope, crate::remote::RemoteReport>>,
 }
 
 impl<'scope> Probes<'scope> {
@@ -179,7 +203,9 @@ impl<'scope> Probes<'scope> {
                 (name.as_str(), provider, pending)
             })
             .collect();
-        let remote = scope.spawn(|| crate::remote::report(store));
+        let remote = crate::runtime::running_for_damaged()
+            .is_none()
+            .then(|| scope.spawn(|| crate::remote::report(store)));
         Self {
             codex_version,
             codex_login,
@@ -466,10 +492,16 @@ fn default_row(config: &Config, theme: &Theme, agent: Agent) -> Row {
 /// matters more now than it did: the pin is a machine-global side effect
 /// that outlives the profile that produced it, and somebody who removed the
 /// profile will never run the launch that self-heals.
-fn claude_code_default_model(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
-    let repaired = crate::agents::claude::recover_stale_defaults(
-        &crate::agents::claude::default_model_records(&store.dir),
-    );
+/// `repair`: finish the records left by killed sessions first; not from a
+/// front running for a damaged install, whose code may predate them.
+fn claude_code_default_model(store: &Store, theme: &Theme, issues: &mut Vec<Issue>, repair: bool) {
+    let repaired = if repair {
+        crate::agents::claude::recover_stale_defaults(
+            &crate::agents::claude::default_model_records(&store.dir),
+        )
+    } else {
+        Vec::new()
+    };
     let rows = repaired_default_model_rows(theme, &repaired);
     let mut heading_shown = false;
     if !rows.is_empty() {
