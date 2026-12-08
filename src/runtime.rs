@@ -1287,6 +1287,18 @@ pub(crate) fn require_layout(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What is wrong with the generation `digest` judged by itself (its
+/// executable against its digest, its own manifest), or `None` when it
+/// verifies. Missing counts as damage; an error that says nothing about its
+/// content (it could not be read just now) is an error.
+pub(crate) fn generation_damage(root: &Path, digest: &str) -> Result<Option<String>> {
+    match read_generation(root, digest) {
+        Ok(_) => Ok(None),
+        Err(error) if is_damage(&error) => Ok(Some(format!("{error:#}"))),
+        Err(error) => Err(error),
+    }
+}
+
 /// Moves the generation `digest` under the swept prefix, if it is there and
 /// fails its full check now *by itself* - its executable against its digest
 /// and its own manifest, not against any record `active.json` holds for it;

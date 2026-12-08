@@ -2001,6 +2001,82 @@ fn a_marker_naming_an_older_generation_is_not_finished_over_a_damaged_one() {
     assert!(!root.join("activation.json").exists());
 }
 
+/// The case only the version clause decides: a marker whose `previous` is
+/// exactly the active one's (as a publication over the damaged install would
+/// write it) but whose current is a third, older generation that verifies.
+/// It is abandoned, said, and the update installs its own release.
+#[test]
+fn a_marker_only_the_version_rule_rejects_is_abandoned() {
+    let install = Install::new();
+    let installed = install.active()["current"].clone();
+    let next = install.bundle("next", &fixtures().next, "90.0.0");
+    let newer = install.bundle("newer", &fixtures().newer, "91.0.0");
+    success(&install.apply(&next, false));
+    success(&install.apply(&newer, false));
+    let root = install.front.parent().unwrap().join(".alc");
+    let active = install.active();
+    // Active: 91.0.0, previous 90.0.0. The marker: the older install
+    // (this alc, which verifies), previous 90.0.0 - the `previous` clause
+    // accepts it; only "not older than the damaged one" rejects it.
+    assert_ne!(installed["digest"], active["previous"]["digest"]);
+    let marker = json!({
+        "schema": 1,
+        "current": installed,
+        "previous": active["previous"].clone(),
+    });
+    fs::write(
+        root.join("activation.json"),
+        serde_json::to_vec(&marker).unwrap(),
+    )
+    .unwrap();
+    let newer_digest = file_digest(&fixtures().newer);
+    append_damage(
+        &root
+            .join("generations")
+            .join(&newer_digest)
+            .join(binary_name()),
+    );
+
+    let output = update_from(&install, &install.front, &newer);
+    success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("was abandoned"), "{stdout}");
+    assert!(stdout.contains("Repaired alc 91.0.0"), "{stdout}");
+    assert_eq!(install.active()["current"]["digest"], newer_digest.as_str());
+    assert!(!root.join("activation.json").exists());
+}
+
+/// An update killed after its marker (current N, previous A), and A damaged
+/// since: finishing the marker does not keep the damaged A for --rollback;
+/// it says so, and A is set aside like any other damaged copy.
+#[test]
+fn a_damaged_rollback_generation_is_dropped_when_a_marker_is_finished() {
+    let install = Install::new();
+    let next = install.bundle("next", &fixtures().next, "90.0.0");
+    let output = command(&install.pinned, &install.config)
+        .args(["update", "--from"])
+        .arg(&next)
+        .arg("--offline")
+        .env("ALC_PUBLISH_CRASH", "marked")
+        .exec_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(86), "{output:?}");
+    damage(&install, "a changed executable");
+
+    let output = update_from(&install, &install.front, &next);
+    success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("is no longer kept for --rollback"),
+        "{stdout}"
+    );
+    let active = install.active();
+    assert_eq!(active["current"]["version"], "90.0.0");
+    assert_eq!(active["previous"], Value::Null);
+    assert!(!install.pinned.parent().unwrap().exists(), "not set aside");
+    assert!(strays(&install).is_empty(), "{:?}", strays(&install));
+}
+
 /// When only `active.json`'s record is wrong, the generation verifies by
 /// itself: a newer release takes its place and the copy - bytes, times,
 /// folder - is never touched; the output names the record, not the copy.

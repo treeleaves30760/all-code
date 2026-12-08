@@ -1175,7 +1175,20 @@ fn finish_pending_activation(
     if stable.is_none() {
         return Ok(false);
     }
-    runtime::write_active(root, marker)?;
+    // The generation it would keep for --rollback was damaged since the
+    // marker was written: it is not offered (and, no longer in use, it is
+    // set aside like any other damaged copy).
+    let mut marker = marker.clone();
+    if let Some(previous) = &marker.previous
+        && let Some(problem) = runtime::generation_damage(root, &previous.digest)?
+    {
+        println!(
+            "alc {} is no longer kept for --rollback: its copy failed its check ({problem}).",
+            previous.version
+        );
+        marker.previous = None;
+    }
+    runtime::write_active(root, &marker)?;
     cancel_pending_activation(root)?;
     Ok(true)
 }
