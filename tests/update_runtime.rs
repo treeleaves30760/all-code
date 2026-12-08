@@ -280,6 +280,11 @@ fn command(executable: &Path, config: &Path) -> Command {
         // Fresh debug payloads verified in parallel can outlast the 15 s
         // release limit on a busy runner; that is load, not a hung binary.
         .env("ALC_VERSION_TIMEOUT_SECS", "120")
+        // On macOS and Linux an activation makes the front a copy of the
+        // generation it activates. This suite's stand-in releases (the
+        // fixtures) are not alc and cannot be a front, so the refresh is
+        // off unless a test turns it on (`refreshing`). Windows ignores it.
+        .env("ALC_FRONT_REFRESH", "off")
         .env_remove("OPENAI_API_KEY")
         .env_remove("OPENAI_BASE_URL")
         .env_remove("ALC_RUNTIME_ORIGIN")
@@ -987,7 +992,6 @@ fn old_front_bootstrap_retains_old_content_and_uses_atomic_publication() {
 
 /// What dispatch did, in order, across every process of one command: each
 /// line of the debug-only `ALC_DISPATCH_TRACE` file is `<pid> <event>`.
-#[cfg(windows)]
 fn traced(command: &mut Command, trace: &Path) -> (Output, Vec<String>) {
     let _ = fs::remove_file(trace);
     let output = command
@@ -2150,7 +2154,6 @@ fn a_damaged_install_is_never_downgraded_or_rolled_back_from() {
     assert_ne!(file_digest(&next_generation), next_digest, "it was changed");
 }
 
-#[cfg(windows)]
 fn front_record(install: &Install) -> Value {
     serde_json::from_slice(
         &fs::read(install.front.parent().unwrap().join(".alc/front.json")).unwrap(),
@@ -3029,4 +3032,380 @@ fn locked_legacy_windows_front_reports_pending_preserves_payload_and_retries_syn
     success(&output);
     assert_eq!(version(&front, &config), format!("alc {VERSION}"));
     assert!(!bin.join(".alc/pending.json").exists());
+}
+
+// The Unix front: after each activation it becomes a copy of the generation
+// activated (`update::refresh_front`; "The Unix front" in runtime/front.rs).
+
+/// An update or install command with the front refresh on.
+#[cfg(unix)]
+fn refreshing(command: &mut Command) -> &mut Command {
+    command.env_remove("ALC_FRONT_REFRESH")
+}
+
+/// `update --from <bundle> --offline --force`, run by `executable`, with
+/// the refresh on. Every build here is this alc's version, so `--force`.
+#[cfg(unix)]
+fn refreshing_update(install: &Install, executable: &Path, bundle: &Path) -> Output {
+    refreshing(&mut command(executable, &install.config))
+        .args(["update", "--from"])
+        .arg(bundle)
+        .args(["--offline", "--force"])
+        .exec_output()
+        .unwrap()
+}
+
+/// What an install first made by an older alc looks like: a front and a
+/// `front.json` that name that older build. The stand-in is a fixture, which
+/// runs (and holds) in the front's own image rather than dispatching.
+#[cfg(unix)]
+fn older_front(install: &Install) {
+    copy_executable(&fixtures().old, &install.front);
+    edit_json(
+        &install.front.parent().unwrap().join(".alc/front.json"),
+        |json| {
+            json["digest"] = json!(file_digest(&fixtures().old));
+            json["version"] = json!("1.0.0");
+        },
+    );
+}
+
+/// The `.alc-front-*` stages left beside the front.
+#[cfg(unix)]
+fn front_stages(install: &Install) -> Vec<String> {
+    fs::read_dir(install.front.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".alc-front-"))
+        .collect()
+}
+
+/// The front is a complete copy of `build`, recorded as such, with the
+/// permissions a first install gives it, and nothing staged is left.
+#[cfg(unix)]
+fn assert_front_is(install: &Install, build: &Path, what: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let digest = file_digest(build);
+    assert_eq!(file_digest(&install.front), digest, "{what}: front bytes");
+    let record = front_record(install);
+    assert_eq!(record["digest"], digest.as_str(), "{what}: front.json");
+    assert_eq!(record["version"], VERSION, "{what}: front.json");
+    let mode = fs::metadata(&install.front).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755, "{what}: mode {mode:o}");
+    assert!(
+        front_stages(install).is_empty(),
+        "{what}: {:?}",
+        front_stages(install)
+    );
+}
+
+/// The refresh's one line when it could not replace the front.
+#[cfg(unix)]
+fn not_refreshed(output: &Output) -> usize {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.contains("could not be refreshed"))
+        .count()
+}
+
+/// An install whose front is older code (front and `front.json` naming it)
+/// gets a copy of the generation an update activates, even while a process
+/// runs the old front: Unix keeps that process's inode.
+#[cfg(unix)]
+#[test]
+fn an_update_refreshes_an_older_unix_front() {
+    let install = Install::new();
+    older_front(&install);
+    let ready = install.directory.path().join("old-front-ready");
+    let mut holding = OwnedChild::new(
+        command(&install.front, &install.config)
+            .arg("hold")
+            .arg(&ready)
+            .exec_spawn()
+            .unwrap(),
+        install.directory.path(),
+    );
+    await_ready(&ready, &mut holding);
+
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    let output = refreshing_update(&install, &install.pinned, &bundle);
+    success(&output);
+    assert_eq!(not_refreshed(&output), 0, "{output:?}");
+    assert_eq!(install.active()["current"]["digest"], file_digest(&second));
+    assert_front_is(&install, &second, "update");
+    assert!(
+        holding.0.try_wait().unwrap().is_none(),
+        "the refresh stopped a process running the old front"
+    );
+    // The front is alc now, and hands commands to the active generation.
+    assert_eq!(
+        version(&install.front, &install.config),
+        format!("alc {VERSION}")
+    );
+    release(holding, &ready);
+}
+
+/// The installer runs its payload's `__install`, which refreshes the front
+/// the same way.
+#[cfg(unix)]
+#[test]
+fn the_installer_refreshes_an_older_unix_front() {
+    let install = Install::new();
+    older_front(&install);
+    let second = second_build(&install, "second-build");
+    let output = refreshing(&mut command(&second, &install.config))
+        .arg("__install")
+        .arg("--install-to")
+        .arg(&install.front)
+        .arg("--version")
+        .arg(VERSION)
+        .exec_output()
+        .unwrap();
+    success(&output);
+    assert_eq!(not_refreshed(&output), 0, "{output:?}");
+    assert_front_is(&install, &second, "installer");
+    assert_eq!(
+        version(&install.front, &install.config),
+        format!("alc {VERSION}")
+    );
+}
+
+/// A refresh killed after staging its copy, after renaming it over the
+/// front, or after writing `front.json` (`ALC_PUBLISH_CRASH`) leaves an
+/// install that runs; the next update, through that front, finishes it -
+/// the stray stage removed, the record written - and never reports
+/// `stable front checksum mismatch`.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_unix_front_refresh_finishes_on_the_next_run() {
+    for step in ["front-staged", "front-placed", "front-recorded"] {
+        let install = Install::new();
+        let installed = file_digest(&install.pinned);
+        let second = second_build(&install, "second-build");
+        let bundle = install.bundle("second-bundle", &second, VERSION);
+        let output = refreshing(&mut command(&install.pinned, &install.config))
+            .args(["update", "--from"])
+            .arg(&bundle)
+            .args(["--offline", "--force"])
+            .env("ALC_PUBLISH_CRASH", step)
+            .exec_output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(86), "{step}: {output:?}");
+        // The activation was done before the refresh began.
+        assert_eq!(
+            install.active()["current"]["digest"],
+            file_digest(&second),
+            "{step}"
+        );
+        let refreshed = file_digest(&second);
+        let (front, record) = match step {
+            "front-staged" => (&installed, &installed),
+            "front-placed" => (&refreshed, &installed),
+            _ => (&refreshed, &refreshed),
+        };
+        assert_eq!(&file_digest(&install.front), front, "{step}: front");
+        assert_eq!(front_record(&install)["digest"], record.as_str(), "{step}");
+        if step == "front-staged" {
+            assert!(!front_stages(&install).is_empty(), "{step}: no stage left");
+        }
+        // Every state runs.
+        assert_eq!(
+            version(&install.front, &install.config),
+            format!("alc {VERSION}"),
+            "{step}"
+        );
+        let output = refreshing_update(&install, &install.front, &bundle);
+        success(&output);
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(!said.contains("checksum mismatch"), "{step}: {said}");
+        assert_eq!(not_refreshed(&output), 0, "{step}: {said}");
+        assert_front_is(&install, &second, step);
+    }
+}
+
+/// A front that does not hash to what `front.json` records is not alc's to
+/// replace: the update is refused before anything changes, as before.
+#[cfg(unix)]
+#[test]
+fn a_unix_front_that_does_not_verify_is_left_alone() {
+    let install = Install::new();
+    append_damage(&install.front);
+    let front = fs::read(&install.front).unwrap();
+    let before = install.active();
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    let output = refreshing_update(&install, &install.pinned, &bundle);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("stable front checksum mismatch"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(&install.front).unwrap(), front);
+    assert_eq!(install.active(), before);
+}
+
+/// A front whose directory cannot be written: the update still activates,
+/// says in one line that the front was left and why, and commands keep
+/// working through it; once the directory can be written, the next update
+/// refreshes it.
+#[cfg(unix)]
+#[test]
+fn an_unwritable_front_directory_leaves_the_update_standing() {
+    use std::os::unix::fs::PermissionsExt;
+    let install = Install::new();
+    let installed = file_digest(&install.pinned);
+    let bin = install.front.parent().unwrap().to_path_buf();
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).unwrap();
+    // Root writes anyway; there is nothing to show then.
+    let probe = bin.join("write-probe");
+    if fs::write(&probe, b"").is_ok() {
+        let _ = fs::remove_file(&probe);
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        eprintln!("skipped: this user can write a read-only directory");
+        return;
+    }
+    let output = refreshing_update(&install, &install.pinned, &bundle);
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    success(&output);
+    assert_eq!(not_refreshed(&output), 1, "{output:?}");
+    assert_eq!(install.active()["current"]["digest"], file_digest(&second));
+    assert_eq!(file_digest(&install.front), installed);
+    assert_eq!(front_record(&install)["digest"], installed.as_str());
+    assert_eq!(
+        version(&install.front, &install.config),
+        format!("alc {VERSION}")
+    );
+
+    let output = refreshing_update(&install, &install.front, &bundle);
+    success(&output);
+    assert_eq!(not_refreshed(&output), 0, "{output:?}");
+    assert_front_is(&install, &second, "after the directory was writable");
+}
+
+/// A rollback changes `active.json` only: the front stays the newest copy
+/// it has been, `front.json` naming a generation that is not active is
+/// healthy (the front hands every command to the active one), and the next
+/// update refreshes it again - unless the front is newer than what that
+/// update activates.
+#[cfg(unix)]
+#[test]
+fn a_rollback_leaves_the_unix_front_and_the_next_update_refreshes_it() {
+    let install = Install::new();
+    let installed = file_digest(&install.pinned);
+    let b = second_build(&install, "build-b");
+    let c = second_build(&install, "build-c");
+    let bundle_b = install.bundle("bundle-b", &b, VERSION);
+    let bundle_c = install.bundle("bundle-c", &c, VERSION);
+    success(&refreshing_update(&install, &install.pinned, &bundle_b));
+    assert_front_is(&install, &b, "B");
+
+    let rollback = |what: &str| {
+        let output = refreshing(&mut command(&install.front, &install.config))
+            .args(["update", "--rollback", "previous", "--offline"])
+            .exec_output()
+            .unwrap();
+        success(&output);
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("Rolled back"),
+            "{what}: {output:?}"
+        );
+    };
+    rollback("to the first install");
+    assert_eq!(install.active()["current"]["digest"], installed.as_str());
+    assert_front_is(&install, &b, "after the rollback");
+    // Healthy: the front hands the command to the active generation.
+    let trace = install.directory.path().join("trace");
+    let (output, events) = traced(
+        command(&install.front, &install.config).arg("--version"),
+        &trace,
+    );
+    success(&output);
+    assert_eq!(events, ["spawn", "generation"]);
+
+    // The next update, run through that front, refreshes it again.
+    let output = refreshing_update(&install, &install.front, &bundle_c);
+    success(&output);
+    assert_eq!(not_refreshed(&output), 0, "{output:?}");
+    assert_front_is(&install, &c, "C");
+
+    // Never back to older code: a front newer than what is activated stays.
+    rollback("from C");
+    edit_json(
+        &install.front.parent().unwrap().join(".alc/front.json"),
+        |json| json["version"] = json!("999.0.0"),
+    );
+    success(&refreshing_update(&install, &install.front, &bundle_b));
+    assert_eq!(install.active()["current"]["digest"], file_digest(&b));
+    assert_eq!(file_digest(&install.front), file_digest(&c));
+    assert_eq!(front_record(&install)["digest"], file_digest(&c));
+}
+
+/// Why the refresh exists: after it the front is byte for byte the new
+/// generation's executable, so a damaged active generation is met by that
+/// code - every other command refused with the advice, `alc update` run
+/// from the front - and repaired through it.
+#[cfg(unix)]
+#[test]
+fn a_refreshed_unix_front_repairs_a_damaged_install() {
+    let install = Install::new();
+    let second = second_build(&install, "second-build");
+    let bundle = install.bundle("second-bundle", &second, VERSION);
+    success(&refreshing_update(&install, &install.pinned, &bundle));
+    let generation = install
+        .front
+        .parent()
+        .unwrap()
+        .join(".alc/generations")
+        .join(file_digest(&second))
+        .join(binary_name());
+    assert_eq!(
+        fs::read(&install.front).unwrap(),
+        fs::read(&generation).unwrap()
+    );
+    assert_front_is(&install, &second, "refreshed");
+
+    let mut bytes = fs::read(&generation).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    write_executable(&generation, &bytes);
+    let output = command(&install.front, &install.config)
+        .arg("--version")
+        .exec_output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Run `alc update`"), "{stderr}");
+
+    let output = refreshing_update(&install, &install.front, &bundle);
+    success(&output);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Repaired alc"),
+        "{output:?}"
+    );
+    assert_eq!(file_digest(&generation), file_digest(&second));
+    assert_eq!(
+        version(&install.front, &install.config),
+        format!("alc {VERSION}")
+    );
+}
+
+/// An ordinary command on Unix reads neither `front.json` nor the front:
+/// one that cannot be parsed changes nothing for it.
+#[cfg(unix)]
+#[test]
+fn an_ordinary_unix_command_never_reads_the_front_record() {
+    let install = Install::new();
+    fs::write(
+        install.front.parent().unwrap().join(".alc/front.json"),
+        b"\0 not a front record",
+    )
+    .unwrap();
+    assert_eq!(
+        version(&install.front, &install.config),
+        format!("alc {VERSION}")
+    );
 }
