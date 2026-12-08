@@ -5,8 +5,29 @@ development changelog.
 
 ## Now: nothing is being built
 
-**3.5.0** ships work packages 16 to 20 (pull requests #86, #87, #88, #90 and #91), described
-below until the next pass moves them out of this file.
+On `main` since 2026-12-08 (work package 21), not yet in a release: **a damaged active
+generation is repaired by `alc update`**, or by running the installer again, with no folder
+deleted by hand. Before, every command, `alc update`, `alc doctor` and the installer itself
+stopped at the damaged generation ("generation executable checksum mismatch", or "existing
+generation metadata does not match the payload" when its manifest named another version), and
+`doctor` said to delete the generation folder. Now a front whose active generation fails its
+check runs `update` and `doctor` itself and refuses every other command with that advice;
+`update` treats a damaged installation as not up to date, and installing its release (or a newer
+one) replaces a generation that fails its check - a changed, truncated or missing executable, a
+missing, unreadable or disagreeing manifest, a missing directory - with a complete verified copy:
+staged in full beside it, the damaged directory renamed aside, the copy renamed in, all under
+`publish.lock`. A generation that verifies is never written (bytes and times checked); a file
+that cannot be read for another reason (access denied, held by a scanner) is an error, not
+damage. A crash at each step is finished by the next run (`ALC_PUBLISH_CRASH`, debug builds),
+which also removes the stages and replaced copies a crash leaves. A process running the damaged
+executable keeps running (Windows renames a directory holding a running image); its copy goes at
+a later update. Two repairs, or a repair and an update, are serialised by the lock. An update
+still never downgrades: if the latest release is older than the damaged one, it says which
+release to install. Also: `agents::pi`'s tests read `PI_CODING_AGENT_DIR` through a pure
+`config_path` and a per-thread path, as `agents::kimi` does.
+
+**3.5.0** was released on 2026-12-08. It ships work packages 16 to 20 (pull requests #86, #87,
+#88, #90 and #91), described below until the next pass moves them out of this file.
 
 Released in 3.5.0 (work package 20): **two more tests that
 failed once each are steady**, neither for alc's sake. The screen watcher's idle test counted a
@@ -118,18 +139,22 @@ What that work left unfinished, besides the list under Next:
 
 ## Next
 
-- **A damaged active generation cannot be repaired by reinstalling over it** ("existing
-  generation metadata does not match"); `doctor` has to tell the user to delete the generation
-  folder first. Give `update`/install a repair path.
+- **Left by work package 21 (generation repair):** seen on Windows only; Linux and macOS are
+  type-checked, not run (the directory rename and the exec path there are untested at run time).
+  Not repaired: a damaged *front* (`stable front checksum mismatch` still stops an update or
+  reinstall), an `active.json` that cannot be read (it fails closed: an unknown schema may be a
+  newer alc's), and `--rollback` while the active generation is damaged (refused as before; a
+  damaged generation is no longer offered as `previous` after a repair by a newer release). On
+  Unix the front is never relinked, so a front older than this change cannot run `update` for a
+  damaged install; the installer can. A repair interrupted between its two renames leaves no
+  generation directory for that moment (the next run publishes it); Linux's
+  `renameat2(RENAME_EXCHANGE)` would close that window there, Windows has no directory exchange.
 - **Left by work package 19:** a connection refused because every slot is in use is answered
   `503` without its request being read, so on Windows the client may get a reset (10053/10054)
   instead of the `503`: the page retries either way, but sees a failed connection rather than
   "too many connections". Reading the head first (bounded by the head timeout) would fix it at
   the cost of the accept thread waiting on a slow client. A kept-alive connection holds its slot
-  after its answer by design, only while half the slots are free. And `agents::pi` sets
-  `PI_CODING_AGENT_DIR` in one test while others read it unlocked; the readers only compute a
-  path and assert nothing on it, so it cannot fail a test today; the per-thread path
-  `agents::kimi` now uses would remove it.
+  after its answer by design, only while half the slots are free.
 - **Left by work package 17:** the periodic walk of the page's folder is not cheap on Windows
   (723 µs a walk with ten mods, 87 ms a minute at 500 ms: more than one polling page cost); it
   runs only where `ReadDirectoryChangesW` cannot be had (a missing folder, a share that
