@@ -5,7 +5,10 @@ development changelog.
 
 ## Now: nothing is being built
 
-On `main` since 2026-12-08 and not yet in a release (work package 20): **two more tests that
+**3.5.0** ships work packages 16 to 20 (pull requests #86, #87, #88, #90 and #91), described
+below until the next pass moves them out of this file.
+
+Released in 3.5.0 (work package 20): **two more tests that
 failed once each are steady**, neither for alc's sake. The screen watcher's idle test counted a
 condition variable's spurious return as a wake; the watcher did no work on it (it looked at its
 flag and waited again), and the wait is now a `wait_while`, so a spurious return never reaches
@@ -13,7 +16,7 @@ the count (`a_spurious_return_from_the_wait_is_not_a_wake`). The bridge observer
 server took a request that arrived after one second for `local_net`'s probe; it now tells them
 apart by what arrives (`the_stand_in_tells_a_slow_request_from_a_probe`).
 
-On `main` since 2026-12-08 and not yet in a release (work package 19): **every connection gives
+Released in 3.5.0 (work package 19): **every connection gives
 its place under `max_connections` back before its client can see it end.** Work package 18 had
 moved the release ahead of the close, but a client that reads an answer by its length, as a
 browser does, has it before the close: on GitHub's Windows runner the test client did exactly
@@ -32,7 +35,7 @@ Two `web_watch` tests that failed under load were the tests' own races, now clos
 first noticed change (the new folder) for the last (its file), the other let the watch's own
 thread notice a change before the test's check could.
 
-On `main` since 2026-12-08 and not yet in a release (work package 18): **the unit tests that
+Released in 3.5.0 (work package 18): **the unit tests that
 failed now and then are steady**, each cause shown rather than guessed. One was alc's own: the
 thread serving a connection closed it before giving its slot under `max_connections` back, so a
 client that asked again the moment it saw the close could be refused "too many connections"; the
@@ -45,7 +48,7 @@ where the message rightly says the time alc waited (a save waits at most its 3 s
 one try's file-system time, traced under load). 30 runs one at a time and 30 in parallel, all
 clean.
 
-On `main` since 2026-12-08 and not yet in a release (work package 17): **an idle page sends no
+Released in 3.5.0 (work package 17): **an idle page sends no
 periodic request.** Measured in `scripts/bench/baseline/README.md` (work package 17):
 
 - The page's folder is pushed: the hub sends `{"t":"web","rev":…}` on the list socket after the
@@ -63,7 +66,7 @@ periodic request.** Measured in `scripts/bench/baseline/README.md` (work package
 Operated in a headed Chrome as well as measured headless: an idle seen page made no request in
 85 s, and a change in another tab or on disk reached operator and viewer tabs in 7-29 ms.
 
-Also on `main` and not yet in a release (work package 16):
+Released in 3.5.0 (work package 16):
 
 - **alc supports Codex CLI 0.171.0 or newer** (the owner's rule, 2026-12-07: follow Codex
   forward as it gains models, do not carry old releases; upgrading is `codex update`). The
