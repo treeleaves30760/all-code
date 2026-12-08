@@ -218,18 +218,33 @@ directory: one that also restores every time stamp is caught by the next full
 hash, within a day, rather than by the next command.
 
 If the active generation is damaged (its executable changed, truncated or gone;
-its manifest gone, unreadable or disagreeing with the executable), other commands
-refuse to start and say what to run: `alc update`, or the installer again. Both
-`alc update` and `alc doctor` still run through the front in that state.
+its manifest gone, unreadable or disagreeing with the executable), running the
+installer again repairs it on every platform. What the `alc` command itself does
+depends on its front, the `alc` file on your `PATH`:
+
+- **Windows:** the front is kept a copy of the active generation, so it has this
+  behaviour as soon as you have updated to a release that includes it. Other
+  commands refuse to start and say to run `alc update` (or the installer); `alc
+  update` and `alc doctor` still run, from the front. `alc update --check` reports
+  the damage too, and says what `alc update` would then do.
+- **macOS and Linux:** the front is the binary the first installation put there
+  and is not replaced by updates. On an install first made with a release that
+  includes this behaviour, the front acts as on Windows. On an install first made
+  with an older release, the front is that older code: it stops with the bare
+  error (`generation executable checksum mismatch`) and cannot run `alc update`
+  for you; run the installer again, which repairs the install.
+
 Installing the same release (or a newer one) replaces a generation that fails its
 check with a complete, verified copy: the copy is staged beside it in full, then
-the damaged folder is renamed aside and the copy renamed into its place. A
-generation that passes its check is never touched, and the download is verified
-exactly as for any update. A process still running the damaged executable (a hub,
-a session) is not disturbed; the copy set aside is removed by a later update once
-nothing runs it. An update never downgrades: if the latest release is older than
-the damaged one, install that release with its installer or
-`alc update --from <its bundle> --offline`.
+the damaged folder is renamed aside and the copy renamed into its place. A newer
+release sets the damaged generation aside instead and keeps the generation
+before it for `--rollback`. A generation that passes its check is never touched,
+and the download is verified exactly as for any update. A process still running
+the damaged executable (a hub, a session) is not disturbed; the copy set aside is
+removed once nothing runs it, by that update or a later one. An update never
+downgrades: if the latest release is older than the damaged one, install that
+release with its installer or `alc update --from <its bundle> --offline`.
+`--rollback` does not move away from a damaged installation; repair it first.
 
 Existing foreground/background/shared sessions and old hosts are not restarted
 or drained. New launches use their generation's hub/bridge. Runtime files are
