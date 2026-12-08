@@ -851,6 +851,10 @@ pub(crate) fn read_active(root: &Path) -> Result<Option<ActiveManifest>> {
     read_active_at_with(root, &root.join("active.json"), Check::Full)
 }
 
+/// The Windows front (`front.rs`) and tests read the manifest this way;
+/// dispatch and update read it in two steps (`parse_active_at`, then
+/// `check_active` or `read_installed`).
+#[cfg(any(windows, test))]
 pub(crate) fn read_active_at_with(
     root: &Path,
     path: &Path,
