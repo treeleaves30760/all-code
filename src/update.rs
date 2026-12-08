@@ -120,8 +120,7 @@ pub fn run(
         let latest = parse_release_version(&release.tag_name)?;
         if check_only {
             let (current, damage) = installed_version()?;
-            print_check(&current, &latest, &release.html_url);
-            print_damage(&current, damage.as_deref());
+            print_check_or_damage(&current, damage.as_deref(), &latest, &release.html_url);
             return Ok(0);
         }
         if download_only.is_none() {
@@ -145,8 +144,12 @@ pub fn run(
 
     if check_only {
         let (current, damage) = installed_version()?;
-        print_check(&current, &bundle.payload.version, &bundle.release.html_url);
-        print_damage(&current, damage.as_deref());
+        print_check_or_damage(
+            &current,
+            damage.as_deref(),
+            &bundle.payload.version,
+            &bundle.release.html_url,
+        );
         return Ok(0);
     }
     if let Some(directory) = download_only {
@@ -206,12 +209,33 @@ fn installed_version() -> Result<(Version, Option<String>)> {
     Ok((packaged_version(&front)?, None))
 }
 
-fn print_damage(current: &Version, damage: Option<&str>) {
-    if let Some(problem) = damage {
+/// For `--check` (which still exits 0: it checked): a damaged installation
+/// is never "up to date"; what is wrong, and what `alc update` will do with
+/// the release that was found - the same words it would refuse with.
+fn print_check_or_damage(current: &Version, damage: Option<&str>, offered: &Version, url: &str) {
+    let Some(problem) = damage else {
+        print_check(current, offered, url);
+        return;
+    };
+    println!("Latest release: alc {offered}\n{url}");
+    if offered < current {
+        println!(
+            "{}.",
+            capitalised(&cannot_repair(current, problem, offered))
+        );
+    } else {
         println!(
             "The installed alc {current} is damaged ({problem}).\nRun `alc update` to replace it with a verified copy."
         );
     }
+}
+
+fn capitalised(text: &str) -> String {
+    let mut characters = text.chars();
+    characters
+        .next()
+        .map(|first| first.to_uppercase().chain(characters).collect())
+        .unwrap_or_default()
 }
 
 /// Why a release older than a damaged installation is not installed over it.
@@ -990,16 +1014,114 @@ fn recover_pending_activation(front: &Path) -> Result<bool> {
     }
     runtime::require_directory(&root)?;
     let _lock = FileLock::acquire(&root.join("publish.lock"))?;
-    let active = runtime::read_installed(&root)?.map(|installed| installed.active);
-    let marker = runtime::read_activation_marker(&root)?;
+    runtime::require_layout(&root)?;
+    let (active, damage) = split_installed(runtime::read_installed(&root)?);
+    let marker = read_marker(&root, active.as_ref())?;
     let stable = runtime::read_front(&root, &front, active.as_ref())?;
-    finish_pending_activation(&root, active.as_ref(), marker.as_ref(), stable.as_ref())?;
-    Ok(stable.is_none() && marker.is_some())
+    if finish_pending_activation(
+        &root,
+        active.as_ref(),
+        damage.is_some(),
+        marker.finishable(),
+        stable.as_ref(),
+    )? && damage.is_some()
+    {
+        set_aside_replaced(&root, active.as_ref().map(|active| &active.current));
+    }
+    Ok(stable.is_none() && marker.manifest.is_some())
+}
+
+/// Once another generation is active, sets aside `damaged` - the active one
+/// that failed its full check under this same lock - unless it is now the
+/// active or the rollback generation, or verifies after all (checked again
+/// here). A process may still run its executable, so it is renamed, not
+/// deleted; the sweep removes it once nothing does. Best effort, and said.
+/// Caller holds `publish.lock`.
+fn set_aside_replaced(root: &Path, damaged: Option<&GenerationRecord>) {
+    let Some(damaged) = damaged else {
+        return;
+    };
+    let in_use = match runtime::read_installed(root) {
+        Ok(Some(installed)) => {
+            installed.active.current.digest == damaged.digest
+                || installed
+                    .active
+                    .previous
+                    .is_some_and(|previous| previous.digest == damaged.digest)
+        }
+        // Nothing to compare with: leave it.
+        _ => true,
+    };
+    if in_use {
+        return;
+    }
+    match runtime::set_aside_damaged(root, damaged) {
+        Ok(true) => println!(
+            "The damaged copy of alc {} was set aside; it is removed once nothing runs it.",
+            damaged.version
+        ),
+        Ok(false) => {}
+        Err(error) => println!(
+            "The damaged copy of alc {} could not be set aside ({error:#}); it stays where it is, unused.",
+            damaged.version
+        ),
+    }
+}
+
+/// The pending activation (`activation.json`).
+struct Marker {
+    manifest: Option<ActiveManifest>,
+    /// Its generation failed its check, so it cannot be finished.
+    damaged: bool,
+}
+
+impl Marker {
+    fn finishable(&self) -> Option<&ActiveManifest> {
+        self.manifest.as_ref().filter(|_| !self.damaged)
+    }
+}
+
+/// Reads the pending activation without letting a damaged generation it
+/// names stop the update that would replace it. Such a marker cannot be
+/// finished. With an active installation to fall back on it is abandoned
+/// (said, and removed); without one - an unfinished first install - it is
+/// kept for its record of what was installed before, and the publication
+/// that follows replaces it and the generation it names. Caller holds
+/// `publish.lock`.
+fn read_marker(root: &Path, active: Option<&ActiveManifest>) -> Result<Marker> {
+    let Some(pending) = runtime::read_pending(root)? else {
+        return Ok(Marker {
+            manifest: None,
+            damaged: false,
+        });
+    };
+    let Some(problem) = pending.damage else {
+        return Ok(Marker {
+            manifest: Some(pending.active),
+            damaged: false,
+        });
+    };
+    if active.is_some() {
+        println!(
+            "An unfinished update to alc {} was abandoned: its copy failed its check ({problem}).",
+            pending.active.current.version
+        );
+        cancel_pending_activation(root)?;
+        return Ok(Marker {
+            manifest: None,
+            damaged: false,
+        });
+    }
+    Ok(Marker {
+        manifest: Some(pending.active),
+        damaged: true,
+    })
 }
 
 fn finish_pending_activation(
     root: &Path,
     active: Option<&ActiveManifest>,
+    active_damaged: bool,
     marker: Option<&ActiveManifest>,
     stable: Option<&FrontManifest>,
 ) -> Result<bool> {
@@ -1007,8 +1129,13 @@ fn finish_pending_activation(
         return Ok(false);
     };
     if let Some(active) = active {
+        // A release that replaces a damaged active one keeps the damaged
+        // one out of --rollback: its marker extends what came before it.
+        let replaces_damaged = active_damaged && marker.previous == active.previous;
         ensure!(
-            marker.current == active.current || marker.previous.as_ref() == Some(&active.current),
+            marker.current == active.current
+                || marker.previous.as_ref() == Some(&active.current)
+                || replaces_damaged,
             "pending activation does not extend the installed generation"
         );
     }
@@ -1060,6 +1187,8 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
     fs::create_dir_all(&root)?;
     runtime::require_directory(&root)?;
     let _lock = FileLock::acquire(&root.join("publish.lock"))?;
+    // Nothing is listed or removed through a linked `generations`.
+    runtime::require_layout(&root)?;
     // What an interrupted publication or repair left, even when this one
     // turns out to have nothing to install.
     runtime::sweep_generations(&root);
@@ -1069,16 +1198,24 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
     // A damaged active generation is read, not refused: installing its own
     // release replaces it (`runtime::publish_generation`).
     let (mut active, mut damage) = split_installed(runtime::read_installed(&root)?);
+    // The damaged generation, if any: once another is active, it is set aside.
+    let damaged_active = damage
+        .as_ref()
+        .and(active.as_ref())
+        .map(|active| active.current.clone());
     // A durable marker records the intended activation before an initial front
     // rename. Recover before version comparisons, including same-version retries.
-    let mut activation_marker = runtime::read_activation_marker(&root)?;
+    let marker = read_marker(&root, active.as_ref())?;
     let front_manifest = runtime::read_front(&root, &front, active.as_ref())?;
-    if finish_pending_activation(
+    let finished = finish_pending_activation(
         &root,
         active.as_ref(),
-        activation_marker.as_ref(),
+        damage.is_some(),
+        marker.finishable(),
         front_manifest.as_ref(),
-    )? {
+    )?;
+    let mut activation_marker = marker.manifest;
+    if finished {
         (active, damage) = split_installed(runtime::read_installed(&root)?);
         activation_marker = None;
     }
@@ -1111,6 +1248,7 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
                 fs::remove_file(root.join("activation.json"))?;
                 runtime::sync_directory(&root)?;
             }
+            set_aside_replaced(&root, damaged_active.as_ref());
             return Ok(());
         }
     }
@@ -1150,7 +1288,7 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
         && active.current.digest != next.digest
     {
         println!(
-            "The active alc {} was damaged ({problem}); alc {} takes its place, and the damaged copy is not offered for --rollback.",
+            "The active alc {} was damaged ({problem}); alc {} takes its place, and the damaged copy is set aside, not offered for --rollback.",
             active.current.version, next.version
         );
     }
@@ -1160,6 +1298,7 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
         previous,
     };
     runtime::write_activation_marker(&root, &activation)?;
+    runtime::crash_for_test("marked");
 
     if front_manifest.is_none() {
         // A directly running new front is proof that this exact content has a
@@ -1191,6 +1330,7 @@ fn publish_and_activate(front: &Path, payload: &VerifiedPayload, force: bool) ->
 
     runtime::write_active(&root, &activation)?;
     cancel_pending_activation(&root)?;
+    set_aside_replaced(&root, damaged_active.as_ref());
     relink_if_running(&root, &activation);
     println!("Activated alc {} at {}.", next.version, front.display());
     println!(
@@ -1273,8 +1413,17 @@ fn rollback_to(front: &Path, selector: &str) -> Result<()> {
         .join(".alc");
     runtime::require_directory(&root)?;
     let _lock = FileLock::acquire(&root.join("publish.lock"))?;
-    let active =
-        runtime::read_active(&root)?.context("no active immutable installation to roll back")?;
+    let installed =
+        runtime::read_installed(&root)?.context("no active immutable installation to roll back")?;
+    if let Some(problem) = &installed.damage {
+        bail!(
+            "the active alc {} is damaged ({problem}), and --rollback does not move away from a \
+             damaged installation. Run `alc update` to replace it with a verified copy (or run \
+             the alc installer again), then roll back if you still want to",
+            installed.active.current.version
+        );
+    }
+    let active = installed.active;
     runtime::read_front(&root, &front, Some(&active))?
         .context("the stable front is not bootstrapped; finish installation before rollback")?;
     let next = if selector == "previous" {

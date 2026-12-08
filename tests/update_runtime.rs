@@ -1306,14 +1306,41 @@ fn reinstalling_over_a_damaged_generation_repairs_it() {
 }
 
 /// Every file of a directory with its bytes and times.
-fn snapshot(
-    directory: &Path,
-) -> Vec<(
-    PathBuf,
-    String,
-    std::time::SystemTime,
-    std::time::SystemTime,
-)> {
+/// The change time: NTFS's `ChangeTime` on Windows, `st_ctime` on Unix. Any
+/// write, rename or attribute change moves it, and no ordinary tool sets it.
+#[cfg(windows)]
+fn change_time(path: &Path) -> i64 {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    let file = fs::File::open(path).unwrap();
+    // SAFETY: an all-zero FILE_BASIC_INFO is valid, the size passed is its
+    // own, and the handle belongs to `file`, which outlives the call.
+    let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let answered = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw mut basic).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    assert_ne!(answered, 0);
+    basic.ChangeTime
+}
+
+#[cfg(unix)]
+fn change_time(path: &Path) -> i64 {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(path).unwrap();
+    metadata.ctime() * 1_000_000_000 + metadata.ctime_nsec()
+}
+
+/// Write, creation (where the platform keeps it) and change time.
+type Times = (std::time::SystemTime, std::time::SystemTime, i64);
+
+fn snapshot(directory: &Path) -> Vec<(PathBuf, String, Times)> {
     let mut files: Vec<_> = fs::read_dir(directory)
         .unwrap()
         .map(|entry| {
@@ -1322,8 +1349,11 @@ fn snapshot(
             (
                 path.clone(),
                 file_digest(&path),
-                metadata.modified().unwrap(),
-                metadata.created().unwrap_or(std::time::UNIX_EPOCH),
+                (
+                    metadata.modified().unwrap(),
+                    metadata.created().unwrap_or(std::time::UNIX_EPOCH),
+                    change_time(&path),
+                ),
             )
         })
         .collect();
@@ -1382,11 +1412,18 @@ fn a_repair_interrupted_at_any_step_is_finished_by_the_next_run() {
         let started = command(&install.front, &install.config)
             .arg("--version")
             .exec_output()
-            .unwrap()
-            .status
-            .success();
+            .unwrap();
         // Old (damaged) or absent until the copy is in place; whole after.
-        assert_eq!(started, step == "placed", "{step}");
+        // A command that starts in the moment between the two renames finds
+        // no generation: it is refused with the repair as advice and runs
+        // nothing (the state a crash at `aside` leaves is that moment).
+        assert_eq!(started.status.success(), step == "placed", "{step}");
+        if step != "placed" {
+            let stderr = String::from_utf8_lossy(&started.stderr);
+            assert!(stderr.contains("cannot start"), "{step}: {stderr}");
+            assert!(stderr.contains("Run `alc update`"), "{step}: {stderr}");
+            assert!(started.stdout.is_empty(), "{step}: ran something");
+        }
         assert!(
             !strays(&install).is_empty(),
             "{step}: the crash left its work"
@@ -1504,22 +1541,40 @@ fn online_update_repairs_from_the_same_release_and_never_downgrades() {
             .unwrap()
     };
 
+    let check = || {
+        let output = command(&install.front, &install.config)
+            .args(["update", "--check"])
+            .env("ALC_UPDATE_API_URL", format!("{}/latest", server.address))
+            .exec_output()
+            .unwrap();
+        // It checked: exit 0, damaged or not.
+        success(&output);
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
     damage(&install, "a changed executable");
     *tag.lock().unwrap() = "v1.0.0".to_owned();
+    // `--check` says what `update` will do: here, refuse, in its words.
+    let said = check();
+    assert!(said.contains("cannot replace it"), "{said}");
+    assert!(!said.contains("up to date"), "{said}");
     let output = update();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("cannot replace it"), "{stderr}");
-    assert_eq!(server.count.load(Ordering::SeqCst), 1, "nothing downloaded");
+    assert_eq!(server.count.load(Ordering::SeqCst), 2, "nothing downloaded");
     let damaged = fs::read(&install.pinned).unwrap();
     assert_ne!(digest(&damaged), file_digest(&install.front));
 
     *tag.lock().unwrap() = format!("v{VERSION}");
+    let said = check();
+    assert!(said.contains("Run `alc update`"), "{said}");
+    assert!(!said.contains("up to date"), "{said}");
     let output = update();
     success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Repaired alc"), "{stdout}");
-    assert_eq!(server.count.load(Ordering::SeqCst), 4);
+    assert_eq!(server.count.load(Ordering::SeqCst), 6);
     assert_repaired(&install, "online");
     // Healthy now: the same release is up to date again.
     let output = update();
@@ -1554,6 +1609,14 @@ fn doctor_runs_on_a_damaged_install_and_names_the_repair() {
         stdout.contains("Run `alc update` to replace it with a verified copy"),
         "{stdout}\n{stderr}"
     );
+    // It says what it is running from, and leaves out what would describe
+    // its own runtime rather than the installed one's.
+    assert!(
+        stdout.contains("Running from the install's front"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(!stdout.contains("Background sessions"), "{stdout}");
+    assert!(!stdout.contains("Remote control"), "{stdout}");
 }
 
 /// A process still running the damaged generation's executable - a hub, a
@@ -1624,6 +1687,231 @@ fn a_repair_does_not_disturb_a_process_running_the_damaged_executable() {
         },
         "the replaced copy was not removed after its process ended",
     );
+}
+
+fn install_over(install: &Install) -> Output {
+    command(Path::new(env!("CARGO_BIN_EXE_alc")), &install.config)
+        .arg("__install")
+        .arg("--install-to")
+        .arg(&install.front)
+        .arg("--version")
+        .arg(VERSION)
+        .exec_output()
+        .unwrap()
+}
+
+/// Damage that leaves a fixture runnable: bytes after its image.
+fn append_damage(executable: &Path) {
+    let mut bytes = fs::read(executable).unwrap();
+    bytes.extend_from_slice(b"damage");
+    write_executable(executable, &bytes);
+}
+
+/// A pending activation (`activation.json`) left by an update killed after
+/// writing it and before `active.json`, naming a generation damaged since,
+/// does not stop the repair: through the front and through the installer,
+/// and when it names a newer release while the old one still runs.
+#[test]
+fn a_pending_activation_naming_a_damaged_generation_does_not_block_the_repair() {
+    let install = Install::new();
+    let bundle = install.bundle("same", &install.pinned, VERSION);
+    let root = install.front.parent().unwrap().join(".alc");
+    for via_installer in [false, true] {
+        // A forced reinstall killed after its marker: it names the active one.
+        let output = command(&install.pinned, &install.config)
+            .args(["update", "--from"])
+            .arg(&bundle)
+            .args(["--offline", "--force"])
+            .env("ALC_PUBLISH_CRASH", "marked")
+            .exec_output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(86), "{output:?}");
+        assert!(root.join("activation.json").is_file());
+        damage(&install, "a changed executable");
+        let output = if via_installer {
+            install_over(&install)
+        } else {
+            update_from(&install, &install.front, &bundle)
+        };
+        success(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("Repaired alc"), "{stdout}");
+        assert!(!root.join("activation.json").exists());
+        assert_repaired(&install, if via_installer { "installer" } else { "update" });
+    }
+
+    // An update to a newer release killed after its marker; the newer
+    // generation is damaged afterwards. The installed one still runs, and
+    // the same update, run again, replaces the newer one and finishes.
+    let next = install.bundle("next", &fixtures().next, "90.0.0");
+    let output = command(&install.pinned, &install.config)
+        .args(["update", "--from"])
+        .arg(&next)
+        .arg("--offline")
+        .env("ALC_PUBLISH_CRASH", "marked")
+        .exec_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(86), "{output:?}");
+    let next_digest = file_digest(&fixtures().next);
+    let next_generation = root
+        .join("generations")
+        .join(&next_digest)
+        .join(binary_name());
+    append_damage(&next_generation);
+    assert_eq!(
+        version(&install.front, &install.config),
+        format!("alc {VERSION}")
+    );
+    let output = update_from(&install, &install.front, &next);
+    success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("abandoned"), "{stdout}");
+    assert!(stdout.contains("Repaired alc 90.0.0"), "{stdout}");
+    assert_eq!(install.active()["current"]["digest"], next_digest.as_str());
+    assert_eq!(file_digest(&next_generation), next_digest);
+    assert!(!root.join("activation.json").exists());
+    assert_eq!(version(&install.front, &install.config), "alc 90.0.0");
+}
+
+/// While the installed copy is damaged the front runs `update` and `doctor`
+/// only - decided on what clap parsed, so no command line that misleads a
+/// scan of its words (combined short options, an option whose value is
+/// `doctor` or `update`, `--`) runs anything else.
+#[test]
+fn a_damaged_install_runs_only_update_and_doctor_however_the_line_is_written() {
+    let install = Install::new();
+    damage(&install, "a changed executable");
+    let lines: [&[&str]; 6] = [
+        &["-tp", "doctor", "hub", "start"],
+        &["-tp", "update", "hub", "status"],
+        &["-p", "update", "hub", "status"],
+        &["--mux", "-p", "doctor", "hub", "start"],
+        &["--", "doctor"],
+        &["hub", "start", "doctor"],
+    ];
+    for line in lines {
+        let output = command(&install.front, &install.config)
+            .args(line)
+            .exec_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{line:?} ran");
+        assert!(stderr.contains("cannot start"), "{line:?}: {stderr}");
+        assert!(stderr.contains("Run `alc update`"), "{line:?}: {stderr}");
+    }
+    assert!(
+        !install.config.join("run").exists(),
+        "something started a runtime"
+    );
+}
+
+/// A newer release installed over a damaged one sets the damaged generation
+/// aside (gone once nothing runs it); the healthy generation before it is
+/// kept and is what --rollback offers. A repair by its own release keeps
+/// `previous` as it was. Interrupted at each step first, it still ends so.
+#[test]
+fn a_newer_release_over_a_damaged_one_sets_it_aside_and_keeps_rollback() {
+    let install = Install::new();
+    let installed = file_digest(&install.pinned);
+    let next = install.bundle("next", &fixtures().next, "90.0.0");
+    let newer = install.bundle("newer", &fixtures().newer, "91.0.0");
+    success(&install.apply(&next, false));
+    let generations = install.front.parent().unwrap().join(".alc/generations");
+    let next_digest = file_digest(&fixtures().next);
+    let next_directory = generations.join(&next_digest);
+    let next_generation = next_directory.join(binary_name());
+
+    // Repaired by its own release: the generation before it stays previous.
+    append_damage(&next_generation);
+    success(&update_from(&install, &install.front, &next));
+    let active = install.active();
+    assert_eq!(active["current"]["digest"], next_digest.as_str());
+    assert_eq!(active["previous"]["digest"], installed.as_str());
+
+    // A newer release over it, killed at each step before it runs whole.
+    append_damage(&next_generation);
+    for step in ["staged", "placed", "marked"] {
+        let output = command(&install.pinned, &install.config)
+            .args(["update", "--from"])
+            .arg(&newer)
+            .arg("--offline")
+            .env("ALC_PUBLISH_CRASH", step)
+            .exec_output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(86), "{step}: {output:?}");
+    }
+    let output = install.apply(&newer, false);
+    success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("set aside"), "{stdout}");
+    let active = install.active();
+    assert_eq!(active["current"]["version"], "91.0.0");
+    // The damaged one is not offered for --rollback; the one before it is.
+    assert_eq!(active["previous"]["digest"], installed.as_str());
+    assert!(
+        !next_directory.exists(),
+        "the damaged generation is still there"
+    );
+    assert!(strays(&install).is_empty(), "{:?}", strays(&install));
+    assert!(install.pinned.is_file());
+
+    let rollback = command(&install.pinned, &install.config)
+        .args(["update", "--rollback", "previous", "--offline"])
+        .exec_output()
+        .unwrap();
+    success(&rollback);
+    assert_eq!(
+        version(&install.front, &install.config),
+        format!("alc {VERSION}")
+    );
+}
+
+/// A damaged installation is never downgraded - not by `--from` an older
+/// bundle, not by the installer with an older payload - and `--rollback`
+/// does not move away from it; each says what to run, and nothing changes.
+#[test]
+fn a_damaged_install_is_never_downgraded_or_rolled_back_from() {
+    let install = Install::new();
+    let old = install.bundle("old", &fixtures().old, "1.0.0");
+    let next = install.bundle("next", &fixtures().next, "90.0.0");
+    success(&install.apply(&next, false));
+    let next_digest = file_digest(&fixtures().next);
+    let next_generation = install
+        .front
+        .parent()
+        .unwrap()
+        .join(".alc/generations")
+        .join(&next_digest)
+        .join(binary_name());
+    append_damage(&next_generation);
+    let before = install.active();
+
+    let output = update_from(&install, &install.front, &old);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot replace it"), "{stderr}");
+    assert!(stderr.contains("alc 90.0.0"), "{stderr}");
+
+    // The installer's payload is this alc, older than 90.0.0.
+    let output = install_over(&install);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot replace it"), "{stderr}");
+
+    let output = command(&install.front, &install.config)
+        .args(["update", "--rollback", "previous", "--offline"])
+        .exec_output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--rollback does not move away from a damaged installation"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Run `alc update`"), "{stderr}");
+
+    assert_eq!(install.active(), before);
+    assert_ne!(file_digest(&next_generation), next_digest, "it was changed");
 }
 
 #[cfg(windows)]

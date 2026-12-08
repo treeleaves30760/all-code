@@ -171,6 +171,39 @@ struct Damaged {
     problem: String,
 }
 
+impl Damaged {
+    /// What every command but the two that deal with it says.
+    fn refusal(&self) -> String {
+        format!(
+            "the installed alc {} cannot start: {} ({}). {}",
+            self.version,
+            self.problem,
+            shown(&self.generation),
+            REPAIR_ADVICE
+        )
+    }
+}
+
+/// The check that holds after clap has parsed the command line: while this
+/// front runs for a damaged installation (`early_dispatch`), only `update`
+/// and `doctor` (`allowed`) go on. Dispatch lets them through on a scan of
+/// the raw words, which an unusual command line can mislead; this is what
+/// the rule rests on.
+pub(crate) fn refuse_while_damaged(allowed: bool) -> Result<()> {
+    match DAMAGED.get() {
+        Some(damage) if !allowed => bail!("{}", damage.refusal()),
+        _ => Ok(()),
+    }
+}
+
+/// When this process is a front running for a damaged installation: the
+/// version that installation is at, and what is wrong with it.
+pub(crate) fn running_for_damaged() -> Option<(&'static str, &'static str)> {
+    DAMAGED
+        .get()
+        .map(|damage| (damage.version.as_str(), damage.problem.as_str()))
+}
+
 /// What a person with a damaged install runs. `update` replaces a damaged
 /// generation of the release it installs (`publish_generation`); the
 /// installer runs the same code.
@@ -631,13 +664,7 @@ pub fn early_dispatch() -> Result<Option<ExitCode>> {
             trace("damaged");
             return Ok(None);
         }
-        bail!(
-            "the installed alc {} cannot start: {} ({}). {}",
-            damage.version,
-            damage.problem,
-            shown(&damage.generation),
-            REPAIR_ADVICE
-        );
+        bail!("{}", damage.refusal());
     }
     let digest = active.current.digest.as_str();
     let target = generation_exe(&root, digest);
@@ -816,13 +843,12 @@ pub(crate) fn generation_exe(root: &Path, digest: &str) -> PathBuf {
     root.join("generations").join(digest).join(binary_name())
 }
 
-/// For update and rollback: the active generation's executable is hashed in full.
+/// The active generation's executable hashed in full, any damage an error.
+/// Update and rollback read it with [`read_installed`], which says what the
+/// damage is instead.
+#[cfg(test)]
 pub(crate) fn read_active(root: &Path) -> Result<Option<ActiveManifest>> {
     read_active_at_with(root, &root.join("active.json"), Check::Full)
-}
-
-pub(crate) fn read_activation_marker(root: &Path) -> Result<Option<ActiveManifest>> {
-    read_active_at_with(root, &root.join("activation.json"), Check::Full)
 }
 
 pub(crate) fn read_active_at_with(
@@ -845,7 +871,9 @@ fn parse_active_at(root: &Path, path: &Path) -> Result<Option<ActiveManifest>> {
     if !root.try_exists()? {
         return Ok(None);
     }
-    require_directory(root)?;
+    // A linked `.alc` or `generations` is said as such, never taken for a
+    // damaged generation whose repair would then fail on the same link.
+    require_layout(root)?;
     let Some(bytes) = read_optional(path, METADATA_LIMIT)? else {
         return Ok(None);
     };
@@ -888,7 +916,19 @@ pub(crate) struct Installed {
 /// manifest that cannot be read, or a generation that cannot be read for a
 /// reason that says nothing about its content, is still an error.
 pub(crate) fn read_installed(root: &Path) -> Result<Option<Installed>> {
-    let Some(active) = parse_active_at(root, &root.join("active.json"))? else {
+    read_installed_at(root, &root.join("active.json"))
+}
+
+/// The pending activation (`activation.json`) as [`read_installed`] reads
+/// `active.json`: a generation it names that is damaged is reported, not
+/// raised, so a marker left by an interrupted update cannot stop the update
+/// that would repair it.
+pub(crate) fn read_pending(root: &Path) -> Result<Option<Installed>> {
+    read_installed_at(root, &root.join("activation.json"))
+}
+
+fn read_installed_at(root: &Path, path: &Path) -> Result<Option<Installed>> {
+    let Some(active) = parse_active_at(root, path)? else {
         return Ok(None);
     };
     let damage = match check_active(root, &active, Check::Full) {
@@ -1160,6 +1200,10 @@ pub(crate) fn is_damage(error: &anyhow::Error) -> bool {
 /// `generations`. Caller holds `publish.lock`. Best effort: one whose
 /// executable some process still runs stays until a later call.
 pub(crate) fn sweep_generations(root: &Path) {
+    // Never through a link: that would list, and empty, a folder elsewhere.
+    if require_layout(root).is_err() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(root.join("generations")) else {
         return;
     };
@@ -1172,7 +1216,14 @@ pub(crate) fn sweep_generations(root: &Path) {
         }
         let path = entry.path();
         match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_dir() && !is_link(&metadata) => {
+            // A link (a symlink, or a junction on Windows) goes, never what
+            // it points to: removed as a file, or as an empty directory.
+            Ok(metadata) if is_link(&metadata) => {
+                if fs::remove_file(&path).is_err() {
+                    let _ = fs::remove_dir(&path);
+                }
+            }
+            Ok(metadata) if metadata.is_dir() => {
                 let _ = fs::remove_dir_all(&path);
             }
             Ok(_) => {
@@ -1183,11 +1234,64 @@ pub(crate) fn sweep_generations(root: &Path) {
     }
 }
 
-/// Debug builds only: `ALC_PUBLISH_CRASH` names a step of a publication at
-/// which this process ends at once, as a crash or a kill there would leave
+/// `.alc` and, when it is there, its `generations` are real folders: alc
+/// never follows a link out of its install, to list, remove or replace what
+/// is there. An error that says so - it is not damage `update` repairs.
+pub(crate) fn require_layout(root: &Path) -> Result<()> {
+    for path in [root.to_path_buf(), root.join("generations")] {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() && !is_link(&metadata) => {}
+            Ok(_) => bail!(
+                "{} is a link or not a folder, and alc does not follow links inside its install; \
+                 put a real folder in its place (move what the link points to there) and try again",
+                shown(&path)
+            ),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && path != root => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("could not inspect {}", shown(&path)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Moves the generation `record.digest` under the swept prefix, if it is
+/// there and fails its full check now; `true` when it was moved. One that
+/// verifies is left alone. A rename, not a deletion: a process may still run
+/// its executable, and the sweep removes it once nothing does. Caller holds
+/// `publish.lock` and has made sure it is neither active nor the rollback
+/// generation.
+pub(crate) fn set_aside_damaged(root: &Path, record: &GenerationRecord) -> Result<bool> {
+    require_layout(root)?;
+    let generations = root.join("generations");
+    let directory = generations.join(&record.digest);
+    match fs::symlink_metadata(&directory) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    }
+    if inspect_generation(root, record)?.is_none() {
+        return Ok(false);
+    }
+    let aside = tempfile::Builder::new()
+        .prefix(REPLACED_PREFIX)
+        .tempdir_in(&generations)?;
+    fs::rename(&directory, aside.path().join(&record.digest))
+        .with_context(|| format!("could not move {} aside", shown(&directory)))?;
+    sync_directory(&generations)?;
+    // Removed now unless a process runs its executable; the sweep then
+    // removes it later.
+    drop(aside);
+    Ok(true)
+}
+
+/// Debug builds only: `ALC_PUBLISH_CRASH` names a step of a publication
+/// (`copied`, `staged`, `aside`, `placed`) or of an update (`marked`: the
+/// pending activation written, `active.json` not yet) at which this process
+/// ends at once, as a crash or a kill there would leave
 /// it: nothing is cleaned up and no lock is released but by the system.
 /// Release builds ignore the variable.
-fn crash_for_test(step: &str) {
+pub(crate) fn crash_for_test(step: &str) {
     #[cfg(debug_assertions)]
     if env::var("ALC_PUBLISH_CRASH").is_ok_and(|steps| steps.split(',').any(|s| s == step)) {
         std::process::exit(86);
@@ -1831,6 +1935,115 @@ mod tests {
         let repaired = publish_generation(&root, &source, &record).unwrap();
         assert!(repaired.replaced.is_some());
         assert_eq!(fs::read(&repaired.exe).unwrap(), b"a test executable");
+    }
+
+    /// A link at `link` to the directory `target`: a junction on Windows,
+    /// which needs no privilege, and a symlink on Unix.
+    fn link_directory(target: &Path, link: &Path) {
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .arg("/C")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J failed");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// A `generations` that is a link is refused before anything lists or
+    /// removes through it, and said as a link - not as damage that `update`
+    /// would then fail to repair. What it points to keeps every entry.
+    #[test]
+    fn a_linked_generations_is_refused_and_never_swept() {
+        let (temp, source, root, record) = generation_setup(b"a test executable");
+        let elsewhere = temp.path().join("elsewhere");
+        fs::create_dir_all(elsewhere.join(".publish-keep")).unwrap();
+        fs::write(elsewhere.join(".replaced-keep"), b"keep").unwrap();
+        link_directory(&elsewhere, &root.join("generations"));
+        fs::write(
+            root.join("active.json"),
+            serde_json::to_vec(&ActiveManifest {
+                schema: FORMAT_VERSION,
+                current: record.clone(),
+                previous: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let error = require_layout(&root).unwrap_err();
+        assert!(format!("{error:#}").contains("is a link"), "{error:#}");
+        sweep_generations(&root);
+        let error = read_installed(&root).unwrap_err();
+        assert!(format!("{error:#}").contains("is a link"), "{error:#}");
+        let _lock = FileLock::acquire(&root.join("publish.lock")).unwrap();
+        assert!(publish_generation(&root, &source, &record).is_err());
+        assert!(set_aside_damaged(&root, &record).is_err());
+        assert!(elsewhere.join(".publish-keep").is_dir());
+        assert!(elsewhere.join(".replaced-keep").is_file());
+    }
+
+    /// A sweep entry that is itself a link goes as a link: what it points to
+    /// is never entered or emptied.
+    #[test]
+    fn a_swept_link_goes_and_its_target_stays() {
+        let (temp, _source, root, _record) = generation_setup(b"a test executable");
+        let generations = root.join("generations");
+        fs::create_dir(&generations).unwrap();
+        let elsewhere = temp.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("precious"), b"keep").unwrap();
+        link_directory(&elsewhere, &generations.join(".replaced-link"));
+        link_directory(&elsewhere, &generations.join(".publish-link"));
+        sweep_generations(&root);
+        assert!(strays(&root).is_empty(), "{:?}", strays(&root));
+        assert_eq!(fs::read(elsewhere.join("precious")).unwrap(), b"keep");
+    }
+
+    /// A generation replaced by another release is set aside only when it
+    /// fails its check now; one that verifies, or is not there, is left.
+    #[test]
+    fn only_a_generation_that_fails_its_check_is_set_aside() {
+        let (_temp, source, root, record) = generation_setup(b"a test executable");
+        let _lock = FileLock::acquire(&root.join("publish.lock")).unwrap();
+        let published = publish_generation(&root, &source, &record).unwrap();
+        let directory = root.join("generations").join(&record.digest);
+        let before = snapshot(&directory);
+        assert!(!set_aside_damaged(&root, &record).unwrap());
+        assert_eq!(snapshot(&directory), before);
+        fs::write(&published.exe, b"corrupt").unwrap();
+        assert!(set_aside_damaged(&root, &record).unwrap());
+        assert!(!directory.exists());
+        assert!(strays(&root).is_empty(), "{:?}", strays(&root));
+        assert!(!set_aside_damaged(&root, &record).unwrap());
+    }
+
+    /// A development or standalone binary pinned under the config's
+    /// `runtime/.alc` follows the same rule as an install: a damaged pinned
+    /// copy is replaced by the next spawn boundary, a healthy one reused.
+    #[test]
+    fn materialize_replaces_a_damaged_pinned_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config");
+        let pinned = materialize_exe(&config).unwrap();
+        let digest = running_digest().unwrap();
+        assert_eq!(file_digest(&pinned).unwrap(), digest);
+        let directory = pinned.parent().unwrap().to_path_buf();
+        let before = snapshot(&directory);
+        assert_eq!(materialize_exe(&config).unwrap(), pinned);
+        assert_eq!(snapshot(&directory), before, "a healthy copy is reused");
+        fs::write(&pinned, b"damaged").unwrap();
+        assert_eq!(materialize_exe(&config).unwrap(), pinned);
+        assert_eq!(file_digest(&pinned).unwrap(), digest);
+        let root = directory.parent().unwrap().parent().unwrap();
+        assert!(strays(root).is_empty(), "{:?}", strays(root));
     }
 
     #[test]
