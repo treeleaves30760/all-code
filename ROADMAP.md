@@ -5,6 +5,25 @@ development changelog.
 
 ## Now: nothing is being built
 
+On `main` since 2026-12-08 and not yet in a release (work package 19): **every connection gives
+its place under `max_connections` back before its client can see it end.** Work package 18 had
+moved the release ahead of the close, but a client that reads an answer by its length, as a
+browser does, has it before the close: on GitHub's Windows runner the test client did exactly
+that, asked for a list socket at once, and was refused "too many connections" for the slot the
+answer still held (shown by delaying the release under test: the general slot, not the list
+budget). Each connection now holds a `Place` (an ordinary slot, or a place in the list budget)
+given back once, just before the last piece of an answer that closes the connection, before a
+WebSocket's closing frame or shutdown (closed by the page, by the hub when a session ends, on a
+missed pong or a stalled write), and before refusing a token, an unknown session, a full list
+budget or a bad origin. The list budget keeps its meaning. One test per kind fails without it.
+A thread that gave its place back early is still writing its last piece (up to 64 KiB, each write
+bounded by 30 s), so such threads have a bound of their own (`max_connections`, at least two);
+one that finds it full keeps its place until it ends, and connection threads stay bounded
+however a client reads (`clients_that_stall_on_the_last_piece_hold_a_bounded_number_of_threads`).
+Two `web_watch` tests that failed under load were the tests' own races, now closed: one took the
+first noticed change (the new folder) for the last (its file), the other let the watch's own
+thread notice a change before the test's check could.
+
 On `main` since 2026-12-08 and not yet in a release (work package 18): **the unit tests that
 failed now and then are steady**, each cause shown rather than guessed. One was alc's own: the
 thread serving a connection closed it before giving its slot under `max_connections` back, so a
@@ -91,13 +110,15 @@ What that work left unfinished, besides the list under Next:
 - **A damaged active generation cannot be repaired by reinstalling over it** ("existing
   generation metadata does not match"); `doctor` has to tell the user to delete the generation
   folder first. Give `update`/install a repair path.
-- **Left by work package 18:** when a WebSocket ends, its socket is shut down before its slot is
-  given back (`drive` shuts it to stop the reader thread). What a user could see: with every
-  connection in use, a page whose session socket just closed and that reconnects at once can be
-  refused one attempt and retry after its back-off. Fixing it means handing the slot to `drive`
-  without breaking the list budget's accounting. And `agents::pi` sets `PI_CODING_AGENT_DIR` in
-  one test while others read it unlocked; the readers only compute a path and assert nothing on
-  it, so it cannot fail a test today; the per-thread path `agents::kimi` now uses would remove it.
+- **Left by work package 19:** a connection refused because every slot is in use is answered
+  `503` without its request being read, so on Windows the client may get a reset (10053/10054)
+  instead of the `503`: the page retries either way, but sees a failed connection rather than
+  "too many connections". Reading the head first (bounded by the head timeout) would fix it at
+  the cost of the accept thread waiting on a slow client. A kept-alive connection holds its slot
+  after its answer by design, only while half the slots are free. And `agents::pi` sets
+  `PI_CODING_AGENT_DIR` in one test while others read it unlocked; the readers only compute a
+  path and assert nothing on it, so it cannot fail a test today; the per-thread path
+  `agents::kimi` now uses would remove it.
 - **Left by work package 17:** the periodic walk of the page's folder is not cheap on Windows
   (723 µs a walk with ten mods, 87 ms a minute at 500 ms: more than one polling page cost); it
   runs only where `ReadDirectoryChangesW` cannot be had (a missing folder, a share that

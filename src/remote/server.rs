@@ -606,13 +606,25 @@ struct Budget {
     connections: AtomicUsize,
     /// Open list sockets.
     lists: AtomicUsize,
+    /// Connections that gave their place back early and are still writing
+    /// their last piece or closing (`Place::give_back`).
+    closing: AtomicUsize,
     max: usize,
-    /// For tests: how long a connection's thread waits, once the connection
-    /// is served, before it gives its slot back. Stands in for a thread that
-    /// is slow to get there (a loaded machine), so a test can find out
-    /// whether a client can see its connection end while the slot is held.
+    /// For tests: how long a connection's thread waits before it gives its
+    /// place back (`Place::give_back`). Stands in for a thread that is slow
+    /// to get there (a loaded machine), so a test can find out whether a
+    /// client can see its connection end while the place is still held.
     #[cfg(test)]
     linger: Mutex<Duration>,
+    /// For tests: how long the last piece of a closing answer takes to
+    /// write (`send`). Stands in for a client that stops reading just
+    /// before the end, so a test can count the threads left writing.
+    #[cfg(test)]
+    last_write: Mutex<Duration>,
+    /// For tests: connection threads alive now, the most at once, and how
+    /// many have started.
+    #[cfg(test)]
+    threads: (AtomicUsize, AtomicUsize, AtomicUsize),
 }
 
 impl Budget {
@@ -620,15 +632,47 @@ impl Budget {
         Self {
             connections: AtomicUsize::new(0),
             lists: AtomicUsize::new(0),
+            closing: AtomicUsize::new(0),
             max,
             #[cfg(test)]
             linger: Mutex::new(Duration::ZERO),
+            #[cfg(test)]
+            last_write: Mutex::new(Duration::ZERO),
+            #[cfg(test)]
+            threads: (
+                AtomicUsize::new(0),
+                AtomicUsize::new(0),
+                AtomicUsize::new(0),
+            ),
         }
+    }
+
+    #[cfg(test)]
+    fn thread_started(&self) {
+        let now = self.threads.0.fetch_add(1, Ordering::AcqRel) + 1;
+        self.threads.1.fetch_max(now, Ordering::AcqRel);
+        self.threads.2.fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[cfg(test)]
+    fn thread_ended(&self) {
+        self.threads.0.fetch_sub(1, Ordering::AcqRel);
     }
 
     #[cfg(test)]
     fn linger(&self) {
         let pause = self.linger.lock().map_or(Duration::ZERO, |pause| *pause);
+        if !pause.is_zero() {
+            thread::sleep(pause);
+        }
+    }
+
+    #[cfg(test)]
+    fn last_write(&self) {
+        let pause = self
+            .last_write
+            .lock()
+            .map_or(Duration::ZERO, |pause| *pause);
         if !pause.is_zero() {
             thread::sleep(pause);
         }
@@ -649,16 +693,108 @@ impl Budget {
         self.connections.load(Ordering::Acquire) <= self.max / 2
     }
 
-    /// Moves an admitted connection that turned out to be a list socket out of
-    /// the ordinary slots and into the list budget, for as long as the
-    /// returned guard lives. `None` when every list slot is taken; the
-    /// connection then keeps its ordinary slot until it is closed.
-    fn take_list(&self) -> Option<ListSlot<'_>> {
-        if !take_slot(&self.lists, self.max) {
-            return None;
+    /// How many connections may be closing at once after giving their place
+    /// back: as many as the ordinary slots, and never fewer than two, so a
+    /// client asking again the moment its last answer ended never finds the
+    /// one before still counted.
+    fn closing_max(&self) -> usize {
+        self.max.max(2)
+    }
+}
+
+/// What one admitted connection holds in the `Budget`: an ordinary slot, or,
+/// once it is known to be a list socket, a place in the list budget instead.
+///
+/// Given back before the client can see its connection end: just before the
+/// last piece of an answer that closes the connection (`send`), before a
+/// WebSocket's closing frame or shutdown (`drive`), and otherwise when it is
+/// dropped, which the connection's thread does before it closes the socket.
+/// A client that has its whole answer, or its close, and connects again at
+/// once is then not refused for the place it left.
+///
+/// Giving it back early leaves the thread alive without a place while it
+/// writes that last piece (at most `WRITE_CHUNK`, each write bounded by
+/// `WRITE_STALL`) and closes, so those threads count against a bound of
+/// their own: at most `Budget::closing_max` connections are ever past their
+/// place, and one that finds that bound full keeps its place until its
+/// thread ends. So connection threads never number more than
+/// `max_connections` ordinary, as many list sockets, and `closing_max` past
+/// their place, however a client reads or stops reading.
+struct Place<'a> {
+    budget: &'a Budget,
+    held: std::cell::Cell<Held>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Held {
+    Slot,
+    List,
+    /// Given back early; counted in `Budget::closing` until the thread ends.
+    Closing,
+    Nothing,
+}
+
+impl<'a> Place<'a> {
+    /// Takes over the ordinary slot `Budget::admit` took for this connection.
+    fn admitted(budget: &'a Budget) -> Self {
+        Self {
+            budget,
+            held: std::cell::Cell::new(Held::Slot),
         }
-        self.release();
-        Some(ListSlot(self))
+    }
+
+    /// Moves a connection that turned out to be a list socket out of the
+    /// ordinary slots and into the list budget. False when every list place
+    /// is taken; the connection then keeps its ordinary slot until it ends.
+    fn to_list(&self) -> bool {
+        if self.held.get() != Held::Slot || !take_slot(&self.budget.lists, self.budget.max) {
+            return false;
+        }
+        self.budget.release();
+        self.held.set(Held::List);
+        true
+    }
+
+    /// Gives the place back ahead of the end the client will see, if fewer
+    /// than `Budget::closing_max` connections are already past theirs;
+    /// otherwise keeps it until the thread ends. Called again, it does
+    /// nothing more.
+    fn give_back(&self) {
+        let held = self.held.get();
+        if !matches!(held, Held::Slot | Held::List) {
+            return;
+        }
+        #[cfg(test)]
+        self.budget.linger();
+        if !take_slot(&self.budget.closing, self.budget.closing_max()) {
+            return;
+        }
+        self.free(held);
+        self.held.set(Held::Closing);
+    }
+
+    fn free(&self, held: Held) {
+        match held {
+            Held::Slot => self.budget.release(),
+            Held::List => {
+                self.budget.lists.fetch_sub(1, Ordering::AcqRel);
+            }
+            Held::Closing => {
+                self.budget.closing.fetch_sub(1, Ordering::AcqRel);
+            }
+            Held::Nothing => {}
+        }
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let held = self.held.replace(Held::Nothing);
+        #[cfg(test)]
+        if matches!(held, Held::Slot | Held::List) {
+            self.budget.linger();
+        }
+        self.free(held);
     }
 }
 
@@ -675,17 +811,6 @@ fn take_slot(open: &AtomicUsize, max: usize) -> bool {
         }
     }
     false
-}
-
-/// A list socket's slot in `Budget`. Dropping it hands the ordinary slot back,
-/// which the connection's thread then releases as it does for any connection.
-struct ListSlot<'a>(&'a Budget);
-
-impl Drop for ListSlot<'_> {
-    fn drop(&mut self) {
-        self.0.connections.fetch_add(1, Ordering::AcqRel);
-        self.0.lists.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 impl Serving {
@@ -798,6 +923,19 @@ impl Server {
         Arc::clone(&self.context.web_watch)
     }
 
+    #[cfg(test)]
+    fn serving(&self) -> Arc<Serving> {
+        Arc::clone(&self.context)
+    }
+
+    /// For tests: see `Budget::last_write`.
+    #[cfg(test)]
+    fn last_write_takes(&self, pause: Duration) {
+        if let Ok(mut last_write) = self.context.budget.last_write.lock() {
+            *last_write = pause;
+        }
+    }
+
     /// The handle a hub uses to change which names this server answers to
     /// while it runs.
     pub(crate) fn host_control(&self, config_dir: &std::path::Path) -> HostControl {
@@ -836,17 +974,18 @@ impl Server {
                             // Keep-alive only while the server has room to
                             // spare: an idle kept connection holds a slot, and
                             // a page's WebSocket must never be refused for one.
-                            let room = || context.budget.room();
-                            handle(&stream, &context, &room);
                             #[cfg(test)]
-                            context.budget.linger();
-                            // The slot first, the socket after: a client
-                            // sees its connection end only once the slot is
-                            // free, so one that asks again at once - after a
-                            // refusal, or a request that closed - is not
-                            // refused for the slot it just left.
-                            context.budget.release();
+                            context.budget.thread_started();
+                            let room = || context.budget.room();
+                            let place = Place::admitted(&context.budget);
+                            handle(&stream, &context, &place, &room);
+                            // The place first, the socket after: a client
+                            // sees its connection end only once its place is
+                            // free (see `Place`). Usually given back already.
+                            drop(place);
                             drop(stream);
+                            #[cfg(test)]
+                            context.budget.thread_ended();
                         });
                     if spawned.is_err() {
                         self.context.budget.release();
@@ -986,7 +1125,7 @@ fn lan_addresses() -> Vec<String> {
 /// nothing behind it in the read buffer is followed by another. Anything
 /// else - an error, a refusal, a pipelined request - closes, because past
 /// that point where the next request starts is no longer known for certain.
-fn handle(stream: &TcpStream, context: &Serving, room: &dyn Fn() -> bool) {
+fn handle(stream: &TcpStream, context: &Serving, place: &Place<'_>, room: &dyn Fn() -> bool) {
     let _ = stream.set_nodelay(true);
     // Every answer and every WebSocket frame on this connection, the
     // handshake included. See `WRITE_STALL`.
@@ -997,7 +1136,7 @@ fn handle(stream: &TcpStream, context: &Serving, room: &dyn Fn() -> bool) {
             return;
         }
         first = false;
-        if !handle_one(stream, context, room) {
+        if !handle_one(stream, context, place, room) {
             return;
         }
     }
@@ -1024,15 +1163,26 @@ fn wants_keep_alive(request: &Request) -> bool {
 }
 
 /// Serves one request. True when the connection may carry another.
-fn handle_one(stream: &TcpStream, context: &Serving, room: &dyn Fn() -> bool) -> bool {
+fn handle_one(
+    stream: &TcpStream,
+    context: &Serving,
+    place: &Place<'_>,
+    room: &dyn Fn() -> bool,
+) -> bool {
     let _ = stream.set_read_timeout(Some(HEAD_TIMEOUT));
+    // For the refusals made here, each of which closes the connection.
+    let closing = Exchange {
+        stream,
+        keep_alive: false,
+        place,
+    };
 
     // The head is PEEKED rather than read, so a WebSocket upgrade can be
     // handed to tungstenite with the handshake still sitting in the socket
     // where it expects to find it.
     let Some(head) = peek_head(stream) else {
         let _ = respond(
-            stream,
+            &closing,
             400,
             "text/plain; charset=utf-8",
             None,
@@ -1048,7 +1198,7 @@ fn handle_one(stream: &TcpStream, context: &Serving, room: &dyn Fn() -> bool) ->
         // request and can be parsed and guarded as it stands.
         let Ok(peeked) = read_request(&mut BufReader::new(Cursor::new(&head))) else {
             let _ = respond(
-                stream,
+                &closing,
                 400,
                 "text/plain; charset=utf-8",
                 None,
@@ -1057,12 +1207,12 @@ fn handle_one(stream: &TcpStream, context: &Serving, room: &dyn Fn() -> bool) ->
             return false;
         };
         if let Err(denied) = context.guard.check(&peeked, true) {
-            refuse(stream, denied);
+            refuse(&closing, denied);
             return false;
         }
         // The socket ends with the WebSocket either way.
         if let Ok(owned) = stream.try_clone() {
-            serve_websocket(owned, &peeked, context);
+            serve_websocket(owned, &peeked, context, place);
         }
         return false;
     }
@@ -1076,7 +1226,7 @@ fn handle_one(stream: &TcpStream, context: &Serving, room: &dyn Fn() -> bool) ->
         Ok(request) => request,
         Err(_) => {
             let _ = respond(
-                stream,
+                &closing,
                 400,
                 "text/plain; charset=utf-8",
                 None,
@@ -1089,7 +1239,7 @@ fn handle_one(stream: &TcpStream, context: &Serving, room: &dyn Fn() -> bool) ->
     let grade = match context.guard.check(&request, is_public(&request.path)) {
         Ok(grade) => grade,
         Err(denied) => {
-            refuse(stream, denied);
+            refuse(&closing, denied);
             return false;
         }
     };
@@ -1097,7 +1247,11 @@ fn handle_one(stream: &TcpStream, context: &Serving, room: &dyn Fn() -> bool) ->
     // Bytes already buffered past this request are a pipelined one, which
     // this server does not serve: say `close` and mean it.
     let keep_alive = wants_keep_alive(&request) && reader.buffer().is_empty() && room();
-    let exchange = Exchange { stream, keep_alive };
+    let exchange = Exchange {
+        stream,
+        keep_alive,
+        place,
+    };
     serve_http(&exchange, &request, grade, context).is_ok() && keep_alive
 }
 
@@ -1114,7 +1268,7 @@ fn looks_like_upgrade(head: &[u8]) -> bool {
             .any(|line| line.starts_with("upgrade:") && line.contains("websocket"))
 }
 
-fn refuse(stream: &TcpStream, denied: Denied) {
+fn refuse(stream: &impl Reply, denied: Denied) {
     let (status, message) = match denied {
         Denied::Host => (403, "host not allowed"),
         Denied::Origin => (403, "origin not allowed"),
@@ -1668,6 +1822,13 @@ trait Reply {
     fn keep_alive(&self) -> bool {
         false
     }
+    /// Called just before the last piece of an answer that closes the
+    /// connection: whatever the connection holds is given back here, before
+    /// the client has its whole answer (`Place`). A bare socket holds nothing.
+    fn ending(&self) {}
+    /// For tests: see `Budget::last_write`.
+    #[cfg(test)]
+    fn slow_last_write(&self) {}
 }
 
 impl Reply for TcpStream {
@@ -1680,6 +1841,7 @@ impl Reply for TcpStream {
 struct Exchange<'a> {
     stream: &'a TcpStream,
     keep_alive: bool,
+    place: &'a Place<'a>,
 }
 
 impl Reply for Exchange<'_> {
@@ -1688,6 +1850,13 @@ impl Reply for Exchange<'_> {
     }
     fn keep_alive(&self) -> bool {
         self.keep_alive
+    }
+    fn ending(&self) {
+        self.place.give_back();
+    }
+    #[cfg(test)]
+    fn slow_last_write(&self) {
+        self.place.budget.last_write();
     }
 }
 
@@ -1903,13 +2072,22 @@ fn send(out: &impl Reply, head: &Head<'_>, body: &[u8]) -> Result<()> {
     text.push_str("\r\n");
 
     let mut stream = out.stream();
-    stream.write_all(text.as_bytes())?;
-    if status != 304 {
-        // In pieces, so the write timeout bounds a stalled peer and not a
-        // large answer on a slow link.
-        for piece in body.chunks(WRITE_CHUNK) {
-            stream.write_all(piece)?;
+    // In pieces, so the write timeout bounds a stalled peer and not a large
+    // answer on a slow link.
+    let body = if status == 304 { &[][..] } else { body };
+    let mut pieces = std::iter::once(text.as_bytes())
+        .chain(body.chunks(WRITE_CHUNK))
+        .peekable();
+    while let Some(piece) = pieces.next() {
+        // A client reading by length has the whole answer with the last
+        // piece, before the connection closes: an answer that closes it
+        // gives the connection's place back first (`Place`).
+        if pieces.peek().is_none() && !out.keep_alive() {
+            out.ending();
+            #[cfg(test)]
+            out.slow_last_write();
         }
+        stream.write_all(piece)?;
     }
     stream.flush()?;
     Ok(())
@@ -1921,11 +2099,11 @@ fn send(out: &impl Reply, head: &Head<'_>, body: &[u8]) -> Result<()> {
 /// natural and is wrong here: tungstenite answers pings and close frames
 /// from inside `read`, so a second writer on the same descriptor interleaves
 /// with those replies and corrupts the stream at teardown.
-fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving) {
+fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving, place: &Place<'_>) {
     let registry = &*context.registry;
     let guard = &context.guard;
     if request.query_param("list").is_some() {
-        return serve_list(stream, context);
+        return serve_list(stream, context, place);
     }
     let Some(id) = request.query_param("session") else {
         return;
@@ -1961,6 +2139,7 @@ fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving) {
         _ => None,
     };
     let Some((grade, since, cols, rows, take)) = authenticated else {
+        place.give_back();
         let _ = socket.close(None);
         let _ = socket.flush();
         return;
@@ -1969,6 +2148,7 @@ fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving) {
     // Only now, once the peer has proved it holds a token, does an unknown
     // id look any different from a known one.
     let Some(session) = registry.get(&id) else {
+        place.give_back();
         let _ = socket.close(None);
         let _ = socket.flush();
         return;
@@ -2019,7 +2199,7 @@ fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving) {
         grade,
         handle,
     };
-    drive(socket, rx, &attached, PACE);
+    drive(socket, rx, &attached, PACE, &|| place.give_back());
 
     // A page that fitted a plain session to itself and then went away would
     // otherwise leave the launching terminal drawing for the page's size. A
@@ -2036,20 +2216,24 @@ fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving) {
 /// changes (`listing`). Authenticated exactly as a session's socket is, and
 /// open to either grade, as `/api/sessions` is. It carries no session, so it
 /// is not a viewer of any and never shows in a card's viewer count.
-fn serve_list(stream: TcpStream, context: &Serving) {
+fn serve_list(stream: TcpStream, context: &Serving, place: &Place<'_>) {
     // Its own budget, so it never takes a slot from a session's socket or a
     // request (see `Budget`). Refused before the handshake, as a full server
     // refuses any connection; the page falls back to polling the list.
-    let Some(_slot) = context.budget.take_list() else {
+    if !place.to_list() {
         let _ = respond(
-            &stream,
+            &Exchange {
+                stream: &stream,
+                keep_alive: false,
+                place,
+            },
             503,
             "text/plain; charset=utf-8",
             None,
             b"too many connections",
         );
         return;
-    };
+    }
     let Ok(mut socket) = tungstenite::accept(WsStream::direct(stream)) else {
         return;
     };
@@ -2065,13 +2249,16 @@ fn serve_list(stream: TcpStream, context: &Serving) {
         _ => false,
     };
     if !authenticated {
+        place.give_back();
         let _ = socket.close(None);
         let _ = socket.flush();
         return;
     }
     let feed = ListFeed::with_web(Arc::clone(&context.registry), &context.web_watch);
     let listener = ListListener(Arc::clone(&feed));
-    drive(socket, Arc::clone(&feed), &listener, PACE);
+    drive(socket, Arc::clone(&feed), &listener, PACE, &|| {
+        place.give_back()
+    });
     feed.close();
 }
 
@@ -2225,6 +2412,7 @@ fn drive(
     output: impl crate::remote::fanout::Frames,
     attached: &impl Attached,
     pace: Pace,
+    ending: &dyn Fn(),
 ) -> Pumped {
     let Ok(reading) = socket.get_ref().tcp.try_clone() else {
         return Pumped::default();
@@ -2266,12 +2454,15 @@ fn drive(
         });
 
     let pumped = if reader.is_ok() && forwarder.is_ok() {
-        pump(&mut socket, &wakes, attached, pace)
+        pump(&mut socket, &wakes, attached, pace, ending)
     } else {
         Pumped::default()
     };
 
     stop.store(true, Ordering::Release);
+    // The connection's place before anything the page can see end it: the
+    // closing frames in `pump` and `read_inbound` are written after it too.
+    ending();
     let _ = socket.get_ref().tcp.shutdown(std::net::Shutdown::Both);
     pumped
 }
@@ -2320,6 +2511,7 @@ fn pump(
     wakes: &std::sync::mpsc::Receiver<Wake>,
     attached: &impl Attached,
     pace: Pace,
+    ending: &dyn Fn(),
 ) -> Pumped {
     use std::sync::mpsc::RecvTimeoutError;
 
@@ -2331,7 +2523,7 @@ fn pump(
 
     // Frames that arrived with the auth frame are already in tungstenite's
     // buffer, ahead of anything the reader thread will hand over.
-    if !read_inbound(socket, attached, &mut last_seen, &mut wants_screen) {
+    if !read_inbound(socket, attached, &mut last_seen, &mut wants_screen, ending) {
         return pumped;
     }
 
@@ -2371,6 +2563,7 @@ fn pump(
                         Frame::Binary(bytes) => socket.write(Message::Binary(bytes.clone().into())),
                         Frame::Text(text) => socket.write(Message::Text(text.clone().into())),
                         Frame::Close => {
+                            ending();
                             let _ = socket.close(None);
                             let _ = socket.flush();
                             over = true;
@@ -2381,7 +2574,8 @@ fn pump(
                 }
                 Wake::Inbound(bytes) => {
                     socket.get_mut().push(&bytes);
-                    over = !read_inbound(socket, attached, &mut last_seen, &mut wants_screen);
+                    over =
+                        !read_inbound(socket, attached, &mut last_seen, &mut wants_screen, ending);
                 }
                 Wake::InboundEnded => over = true,
             }
@@ -2431,6 +2625,7 @@ fn read_inbound(
     attached: &impl Attached,
     last_seen: &mut Instant,
     wants_screen: &mut bool,
+    ending: &dyn Fn(),
 ) -> bool {
     loop {
         match socket.read() {
@@ -2452,7 +2647,9 @@ fn read_inbound(
                 }
             }
             Ok(Message::Close(_)) => {
-                // Sends the close reply tungstenite queued.
+                // Sends the close reply tungstenite queued, which ends the
+                // socket for the page: the connection's place goes first.
+                ending();
                 let _ = socket.flush();
                 return false;
             }
@@ -2659,16 +2856,60 @@ mod tests {
         assert!(!take_slot(&AtomicUsize::new(0), 0));
 
         let budget = Budget::new(1);
+        // (ordinary, list, closing)
+        let counts = || {
+            (
+                budget.connections.load(Ordering::Acquire),
+                budget.lists.load(Ordering::Acquire),
+                budget.closing.load(Ordering::Acquire),
+            )
+        };
         assert!(budget.admit());
         assert!(!budget.admit(), "admitted past the limit");
-        let slot = budget.take_list().expect("the list budget is empty");
-        assert_eq!(budget.connections.load(Ordering::Acquire), 0);
+        let list = Place::admitted(&budget);
+        assert!(list.to_list(), "the list budget is empty");
+        assert_eq!(counts(), (0, 1, 0));
         assert!(budget.admit(), "the ordinary slot was not handed over");
-        assert!(budget.take_list().is_none(), "a second list slot was taken");
-        assert_eq!(budget.connections.load(Ordering::Acquire), 1);
-        drop(slot);
-        assert_eq!(budget.connections.load(Ordering::Acquire), 2);
-        assert_eq!(budget.lists.load(Ordering::Acquire), 0);
+        let refused = Place::admitted(&budget);
+        assert!(!refused.to_list(), "a second list slot was taken");
+        assert_eq!(counts(), (1, 1, 0), "a refusal changed the counts");
+        // Given back early, once: the slot is free, the thread counted as
+        // closing until it ends.
+        refused.give_back();
+        refused.give_back();
+        assert_eq!(counts(), (0, 1, 1));
+        drop(refused);
+        assert_eq!(counts(), (0, 1, 0));
+        list.give_back();
+        assert_eq!(counts(), (0, 0, 1));
+        drop(list);
+        assert_eq!(counts(), (0, 0, 0));
+
+        // No more than `closing_max` past their place at once: the next one
+        // keeps its slot until it ends.
+        let budget = Budget::new(1);
+        assert_eq!(budget.closing_max(), 2);
+        let mut past = Vec::new();
+        for _ in 0..2 {
+            assert!(budget.admit());
+            let place = Place::admitted(&budget);
+            place.give_back();
+            past.push(place);
+        }
+        assert!(budget.admit());
+        let kept = Place::admitted(&budget);
+        kept.give_back();
+        assert_eq!(
+            budget.connections.load(Ordering::Acquire),
+            1,
+            "given back past the bound"
+        );
+        assert_eq!(budget.closing.load(Ordering::Acquire), 2);
+        assert!(!budget.admit(), "the kept slot was free");
+        drop(past);
+        drop(kept);
+        assert_eq!(budget.connections.load(Ordering::Acquire), 0);
+        assert_eq!(budget.closing.load(Ordering::Acquire), 0);
     }
 
     #[test]
@@ -3627,6 +3868,307 @@ mod tests {
         );
     }
 
+    /// A server with room for `max_connections` whose threads are slow to
+    /// give a connection's place back (`Budget::linger`), as a loaded machine
+    /// makes them: a client must not see its connection end before.
+    fn lingering(max_connections: usize) -> (tempfile::TempDir, SocketAddr, Arc<Registry>) {
+        let secrets = Secrets {
+            ctl: "ctl-token-for-tests-only-0000".to_owned(),
+            operator: OPERATOR.to_owned(),
+            viewer: VIEWER.to_owned(),
+        };
+        let settings = RemoteSettings {
+            port: 0,
+            max_connections,
+            ..RemoteSettings::default()
+        };
+        let config = tempfile::tempdir().unwrap();
+        let server = Server::bind(config.path(), &settings, &secrets, false).unwrap();
+        let address = server.address();
+        let registry = server.registry();
+        server.linger_before_release(Duration::from_millis(400));
+        server.serve();
+        (config, address, registry)
+    }
+
+    /// Sends `head` on a new connection and reads the answer by its length,
+    /// as a browser does, not to the end of the connection. The status line,
+    /// or what went wrong instead.
+    fn by_length(address: SocketAddr, head: &str) -> String {
+        let mut stream = connect(address);
+        if let Err(error) = stream.write_all(head.as_bytes()) {
+            return format!("(write failed: {error})");
+        }
+        let mut raw = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !raw.ends_with(b"\r\n\r\n") {
+            match stream.read(&mut byte) {
+                Ok(1) => raw.push(byte[0]),
+                other => {
+                    return format!("(read {other:?} after {:?})", String::from_utf8_lossy(&raw));
+                }
+            }
+        }
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let length = text
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .map_or(0, |(_, value)| value.trim().parse().unwrap_or(0));
+        let mut body = vec![0_u8; length];
+        if let Err(error) = stream.read_exact(&mut body) {
+            return format!("(body: {error})");
+        }
+        text.lines().next().unwrap_or_default().to_owned()
+    }
+
+    /// `/api/sessions` with `token`, read by its length.
+    fn asked(address: SocketAddr, token: &str) -> String {
+        by_length(
+            address,
+            &get(
+                address,
+                "/api/sessions",
+                &format!("Authorization: Bearer {token}\r\nConnection: close\r\n"),
+            ),
+        )
+    }
+
+    /// A WebSocket handshake for `path` from `origin`, sent by hand; what
+    /// came back, read by its length.
+    fn upgrade_by_length(address: SocketAddr, path: &str, origin: &str) -> String {
+        by_length(
+            address,
+            &format!(
+                "GET {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\n\
+                 Upgrade: websocket\r\nConnection: Upgrade\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            ),
+        )
+    }
+
+    /// A session's socket, its auth frame sent with `token`.
+    fn session_socket(address: SocketAddr, id: &str, token: &str) -> ListClient {
+        let mut request = tungstenite::client::IntoClientRequest::into_client_request(format!(
+            "ws://{address}/ws?session={id}"
+        ))
+        .unwrap();
+        request.headers_mut().insert(
+            "Origin",
+            format!("http://{address}").parse().expect("origin header"),
+        );
+        let (mut client, _) = tungstenite::client(request, connect(address)).unwrap();
+        client
+            .send(Message::Text(
+                format!(r#"{{"t":"auth","token":"{token}"}}"#).into(),
+            ))
+            .unwrap();
+        client
+    }
+
+    /// Reads until the server's closing frame, or the end of the connection:
+    /// the moment the client knows the socket is over.
+    fn until_closed(client: &mut ListClient) {
+        loop {
+            match client.read() {
+                Ok(Message::Close(_)) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    const ANSWERED: &str = "HTTP/1.1 200 OK";
+
+    /// A request's slot is free by the time its client has the whole answer:
+    /// one read by its length, as a browser reads it, without waiting for the
+    /// connection to close. Answered, or refused for its token.
+    #[test]
+    fn an_answer_read_by_its_length_leaves_its_slot_free() {
+        let (_config, address, _) = lingering(1);
+        assert_eq!(asked(address, OPERATOR), ANSWERED);
+        assert_eq!(
+            asked(address, OPERATOR),
+            ANSWERED,
+            "refused for the slot the last answer left"
+        );
+        assert!(
+            asked(address, "not-a-token").starts_with("HTTP/1.1 401 "),
+            "the token was not refused"
+        );
+        assert_eq!(
+            asked(address, OPERATOR),
+            ANSWERED,
+            "refused for the slot a refused request left"
+        );
+    }
+
+    /// A session's socket gives its slot back before its page sees it end:
+    /// closed by the page, closed by the hub when the session ends, refused
+    /// for its token or for a session that does not exist, and refused at
+    /// the upgrade.
+    #[test]
+    fn a_session_socket_that_ended_leaves_its_slot_free() {
+        let (_config, address, registry) = lingering(1);
+        let session = test_session("codex-PLACEBACK");
+        registry.insert(Arc::clone(&session.0));
+        let attached = |client: &mut ListClient| loop {
+            match client.read().expect("the session socket ended") {
+                Message::Text(_) | Message::Binary(_) => break,
+                Message::Close(_) => panic!("the session socket closed"),
+                _ => {}
+            }
+        };
+
+        let mut viewer = session_socket(address, "codex-PLACEBACK", OPERATOR);
+        attached(&mut viewer);
+        viewer.close(None).unwrap();
+        until_closed(&mut viewer);
+        assert_eq!(
+            asked(address, OPERATOR),
+            ANSWERED,
+            "refused for the slot a socket the page closed left"
+        );
+
+        let mut stranger = session_socket(address, "codex-PLACEBACK", "not-a-token");
+        until_closed(&mut stranger);
+        assert_eq!(
+            asked(address, OPERATOR),
+            ANSWERED,
+            "refused for the slot a socket refused for its token left"
+        );
+
+        let mut unknown = session_socket(address, "codex-NOSUCHSESSION", OPERATOR);
+        until_closed(&mut unknown);
+        assert_eq!(
+            asked(address, OPERATOR),
+            ANSWERED,
+            "refused for the slot a socket for no such session left"
+        );
+
+        let refused = upgrade_by_length(
+            address,
+            "/ws?session=codex-PLACEBACK",
+            "http://elsewhere.invalid",
+        );
+        assert!(refused.starts_with("HTTP/1.1 403 "), "{refused}");
+        assert_eq!(
+            asked(address, OPERATOR),
+            ANSWERED,
+            "refused for the slot a refused upgrade left"
+        );
+
+        let mut viewer = session_socket(address, "codex-PLACEBACK", OPERATOR);
+        attached(&mut viewer);
+        let _ = session.0.kill();
+        until_closed(&mut viewer);
+        assert_eq!(
+            asked(address, OPERATOR),
+            ANSWERED,
+            "refused for the slot a socket the hub closed left"
+        );
+    }
+
+    /// A list socket gives its place in the list budget back before its page
+    /// sees it end, so the next page's list socket takes it: closed by the
+    /// page, or refused for its token. One refused for the list budget gives
+    /// back the ordinary slot it held while it was read.
+    #[test]
+    fn a_list_socket_that_ended_leaves_its_place_free() {
+        let (_config, address, _) = lingering(1);
+
+        let mut page = list_socket(address, OPERATOR);
+        next_list(&mut page);
+        page.close(None).unwrap();
+        until_closed(&mut page);
+        let mut page = list_socket(address, OPERATOR);
+        next_list(&mut page);
+
+        let refused = upgrade_by_length(address, "/ws?list=1", &format!("http://{address}"));
+        assert!(refused.starts_with("HTTP/1.1 503 "), "{refused}");
+        assert_eq!(
+            asked(address, OPERATOR),
+            ANSWERED,
+            "refused for the slot a list socket refused for the list budget left"
+        );
+
+        page.close(None).unwrap();
+        until_closed(&mut page);
+        let mut stranger = list_socket(address, "not-a-token");
+        until_closed(&mut stranger);
+        let mut page = list_socket(address, OPERATOR);
+        next_list(&mut page);
+    }
+
+    /// Giving a place back early leaves the thread alive while it writes the
+    /// last piece, which a client that stops reading just before the end
+    /// can make take up to `WRITE_STALL`. Those threads have a bound of
+    /// their own: with room for one connection, clients that all stall on
+    /// their last piece hold at most one thread per ordinary slot plus
+    /// `closing_max`, however many of them ask (the stalled write stands in
+    /// as `Budget::last_write`).
+    #[test]
+    fn clients_that_stall_on_the_last_piece_hold_a_bounded_number_of_threads() {
+        let secrets = Secrets {
+            ctl: "ctl-token-for-tests-only-0000".to_owned(),
+            operator: OPERATOR.to_owned(),
+            viewer: VIEWER.to_owned(),
+        };
+        let settings = RemoteSettings {
+            port: 0,
+            max_connections: 1,
+            ..RemoteSettings::default()
+        };
+        let config = tempfile::tempdir().unwrap();
+        let server = Server::bind(config.path(), &settings, &secrets, false).unwrap();
+        let address = server.address();
+        let serving = server.serving();
+        server.last_write_takes(Duration::from_secs(2));
+        server.serve();
+
+        let budget = &serving.budget;
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // Each client asks once the ordinary slot is free again, so every
+        // one is admitted: whether it then leaves a thread behind is the
+        // bound's to decide, not the accept loop's.
+        let mut clients = Vec::new();
+        for _ in 0..8 {
+            until("a free slot", &|| {
+                budget.connections.load(Ordering::Acquire) == 0
+            });
+            let started = budget.threads.2.load(Ordering::Acquire);
+            let client = thread::spawn(move || asked(address, OPERATOR));
+            until("the client to be admitted", &|| {
+                client.is_finished() || budget.threads.2.load(Ordering::Acquire) > started
+            });
+            clients.push(client);
+        }
+        let answers: Vec<String> = clients.into_iter().map(|c| c.join().unwrap()).collect();
+        let answered = answers.iter().filter(|a| a.as_str() == ANSWERED).count();
+        // One ordinary slot, and two past their place (`closing_max` is
+        // never fewer than two).
+        let bound = 3;
+        let peak = serving.budget.threads.1.load(Ordering::Acquire);
+        assert!(
+            peak <= bound,
+            "{peak} connection threads at once, past {bound}: {answers:?}"
+        );
+        assert!(answered >= 1, "{answers:?}");
+        // Once they have ended, nothing is still counted.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while serving.budget.threads.0.load(Ordering::Acquire) > 0 {
+            assert!(Instant::now() < deadline, "a connection thread never ended");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(serving.budget.connections.load(Ordering::Acquire), 0);
+        assert_eq!(serving.budget.closing.load(Ordering::Acquire), 0);
+    }
+
     /// A list socket's handshake, sent by hand, and what came back.
     fn request_raw_upgrade(address: SocketAddr) -> String {
         let mut stream = connect(address);
@@ -4133,7 +4675,7 @@ mod tests {
             // The auth frame, read directly as `serve_websocket` does.
             let _ = socket.read().unwrap();
             accepted.send(()).unwrap();
-            drive(socket, rx, &*served, pace)
+            drive(socket, rx, &*served, pace, &|| {})
         });
         let tcp = TcpStream::connect(address).unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
