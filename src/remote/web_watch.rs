@@ -613,8 +613,12 @@ mod tests {
             let started = Instant::now();
             fs::create_dir_all(web.root().join("mods/hand")).unwrap();
             fs::write(web.root().join("mods/hand/mod.css"), "body{}").unwrap();
+            // Two changes: the folder's creation can be noticed, and the
+            // generation moved, before the file lands; the file is noticed
+            // in its turn. Done when the watch has the folder as it now is.
+            let revision_now = web.revision();
             wait_for("the change to be noticed", || {
-                watch.generation() > generation
+                watch.generation() > generation && watch.current().1 == revision_now
             });
             let noticed = started.elapsed();
             assert_eq!(watch.current().1, web.revision());
@@ -639,7 +643,11 @@ mod tests {
     fn a_check_moves_the_generation_only_when_the_revision_does() {
         let (_temp, web) = folder();
         let watch = WebWatch::with_mode(web.clone(), Arc::default(), Mode::Stat);
-        let _page = watch.subscribe();
+        // A page counted and the folder read, but no watch thread: one
+        // would look at the folder on its own and could notice the change
+        // below before this test's `check` does.
+        watch.count_without_reading();
+        watch.finish_first_read();
         let generation = watch.generation();
         assert!(!watch.check(), "nothing changed");
         assert_eq!(watch.generation(), generation);
