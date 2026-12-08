@@ -147,6 +147,16 @@ What that work left unfinished, besides the list under Next:
 
 ## Next
 
+- **Let the installer refresh an older Unix front** (proposed in work package 21, to be decided
+  on its own). On macOS and Linux the front is the binary the first installation put there and
+  updates never replace it, so an install first made before the repair path stops with the bare
+  checksum error and cannot run `alc update` for a damaged install; only the installer repairs
+  it. The installer's `__install` could also replace a front whose `front.json` names an older
+  digest, with the replacement it already uses for a first install (`bootstrap_front`: a staged
+  copy renamed over the front, then `front.json`): one rename, under `publish.lock`, and Unix
+  allows renaming over a running executable, which keeps its old inode. What to decide: whether
+  only the installer does it or `update` too; that a front the user replaced on purpose is then
+  replaced again; and that Windows already keeps its front current another way (`front.rs`).
 - **Left by work package 21 (generation repair):** seen on Windows only; Linux and macOS are
   type-checked, not run (the directory rename and the exec path there are untested at run time).
   Not repaired: a damaged *front* (`stable front checksum mismatch` still stops an update or
@@ -158,10 +168,13 @@ What that work left unfinished, besides the list under Next:
   `doctor` for a damaged install it runs its own compiled code, which may be older (on Unix, the
   first version installed); `doctor` says so in one line, leaves out the hub and
   background-session rows (they would describe the front's runtime scope) and does not finish
-  stale Claude Code default records. The version the downgrade rule uses comes from
-  `active.json` even when that record is the damaged part: a wrong, higher version makes the
-  refusal name a release that may not exist (nothing verifiable records the version of a
-  damaged executable). A repair interrupted between its two renames leaves no generation
+  stale Claude Code default records. The version the downgrade rule (and the rule for
+  finishing a pending activation) compares with is the generation's own manifest's when the
+  generation verifies by itself - only `active.json`'s record is wrong - and otherwise
+  `active.json`'s: when the executable itself is damaged, a wrong, higher version there still
+  makes the refusal name a release that may not exist (nothing verifiable records the version
+  of a damaged executable). A generation whose record alone was wrong is kept untouched when a
+  newer release replaces it, and is not offered for `--rollback`. A repair interrupted between its two renames leaves no generation
   directory for that moment: a command started then is refused with the repair advice and runs
   nothing; the next run publishes it. Linux's `renameat2(RENAME_EXCHANGE)` would close that
   window there; Windows has no directory exchange.
