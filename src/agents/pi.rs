@@ -168,39 +168,74 @@ fn provider_entry_url(profile_name: &str, provider: &Provider) -> Result<(&'stat
 
 /// `<PI_CODING_AGENT_DIR>` when set, else `<home>/.pi/agent`. Pure path
 /// arithmetic; never touches disk itself.
+#[cfg(not(test))]
 pub(crate) fn agent_dir() -> PathBuf {
-    env::var_os("PI_CODING_AGENT_DIR")
+    configured_dir()
+}
+
+/// What this process's environment and home folder say (`config_path`).
+#[cfg_attr(test, allow(dead_code))]
+fn configured_dir() -> PathBuf {
+    config_path(
+        env::var_os("PI_CODING_AGENT_DIR"),
+        crate::launch::home_dir(),
+    )
+}
+
+/// Under test the directory is whatever the test running on this thread set
+/// (`tests::with_agent_dir`), and otherwise the relative `.pi/agent` an unset
+/// variable and no home give: no test reads the process's
+/// `PI_CODING_AGENT_DIR`, which tests running beside it would see change, or
+/// the real `~/.pi/agent` of whoever runs them. What production reads is
+/// `config_path`, tested on its own.
+#[cfg(test)]
+pub(crate) fn agent_dir() -> PathBuf {
+    tests::AGENT_DIR
+        .with(|dir| dir.borrow().clone())
+        .unwrap_or_else(|| config_path(None, None))
+}
+
+/// `PI_CODING_AGENT_DIR`'s value when it is set and not empty, else `home`'s
+/// `.pi/agent` (relative when there is no home, as before).
+fn config_path(variable: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
+    variable
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            crate::launch::home_dir()
-                .unwrap_or_default()
-                .join(".pi/agent")
-        })
+        .unwrap_or_else(|| home.unwrap_or_default().join(".pi/agent"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+    use std::path::Path;
 
     use crate::config::{Agent, Config, Credentials};
     use crate::launch;
     use crate::model_catalog::ModelCatalog;
 
-    /// Guards `PI_CODING_AGENT_DIR` mutation. Exactly one test in this module
-    /// (`agent_dir_honors_override_and_building_a_spec_never_writes`)
-    /// mutates that variable; every other test only *reads* it indirectly
-    /// (via `agent_dir()`, reached through `launch::build`) and never asserts
-    /// on the resolved directory, so a read racing an unsynchronized
-    /// mutation cannot fail a sibling assertion here today. This lock does
-    /// not make those reads synchronized with the mutation — `std::env`
-    /// offers no such thing, and readers here don't take the lock. Its real
-    /// job is to serialize the mutating test against itself and against any
-    /// *future* env-mutating test added to this module, since
-    /// `set_var`/`remove_var` are `unsafe` precisely because unsynchronized
-    /// concurrent mutation across threads is unsound.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // The pi agent directory `agent_dir` gives the test running on this
+    // thread; the relative `.pi/agent` unless it set one (`with_agent_dir`).
+    // Per thread, so tests running side by side cannot see each other's, and
+    // no test sets or reads the process's `PI_CODING_AGENT_DIR`.
+    thread_local! {
+        // Clippy's false positive on an initializer that is already const;
+        // see `dashboard`'s thread_local.
+        #[allow(
+            clippy::missing_const_for_thread_local,
+            reason = "false positive on an initializer that is already const"
+        )]
+        pub(super) static AGENT_DIR: std::cell::RefCell<Option<PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `body` with `path` as the pi agent directory, for this thread.
+    fn with_agent_dir<T>(path: &Path, body: impl FnOnce() -> T) -> T {
+        AGENT_DIR.with(|dir| *dir.borrow_mut() = Some(path.to_owned()));
+        let result = body();
+        AGENT_DIR.with(|dir| *dir.borrow_mut() = None);
+        result
+    }
 
     fn store(config: Config, credentials: Credentials) -> Store {
         Store {
@@ -509,68 +544,57 @@ mod tests {
         );
     }
 
-    // (d) agent_dir() honors the override / falls back correctly, and
-    // building a spec (the dry-run path) never performs file I/O: writes
-    // only happen in `launch::execute`, which this test never calls.
-    //
-    // This is the only test in the module that mutates PI_CODING_AGENT_DIR;
-    // see ENV_LOCK's doc comment for why holding it for the whole body is
-    // enough (sibling tests only read the variable and never assert on the
-    // resolved path). The pre-existing value (if any — e.g. a developer's
-    // shell already exporting it) is captured and restored rather than
-    // assumed absent, so this test cannot leak a changed value to whatever
-    // runs after it either inside or outside this process.
+    // (d) PI_CODING_AGENT_DIR overrides `<home>/.pi/agent`. Tested on the
+    // pure function production calls with the variable's value, so no test
+    // sets the process's environment, which tests running beside it would
+    // read.
     #[test]
-    fn agent_dir_honors_override_and_building_a_spec_never_writes() {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = env::var_os("PI_CODING_AGENT_DIR");
-
-        // SAFETY: serialized by ENV_LOCK; this is the only test in the
-        // module that mutates PI_CODING_AGENT_DIR.
-        unsafe { env::remove_var("PI_CODING_AGENT_DIR") };
+    fn pi_coding_agent_dir_override_is_honored() {
+        let home = PathBuf::from("home");
         assert_eq!(
-            agent_dir(),
-            crate::launch::home_dir()
-                .unwrap_or_default()
-                .join(".pi/agent"),
+            config_path(None, Some(home.clone())),
+            home.join(".pi/agent"),
             "unset falls back to home/.pi/agent"
         );
+        assert_eq!(
+            config_path(Some(OsString::new()), Some(home.clone())),
+            home.join(".pi/agent"),
+            "empty counts as unset"
+        );
+        assert_eq!(
+            config_path(Some(OsString::from("mine")), Some(home)),
+            PathBuf::from("mine"),
+            "the override is honored verbatim"
+        );
+        assert_eq!(config_path(None, None), PathBuf::from(".pi/agent"));
+    }
 
+    // (e) Building a spec (the dry-run path) never performs file I/O: writes
+    // only happen in `launch::execute`, which this test never calls. The
+    // directory in effect is this thread's (`with_agent_dir`).
+    #[test]
+    fn building_a_spec_never_writes() {
         let temp = tempfile::tempdir().unwrap();
-        // SAFETY: see above.
-        unsafe { env::set_var("PI_CODING_AGENT_DIR", temp.path()) };
-        assert_eq!(agent_dir(), temp.path(), "the override is honored verbatim");
-
         let mut credentials = Credentials::default();
         credentials
             .api_keys
             .insert("openrouter".into(), "secret".into());
-        let spec = launch::build(
-            &store(Config::default(), credentials),
-            Agent::Pi,
-            Some("openrouter"),
-            &[],
-            &LaunchOverrides::default(),
-        )
-        .unwrap();
-        assert!(
-            !spec.file_setup.is_empty(),
-            "sanity: build queued a models.json upsert"
-        );
+        let spec = with_agent_dir(temp.path(), || {
+            assert_eq!(agent_dir(), temp.path(), "this thread's directory");
+            launch::build(
+                &store(Config::default(), credentials),
+                Agent::Pi,
+                Some("openrouter"),
+                &[],
+                &LaunchOverrides::default(),
+            )
+            .unwrap()
+        });
+        let (path, ..) = only_upsert(&spec);
+        assert_eq!(path, temp.path().join("models.json"));
         assert!(
             !temp.path().join("models.json").exists(),
             "building a spec must never perform file I/O; writes happen only in execute()"
         );
-
-        // SAFETY: see above. Restores whatever PI_CODING_AGENT_DIR held
-        // before this test ran instead of assuming it was unset.
-        unsafe {
-            match &previous {
-                Some(value) => env::set_var("PI_CODING_AGENT_DIR", value),
-                None => env::remove_var("PI_CODING_AGENT_DIR"),
-            }
-        }
     }
 }

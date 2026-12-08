@@ -715,6 +715,12 @@ struct KeyArgs {
 
 pub fn run() -> Result<u8> {
     let cli = Cli::parse_from(short_no_tui(std::env::args_os().collect()));
+    // Decided on what clap parsed, not on dispatch's scan of the raw words:
+    // a front whose installed copy is damaged runs only these two.
+    crate::runtime::refuse_while_damaged(matches!(
+        cli.command,
+        Command::Update(_) | Command::Doctor(_)
+    ))?;
     let scope = match cli.runtime.as_deref() {
         Some(scope) => crate::runtime::RuntimeScope::parse(scope)?,
         None if matches!(cli.command, Command::ClaudeCredential(_))
