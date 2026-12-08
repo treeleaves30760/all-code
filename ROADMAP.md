@@ -174,7 +174,11 @@ What that work left unfinished, besides the list under Next:
   `active.json`'s: when the executable itself is damaged, a wrong, higher version there still
   makes the refusal name a release that may not exist (nothing verifiable records the version
   of a damaged executable). A generation whose record alone was wrong is kept untouched when a
-  newer release replaces it, and is not offered for `--rollback`. A repair interrupted between its two renames leaves no generation
+  newer release replaces it, but is then neither a rollback target nor ever removed (about 90 MB
+  left behind, and a verified rollback target lost): offering the copy's own manifest record as
+  `previous` would keep the rollback. In that same case the front's refusal and `doctor` name the
+  version from `active.json` while `update` and `--rollback` name the copy's own manifest's
+  (cosmetic; one source for both would do). A repair interrupted between its two renames leaves no generation
   directory for that moment: a command started then is refused with the repair advice and runs
   nothing; the next run publishes it. Linux's `renameat2(RENAME_EXCHANGE)` would close that
   window there; Windows has no directory exchange.
