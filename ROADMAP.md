@@ -5,6 +5,14 @@ development changelog.
 
 ## Now: nothing is being built
 
+On `main` since 2026-12-08 and not yet in a release (work package 20): **two more tests that
+failed once each are steady**, neither for alc's sake. The screen watcher's idle test counted a
+condition variable's spurious return as a wake; the watcher did no work on it (it looked at its
+flag and waited again), and the wait is now a `wait_while`, so a spurious return never reaches
+the count (`a_spurious_return_from_the_wait_is_not_a_wake`). The bridge observer test's stand-in
+server took a request that arrived after one second for `local_net`'s probe; it now tells them
+apart by what arrives (`the_stand_in_tells_a_slow_request_from_a_probe`).
+
 On `main` since 2026-12-08 and not yet in a release (work package 19): **every connection gives
 its place under `max_connections` back before its client can see it end.** Work package 18 had
 moved the release ahead of the close, but a client that reads an answer by its length, as a

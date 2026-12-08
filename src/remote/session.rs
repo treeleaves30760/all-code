@@ -245,9 +245,17 @@ struct ScreenSignal {
     /// was dropped without ending (it always ends first today) still returns.
     closed: Mutex<bool>,
     cond: std::sync::Condvar,
-    /// Every time the watcher thread resumed, from a wait or a nap: what an
-    /// idle session must keep at zero.
+    /// Every time the watcher thread resumed to do something: from a wait
+    /// that ended on a change or on close, or from a nap. What an idle
+    /// session must keep at zero. A condition variable may return from a
+    /// wait with neither (a spurious wake-up, which the operating system is
+    /// free to produce); the thread goes straight back to waiting, does no
+    /// work, and is not counted.
     wakes: AtomicU64,
+    /// For tests: how many times the waiting watcher has looked at its
+    /// condition, spurious wake-ups included.
+    #[cfg(test)]
+    looks: AtomicU64,
     #[cfg(test)]
     log: Mutex<Vec<(Instant, &'static str)>>,
     /// For tests: true while the watcher sleeps in `wait` with nothing to
@@ -283,29 +291,40 @@ impl ScreenSignal {
     /// had to wait (the screen was quiet), `Some(false)` when a change was
     /// already pending (output still flowing), `None` once closed.
     fn wait(&self) -> Option<bool> {
-        let mut closed = self.closed.lock().ok()?;
-        let mut waited = false;
-        loop {
-            if self.changed.swap(false, Ordering::AcqRel) {
-                return Some(waited);
-            }
-            if *closed {
-                return None;
-            }
-            waited = true;
-            #[cfg(test)]
-            self.asleep.store(true, Ordering::Release);
-            closed = self.cond.wait(closed).ok()?;
-            #[cfg(test)]
-            self.asleep.store(false, Ordering::Release);
-            self.wakes.fetch_add(1, Ordering::Relaxed);
-            #[cfg(test)]
-            self.note(if self.changed.load(Ordering::Acquire) {
-                "wait: changed"
-            } else {
-                "wait: nothing"
-            });
+        let closed = self.closed.lock().ok()?;
+        if self.changed.swap(false, Ordering::AcqRel) {
+            return Some(false);
         }
+        if *closed {
+            return None;
+        }
+        #[cfg(test)]
+        self.asleep.store(true, Ordering::Release);
+        // Looked at under the lock `mark` and `close` notify under, so a
+        // change or a close between a look and the wait is never missed.
+        // A return with neither goes back to waiting right here.
+        let closed = self
+            .cond
+            .wait_while(closed, |closed| {
+                #[cfg(test)]
+                self.looks.fetch_add(1, Ordering::Relaxed);
+                !*closed && !self.changed.load(Ordering::Acquire)
+            })
+            .ok()?;
+        #[cfg(test)]
+        self.asleep.store(false, Ordering::Release);
+        self.wakes.fetch_add(1, Ordering::Relaxed);
+        // A change first, as before: the last screen is read even when the
+        // session closed right behind it.
+        if self.changed.swap(false, Ordering::AcqRel) {
+            #[cfg(test)]
+            self.note("wait: changed");
+            return Some(true);
+        }
+        #[cfg(test)]
+        self.note("wait: closed");
+        debug_assert!(*closed);
+        None
     }
 
     #[cfg(test)]
@@ -2486,6 +2505,60 @@ mod screen_pace {
         };
         signal.close();
         assert_eq!(waiter.join().unwrap(), None);
+    }
+
+    /// A return from the wait with no change and no close - a spurious
+    /// wake-up, stood in for here by a bare notify - sends the watcher
+    /// straight back to waiting: it is not a wake, and the change after it
+    /// is still seen. Only the real one is counted.
+    #[test]
+    fn a_spurious_return_from_the_wait_is_not_a_wake() {
+        let signal = Arc::new(ScreenSignal::default());
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let waiter = {
+            let signal = Arc::clone(&signal);
+            thread::spawn(move || signal.wait())
+        };
+        until("the watcher to wait", &|| {
+            signal.asleep.load(Ordering::Acquire) && signal.looks.load(Ordering::Acquire) > 0
+        });
+        let looked = signal.looks.load(Ordering::Acquire);
+        {
+            // Under the lock, as `mark` does: the watcher is in the wait.
+            let _held = signal.closed.lock().unwrap();
+            signal.cond.notify_all();
+        }
+        until("the watcher to look again", &|| {
+            signal.looks.load(Ordering::Acquire) > looked
+        });
+        assert!(!waiter.is_finished(), "a wait with no change returned");
+        assert_eq!(signal.wakes.load(Ordering::Acquire), 0, "counted as a wake");
+
+        signal.mark();
+        assert_eq!(waiter.join().unwrap(), Some(true));
+        assert_eq!(signal.wakes.load(Ordering::Acquire), 1);
+
+        // And a close still ends a wait that a spurious return interrupted.
+        let waiter = {
+            let signal = Arc::clone(&signal);
+            thread::spawn(move || signal.wait())
+        };
+        until("the watcher to wait again", &|| {
+            signal.asleep.load(Ordering::Acquire)
+        });
+        {
+            let _held = signal.closed.lock().unwrap();
+            signal.cond.notify_all();
+        }
+        signal.close();
+        assert_eq!(waiter.join().unwrap(), None);
+        assert_eq!(signal.wakes.load(Ordering::Acquire), 2);
     }
 }
 

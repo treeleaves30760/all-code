@@ -1156,9 +1156,60 @@ mod tests {
         assert!(!requests[0].contains(&token));
     }
 
+    /// What a stand-in server's accepted connection brought: the request's
+    /// head, or `None` for `local_net`'s look at whether anything listens -
+    /// a connection that closes, or stays empty, without asking. Told apart
+    /// by what arrives, not by how soon: a request that is slow to come on a
+    /// loaded machine is still a request.
+    fn request_or_probe(stream: &mut std::net::TcpStream) -> Option<String> {
+        use std::io::Read as _;
+        // Generous: a probe closes at once, so this only bounds a client
+        // that connects and then neither asks nor goes.
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        while bytes.len() < 8192 && !bytes.windows(4).any(|part| part == b"\r\n\r\n") {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+            }
+        }
+        if bytes.is_empty() {
+            return None;
+        }
+        Some(String::from_utf8(bytes).unwrap())
+    }
+
+    /// The stand-in counts a request that arrives late as a request, and a
+    /// connection that closes without a byte as the probe it is.
+    #[test]
+    fn the_stand_in_tells_a_slow_request_from_a_probe() {
+        use std::io::Write as _;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = thread::spawn(move || {
+            drop(std::net::TcpStream::connect(address).unwrap());
+            let mut slow = std::net::TcpStream::connect(address).unwrap();
+            // Later than the one second the stand-in used to give a request.
+            thread::sleep(Duration::from_millis(1500));
+            slow.write_all(b"GET /alc/health HTTP/1.1\r\n\r\n").unwrap();
+            slow
+        });
+        let (mut probe, _) = listener.accept().unwrap();
+        assert_eq!(request_or_probe(&mut probe), None);
+        let (mut slow, _) = listener.accept().unwrap();
+        assert_eq!(
+            request_or_probe(&mut slow).as_deref(),
+            Some("GET /alc/health HTTP/1.1\r\n\r\n")
+        );
+        drop(client.join().unwrap());
+    }
+
     #[test]
     fn legacy_same_version_listener_is_refused_without_exposing_a_bearer() {
-        use std::io::{Read as _, Write as _};
+        use std::io::Write as _;
         let dir = tempfile::tempdir().unwrap();
         let listener = (0..50)
             .find_map(|_| {
@@ -1170,10 +1221,17 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let token = files::load_or_create_token(dir.path()).unwrap();
         files::remember_port(dir.path(), port).unwrap();
+        // Set once `ensure_observer` has returned: every request it made
+        // was answered before it could, so the stand-in has them all.
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server_done = std::sync::Arc::clone(&done);
         let server = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            // Only a backstop against a test that never returns.
+            let deadline = Instant::now() + Duration::from_secs(120);
             let mut requests = Vec::new();
-            while requests.len() < 2 && Instant::now() < deadline {
+            while !server_done.load(std::sync::atomic::Ordering::Acquire)
+                && Instant::now() < deadline
+            {
                 let Ok((mut stream, _)) = listener.accept() else {
                     thread::sleep(Duration::from_millis(10));
                     continue;
@@ -1181,23 +1239,9 @@ mod tests {
                 // Accepts inherit the listener's non-blocking mode on macOS
                 // and Windows, where a read would not wait for the request.
                 stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(1)))
-                    .unwrap();
-                let mut bytes = Vec::new();
-                let mut chunk = [0_u8; 1024];
-                while bytes.len() < 8192 && !bytes.windows(4).any(|part| part == b"\r\n\r\n") {
-                    match stream.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(read) => bytes.extend_from_slice(&chunk[..read]),
-                    }
-                }
-                // `local_net`'s look at whether anything listens: a
-                // connection that closes without asking. Not a request.
-                if bytes.is_empty() {
+                let Some(request) = request_or_probe(&mut stream) else {
                     continue;
-                }
-                let request = String::from_utf8(bytes).unwrap();
+                };
                 let status = if request.starts_with("GET /alc/observer-hello ") {
                     "404 Not Found"
                 } else {
@@ -1213,9 +1257,10 @@ mod tests {
             requests
         });
         let error = ensure_observer(dir.path()).unwrap_err().to_string();
+        done.store(true, std::sync::atomic::Ordering::Release);
         assert!(error.contains("bridge stop"), "{error}");
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 2, "{requests:?}");
         assert!(!requests.iter().any(|request| request.contains(&token)
             || request.to_ascii_lowercase().contains("authorization:")));
         assert_eq!(files::remembered_port(dir.path()), Some(port));
