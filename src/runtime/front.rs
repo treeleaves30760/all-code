@@ -73,7 +73,8 @@ use anyhow::{Context, Result, ensure};
 use super::verified::{self, Check};
 use super::{
     ActiveManifest, FORMAT_VERSION, FrontManifest, binary_name, copy_new, generation_exe,
-    platform_key, read_active_at_with, read_front_record, require_directory, trace, write_front,
+    platform_key, read_active_at_with, read_front_record, require_directory, shown, trace,
+    write_front,
 };
 use crate::file_lock::FileLock;
 
@@ -283,37 +284,8 @@ fn image_name() -> Option<std::path::PathBuf> {
 /// this misreads only moves the relink to another command - either way the
 /// front converges and the command itself runs the same code.
 pub(super) fn waited_on(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
-    const WITH_VALUE: [&str; 6] = [
-        "-p",
-        "--provider",
-        "--name",
-        "--permission",
-        "--config-dir",
-        "--runtime",
-    ];
-    let words: Vec<String> = args
-        .into_iter()
-        .skip(1)
-        .map(|word| word.to_string_lossy().into_owned())
-        .collect();
-    let mut positional = Vec::new();
-    let mut words_iter = words.iter();
-    while let Some(word) = words_iter.next() {
-        if word == "--" {
-            break;
-        }
-        if word.starts_with('-') && word.len() > 1 {
-            if WITH_VALUE.contains(&word.as_str()) {
-                words_iter.next();
-            }
-            continue;
-        }
-        positional.push(word.as_str());
-        if positional.len() == 2 {
-            break;
-        }
-    }
-    match positional.as_slice() {
+    let words = super::arguments(args);
+    match super::command_words(&words).as_slice() {
         ["claude-credential", ..] | ["mcp", ..] | ["bridge", "serve"] => true,
         ["hub", "start"] => words.iter().any(|word| word == "--foreground"),
         _ => false,
@@ -578,16 +550,6 @@ pub(super) fn notes(root: &Path, active: &ActiveManifest) -> Vec<super::FrontNot
         });
     }
     notes
-}
-
-/// A path as a person types it: without the `\\?\` prefix a canonical
-/// path carries on a drive letter.
-fn shown(path: &Path) -> String {
-    let text = path.display().to_string();
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
-        _ => text,
-    }
 }
 
 /// A duration as a person reads it: seconds, minutes or hours.

@@ -160,6 +160,75 @@ static EXECUTABLE_IDENTITY: OnceLock<std::result::Result<ExecutableIdentity, Str
 /// The front file a recognised in-process front is running from.
 static IN_PROCESS_FRONT: OnceLock<PathBuf> = OnceLock::new();
 
+/// A front whose active generation is damaged, running `update` or `doctor`
+/// itself (`early_dispatch`): what it found.
+static DAMAGED: OnceLock<Damaged> = OnceLock::new();
+
+#[derive(Debug)]
+struct Damaged {
+    generation: PathBuf,
+    version: String,
+    problem: String,
+}
+
+/// What a person with a damaged install runs. `update` replaces a damaged
+/// generation of the release it installs (`publish_generation`); the
+/// installer runs the same code.
+const REPAIR_ADVICE: &str = "Run `alc update` to replace it with a verified copy, or run the alc \
+                             installer again";
+
+/// A path as a person types it: without the `\\?\` prefix a canonical
+/// path carries on a drive letter.
+pub(crate) fn shown(path: &Path) -> String {
+    let text = path.display().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
+        _ => text,
+    }
+}
+
+/// The command line after the executable, as text.
+fn arguments(args: impl IntoIterator<Item = std::ffi::OsString>) -> Vec<String> {
+    args.into_iter()
+        .skip(1)
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The first two words of a command line that are neither options nor an
+/// option's value: the command, and a subcommand if there is one. Read from
+/// the raw arguments, before clap: dispatch runs first. The global options
+/// that take a value are skipped with their value; a misreading only changes
+/// which way dispatch goes, never what the command itself does.
+fn command_words(words: &[String]) -> Vec<&str> {
+    const WITH_VALUE: [&str; 6] = [
+        "-p",
+        "--provider",
+        "--name",
+        "--permission",
+        "--config-dir",
+        "--runtime",
+    ];
+    let mut positional = Vec::new();
+    let mut words_iter = words.iter();
+    while let Some(word) = words_iter.next() {
+        if word == "--" {
+            break;
+        }
+        if word.starts_with('-') && word.len() > 1 {
+            if WITH_VALUE.contains(&word.as_str()) {
+                words_iter.next();
+            }
+            continue;
+        }
+        positional.push(word.as_str());
+        if positional.len() == 2 {
+            break;
+        }
+    }
+    positional
+}
+
 fn running_exe() -> Result<PathBuf> {
     let path = env::current_exe().context("could not locate the running alc executable")?;
     fs::canonicalize(path).context("could not resolve the running alc executable")
@@ -246,6 +315,12 @@ pub enum Integrity {
 /// per-start hash would have. Reported, not raised: this is the routine full
 /// check, and doctor shows it as a failing row with what to do.
 pub fn verify_running() -> Integrity {
+    if let Some(damaged) = DAMAGED.get() {
+        return Integrity::Failed {
+            problem: format!("{}: {}", shown(&damaged.generation), damaged.problem),
+            fix: damaged_fix(&damaged.version),
+        };
+    }
     let identity = match executable_identity() {
         Ok(identity) => identity,
         Err(error) => {
@@ -259,7 +334,6 @@ pub fn verify_running() -> Integrity {
         return Integrity::NotInstalled;
     };
     let generation = &identity.path;
-    let directory = generation.parent().unwrap_or(generation);
     let digest = match generation_digest(generation) {
         Ok(digest) => digest,
         Err(error) => {
@@ -270,13 +344,21 @@ pub fn verify_running() -> Integrity {
         }
     };
     if let Err(error) = read_generation_with(&root, digest, Check::Full) {
+        // Damage `update` replaces. Anything else - the file could not be
+        // read at all just now - is said as it is, with no repair promised.
+        // This process is that generation's code, so its version is ours.
+        let fix = if is_damage(&error) {
+            damaged_fix(env!("CARGO_PKG_VERSION"))
+        } else {
+            format!(
+                "alc could not read {} to check it; close whatever holds it open and run \
+                 `alc doctor` again",
+                generation.display()
+            )
+        };
         return Integrity::Failed {
             problem: format!("{}: {error:#}", generation.display()),
-            fix: format!(
-                "the installed alc was damaged or changed after it was installed, and alc now \
-                 refuses to start from it; delete {} and reinstall alc with its installer",
-                directory.display()
-            ),
+            fix,
         };
     }
     if let Some(front) = IN_PROCESS_FRONT.get() {
@@ -305,6 +387,15 @@ pub fn verify_running() -> Integrity {
         }
     }
     Integrity::Verified(generation.clone())
+}
+
+/// What `alc doctor` tells the owner of a damaged generation of `version`.
+fn damaged_fix(version: &str) -> String {
+    format!(
+        "the installed alc {version} was damaged or changed after it was installed, and alc \
+         refuses to start from it. {REPAIR_ADVICE}: a damaged copy of the release being \
+         installed is replaced, and nothing that verifies is changed"
+    )
 }
 
 /// One thing `alc doctor` says about the install's front (`front.rs`).
@@ -485,7 +576,7 @@ pub fn materialize_exe(config_dir: &Path) -> Result<PathBuf> {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         platform: platform_key()?,
     };
-    publish_generation(&root, &identity.path, &record)
+    Ok(publish_generation(&root, &identity.path, &record)?.exe)
 }
 
 /// Invoke before parsing flags, including --version. The front's compiled-in
@@ -515,12 +606,39 @@ pub fn early_dispatch() -> Result<Option<ExitCode>> {
             return Ok(None);
         }
     };
-    // Verifies the active generation's executable on the way.
-    let Some(active) = read_active_at_with(&root, &root.join("active.json"), Check::Cached)? else {
+    let Some(active) = parse_active_at(&root, &root.join("active.json"))? else {
         set_identity(current, None);
         trace("direct");
         return Ok(None);
     };
+    // Verifies the active generation's executable on the way. A damaged one
+    // cannot be started; the two commands that deal with that - `update`,
+    // which replaces it, and `doctor`, which says so - run here, as the
+    // front, and every other command is refused with what to run.
+    if let Err(error) = check_active(&root, &active, Check::Cached) {
+        if !is_damage(&error) {
+            return Err(error);
+        }
+        let damage = Damaged {
+            generation: generation_exe(&root, &active.current.digest),
+            version: active.current.version.clone(),
+            problem: format!("{error:#}"),
+        };
+        let words = arguments(env::args_os());
+        if matches!(command_words(&words).first(), Some(&("update" | "doctor"))) {
+            let _ = DAMAGED.set(damage);
+            set_identity(current, None);
+            trace("damaged");
+            return Ok(None);
+        }
+        bail!(
+            "the installed alc {} cannot start: {} ({}). {}",
+            damage.version,
+            damage.problem,
+            shown(&damage.generation),
+            REPAIR_ADVICE
+        );
+    }
     let digest = active.current.digest.as_str();
     let target = generation_exe(&root, digest);
     #[cfg(windows)]
@@ -712,6 +830,18 @@ pub(crate) fn read_active_at_with(
     path: &Path,
     check: Check,
 ) -> Result<Option<ActiveManifest>> {
+    let Some(active) = parse_active_at(root, path)? else {
+        return Ok(None);
+    };
+    check_active(root, &active, check)?;
+    Ok(Some(active))
+}
+
+/// The manifest at `path`, validated, without checking the generation it
+/// selects. Its own damage (unreadable, unknown schema, a record that is not
+/// one) is an error: what it selects is then unknown, and an unknown schema
+/// may be a newer alc's.
+fn parse_active_at(root: &Path, path: &Path) -> Result<Option<ActiveManifest>> {
     if !root.try_exists()? {
         return Ok(None);
     }
@@ -730,12 +860,43 @@ pub(crate) fn read_active_at_with(
     if let Some(previous) = &active.previous {
         previous.validate()?;
     }
+    Ok(Some(active))
+}
+
+/// Whether the generation `active` selects verifies and is what it records.
+fn check_active(root: &Path, active: &ActiveManifest, check: Check) -> Result<()> {
     let actual = read_generation_with(root, &active.current.digest, check)?;
     ensure!(
         actual == active.current,
         "active manifest does not match its generation"
     );
-    Ok(Some(active))
+    Ok(())
+}
+
+/// The installed selection for `update`, under `publish.lock`.
+#[derive(Debug)]
+pub(crate) struct Installed {
+    pub active: ActiveManifest,
+    /// What is wrong with the generation `active.current` names, when its
+    /// full check found it damaged ([`is_damage`]); `update` then replaces
+    /// it rather than refusing.
+    pub damage: Option<String>,
+}
+
+/// For update: `active.json` as [`read_active`] reads it, except that a
+/// selected generation that is damaged is reported rather than refused. A
+/// manifest that cannot be read, or a generation that cannot be read for a
+/// reason that says nothing about its content, is still an error.
+pub(crate) fn read_installed(root: &Path) -> Result<Option<Installed>> {
+    let Some(active) = parse_active_at(root, &root.join("active.json"))? else {
+        return Ok(None);
+    };
+    let damage = match check_active(root, &active, Check::Full) {
+        Ok(()) => None,
+        Err(error) if is_damage(&error) => Some(format!("{error:#}")),
+        Err(error) => return Err(error),
+    };
+    Ok(Some(Installed { active, damage }))
 }
 
 /// For update and rollback, under `publish.lock`: the front is hashed in
@@ -828,29 +989,67 @@ pub(crate) fn read_generation_with(
     Ok(manifest.record)
 }
 
-/// Caller holds this root's publish.lock. Nothing in a published generation is
-/// changed; a crash leaves either the old directory or a complete new one.
+/// Where a publication staged its copy (`.publish-*`) and where a repair put
+/// the damaged generation it replaced (`.replaced-*`), inside `generations`.
+/// Neither is a digest, so nothing that lists generations takes them for one.
+const STAGE_PREFIX: &str = ".publish-";
+const REPLACED_PREFIX: &str = ".replaced-";
+
+/// What [`publish_generation`] did.
+#[derive(Debug)]
+pub(crate) struct Published {
+    /// The generation's executable.
+    pub exe: PathBuf,
+    /// When a generation of this digest was already there and failed its
+    /// check: what was wrong with it. It has been replaced.
+    pub replaced: Option<String>,
+}
+
+/// Caller holds this root's publish.lock.
+///
+/// A generation that is already there and verifies - its executable hashes
+/// to its digest, its manifest records exactly `record` - is never changed.
+/// One that does not (a damaged, truncated or missing executable, a missing,
+/// unreadable or disagreeing manifest) is replaced by a complete, verified
+/// copy of `source`: staged beside it in full, then the damaged directory is
+/// renamed aside and the copy renamed into its place. A crash leaves the old
+/// directory (and a stray stage), no directory (between the two renames:
+/// the generation is absent rather than damaged), or the complete new one;
+/// every one of them is what the next publication starts from, and none of
+/// them is a generation that verifies with anything wrong in it. A file that
+/// cannot be read for another reason (access denied, held by a scanner) is
+/// not taken for damage: that is an error, and nothing is changed.
 pub(crate) fn publish_generation(
     root: &Path,
     source: &Path,
     record: &GenerationRecord,
-) -> Result<PathBuf> {
+) -> Result<Published> {
     record.validate()?;
     let generations = root.join("generations");
     fs::create_dir_all(&generations)?;
     require_directory(&generations)?;
+    // Under the lock nobody else is publishing: whatever stages and replaced
+    // generations are here were left by a crash, or by a process that still
+    // ran from a replaced one when it was set aside.
+    sweep_generations(root);
     let destination = generation_exe(root, &record.digest);
-    if destination
-        .parent()
-        .context("generation path has no parent")?
-        .try_exists()?
-    {
-        ensure!(
-            read_generation(root, &record.digest)? == *record,
-            "existing generation metadata does not match the payload"
-        );
-        return Ok(destination);
-    }
+    let directory = generations.join(&record.digest);
+    let damage = match fs::symlink_metadata(&directory) {
+        Ok(_) => match inspect_generation(root, record)? {
+            None => {
+                return Ok(Published {
+                    exe: destination,
+                    replaced: None,
+                });
+            }
+            Some(problem) => Some(problem),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("could not inspect {}", directory.display()));
+        }
+    };
     // A namespace collision is extremely unlikely but must not silently share
     // sockets/credentials with another full-digest executable.
     for entry in fs::read_dir(&generations)? {
@@ -867,11 +1066,12 @@ pub(crate) fn publish_generation(
         }
     }
     let stage = tempfile::Builder::new()
-        .prefix(".publish-")
+        .prefix(STAGE_PREFIX)
         .tempdir_in(&generations)
         .context("could not stage an immutable executable generation")?;
     let staged_exe = stage.path().join(binary_name());
     copy_new(source, &staged_exe)?;
+    crash_for_test("copied");
     ensure!(
         file_digest(&staged_exe)? == record.digest,
         "payload changed while publishing its generation"
@@ -887,10 +1087,113 @@ pub(crate) fn publish_generation(
         true,
     )?;
     sync_directory(stage.path())?;
-    fs::rename(stage.path(), destination.parent().unwrap())
-        .context("could not publish immutable generation")?;
+    crash_for_test("staged");
+    // The damaged generation goes into a directory of its own, removed once
+    // the copy is in place. A process still running its executable keeps
+    // running (Windows allows renaming a directory that holds a running
+    // image, not deleting the image); the removal then fails on that file and
+    // a later publication sweeps what is left.
+    let aside = match &damage {
+        Some(_) => {
+            let aside = tempfile::Builder::new()
+                .prefix(REPLACED_PREFIX)
+                .tempdir_in(&generations)
+                .context("could not prepare to replace the damaged generation")?;
+            fs::rename(&directory, aside.path().join(&record.digest)).with_context(|| {
+                format!(
+                    "could not move the damaged generation {} aside; nothing was changed. Close \
+                     whatever has a file in it open and try again",
+                    shown(&directory)
+                )
+            })?;
+            crash_for_test("aside");
+            Some(aside)
+        }
+        None => None,
+    };
+    if let Err(error) = fs::rename(stage.path(), &directory) {
+        if let Some(aside) = &aside {
+            // Put the damaged one back rather than leave none.
+            let _ = fs::rename(aside.path().join(&record.digest), &directory);
+        }
+        return Err(error).context("could not publish immutable generation");
+    }
     sync_directory(&generations)?;
-    Ok(destination)
+    crash_for_test("placed");
+    drop(aside);
+    Ok(Published {
+        exe: destination,
+        replaced: damage,
+    })
+}
+
+/// `None` when the generation `record.digest` on disk verifies in full and
+/// its manifest records exactly `record`; otherwise what is wrong with it,
+/// in words. An error only when it could not be read for a reason that says
+/// nothing about its content (see [`is_damage`]).
+pub(crate) fn inspect_generation(root: &Path, record: &GenerationRecord) -> Result<Option<String>> {
+    match read_generation(root, &record.digest) {
+        Ok(found) if found == *record => Ok(None),
+        Ok(found) => Ok(Some(format!(
+            "its manifest says alc {}, but its executable is alc {}",
+            found.version, record.version
+        ))),
+        Err(error) if is_damage(&error) => Ok(Some(format!("{error:#}"))),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether a failed check of a generation says its content is wrong -
+/// missing, not a regular file, a checksum or manifest that does not match,
+/// bytes that are not a manifest - rather than that it could not be read
+/// just now: any I/O error but "not found" (access denied, a sharing
+/// violation, a read error) leaves the generation alone.
+pub(crate) fn is_damage(error: &anyhow::Error) -> bool {
+    !error.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|error| error.kind() != io::ErrorKind::NotFound)
+    })
+}
+
+/// Removes stray stages and replaced generations from `root`'s
+/// `generations`. Caller holds `publish.lock`. Best effort: one whose
+/// executable some process still runs stays until a later call.
+pub(crate) fn sweep_generations(root: &Path) {
+    let Ok(entries) = fs::read_dir(root.join("generations")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let stray = entry.file_name().to_str().is_some_and(|name| {
+            name.starts_with(STAGE_PREFIX) || name.starts_with(REPLACED_PREFIX)
+        });
+        if !stray {
+            continue;
+        }
+        let path = entry.path();
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() && !is_link(&metadata) => {
+                let _ = fs::remove_dir_all(&path);
+            }
+            Ok(_) => {
+                let _ = fs::remove_file(&path);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// Debug builds only: `ALC_PUBLISH_CRASH` names a step of a publication at
+/// which this process ends at once, as a crash or a kill there would leave
+/// it: nothing is cleaned up and no lock is released but by the system.
+/// Release builds ignore the variable.
+fn crash_for_test(step: &str) {
+    #[cfg(debug_assertions)]
+    if env::var("ALC_PUBLISH_CRASH").is_ok_and(|steps| steps.split(',').any(|s| s == step)) {
+        std::process::exit(86);
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = step;
 }
 
 pub(crate) fn write_active(root: &Path, active: &ActiveManifest) -> Result<()> {
@@ -1229,11 +1532,12 @@ mod tests {
         assert_eq!(fs::read_dir(victim.path()).unwrap().count(), 0);
     }
 
-    #[test]
-    fn publish_reuses_only_fully_verified_content() {
+    /// A source executable, an empty `.alc` root, and the record of the
+    /// source's generation.
+    fn generation_setup(content: &[u8]) -> (tempfile::TempDir, PathBuf, PathBuf, GenerationRecord) {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source");
-        fs::write(&source, b"a test executable").unwrap();
+        fs::write(&source, content).unwrap();
         let root = temp.path().join(".alc");
         fs::create_dir(&root).unwrap();
         let record = GenerationRecord {
@@ -1241,14 +1545,324 @@ mod tests {
             version: "2.0.1".into(),
             platform: platform_key().unwrap(),
         };
+        (temp, source, root, record)
+    }
+
+    /// Every file under `directory` with its bytes and its times, to show
+    /// that nothing in it was written, replaced or touched.
+    fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime, u64)> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = fs::metadata(&path).unwrap();
+            let stamp = verified::stamp_of_open(&File::open(&path).unwrap()).unwrap();
+            // The change time moves on any write, rename or attribute change.
+            files.push((
+                path.clone(),
+                fs::read(&path).unwrap(),
+                metadata.modified().unwrap(),
+                stamp.changed,
+            ));
+        }
+        files.sort();
+        files
+    }
+
+    fn strays(root: &Path) -> Vec<String> {
+        fs::read_dir(root.join("generations"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect()
+    }
+
+    #[test]
+    fn publish_reuses_only_fully_verified_content() {
+        let (_temp, source, root, record) = generation_setup(b"a test executable");
         let _lock = FileLock::acquire(&root.join("publish.lock")).unwrap();
         let published = publish_generation(&root, &source, &record).unwrap();
+        assert!(published.replaced.is_none());
         assert_eq!(read_generation(&root, &record.digest).unwrap(), record);
-        assert_eq!(
-            publish_generation(&root, &source, &record).unwrap(),
-            published
+        let again = publish_generation(&root, &source, &record).unwrap();
+        assert_eq!((again.exe, again.replaced), (published.exe.clone(), None));
+        // Damaged content is never reused: it is replaced by a verified copy.
+        fs::write(&published.exe, b"corrupt").unwrap();
+        let repaired = publish_generation(&root, &source, &record).unwrap();
+        assert!(
+            repaired
+                .replaced
+                .as_deref()
+                .is_some_and(|problem| problem.contains("checksum mismatch")),
+            "{:?}",
+            repaired.replaced
         );
-        fs::write(&published, b"corrupt").unwrap();
-        assert!(publish_generation(&root, &source, &record).is_err());
+        assert_eq!(fs::read(&repaired.exe).unwrap(), b"a test executable");
+        assert_eq!(read_generation(&root, &record.digest).unwrap(), record);
+        assert!(strays(&root).is_empty(), "{:?}", strays(&root));
+    }
+
+    /// Each kind of damage a generation directory can have is replaced by a
+    /// complete, verified copy, and says what was wrong.
+    #[test]
+    fn every_kind_of_damage_is_replaced_by_a_verified_copy() {
+        type Damage = fn(&Path, &GenerationRecord);
+        let kinds: [(&str, Damage, &str); 9] = [
+            (
+                "a changed executable",
+                |directory, _| {
+                    let exe = directory.join(binary_name());
+                    let mut bytes = fs::read(&exe).unwrap();
+                    bytes[0] ^= 0xff;
+                    fs::write(exe, bytes).unwrap();
+                },
+                "checksum mismatch",
+            ),
+            (
+                "a truncated executable",
+                |directory, _| {
+                    let exe = directory.join(binary_name());
+                    let bytes = fs::read(&exe).unwrap();
+                    fs::write(exe, &bytes[..bytes.len() / 2]).unwrap();
+                },
+                "checksum mismatch",
+            ),
+            (
+                "a missing executable",
+                |directory, _| fs::remove_file(directory.join(binary_name())).unwrap(),
+                "could not inspect",
+            ),
+            (
+                "a missing manifest",
+                |directory, _| fs::remove_file(directory.join("manifest.json")).unwrap(),
+                "could not inspect",
+            ),
+            (
+                "an unreadable manifest",
+                |directory, _| fs::write(directory.join("manifest.json"), b"\0\0not json").unwrap(),
+                "invalid generation manifest",
+            ),
+            (
+                "a manifest of another version",
+                |directory, _| {
+                    let path = directory.join("manifest.json");
+                    let text = fs::read_to_string(&path).unwrap().replace("2.0.1", "1.9.0");
+                    fs::write(path, text).unwrap();
+                },
+                "its manifest says alc 1.9.0, but its executable is alc 2.0.1",
+            ),
+            (
+                "a manifest of another digest",
+                |directory, record| {
+                    let path = directory.join("manifest.json");
+                    let other = "0".repeat(64);
+                    let text = fs::read_to_string(&path)
+                        .unwrap()
+                        .replace(&record.digest, &other);
+                    fs::write(path, text).unwrap();
+                },
+                "does not match its manifest digest",
+            ),
+            (
+                "a file where the directory should be",
+                |directory, _| {
+                    fs::remove_dir_all(directory).unwrap();
+                    fs::write(directory, b"not a directory").unwrap();
+                },
+                "not a regular directory",
+            ),
+            (
+                "an empty directory (a generation half there)",
+                |directory, _| {
+                    fs::remove_dir_all(directory).unwrap();
+                    fs::create_dir(directory).unwrap();
+                },
+                "could not inspect",
+            ),
+        ];
+        for (kind, damage, said) in kinds {
+            let (_temp, source, root, record) = generation_setup(b"a test executable");
+            let _lock = FileLock::acquire(&root.join("publish.lock")).unwrap();
+            publish_generation(&root, &source, &record).unwrap();
+            let directory = root.join("generations").join(&record.digest);
+            damage(&directory, &record);
+            assert!(
+                read_generation(&root, &record.digest).is_err() || kind.contains("version"),
+                "{kind}"
+            );
+            let repaired = publish_generation(&root, &source, &record).unwrap();
+            let problem = repaired
+                .replaced
+                .unwrap_or_else(|| panic!("{kind}: not replaced"));
+            assert!(problem.contains(said), "{kind}: {problem}");
+            assert_eq!(
+                read_generation(&root, &record.digest).unwrap(),
+                record,
+                "{kind}"
+            );
+            assert_eq!(
+                fs::read(&repaired.exe).unwrap(),
+                b"a test executable",
+                "{kind}"
+            );
+            assert!(strays(&root).is_empty(), "{kind}: {:?}", strays(&root));
+        }
+    }
+
+    /// The check that decides on a repair never writes to a generation that
+    /// verifies: bytes, write times and change times stay as they were.
+    #[test]
+    fn a_healthy_generation_is_left_byte_for_byte_alone() {
+        let (_temp, source, root, record) = generation_setup(b"a test executable");
+        let _lock = FileLock::acquire(&root.join("publish.lock")).unwrap();
+        publish_generation(&root, &source, &record).unwrap();
+        let directory = root.join("generations").join(&record.digest);
+        let before = snapshot(&directory);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        for _ in 0..3 {
+            assert!(
+                publish_generation(&root, &source, &record)
+                    .unwrap()
+                    .replaced
+                    .is_none()
+            );
+        }
+        assert_eq!(snapshot(&directory), before);
+        assert!(strays(&root).is_empty());
+    }
+
+    /// A stage or a replaced generation left by a crash is removed by the
+    /// next publication, which holds the lock every publication holds.
+    #[test]
+    fn strays_left_by_a_crash_are_swept() {
+        let (_temp, source, root, record) = generation_setup(b"a test executable");
+        let generations = root.join("generations");
+        fs::create_dir_all(generations.join(".publish-left").join("sub")).unwrap();
+        fs::write(
+            generations.join(".publish-left").join(binary_name()),
+            b"half",
+        )
+        .unwrap();
+        fs::create_dir_all(generations.join(".replaced-left").join(&record.digest)).unwrap();
+        fs::write(generations.join(".publish-file"), b"x").unwrap();
+        let _lock = FileLock::acquire(&root.join("publish.lock")).unwrap();
+        publish_generation(&root, &source, &record).unwrap();
+        assert!(strays(&root).is_empty(), "{:?}", strays(&root));
+    }
+
+    /// Two repairs at once: the lock lets one replace the damaged generation,
+    /// and the other finds it verified and changes nothing.
+    #[test]
+    fn concurrent_repairs_replace_once() {
+        let (_temp, source, root, record) = generation_setup(b"a test executable");
+        {
+            let _lock = FileLock::acquire(&root.join("publish.lock")).unwrap();
+            let published = publish_generation(&root, &source, &record).unwrap();
+            fs::write(&published.exe, b"corrupt").unwrap();
+        }
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles = (0..2)
+            .map(|_| {
+                let (root, source, record) = (root.clone(), source.clone(), record.clone());
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let _lock = FileLock::acquire(&root.join("publish.lock")).unwrap();
+                    publish_generation(&root, &source, &record)
+                        .unwrap()
+                        .replaced
+                        .is_some()
+                })
+            })
+            .collect::<Vec<_>>();
+        let replaced = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .filter(|replaced| *replaced)
+            .count();
+        assert_eq!(replaced, 1);
+        assert_eq!(read_generation(&root, &record.digest).unwrap(), record);
+        assert!(strays(&root).is_empty());
+    }
+
+    /// A file that cannot be read just now (a scanner holding it with no
+    /// sharing) is not damage: the publication fails and changes nothing.
+    /// A damaged executable that something holds open without delete
+    /// sharing cannot be moved aside: the publication fails, says nothing
+    /// was changed, and leaves the damaged generation and no stage.
+    #[cfg(windows)]
+    #[test]
+    fn a_generation_held_without_sharing_is_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_temp, source, root, record) = generation_setup(b"a test executable");
+        let _lock = FileLock::acquire(&root.join("publish.lock")).unwrap();
+        let published = publish_generation(&root, &source, &record).unwrap();
+        let directory = root.join("generations").join(&record.digest);
+
+        // Healthy, but unreadable now: an error, and nothing moved.
+        let before = snapshot(&directory);
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(directory.join("manifest.json"))
+            .unwrap();
+        let error = publish_generation(&root, &source, &record).unwrap_err();
+        assert!(!is_damage(&error), "{error:#}");
+        drop(held);
+        assert_eq!(snapshot(&directory), before);
+        assert!(strays(&root).is_empty(), "{:?}", strays(&root));
+
+        // Damaged, and held open for reading only (FILE_SHARE_READ).
+        fs::write(&published.exe, b"corrupt").unwrap();
+        let before = snapshot(&directory);
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&published.exe)
+            .unwrap();
+        let error = publish_generation(&root, &source, &record).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("nothing was changed"),
+            "{error:#}"
+        );
+        drop(held);
+        assert_eq!(snapshot(&directory), before);
+        assert!(strays(&root).is_empty(), "{:?}", strays(&root));
+        // Once it is let go, the same call repairs it.
+        let repaired = publish_generation(&root, &source, &record).unwrap();
+        assert!(repaired.replaced.is_some());
+        assert_eq!(fs::read(&repaired.exe).unwrap(), b"a test executable");
+    }
+
+    #[test]
+    fn only_content_problems_count_as_damage() {
+        let missing = anyhow::Error::new(io::Error::from(io::ErrorKind::NotFound)).context("x");
+        assert!(is_damage(&missing));
+        assert!(is_damage(&anyhow::anyhow!(
+            "generation executable checksum mismatch"
+        )));
+        let denied =
+            anyhow::Error::new(io::Error::from(io::ErrorKind::PermissionDenied)).context("x");
+        assert!(!is_damage(&denied));
+    }
+
+    /// The command words dispatch reads, before clap: options and their
+    /// values are skipped.
+    #[test]
+    fn command_words_skip_options_and_their_values() {
+        let words = |line: &[&str]| {
+            let line: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+            command_words(&line)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(words(&["update", "--force"]), ["update"]);
+        assert_eq!(words(&["--config-dir", "update", "doctor"]), ["doctor"]);
+        assert_eq!(
+            words(&["--runtime", "x", "hub", "start", "y"]),
+            ["hub", "start"]
+        );
+        assert_eq!(words(&["--", "update"]), Vec::<String>::new());
+        assert_eq!(words(&["-p", "doctor"]), Vec::<String>::new());
     }
 }

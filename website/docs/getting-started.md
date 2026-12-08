@@ -217,6 +217,20 @@ rewrites, not against a program that can already write to the install
 directory: one that also restores every time stamp is caught by the next full
 hash, within a day, rather than by the next command.
 
+If the active generation is damaged (its executable changed, truncated or gone;
+its manifest gone, unreadable or disagreeing with the executable), other commands
+refuse to start and say what to run: `alc update`, or the installer again. Both
+`alc update` and `alc doctor` still run through the front in that state.
+Installing the same release (or a newer one) replaces a generation that fails its
+check with a complete, verified copy: the copy is staged beside it in full, then
+the damaged folder is renamed aside and the copy renamed into its place. A
+generation that passes its check is never touched, and the download is verified
+exactly as for any update. A process still running the damaged executable (a hub,
+a session) is not disturbed; the copy set aside is removed by a later update once
+nothing runs it. An update never downgrades: if the latest release is older than
+the damaged one, install that release with its installer or
+`alc update --from <its bundle> --offline`.
+
 Existing foreground/background/shared sessions and old hosts are not restarted
 or drained. New launches use their generation's hub/bridge. Runtime files are
 namespaced under `<config>/run/g/<shortid>`; legacy keeps `<config>/run`.
