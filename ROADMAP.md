@@ -16,6 +16,10 @@ given back once, just before the last piece of an answer that closes the connect
 WebSocket's closing frame or shutdown (closed by the page, by the hub when a session ends, on a
 missed pong or a stalled write), and before refusing a token, an unknown session, a full list
 budget or a bad origin. The list budget keeps its meaning. One test per kind fails without it.
+A thread that gave its place back early is still writing its last piece (up to 64 KiB, each write
+bounded by 30 s), so such threads have a bound of their own (`max_connections`, at least two);
+one that finds it full keeps its place until it ends, and connection threads stay bounded
+however a client reads (`clients_that_stall_on_the_last_piece_hold_a_bounded_number_of_threads`).
 Two `web_watch` tests that failed under load were the tests' own races, now closed: one took the
 first noticed change (the new folder) for the last (its file), the other let the watch's own
 thread notice a change before the test's check could.

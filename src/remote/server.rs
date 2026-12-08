@@ -606,6 +606,9 @@ struct Budget {
     connections: AtomicUsize,
     /// Open list sockets.
     lists: AtomicUsize,
+    /// Connections that gave their place back early and are still writing
+    /// their last piece or closing (`Place::give_back`).
+    closing: AtomicUsize,
     max: usize,
     /// For tests: how long a connection's thread waits before it gives its
     /// place back (`Place::give_back`). Stands in for a thread that is slow
@@ -613,6 +616,15 @@ struct Budget {
     /// client can see its connection end while the place is still held.
     #[cfg(test)]
     linger: Mutex<Duration>,
+    /// For tests: how long the last piece of a closing answer takes to
+    /// write (`send`). Stands in for a client that stops reading just
+    /// before the end, so a test can count the threads left writing.
+    #[cfg(test)]
+    last_write: Mutex<Duration>,
+    /// For tests: connection threads alive now, the most at once, and how
+    /// many have started.
+    #[cfg(test)]
+    threads: (AtomicUsize, AtomicUsize, AtomicUsize),
 }
 
 impl Budget {
@@ -620,15 +632,47 @@ impl Budget {
         Self {
             connections: AtomicUsize::new(0),
             lists: AtomicUsize::new(0),
+            closing: AtomicUsize::new(0),
             max,
             #[cfg(test)]
             linger: Mutex::new(Duration::ZERO),
+            #[cfg(test)]
+            last_write: Mutex::new(Duration::ZERO),
+            #[cfg(test)]
+            threads: (
+                AtomicUsize::new(0),
+                AtomicUsize::new(0),
+                AtomicUsize::new(0),
+            ),
         }
+    }
+
+    #[cfg(test)]
+    fn thread_started(&self) {
+        let now = self.threads.0.fetch_add(1, Ordering::AcqRel) + 1;
+        self.threads.1.fetch_max(now, Ordering::AcqRel);
+        self.threads.2.fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[cfg(test)]
+    fn thread_ended(&self) {
+        self.threads.0.fetch_sub(1, Ordering::AcqRel);
     }
 
     #[cfg(test)]
     fn linger(&self) {
         let pause = self.linger.lock().map_or(Duration::ZERO, |pause| *pause);
+        if !pause.is_zero() {
+            thread::sleep(pause);
+        }
+    }
+
+    #[cfg(test)]
+    fn last_write(&self) {
+        let pause = self
+            .last_write
+            .lock()
+            .map_or(Duration::ZERO, |pause| *pause);
         if !pause.is_zero() {
             thread::sleep(pause);
         }
@@ -648,17 +692,34 @@ impl Budget {
     fn room(&self) -> bool {
         self.connections.load(Ordering::Acquire) <= self.max / 2
     }
+
+    /// How many connections may be closing at once after giving their place
+    /// back: as many as the ordinary slots, and never fewer than two, so a
+    /// client asking again the moment its last answer ended never finds the
+    /// one before still counted.
+    fn closing_max(&self) -> usize {
+        self.max.max(2)
+    }
 }
 
 /// What one admitted connection holds in the `Budget`: an ordinary slot, or,
 /// once it is known to be a list socket, a place in the list budget instead.
 ///
-/// Given back exactly once, and before the client can see its connection
-/// end: just before the last piece of an answer that closes the connection
-/// (`send`), before a WebSocket's closing frame or shutdown (`drive`), and
-/// otherwise when it is dropped, which the connection's thread does before
-/// it closes the socket. A client that has its whole answer, or its close,
-/// and connects again at once is then never refused for the place it left.
+/// Given back before the client can see its connection end: just before the
+/// last piece of an answer that closes the connection (`send`), before a
+/// WebSocket's closing frame or shutdown (`drive`), and otherwise when it is
+/// dropped, which the connection's thread does before it closes the socket.
+/// A client that has its whole answer, or its close, and connects again at
+/// once is then not refused for the place it left.
+///
+/// Giving it back early leaves the thread alive without a place while it
+/// writes that last piece (at most `WRITE_CHUNK`, each write bounded by
+/// `WRITE_STALL`) and closes, so those threads count against a bound of
+/// their own: at most `Budget::closing_max` connections are ever past their
+/// place, and one that finds that bound full keeps its place until its
+/// thread ends. So connection threads never number more than
+/// `max_connections` ordinary, as many list sockets, and `closing_max` past
+/// their place, however a client reads or stops reading.
 struct Place<'a> {
     budget: &'a Budget,
     held: std::cell::Cell<Held>,
@@ -668,6 +729,8 @@ struct Place<'a> {
 enum Held {
     Slot,
     List,
+    /// Given back early; counted in `Budget::closing` until the thread ends.
+    Closing,
     Nothing,
 }
 
@@ -692,18 +755,32 @@ impl<'a> Place<'a> {
         true
     }
 
-    /// Gives back whatever is held. Called again, it does nothing.
+    /// Gives the place back ahead of the end the client will see, if fewer
+    /// than `Budget::closing_max` connections are already past theirs;
+    /// otherwise keeps it until the thread ends. Called again, it does
+    /// nothing more.
     fn give_back(&self) {
-        let held = self.held.replace(Held::Nothing);
-        if held == Held::Nothing {
+        let held = self.held.get();
+        if !matches!(held, Held::Slot | Held::List) {
             return;
         }
         #[cfg(test)]
         self.budget.linger();
+        if !take_slot(&self.budget.closing, self.budget.closing_max()) {
+            return;
+        }
+        self.free(held);
+        self.held.set(Held::Closing);
+    }
+
+    fn free(&self, held: Held) {
         match held {
             Held::Slot => self.budget.release(),
             Held::List => {
                 self.budget.lists.fetch_sub(1, Ordering::AcqRel);
+            }
+            Held::Closing => {
+                self.budget.closing.fetch_sub(1, Ordering::AcqRel);
             }
             Held::Nothing => {}
         }
@@ -712,7 +789,12 @@ impl<'a> Place<'a> {
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        self.give_back();
+        let held = self.held.replace(Held::Nothing);
+        #[cfg(test)]
+        if matches!(held, Held::Slot | Held::List) {
+            self.budget.linger();
+        }
+        self.free(held);
     }
 }
 
@@ -841,6 +923,19 @@ impl Server {
         Arc::clone(&self.context.web_watch)
     }
 
+    #[cfg(test)]
+    fn serving(&self) -> Arc<Serving> {
+        Arc::clone(&self.context)
+    }
+
+    /// For tests: see `Budget::last_write`.
+    #[cfg(test)]
+    fn last_write_takes(&self, pause: Duration) {
+        if let Ok(mut last_write) = self.context.budget.last_write.lock() {
+            *last_write = pause;
+        }
+    }
+
     /// The handle a hub uses to change which names this server answers to
     /// while it runs.
     pub(crate) fn host_control(&self, config_dir: &std::path::Path) -> HostControl {
@@ -879,6 +974,8 @@ impl Server {
                             // Keep-alive only while the server has room to
                             // spare: an idle kept connection holds a slot, and
                             // a page's WebSocket must never be refused for one.
+                            #[cfg(test)]
+                            context.budget.thread_started();
                             let room = || context.budget.room();
                             let place = Place::admitted(&context.budget);
                             handle(&stream, &context, &place, &room);
@@ -887,6 +984,8 @@ impl Server {
                             // free (see `Place`). Usually given back already.
                             drop(place);
                             drop(stream);
+                            #[cfg(test)]
+                            context.budget.thread_ended();
                         });
                     if spawned.is_err() {
                         self.context.budget.release();
@@ -1727,6 +1826,9 @@ trait Reply {
     /// connection: whatever the connection holds is given back here, before
     /// the client has its whole answer (`Place`). A bare socket holds nothing.
     fn ending(&self) {}
+    /// For tests: see `Budget::last_write`.
+    #[cfg(test)]
+    fn slow_last_write(&self) {}
 }
 
 impl Reply for TcpStream {
@@ -1751,6 +1853,10 @@ impl Reply for Exchange<'_> {
     }
     fn ending(&self) {
         self.place.give_back();
+    }
+    #[cfg(test)]
+    fn slow_last_write(&self) {
+        self.place.budget.last_write();
     }
 }
 
@@ -1978,6 +2084,8 @@ fn send(out: &impl Reply, head: &Head<'_>, body: &[u8]) -> Result<()> {
         // gives the connection's place back first (`Place`).
         if pieces.peek().is_none() && !out.keep_alive() {
             out.ending();
+            #[cfg(test)]
+            out.slow_last_write();
         }
         stream.write_all(piece)?;
     }
@@ -2748,29 +2856,60 @@ mod tests {
         assert!(!take_slot(&AtomicUsize::new(0), 0));
 
         let budget = Budget::new(1);
+        // (ordinary, list, closing)
         let counts = || {
             (
                 budget.connections.load(Ordering::Acquire),
                 budget.lists.load(Ordering::Acquire),
+                budget.closing.load(Ordering::Acquire),
             )
         };
         assert!(budget.admit());
         assert!(!budget.admit(), "admitted past the limit");
         let list = Place::admitted(&budget);
         assert!(list.to_list(), "the list budget is empty");
-        assert_eq!(counts(), (0, 1));
+        assert_eq!(counts(), (0, 1, 0));
         assert!(budget.admit(), "the ordinary slot was not handed over");
         let refused = Place::admitted(&budget);
         assert!(!refused.to_list(), "a second list slot was taken");
-        assert_eq!(counts(), (1, 1), "a refusal changed the counts");
-        // Each gives back exactly what it holds, once.
+        assert_eq!(counts(), (1, 1, 0), "a refusal changed the counts");
+        // Given back early, once: the slot is free, the thread counted as
+        // closing until it ends.
         refused.give_back();
         refused.give_back();
-        assert_eq!(counts(), (0, 1));
+        assert_eq!(counts(), (0, 1, 1));
         drop(refused);
-        assert_eq!(counts(), (0, 1));
+        assert_eq!(counts(), (0, 1, 0));
+        list.give_back();
+        assert_eq!(counts(), (0, 0, 1));
         drop(list);
-        assert_eq!(counts(), (0, 0));
+        assert_eq!(counts(), (0, 0, 0));
+
+        // No more than `closing_max` past their place at once: the next one
+        // keeps its slot until it ends.
+        let budget = Budget::new(1);
+        assert_eq!(budget.closing_max(), 2);
+        let mut past = Vec::new();
+        for _ in 0..2 {
+            assert!(budget.admit());
+            let place = Place::admitted(&budget);
+            place.give_back();
+            past.push(place);
+        }
+        assert!(budget.admit());
+        let kept = Place::admitted(&budget);
+        kept.give_back();
+        assert_eq!(
+            budget.connections.load(Ordering::Acquire),
+            1,
+            "given back past the bound"
+        );
+        assert_eq!(budget.closing.load(Ordering::Acquire), 2);
+        assert!(!budget.admit(), "the kept slot was free");
+        drop(past);
+        drop(kept);
+        assert_eq!(budget.connections.load(Ordering::Acquire), 0);
+        assert_eq!(budget.closing.load(Ordering::Acquire), 0);
     }
 
     #[test]
@@ -3958,6 +4097,76 @@ mod tests {
         until_closed(&mut stranger);
         let mut page = list_socket(address, OPERATOR);
         next_list(&mut page);
+    }
+
+    /// Giving a place back early leaves the thread alive while it writes the
+    /// last piece, which a client that stops reading just before the end
+    /// can make take up to `WRITE_STALL`. Those threads have a bound of
+    /// their own: with room for one connection, clients that all stall on
+    /// their last piece hold at most one thread per ordinary slot plus
+    /// `closing_max`, however many of them ask (the stalled write stands in
+    /// as `Budget::last_write`).
+    #[test]
+    fn clients_that_stall_on_the_last_piece_hold_a_bounded_number_of_threads() {
+        let secrets = Secrets {
+            ctl: "ctl-token-for-tests-only-0000".to_owned(),
+            operator: OPERATOR.to_owned(),
+            viewer: VIEWER.to_owned(),
+        };
+        let settings = RemoteSettings {
+            port: 0,
+            max_connections: 1,
+            ..RemoteSettings::default()
+        };
+        let config = tempfile::tempdir().unwrap();
+        let server = Server::bind(config.path(), &settings, &secrets, false).unwrap();
+        let address = server.address();
+        let serving = server.serving();
+        server.last_write_takes(Duration::from_secs(2));
+        server.serve();
+
+        let budget = &serving.budget;
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // Each client asks once the ordinary slot is free again, so every
+        // one is admitted: whether it then leaves a thread behind is the
+        // bound's to decide, not the accept loop's.
+        let mut clients = Vec::new();
+        for _ in 0..8 {
+            until("a free slot", &|| {
+                budget.connections.load(Ordering::Acquire) == 0
+            });
+            let started = budget.threads.2.load(Ordering::Acquire);
+            let client = thread::spawn(move || asked(address, OPERATOR));
+            until("the client to be admitted", &|| {
+                client.is_finished() || budget.threads.2.load(Ordering::Acquire) > started
+            });
+            clients.push(client);
+        }
+        let answers: Vec<String> = clients.into_iter().map(|c| c.join().unwrap()).collect();
+        let answered = answers.iter().filter(|a| a.as_str() == ANSWERED).count();
+        // One ordinary slot, and two past their place (`closing_max` is
+        // never fewer than two).
+        let bound = 3;
+        let peak = serving.budget.threads.1.load(Ordering::Acquire);
+        assert!(
+            peak <= bound,
+            "{peak} connection threads at once, past {bound}: {answers:?}"
+        );
+        assert!(answered >= 1, "{answers:?}");
+        // Once they have ended, nothing is still counted.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while serving.budget.threads.0.load(Ordering::Acquire) > 0 {
+            assert!(Instant::now() < deadline, "a connection thread never ended");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(serving.budget.connections.load(Ordering::Acquire), 0);
+        assert_eq!(serving.budget.closing.load(Ordering::Acquire), 0);
     }
 
     /// A list socket's handshake, sent by hand, and what came back.
