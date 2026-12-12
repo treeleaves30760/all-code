@@ -8,6 +8,7 @@ keywords:
   - claude code with gpt
   - codex subscription
   - chatgpt plan coding agent
+  - gpt-6.3-astra
   - gpt-6.2-sol
   - gpt-6.2-astra
   - gpt-6.1-terra
@@ -55,8 +56,9 @@ Claude Code 會把這幾個列進它自己的 `/model` 選單：
 
 | 模型 | 適合的情境 | Codex 預設強度 |
 | --- | --- | --- |
-| `gpt-6.2-sol` | GPT-6.2 Sol。快速、適合寫程式與日常工作的首選，建議從這個開始 | `low` |
-| `gpt-6.2-astra` | GPT-6.2 Astra。能力最強，適合複雜的程式與專業工作 | `low` |
+| `gpt-6.3-astra` | GPT-6.3 Astra。能力最強、也最懂你的意思，建議從這個開始 | `medium` |
+| `gpt-6.2-sol` | GPT-6.2 Sol。快速、適合寫程式與日常工作，有 500K 視窗 | `low` |
+| `gpt-6.2-astra` | 上一代，複雜的程式與專業工作 | `low` |
 | `gpt-6.1-terra` | GPT-6.1 Terra。有效率，擅長視覺理解與 computer use，同樣有 500K 視窗 | `low` |
 | `gpt-6.1-sol` | 上一代，寫程式與日常工作，有 500K 視窗 | `low` |
 | `gpt-6-astra` | 上一代，複雜的程式與專業工作 | `medium` |
@@ -65,7 +67,7 @@ Claude Code 會把這幾個列進它自己的 `/model` 選單：
 | `gpt-6-luna` | GPT-6。快、最便宜，適合快速修正與大量的例行工作 | `medium` |
 
 上游的最新細節可參考 OpenAI 的
-[GPT-6.2 Sol 說明](https://developers.openai.com/api/docs/models/gpt-6.2-sol)與
+[GPT-6.3 Astra 說明](https://developers.openai.com/api/docs/models/gpt-6.3-astra)與
 [GPT-6 Luna 說明](https://developers.openai.com/api/docs/models/gpt-6-luna)。
 
 橋接本身不保留任何允許清單：收到什麼 slug 就往上游送，由 chatgpt.com 決定，
@@ -78,7 +80,7 @@ Claude Code 會把這幾個列進它自己的 `/model` 選單：
 選單列出上面這些，以及同步時新增的模型。Claude Code 所有的別名 —— `opus`、
 `sonnet`、`haiku`、`fable`、`best`、`opusplan` —— 都會落在 Codex 模型上，而
 指名完整名稱的 Claude 模型，則由同一級的 Codex 模型來回答。`opus` 與 `fable`
-使用 GPT-6.2 Sol；`haiku` 與 small-fast 工作維持 GPT-6 Luna；`sonnet` 跟著
+使用 GPT-6.3 Astra；`haiku` 與 small-fast 工作維持 GPT-6 Luna；`sonnet` 跟著
 session 的起始模型。Claude Code 自己的背景工作也走同一條路，所以一個標題或
 一份摘要花掉的是 Codex 的額度，而不是一個送去 Anthropic
 的請求。[背景
@@ -95,10 +97,14 @@ session](./background-sessions.md#每一個-claude-模型都變成-codex-模型)
 則不行。alc 會在啟動時把它降到 `max` 並明說，而不是讓請求在 session 進行到一半
 才被拒絕。
 
+GPT-6.3 Astra 在 Codex 裡另外列出 `persistent`，用於長時間執行的工作。原生的
+`alc codex` 執行的是 Codex 本身，所以 Codex 自己的 `/model` 選單仍然提供它；alc
+自己的選單不提供，橋接則停在 `max`。
+
 ## Context window
 
 每個模型一開始用的是 Codex 自己給它的 window：GPT-6.2 Sol、GPT-6.1 Sol 與
-GPT-6.1 Terra 是 500K token，其他模型（包括 GPT-6.2 Astra）是 272K。它們每一個都能用到 872K，`--context max` 就是要這個：
+GPT-6.1 Terra 是 500K token，其他模型（包括 GPT-6.3 Astra）是 272K。它們每一個都能用到 872K，`--context max` 就是要這個：
 
 ```sh
 alc --codex claude --context max         # 只有這一次
@@ -119,12 +125,12 @@ profile 的選擇會套用到橋接上的每一個 agent，不只 Claude Code。
 
 ## 換一個起點
 
-沒有設定過的 session 會以 GPT-6.2 Sol、`low` 強度啟動。你已在 alc profile 或
+沒有設定過的 session 會以 GPT-6.3 Astra、`medium` 強度啟動。你已在 alc profile 或
 Codex 設定裡選好的模型與強度仍然優先。
 
 ```sh
 alc --codex claude --model gpt-6-luna --effort low
-alc --codex claude --model gpt-6.2-astra --effort low --save
+alc --codex claude --model gpt-6.2-sol --effort low --save
 alc --codex claude --context max --save
 ```
 
@@ -165,9 +171,10 @@ session 執行期間，還會在自己的設定目錄底下留一份小紀錄，
 `codex debug models`，而執行檔內建的那份清單是兩者都不能低於的底線：同步回來的
 清單只能新增模型，不能拿掉。同步每天一次，Codex 一升級就會立刻再同步一次。
 
-alc 宣告的 Codex client 版本至少是 `0.173.0`，也就是擷取內建模型目錄時所用的
+alc 宣告的 Codex client 版本至少是 `0.177.3`，也就是擷取內建模型目錄時所用的
 client 版本；已安裝的版本更新時，則使用那個版本。這是 alc 告訴 chatgpt.com 的
-版本，不是 alc 支援的最舊 Codex CLI；後者是 `0.171.0`
+版本；從 3.6.0 起，它也是 alc 支援的最舊 Codex CLI（`0.177.3`，第一個自己的
+模型清單就有 GPT-6.3 Astra 的版本）
 （[Agents](./agents.md#codex-cli)）。這個運作上的版本底線，與上游
 模型那一列實際填的 `minimal_client_version` 值 `0.153.0` 是兩件事；不必只為了
 看見內建的模型就升級 Codex。

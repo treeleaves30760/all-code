@@ -380,11 +380,11 @@ Outside the TUI, `alc remote auto-share on` sets the same thing and `alc remote
 status` reports it. A row reading `on (inactive)` means sharing itself is off:
 run `alc remote on`.
 
-## `alc supports Codex 0.171.0 or newer`
+## `alc supports Codex 0.177.3 or newer`
 
 `alc doctor` marks the **codex** row with a warning when the installed Codex
 CLI is older than the oldest release alc supports:
-`` (0.170.0) · alc supports Codex 0.171.0 or newer · run `codex update` ``.
+`` (0.177.2) · alc supports Codex 0.177.3 or newer · run `codex update` ``.
 alc follows Codex forward as it adds models instead of keeping old releases
 working, so the fix is to upgrade: `codex update`. Nothing is refused: an older
 Codex still launches, and the row does not count as an issue in the summary.
@@ -446,7 +446,7 @@ kind.
 
 `alc doctor` reports the environment and credential paths, all nine agent
 binaries (with Codex's version, and a warning when it is older than the
-[minimum alc supports](#alc-supports-codex-01710-or-newer)), every provider profile against all nine agents, the resolved
+[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all nine agents, the resolved
 per-agent defaults, a leftover GPT model pinned in `~/.claude/settings.json`,
 the Codex bridge's model, effort, context choice and `codex login` state, and
 the Antigravity CLI: agy's binary, the profile, the model source, a line on how

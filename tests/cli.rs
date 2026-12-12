@@ -912,20 +912,20 @@ fn doctor_codex_row(temp: &tempfile::TempDir, stub: &std::path::Path) -> (String
 #[test]
 fn doctor_warns_about_a_codex_older_than_the_minimum_and_launching_it_still_works() {
     let temp = tempfile::tempdir().unwrap();
-    let minimum = "0.171.0";
+    let minimum = "0.177.3";
 
-    let older = stub_codex(&temp.path().join("older"), Some("0.170.0"));
+    let older = stub_codex(&temp.path().join("older"), Some("0.177.2"));
     let (row, older_exit) = doctor_codex_row(&temp, &older);
     assert!(
         row.ends_with(&format!(
-            "{}  (0.170.0) · alc supports Codex {minimum} or newer · run `codex update`",
+            "{}  (0.177.2) · alc supports Codex {minimum} or newer · run `codex update`",
             older.display()
         )),
         "{row}"
     );
     assert!(row.trim_start().starts_with('!'), "{row}");
 
-    for version in [minimum, "0.174.0", "0.171.0-alpha.1"] {
+    for version in [minimum, "0.178.0", "0.177.3-alpha.1"] {
         let stub = stub_codex(&temp.path().join(version), Some(version));
         let (row, exit) = doctor_codex_row(&temp, &stub);
         let expected = if version.contains('-') {
@@ -1690,7 +1690,7 @@ fn agy_runs_on_the_codex_login_through_the_bridge() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "command: agy --model gpt-6.2-sol-",
+            "command: agy --model gpt-6.3-astra-",
         ))
         .stdout(predicate::str::contains("adapter:"));
 }
@@ -1969,11 +1969,11 @@ fn context_can_be_chosen_for_one_run_and_saved() {
 }
 
 /// Nothing chosen anywhere - no model on the alc profile, none in the Codex
-/// config - starts Claude Code on GPT-6.1 Sol at its own default effort. The
+/// config - starts Claude Code on GPT-6.3 Astra at its own default effort. The
 /// Codex home is a fresh directory, so the developer's own
 /// `~/.codex/config.toml` cannot decide the answer.
 #[test]
-fn codex_to_claude_starts_on_gpt_6_2_sol_when_nothing_names_a_model() {
+fn codex_to_claude_starts_on_gpt_6_3_astra_when_nothing_names_a_model() {
     let temp = tempfile::tempdir().unwrap();
     let codex_home = tempfile::tempdir().unwrap();
     alc(&temp)
@@ -1981,8 +1981,8 @@ fn codex_to_claude_starts_on_gpt_6_2_sol_when_nothing_names_a_model() {
         .args(["--codex", "--dry-run", "claude"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("--model gpt-6.2-sol"))
-        .stdout(predicate::str::contains("--effort low"));
+        .stdout(predicate::str::contains("--model gpt-6.3-astra"))
+        .stdout(predicate::str::contains("--effort medium"));
 }
 
 /// A new `openai` profile starts on GPT-6.1 Sol at low effort; existing
@@ -2178,12 +2178,13 @@ fn a_cache_written_by_an_older_alc_cannot_hide_a_model_alc_ships() {
         .args(["--codex", "--dry-run", "claude"])
         .assert()
         .success()
+        .stdout(predicate::str::contains("\"model\":\"gpt-6.3-astra\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6.2-sol\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6.2-astra\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6-sol\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6-luna\""))
         .stdout(predicate::str::contains(
-            "catalog: gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra, gpt-6-sol, gpt-6-luna restored from the catalog alc ships",
+            "catalog: gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra, gpt-6-sol, gpt-6-luna restored from the catalog alc ships",
         ));
 }
 

@@ -109,7 +109,7 @@ error: Codex credentials were not found at ~/.codex/auth.json; run `codex login`
 error: 'claude' is not installed or not on PATH; install it first, then retry `alc claude`: cannot find binary path
 ```
 
-Claude Code 會以 `gpt-6.2-sol` 搭配 `low` 推理強度啟動 —— 或是你自己
+Claude Code 會以 `gpt-6.3-astra` 搭配 `medium` 推理強度啟動 —— 或是你自己
 `~/.codex/config.toml` 裡指定的那一組 —— 用的是該模型在 Codex 上真正的
 context window，而 `/model` 選單裡會列出每一個 GPT 模型。模型、推理強度
 分級，以及同一個登入上的其他 agent，都在 [Codex 橋接](./codex-to-claude.md)。
@@ -201,7 +201,7 @@ Windows 上啟動行程的成本高，因此入口會保持為目前啟用世代
 改，會在一天內的下一次完整雜湊被發現，而不是下一個指令。
 
 :::note
-以下行為已在 `main` 上，會隨 3.5.0 之後的下一個版本發布。3.5.0 及更早的版本遇到損毀
+以下行為從 3.6.0 開始提供。3.5.0 及更早的版本遇到損毀
 的安裝時，會停在 `generation executable checksum mismatch`；重新執行安裝程式即可修復。
 :::
 

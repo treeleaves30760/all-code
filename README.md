@@ -37,9 +37,9 @@ PATH — it launches coding agents, it does not bundle them — and no API key.
 
 ## Claude Code on your Codex/ChatGPT plan
 
-Claude Code starts on `gpt-6.2-sol` at `low` effort — or on whatever your own
+Claude Code starts on `gpt-6.3-astra` at `medium` effort — or on whatever your own
 `~/.codex/config.toml` names — on the model's real Codex context window (500K
-for GPT-6.2 Sol, GPT-6.1 Sol and Terra, 272K for the others, GPT-6.2 Astra included), with every GPT model Codex serves in its
+for GPT-6.2 Sol, GPT-6.1 Sol and Terra, 272K for the others, GPT-6.3 Astra included), with every GPT model Codex serves in its
 own `/model` picker. Every Claude alias lands on a Codex model, so no request
 reaches a Claude model. Your plain `claude` still reaches Anthropic afterwards:
 alc puts back the default model the picker writes to `~/.claude/settings.json`,
@@ -56,7 +56,7 @@ The same `codex login` drives every agent alc launches, with no second key.
 Claude Code switches models mid-session; OpenCode, Pi, Copilot CLI, Goose, Qwen
 Code and Kimi Code CLI pick one at launch.
 
-alc supports Codex CLI **0.171.0 or newer** and follows Codex forward as it adds
+alc supports Codex CLI **0.177.3 or newer** and follows Codex forward as it adds
 models, rather than keeping older releases working: `codex update` upgrades it.
 `alc doctor` warns when the installed Codex is older; launching it still works.
 

@@ -8,6 +8,7 @@ keywords:
   - claude code with gpt
   - codex subscription
   - chatgpt plan coding agent
+  - gpt-6.3-astra
   - gpt-6.2-sol
   - gpt-6.2-astra
   - gpt-6.1-terra
@@ -57,8 +58,9 @@ Claude Code lists these in its own `/model` picker:
 
 | Model | Use case | Codex default effort |
 | --- | --- | --- |
-| `gpt-6.2-sol` | GPT-6.2 Sol. Fast, go-to model for coding and everyday work; recommended starting point | `low` |
-| `gpt-6.2-astra` | GPT-6.2 Astra. The most capable model, for complex coding and professional work | `low` |
+| `gpt-6.3-astra` | GPT-6.3 Astra. The most capable and intuitive model; recommended starting point | `medium` |
+| `gpt-6.2-sol` | GPT-6.2 Sol. Fast, go-to model for coding and everyday work, with the 500K window | `low` |
+| `gpt-6.2-astra` | Previous generation; complex coding and professional work | `low` |
 | `gpt-6.1-terra` | GPT-6.1 Terra. Efficient; strong at visual understanding and computer use, with the 500K window | `low` |
 | `gpt-6.1-sol` | Previous generation; coding and everyday work, with the 500K window | `low` |
 | `gpt-6-astra` | Previous generation; complex coding and professional work | `medium` |
@@ -66,7 +68,7 @@ Claude Code lists these in its own `/model` picker:
 | `gpt-5.6-luna` | Previous generation; fast, affordable work | `medium` |
 | `gpt-6-luna` | GPT-6. Fast and the cheapest; quick fixes and high-volume work | `medium` |
 
-See OpenAI's [GPT-6.2 Sol reference](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+See OpenAI's [GPT-6.3 Astra reference](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
 and [GPT-6 Luna reference](https://developers.openai.com/api/docs/models/gpt-6-luna)
 for current upstream details.
 
@@ -81,7 +83,7 @@ Under `alc --codex claude` no request reaches a Claude model: the `/model`
 picker lists these, plus any models discovery adds. Every alias Claude
 Code has — `opus`, `sonnet`, `haiku`, `fable`, `best`, `opusplan` — lands on a
 Codex model, and a Claude model named in full is answered by the same tier.
-`opus` and `fable` use GPT-6.2 Sol; `haiku` and small-fast work stay on GPT-6 Luna;
+`opus` and `fable` use GPT-6.3 Astra; `haiku` and small-fast work stay on GPT-6 Luna;
 `sonnet` follows the session's starting model.
 Claude Code's own background work goes the same way, so a title or a summary is
 Codex quota rather than a request to Anthropic. [Background
@@ -98,10 +100,14 @@ Every model but the two Lunas also offers `ultra`, which native `alc codex` can
 reach but the bridge cannot. alc clamps it to `max` and says so at launch,
 rather than letting the request be refused mid-session.
 
+GPT-6.3 Astra also lists `persistent` in Codex, for long-running tasks. Native
+`alc codex` runs Codex itself, so Codex's own `/model` picker still offers it;
+alc's own pickers do not, and the bridge stops at `max`.
+
 ## Context window
 
 Each model starts on the window Codex itself gives it: 500K tokens for GPT-6.2
-Sol, GPT-6.1 Sol and GPT-6.1 Terra, 272K for the others (GPT-6.2 Astra
+Sol, GPT-6.1 Sol and GPT-6.1 Terra, 272K for the others (GPT-6.3 Astra
 included). Every one of them can run with up to 872K, and
 `--context max` asks for that:
 
@@ -125,12 +131,12 @@ off a Codex provider.
 
 ## Starting somewhere else
 
-An unconfigured session starts on GPT-6.2 Sol at `low` effort. A model or effort
+An unconfigured session starts on GPT-6.3 Astra at `medium` effort. A model or effort
 you already selected on the alc profile or in your Codex config still wins.
 
 ```sh
 alc --codex claude --model gpt-6-luna --effort low
-alc --codex claude --model gpt-6.2-astra --effort low --save
+alc --codex claude --model gpt-6.2-sol --effort low --save
 alc --codex claude --context max --save
 ```
 
@@ -179,9 +185,10 @@ cannot happen, and the catalog bundled into the binary is a floor neither of
 them can drop below: a synced list may add models, never remove one. The sync
 runs once a day, and again as soon as Codex is upgraded.
 
-alc declares at least Codex client version `0.173.0`, the client the bundled
+alc declares at least Codex client version `0.177.3`, the client the bundled
 catalog was captured with, or your installed version if newer. It is what alc
-tells chatgpt.com, not the oldest Codex CLI alc supports, which is `0.171.0`
+tells chatgpt.com, and since 3.6.0 also the oldest Codex CLI alc supports
+(`0.177.3`, the first whose own catalog has GPT-6.3 Astra)
 ([Agents](./agents.md#codex-cli)). This operational
 floor is separate from the upstream model row's literal `minimal_client_version`
 of `0.153.0`; you do not need to upgrade Codex just to see the bundled model.

@@ -69,8 +69,8 @@ instead.
 Codex CLI is the one agent that never goes through the bridge: a `codex`-kind
 profile runs it directly on your native login.
 
-alc supports Codex CLI **0.171.0 or newer**, the first release whose own model
-list has GPT-6.2 Sol and Astra. alc follows Codex forward as it adds models
+alc supports Codex CLI **0.177.3 or newer**, the first release whose own model
+list has GPT-6.3 Astra. alc follows Codex forward as it adds models
 rather than keeping older releases working; `codex update` upgrades it. An older
 Codex still launches, and `alc doctor` marks its row with a warning that names
 both versions.
