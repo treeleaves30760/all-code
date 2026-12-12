@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(value["apiKey"], json!("alc"));
 
         let models = value["models"].as_array().expect("models array");
-        assert_eq!(models.len(), 8);
+        assert_eq!(models.len(), 9);
         for model in models {
             assert_eq!(model["reasoning"], json!(true));
             assert!(model["contextWindow"].is_u64());
@@ -532,6 +532,7 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "gpt-6.3-astra",
                 "gpt-6.2-sol",
                 "gpt-6.2-astra",
                 "gpt-6.1-terra",

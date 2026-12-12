@@ -368,6 +368,7 @@ fn codex_to_claude_lists_every_model_in_the_claude_picker() {
     assert_eq!(
         ids,
         [
+            "gpt-6.3-astra",
             "gpt-6.2-sol",
             "gpt-6.2-astra",
             "gpt-6.1-terra",
@@ -544,13 +545,13 @@ fn claude_aliases_map_onto_the_codex_model_tiers() {
     assert_eq!(value("ANTHROPIC_DEFAULT_SONNET_MODEL"), "gpt-5.6-terra");
     // `opus` and `fable` follow the catalog's most capable model, so a new
     // generation reaches the alias without another mapping to maintain.
-    assert_eq!(value("ANTHROPIC_DEFAULT_OPUS_MODEL"), "gpt-6.2-sol");
-    assert_eq!(value("ANTHROPIC_DEFAULT_FABLE_MODEL"), "gpt-6.2-sol");
+    assert_eq!(value("ANTHROPIC_DEFAULT_OPUS_MODEL"), "gpt-6.3-astra");
+    assert_eq!(value("ANTHROPIC_DEFAULT_FABLE_MODEL"), "gpt-6.3-astra");
     let route = spec.codex_route().expect("a Codex route");
     for (asked, served) in [
-        ("opus", "gpt-6.2-sol"),
-        ("claude-opus-5", "gpt-6.2-sol"),
-        ("fable", "gpt-6.2-sol"),
+        ("opus", "gpt-6.3-astra"),
+        ("claude-opus-5", "gpt-6.3-astra"),
+        ("fable", "gpt-6.3-astra"),
         ("sonnet", "gpt-5.6-terra"),
         ("claude-sonnet-5", "gpt-5.6-terra"),
         ("haiku", "gpt-6-luna"),

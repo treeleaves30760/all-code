@@ -344,11 +344,11 @@ bundle 裡的腳本；請為此平台取得新的已驗證 bundle。驗證失敗
 在 TUI 之外，`alc remote auto-share on` 設定的是同一個東西，`alc remote status`
 會回報它。某一列顯示 `on (inactive)`，代表共享本身是關的：請執行 `alc remote on`。
 
-## `alc supports Codex 0.171.0 or newer`
+## `alc supports Codex 0.177.3 or newer`
 
 已安裝的 Codex CLI 比 alc 支援的最舊版本還舊時，`alc doctor` 會在 **codex**
 那一列標出警告：
-`` (0.170.0) · alc supports Codex 0.171.0 or newer · run `codex update` ``。
+`` (0.177.2) · alc supports Codex 0.177.3 or newer · run `codex update` ``。
 alc 隨 Codex 為新模型更新而跟進，不為舊版保留相容，所以解法是升級：
 `codex update`。alc 不會拒絕：較舊的 Codex 仍然可以啟動，這一列也不算進摘要裡的
 問題。Codex 沒有印出版本，或印出 alc 讀不懂的版本時，這一列只顯示它找到的內容，
@@ -400,7 +400,7 @@ brew install --cask treeleaves30760/pairmux/pairmux      # macOS (or: brew upgra
 ## `alc doctor` 檢查哪些項目
 
 `alc doctor` 會回報環境與憑證路徑、全部九個 agent 的執行檔（包括 Codex 的版本；
-比 [alc 支援的最舊版本](#alc-supports-codex-01710-or-newer)還舊時會提出警告）、每個 provider
+比 [alc 支援的最舊版本](#alc-supports-codex-01773-or-newer)還舊時會提出警告）、每個 provider
 profile 對照全部九個 agent 的結果、解析後的各 agent 預設值、殘留在
 `~/.claude/settings.json` 裡被釘住的 GPT 模型、Codex 橋接的模型、推理強度、
 context window 選擇與 `codex login` 狀態，以及 Antigravity CLI：agy 執行檔、

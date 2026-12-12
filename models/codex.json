@@ -4,6 +4,22 @@
   "source": "built-in fallback",
   "models": [
     {
+      "id": "gpt-6.3-astra",
+      "name": "GPT-6.3 Astra",
+      "description": "Our most capable and intuitive model.",
+      "context_window": 272000,
+      "max_context_window": 872000,
+      "default_effort": "medium",
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ]
+    },
+    {
       "id": "gpt-6.2-sol",
       "name": "GPT-6.2 Sol",
       "description": "Fast, go-to model for coding and everyday work.",
@@ -22,7 +38,7 @@
     {
       "id": "gpt-6.2-astra",
       "name": "GPT-6.2 Astra",
-      "description": "Our most capable model for complex coding and professional work.",
+      "description": "Previous generation model for complex coding and professional work.",
       "context_window": 272000,
       "max_context_window": 872000,
       "default_effort": "low",

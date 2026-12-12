@@ -36,9 +36,9 @@ Windows PowerShell：`irm https://raw.githubusercontent.com/treeleaves30760/all-
 
 ## 用 Codex／ChatGPT 方案跑 Claude Code
 
-Claude Code 會以 `gpt-6.2-sol`、`low` 強度啟動 —— 或是你自己的
+Claude Code 會以 `gpt-6.3-astra`、`medium` 強度啟動 —— 或是你自己的
 `~/.codex/config.toml` 裡寫好的模型 —— 帶著該模型在 Codex 上真正的 context
-window（GPT-6.2 Sol、GPT-6.1 Sol 與 Terra 是 500K，其他模型——包括 GPT-6.2 Astra——是 272K），而且 Codex 提供的每個 GPT 模型
+window（GPT-6.2 Sol、GPT-6.1 Sol 與 Terra 是 500K，其他模型——包括 GPT-6.3 Astra——是 272K），而且 Codex 提供的每個 GPT 模型
 都會出現在它自己的 `/model` 選單裡。Claude 的每個別名都會落在 Codex 模型上，
 所以沒有任何請求會送到 Claude 模型。之後你直接跑 `claude`，還是會連到
 Anthropic：選單寫進 `~/.claude/settings.json` 的預設模型，alc 會放回去；就算
@@ -55,7 +55,7 @@ alc codex                                            # Codex CLI 本身，用它
 Code 可以在 session 進行中換模型；OpenCode、Pi、Copilot CLI、Goose、Qwen Code
 與 Kimi Code CLI 則在啟動時選定一個。
 
-alc 支援 Codex CLI **0.171.0 以上**的版本，並隨 Codex 為新模型更新而跟進，不為
+alc 支援 Codex CLI **0.177.3 以上**的版本，並隨 Codex 為新模型更新而跟進，不為
 舊版保留相容；升級只要 `codex update`。已安裝的 Codex 比這個版本舊時，
 `alc doctor` 會提出警告；仍然可以啟動。
 
