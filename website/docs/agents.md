@@ -194,7 +194,7 @@ agy signs in to Google itself, so alc has no endpoint, key or config file to
 hand it and touches none of agy's credentials. It runs on the `antigravity`
 profile the starter configuration ships, and alc sets only `--model` from that
 profile and, when the profile names one, `--effort`. agy's efforts are `low`,
-`medium`, `high`, `xhigh` and `max`; a profile set to `ultra` launches on `max`,
+`medium`, `high`, `xhigh` and `max`; a profile set to `ultra` or `persistent` launches on `max`,
 with a note saying so. A `--model` or `--effort` of your own after `alc agy` is
 forwarded as is, and alc then sends none of its own. agy lists wire ids only,
 so a bare family id on the profile (`claude-opus-5-5`) reaches agy as the wire
@@ -227,7 +227,7 @@ handles permissions.
 The bridge adds the Codex models to agy's own model list, one entry per
 reasoning effort (`gpt-6.2-sol-high`): agy's `/model` picker shows them as
 `GPT-6.2-Sol · Codex`, with agy's own effort slider from `low` to `max`, and
-Codex's `ultra` runs as `max`. Turns on a Codex model go to your `codex login`.
+Codex's `ultra` and `persistent` run as `max`. Turns on a Codex model go to your `codex login`.
 Everything else agy asks — its own Gemini, Claude and GPT-OSS models, login
 checks, quota, and helper turns such as titles and checkpoints — is relayed to
 Google unchanged, with the token agy itself sent; alc reads and keeps no agy

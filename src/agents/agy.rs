@@ -81,7 +81,7 @@ pub(crate) fn build(
         if clamped != effort {
             eprintln!(
                 "note: the Antigravity CLI tops out at 'max', so this session uses max rather \
-                 than ultra."
+                 than {effort}."
             );
         }
         spec.args.push("--effort".into());
@@ -108,10 +108,10 @@ fn build_on_bridge(
         .or(known.map(|option| option.default_effort))
         .unwrap_or(ReasoningEffort::Medium);
     let effort = clamp_for_agy(effort);
-    if plan.effort.is_some_and(|asked| asked != effort) {
+    if let Some(asked) = plan.effort.filter(|asked| *asked != effort) {
         eprintln!(
             "note: the Antigravity CLI tops out at 'max', so this session uses max rather than \
-             ultra."
+             {asked}."
         );
     }
     plan.effort = Some(effort);
@@ -155,12 +155,12 @@ pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgeP
     Ok(())
 }
 
-/// The loosest effort agy accepts. `ultra` is a Codex tier agy's
-/// `--effort` does not know, so a profile carrying it would have agy refuse
-/// the launch outright; `max` is the nearest thing it does run.
+/// The loosest effort agy accepts. `ultra` and `persistent` are Codex tiers
+/// agy's `--effort` does not know, so a profile carrying either would have
+/// agy refuse the launch outright; `max` is the nearest thing it does run.
 pub(crate) fn clamp_for_agy(effort: ReasoningEffort) -> ReasoningEffort {
     match effort {
-        ReasoningEffort::Ultra => ReasoningEffort::Max,
+        ReasoningEffort::Ultra | ReasoningEffort::Persistent => ReasoningEffort::Max,
         other => other,
     }
 }
@@ -319,10 +319,14 @@ mod tests {
     }
 
     #[test]
-    fn ultra_is_clamped_to_max_for_agy() {
+    fn ultra_and_persistent_are_clamped_to_max_for_agy() {
         assert_eq!(clamp_for_agy(ReasoningEffort::Ultra), ReasoningEffort::Max);
+        assert_eq!(
+            clamp_for_agy(ReasoningEffort::Persistent),
+            ReasoningEffort::Max
+        );
         for effort in ReasoningEffort::ALL {
-            if effort != ReasoningEffort::Ultra {
+            if !matches!(effort, ReasoningEffort::Ultra | ReasoningEffort::Persistent) {
                 assert_eq!(clamp_for_agy(effort), effort);
             }
         }

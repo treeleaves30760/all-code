@@ -780,8 +780,7 @@ mod tests {
     /// with client 0.177.3 - the answer that brought GPT-6.3 Astra.
     /// Only the per-model prompt text and fields alc never reads are gone.
     /// The rows no longer carry a `minimal_client_version`. GPT-6.3 Astra's
-    /// row lists a `persistent` effort alc does not model; the parser drops
-    /// it like any other unknown level.
+    /// row is the only one listing `persistent`.
     const CODEX_CURRENT: &str = r#"{"models":[
       {"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","description":"Our most capable and intuitive model.","context_window":272000,"max_context_window":872000,"default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],"visibility":"list","priority":1},
       {"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","description":"Fast, go-to model for coding and everyday work.","context_window":500000,"max_context_window":872000,"default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"}],"visibility":"list","priority":2},
@@ -953,9 +952,18 @@ mod tests {
         assert_eq!(astra.name, "GPT-6.3-Astra");
         assert_eq!(astra.priority, Some(1));
         assert_eq!(astra.default_effort, ReasoningEffort::Medium);
-        // chatgpt.com also lists a `persistent` level for it; alc models no
-        // such effort, so the row parses with the six it does.
+        // Every level alc models, `persistent` included: it is the one
+        // model chatgpt.com lists that level for.
         assert_eq!(astra.supported_efforts, ReasoningEffort::ALL);
+        assert!(
+            catalog
+                .models
+                .iter()
+                .filter(|model| model.id != "gpt-6.3-astra")
+                .all(|model| !model
+                    .supported_efforts
+                    .contains(&ReasoningEffort::Persistent))
+        );
         assert!(catalog.unreported.is_empty());
     }
 
@@ -993,8 +1001,8 @@ mod tests {
                 .unwrap()
                 .iter()
                 .map(|level| level["effort"].as_str().unwrap())
-                // Levels alc does not model (GPT-6.3 Astra's `persistent`)
-                // are dropped by the parser, so they are not compared.
+                // Levels alc does not model are dropped by the parser, so
+                // they are not compared.
                 .filter(|effort| effort.parse::<ReasoningEffort>().is_ok())
                 .collect();
             let offered: Vec<String> = model

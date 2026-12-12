@@ -178,7 +178,7 @@ claude mcp add agy -- alc mcp agy
 | `prompt` | Required. The task, complete on its own: agy sees nothing of the calling conversation. |
 | `mode` | `plan`, `accept-edits` or `auto`. `plan` reads and plans without editing. Omitted, agy uses its own default, which edits files. |
 | `model` | An agy model id, as `agy models` lists them, such as `gemini-3.8-flash-low`. Omitted, the antigravity profile's model; a bare family id becomes its wire id for the effort. |
-| `effort` | `low`, `medium`, `high`, `xhigh` or `max`. Omitted, the antigravity profile's; `ultra` runs as `max`. |
+| `effort` | `low`, `medium`, `high`, `xhigh` or `max`. Omitted, the antigravity profile's; `ultra` and `persistent` run as `max`. |
 | `conversation_id` | Continue an earlier agy conversation (passed as `agy --conversation`). |
 
 Calls run concurrently. Progress notifications report agy's steps

@@ -32,7 +32,10 @@ pub struct PickerApp {
     stage: Stage,
     model_selected: usize,
     initial_model_selected: Option<usize>,
-    effort_selected: usize,
+    /// The effort under the cursor. Kept as a value rather than a row: the
+    /// rows on offer change with the model (only GPT-6.3 Astra lists
+    /// `persistent`, the Lunas stop at `max`).
+    effort: ReasoningEffort,
     choose_model: bool,
     choose_effort: bool,
     fixed_model: String,
@@ -50,26 +53,67 @@ impl PickerApp {
         // taught about a new model, and the last copy of that mistake is the
         // reason this whole catalog was rebuilt.
         let model_selected = initial_model_selected.unwrap_or(0);
-        let effort_selected = ReasoningEffort::ALL
-            .iter()
-            .position(|effort| *effort == request.effort)
-            .unwrap_or(1);
         let stage = if request.choose_model {
             Stage::Model
         } else {
             Stage::Effort
         };
-        Self {
+        let mut app = Self {
             catalog,
             stage,
             model_selected,
             initial_model_selected,
-            effort_selected,
+            effort: request.effort,
             choose_model: request.choose_model,
             choose_effort: request.choose_effort,
             fixed_model: request.model,
             result: None,
+        };
+        if app.stage == Stage::Effort {
+            app.settle_effort();
         }
+        app
+    }
+
+    /// The efforts offered for the selected model, in alc's order: the ones
+    /// its catalog entry lists, or every effort for a model the catalog does
+    /// not know (its provider decides, not alc).
+    fn efforts(&self) -> Vec<ReasoningEffort> {
+        match self.selected_model() {
+            Some(model) if !model.supported_efforts.is_empty() => ReasoningEffort::ALL
+                .into_iter()
+                .filter(|effort| model.supported_efforts.contains(effort))
+                .collect(),
+            _ => ReasoningEffort::ALL.to_vec(),
+        }
+    }
+
+    fn effort_index(&self) -> usize {
+        self.efforts()
+            .iter()
+            .position(|effort| *effort == self.effort)
+            .unwrap_or(0)
+    }
+
+    /// Moves the cursor onto an effort the selected model offers: its own
+    /// default, else medium, else the first one listed. A saved effort the
+    /// model does not serve would otherwise be returned without ever having
+    /// been on screen.
+    fn settle_effort(&mut self) {
+        let efforts = self.efforts();
+        if efforts.contains(&self.effort) {
+            return;
+        }
+        let default = self.selected_model().map(|model| model.default_effort);
+        self.effort = default
+            .filter(|effort| efforts.contains(effort))
+            .or_else(|| {
+                efforts
+                    .contains(&ReasoningEffort::Medium)
+                    .then_some(ReasoningEffort::Medium)
+            })
+            .or_else(|| efforts.first().copied())
+            .unwrap_or(ReasoningEffort::Medium);
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
@@ -97,19 +141,33 @@ impl PickerApp {
     }
 
     fn move_selected(&mut self, delta: isize) {
-        let (selected, length) = match self.stage {
-            Stage::Model => (&mut self.model_selected, self.catalog.models.len()),
-            Stage::Effort => (&mut self.effort_selected, ReasoningEffort::ALL.len()),
-        };
-        if length > 0 {
-            *selected = (*selected as isize + delta).rem_euclid(length as isize) as usize;
+        match self.stage {
+            Stage::Model => {
+                let length = self.catalog.models.len();
+                if length > 0 {
+                    self.model_selected =
+                        (self.model_selected as isize + delta).rem_euclid(length as isize) as usize;
+                }
+            }
+            Stage::Effort => {
+                let efforts = self.efforts();
+                if !efforts.is_empty() {
+                    let next =
+                        (self.effort_index() as isize + delta).rem_euclid(efforts.len() as isize);
+                    self.effort = efforts[next as usize];
+                }
+            }
         }
     }
 
     fn select_index(&mut self, index: usize) {
         match self.stage {
             Stage::Model if index < self.catalog.models.len() => self.model_selected = index,
-            Stage::Effort if index < ReasoningEffort::ALL.len() => self.effort_selected = index,
+            Stage::Effort => {
+                if let Some(effort) = self.efforts().get(index) {
+                    self.effort = *effort;
+                }
+            }
             _ => {}
         }
     }
@@ -118,12 +176,10 @@ impl PickerApp {
         if self.stage == Stage::Model && self.choose_effort {
             if self.initial_model_selected != Some(self.model_selected)
                 && let Some(model) = self.selected_model()
-                && let Some(index) = ReasoningEffort::ALL
-                    .iter()
-                    .position(|effort| *effort == model.default_effort)
             {
-                self.effort_selected = index;
+                self.effort = model.default_effort;
             }
+            self.settle_effort();
             self.stage = Stage::Effort;
             return;
         }
@@ -134,7 +190,7 @@ impl PickerApp {
         };
         self.result = Some(Some(RuntimeSelection {
             model,
-            effort: ReasoningEffort::ALL[self.effort_selected],
+            effort: self.effort,
         }));
     }
 
@@ -199,7 +255,7 @@ pub fn draw(frame: &mut ratatui::Frame, app: &PickerApp) {
     } else {
         &app.fixed_model
     };
-    let effort = ReasoningEffort::ALL[app.effort_selected];
+    let effort = app.effort;
     let footer = Paragraph::new(vec![
         Line::from(format!(" Default: {model} / {effort}")),
         Line::from(" Enter: confirm    Esc: back/cancel"),
@@ -291,11 +347,12 @@ fn draw_efforts(frame: &mut ratatui::Frame, app: &PickerApp, area: Rect) {
     let recommended_effort = app
         .selected_model()
         .map_or(ReasoningEffort::Medium, |model| model.default_effort);
-    let items = ReasoningEffort::ALL
-        .iter()
+    let items = app
+        .efforts()
+        .into_iter()
         .enumerate()
         .map(|(index, effort)| {
-            let recommended = (*effort == recommended_effort).then_some("  [recommended]");
+            let recommended = (effort == recommended_effort).then_some("  [recommended]");
             ListItem::new(format!(
                 "{}. {}{}",
                 index + 1,
@@ -315,10 +372,10 @@ fn draw_efforts(frame: &mut ratatui::Frame, app: &PickerApp, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         )
         .highlight_symbol("> ");
-    let mut state = ListState::default().with_selected(Some(app.effort_selected));
+    let mut state = ListState::default().with_selected(Some(app.effort_index()));
     frame.render_stateful_widget(list, columns[0], &mut state);
 
-    let effort = ReasoningEffort::ALL[app.effort_selected];
+    let effort = app.effort;
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(Span::styled(
@@ -368,6 +425,9 @@ fn effort_description(effort: ReasoningEffort) -> &'static str {
         ReasoningEffort::Max => "Maximum depth for the hardest tasks; slowest and most expensive.",
         ReasoningEffort::Ultra => {
             "Maximum depth with automatic task delegation. Native Codex only."
+        }
+        ReasoningEffort::Persistent => {
+            "Keeps working on long-running tasks for hours, past its first answer. Native Codex only."
         }
     }
 }
@@ -469,10 +529,7 @@ mod tests {
         assert!(rendered(&app).contains("starting point"));
         assert!(!beginner_model_hint("gpt-6-sol").contains("starting point"));
         app.advance();
-        assert_eq!(
-            ReasoningEffort::ALL[app.effort_selected],
-            ReasoningEffort::Medium
-        );
+        assert_eq!(app.effort, ReasoningEffort::Medium);
         let screen = rendered(&app);
         assert!(
             screen.contains("2. medium  [recommended]"),
@@ -542,22 +599,80 @@ mod tests {
         );
     }
 
+    /// The rows are the model's own efforts: `persistent` only where the
+    /// catalog lists it, and no `ultra` on a Luna, which would only be
+    /// refused once the session started.
     #[test]
-    fn the_effort_screen_shows_every_level() {
+    fn the_effort_screen_shows_the_models_own_levels() {
+        for model in ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"] {
+            let catalog = ModelCatalog::built_in();
+            let supported = catalog.find(model).unwrap().supported_efforts.clone();
+            let mut app = PickerApp::new(
+                catalog,
+                PickerRequest {
+                    model: model.into(),
+                    effort: ReasoningEffort::Medium,
+                    choose_model: true,
+                    choose_effort: true,
+                },
+            );
+            app.advance();
+            let screen = rendered(&app);
+            for effort in ReasoningEffort::ALL {
+                assert_eq!(
+                    screen.contains(&format!(". {effort}")),
+                    supported.contains(&effort),
+                    "{model}: {effort}: {screen}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn persistent_is_offered_on_gpt_6_3_astra_and_selectable() {
         let mut app = PickerApp::new(
             ModelCatalog::built_in(),
             PickerRequest {
-                model: "gpt-5.6-terra".into(),
+                model: "gpt-6.3-astra".into(),
                 effort: ReasoningEffort::Medium,
-                choose_model: true,
+                choose_model: false,
+                choose_effort: true,
+            },
+        );
+        // low, medium, high, xhigh, max, ultra, persistent.
+        app.select_index(6);
+        assert!(rendered(&app).contains("long-running"));
+        app.advance();
+        assert_eq!(
+            app.take_result(),
+            Some(Some(RuntimeSelection {
+                model: "gpt-6.3-astra".into(),
+                effort: ReasoningEffort::Persistent,
+            }))
+        );
+    }
+
+    /// A saved `persistent` carried over to a model without it lands on that
+    /// model's own default instead of being returned unseen.
+    #[test]
+    fn an_effort_the_model_does_not_serve_settles_on_its_default() {
+        let mut app = PickerApp::new(
+            ModelCatalog::built_in(),
+            PickerRequest {
+                model: "gpt-6-luna".into(),
+                effort: ReasoningEffort::Persistent,
+                choose_model: false,
                 choose_effort: true,
             },
         );
         app.advance();
-        let screen = rendered(&app);
-        for effort in ReasoningEffort::ALL {
-            assert!(screen.contains(effort.as_str()), "{effort} is missing");
-        }
+        assert_eq!(
+            app.take_result(),
+            Some(Some(RuntimeSelection {
+                model: "gpt-6-luna".into(),
+                effort: ReasoningEffort::Medium,
+            }))
+        );
     }
 
     /// An unknown model lands on the head of the catalog rather than on a
@@ -581,7 +696,10 @@ mod tests {
 
     #[test]
     fn the_top_tier_is_the_last_one_offered() {
-        assert_eq!(ReasoningEffort::ALL.last(), Some(&ReasoningEffort::Ultra));
+        assert_eq!(
+            ReasoningEffort::ALL.last(),
+            Some(&ReasoningEffort::Persistent)
+        );
         assert!(effort_description(ReasoningEffort::Max).contains("Maximum"));
     }
 
@@ -590,8 +708,10 @@ mod tests {
     /// would be choosing something that silently becomes `max`.
     #[test]
     fn the_ultra_tier_says_where_it_works() {
-        let described = effort_description(ReasoningEffort::Ultra);
-        assert!(described.contains("Native Codex only"), "{described}");
+        for effort in [ReasoningEffort::Ultra, ReasoningEffort::Persistent] {
+            let described = effort_description(effort);
+            assert!(described.contains("Native Codex only"), "{described}");
+        }
     }
 
     #[test]
@@ -607,10 +727,7 @@ mod tests {
             },
         );
         app.advance();
-        assert_eq!(
-            ReasoningEffort::ALL[app.effort_selected],
-            ReasoningEffort::Max
-        );
+        assert_eq!(app.effort, ReasoningEffort::Max);
     }
 
     #[test]
@@ -632,9 +749,6 @@ mod tests {
             "gpt-6.1-sol",
             "the catalog lists the most capable model first"
         );
-        assert_eq!(
-            ReasoningEffort::ALL[app.effort_selected],
-            ReasoningEffort::Low
-        );
+        assert_eq!(app.effort, ReasoningEffort::Low);
     }
 }

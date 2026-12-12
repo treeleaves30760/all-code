@@ -596,6 +596,33 @@ fn codex_passthrough_effort_takes_precedence() {
     assert_eq!(occurrences, 1);
 }
 
+/// Native Codex runs `persistent` itself (its instructions and renewed
+/// deadline), so alc's only job is to hand the word over unchanged - neither
+/// clamped like a bridged session nor dropped.
+#[test]
+fn native_codex_is_handed_persistent_unchanged() {
+    let mut config = Config::default();
+    let codex = config.providers.get_mut("codex").unwrap();
+    codex.model = "gpt-6.3-astra".into();
+    codex.reasoning_effort = Some(ReasoningEffort::Persistent);
+    let spec = build(
+        &store(config, Credentials::default()),
+        Agent::Codex,
+        Some("codex"),
+        &[],
+        &LaunchOverrides::default(),
+    )
+    .unwrap();
+    assert!(
+        spec.args
+            .iter()
+            .any(|value| value == "model_reasoning_effort=\"persistent\""),
+        "{:?}",
+        spec.args
+    );
+    assert_eq!(spec.effort, Some(ReasoningEffort::Persistent));
+}
+
 #[test]
 fn openrouter_claude_uses_anthropic_skin() {
     let mut credentials = Credentials::default();

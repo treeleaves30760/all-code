@@ -95,7 +95,9 @@ impl Call {
                 effort
                     .parse::<ReasoningEffort>()
                     .ok()
-                    .filter(|effort| *effort != ReasoningEffort::Ultra)
+                    .filter(|effort| {
+                        !matches!(effort, ReasoningEffort::Ultra | ReasoningEffort::Persistent)
+                    })
                     .ok_or(format!(
                         "`effort` '{effort}' is not one of low, medium, high, xhigh, max"
                     ))
