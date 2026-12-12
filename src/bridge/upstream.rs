@@ -193,9 +193,10 @@ pub(crate) struct Reasoning {
 
 /// The effort ladder chatgpt.com accepts.
 ///
-/// Narrower than [`crate::config::ReasoningEffort`], which also has `Ultra`:
-/// that tier is reachable through `alc codex` natively but not through this
-/// endpoint, and `cli::resolve_codex_defaults` already clamps it.
+/// Narrower than [`crate::config::ReasoningEffort`], which also has `Ultra`
+/// and `Persistent`: both are reachable through `alc codex` natively but not
+/// through this endpoint, and `cli::resolve_codex_defaults` already clamps
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Effort {
@@ -220,7 +221,12 @@ impl From<ReasoningEffort> for Effort {
             ReasoningEffort::Medium => Self::Medium,
             ReasoningEffort::High => Self::High,
             ReasoningEffort::Xhigh => Self::Xhigh,
-            ReasoningEffort::Max | ReasoningEffort::Ultra => Self::Max,
+            // Persistent is a mode of the Codex client: what Codex itself sends
+            // for it is `disabled`, alongside instructions and a deadline this
+            // bridge has no loop to honour.
+            ReasoningEffort::Max | ReasoningEffort::Ultra | ReasoningEffort::Persistent => {
+                Self::Max
+            }
         }
     }
 }

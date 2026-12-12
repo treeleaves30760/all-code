@@ -171,7 +171,7 @@ claude mcp add agy -- alc mcp agy
 | `prompt` | 必填。完整、能獨立成立的任務：agy 看不到呼叫端的對話內容。 |
 | `mode` | `plan`、`accept-edits` 或 `auto`。`plan` 只讀取與規劃、不改檔案。省略時用 agy 自己的預設，會修改檔案。 |
 | `model` | `agy models` 列出的 agy 模型 id，例如 `gemini-3.8-flash-low`。省略時用 antigravity profile 的模型；只寫家族 id 時，會依強度換成對應的 wire id。 |
-| `effort` | `low`、`medium`、`high`、`xhigh` 或 `max`。省略時用 antigravity profile 的；`ultra` 以 `max` 執行。 |
+| `effort` | `low`、`medium`、`high`、`xhigh` 或 `max`。省略時用 antigravity profile 的；`ultra` 與 `persistent` 以 `max` 執行。 |
 | `conversation_id` | 接續先前的 agy 對話（以 `agy --conversation` 傳入）。 |
 
 多個呼叫可以同時執行。進度通知會回報 agy 的每一步（`agy: write_file`），

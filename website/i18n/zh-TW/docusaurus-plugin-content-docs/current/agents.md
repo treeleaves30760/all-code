@@ -187,7 +187,7 @@ alc 的橋接跑在 Codex 登入或任何 API provider 上。
 agy 自己登入 Google，所以 alc 沒有端點、金鑰或設定檔要交給它，也完全不碰 agy
 的任何憑證。它跑在初始設定內附的 `antigravity` profile 上，alc 只依那個 profile
 設定 `--model`，以及 profile 有指定時的 `--effort`。agy 的強度是 `low`、
-`medium`、`high`、`xhigh` 與 `max`；設成 `ultra` 的 profile 會以 `max` 啟動，並
+`medium`、`high`、`xhigh` 與 `max`；設成 `ultra` 或 `persistent` 的 profile 會以 `max` 啟動，並
 印出一行說明。你在 `alc agy` 後面自己寫的 `--model` 或 `--effort` 會原封不動
 轉送，alc 這時就不再送自己的那一個。agy 只列出 wire id，所以 profile 上的家族
 id（例如 `claude-opus-5-5`）會依 profile 的強度換成
@@ -217,7 +217,7 @@ MCP 伺服器把工作交給 agy，`alc claude --with-agy` 則會替 Claude Code
 `alc --codex agy` 會啟動 alc 的橋接，並把 agy 的 `CLOUD_CODE_URL` 指向它。橋接
 會把 Codex 的模型加進 agy 自己的模型清單，每個推理強度一筆
 （`gpt-6.2-sol-high`）：agy 的 `/model` 選單會顯示成 `GPT-6.2-Sol · Codex`，
-搭配 agy 自己從 `low` 到 `max` 的強度滑桿，Codex 的 `ultra` 則以 `max` 執行。
+搭配 agy 自己從 `low` 到 `max` 的強度滑桿，Codex 的 `ultra` 與 `persistent` 則以 `max` 執行。
 Codex 模型上的每一輪都送到你的 `codex login`。agy 問的其他所有東西 —— 它自己的
 Gemini、Claude 與 GPT-OSS 模型、登入檢查、額度，以及標題、checkpoint 這類輔助
 請求 —— 都原封不動轉送給 Google，用的是 agy 自己送出的 token；alc 不讀取、也

@@ -100,9 +100,22 @@ Every model but the two Lunas also offers `ultra`, which native `alc codex` can
 reach but the bridge cannot. alc clamps it to `max` and says so at launch,
 rather than letting the request be refused mid-session.
 
-GPT-6.3 Astra also lists `persistent` in Codex, for long-running tasks. Native
-`alc codex` runs Codex itself, so Codex's own `/model` picker still offers it;
-alc's own pickers do not, and the bridge stops at `max`.
+GPT-6.3 Astra also offers `persistent`, for long-running tasks. It is a mode of
+the Codex client rather than a deeper effort: Codex adds instructions to keep
+going, and a deadline it renews every 12 hours, so a turn can keep working for
+hours. Since 3.7.0, native `alc codex` passes it to Codex as is:
+
+```sh
+alc config upsert codex --effort persistent             # the Codex profile's default
+alc codex -c model_reasoning_effort='"persistent"'     # this run only
+```
+
+The guided model and effort chooser in the
+[configuration TUI](./configuration.md#the-configuration-tui) offers it too: its
+effort list shows only the levels the chosen model accepts.
+
+A bridged session has no Codex agent loop to keep going, so `persistent` starts
+there at `max`, with the same note as `ultra`.
 
 ## Context window
 
@@ -268,8 +281,9 @@ already carries a Codex profile and is read in memory. What it does keep is a
 model catalog cache, metadata-only usage records, and the runtime and settings
 files that let [background sessions](./background-sessions.md) survive.
 
-alc prints nothing at launch — bar one note when an `ultra` effort from your
-Codex config is clamped to `max` — so what you are looking at is Claude Code.
+alc prints nothing at launch — bar one note when an `ultra` or `persistent`
+effort from your Codex config is clamped to `max` — so what you are looking at
+is Claude Code.
 
 ## The picker
 

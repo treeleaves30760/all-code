@@ -28,16 +28,26 @@ pub enum ReasoningEffort {
     /// boundary, out loud, rather than letting the rejection surface as a
     /// confusing provider error mid-session.
     Ultra,
+    /// GPT-6.3 Astra's long-running mode. Unlike the rungs below it, this is
+    /// a mode of the Codex client rather than a depth the model is asked for:
+    /// Codex adds persistent-mode instructions and a deadline it keeps
+    /// renewing, and sends the Responses API an effort of `disabled`.
+    ///
+    /// So only native `alc codex` reaches it. Every bridged session is
+    /// clamped to `max` at the same boundary as [`Self::Ultra`], out loud:
+    /// the bridge has no agent loop to keep the work going.
+    Persistent,
 }
 
 impl ReasoningEffort {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Low,
         Self::Medium,
         Self::High,
         Self::Xhigh,
         Self::Max,
         Self::Ultra,
+        Self::Persistent,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -48,6 +58,7 @@ impl ReasoningEffort {
             Self::Xhigh => "xhigh",
             Self::Max => "max",
             Self::Ultra => "ultra",
+            Self::Persistent => "persistent",
         }
     }
 }
@@ -69,8 +80,9 @@ impl std::str::FromStr for ReasoningEffort {
             "xhigh" | "x-high" => Ok(Self::Xhigh),
             "max" => Ok(Self::Max),
             "ultra" => Ok(Self::Ultra),
+            "persistent" => Ok(Self::Persistent),
             _ => bail!(
-                "unknown reasoning effort '{value}'; expected low, medium, high, xhigh, max, or ultra"
+                "unknown reasoning effort '{value}'; expected low, medium, high, xhigh, max, ultra, or persistent"
             ),
         }
     }

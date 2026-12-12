@@ -66,12 +66,13 @@ pub(crate) fn resolve_codex_effort(provider: &Provider) -> Result<Option<Reasoni
                 let effort = match value.as_str() {
                     // alc intentionally presents low as its simplest choice.
                     "none" => ReasoningEffort::Low,
-                    // `ultra` parses on its own now; whether it can actually
-                    // be used depends on the transport, and that decision
-                    // belongs at the bridge boundary rather than here.
+                    // `ultra` and `persistent` parse on their own now;
+                    // whether either can actually be used depends on the
+                    // transport, and that decision belongs at the bridge
+                    // boundary rather than here.
                     _ => value.parse().with_context(|| {
                         format!(
-                            "invalid model_reasoning_effort in {}; expected low, medium, high, xhigh, max, or ultra",
+                            "invalid model_reasoning_effort in {}; expected low, medium, high, xhigh, max, ultra, or persistent",
                             path.display()
                         )
                     })?,

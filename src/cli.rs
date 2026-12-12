@@ -259,7 +259,8 @@ struct ClaudeArgs {
     #[arg(long, value_name = "MODEL")]
     model: Option<String>,
 
-    /// Starting Codex reasoning effort: low, medium, high, xhigh, or max.
+    /// Starting Codex reasoning effort: low, medium, high, xhigh, or max
+    /// (ultra and persistent are native-Codex only and start at max here).
     #[arg(long, value_name = "LEVEL")]
     effort: Option<ReasoningEffort>,
 
@@ -1294,12 +1295,12 @@ fn resolve_codex_defaults(
 /// would be worse, and refusing outright would block a session that works
 /// perfectly well at `max`.
 fn clamp_for_bridge(effort: ReasoningEffort) -> ReasoningEffort {
-    if effort != ReasoningEffort::Ultra {
+    if !matches!(effort, ReasoningEffort::Ultra | ReasoningEffort::Persistent) {
         return effort;
     }
     eprintln!(
         "note: the bundled Codex bridge tops out at 'max', so this session uses max rather \
-         than ultra. Native `alc codex` reaches ultra."
+         than {effort}. Native `alc codex` reaches {effort}."
     );
     ReasoningEffort::Max
 }
@@ -2254,10 +2255,39 @@ mod tests {
         assert_eq!(effort, ReasoningEffort::Max);
     }
 
+    /// `persistent` is a mode of the Codex client (instructions and a
+    /// renewed deadline), so a bridged Claude Code session cannot have it;
+    /// it starts at max, said out loud like `ultra`.
+    #[test]
+    fn a_bridged_persistent_session_starts_at_max() {
+        let provider = codex_provider("gpt-6.3-astra", None);
+        let (_, effort) = resolve_codex_defaults(
+            &provider,
+            &ModelCatalog::built_in(),
+            None,
+            Some(ReasoningEffort::Persistent),
+        )
+        .unwrap();
+        assert_eq!(effort, ReasoningEffort::Max);
+    }
+
+    #[test]
+    fn persistent_on_a_model_without_it_is_refused() {
+        let provider = codex_provider("gpt-6.2-sol", None);
+        let error = resolve_codex_defaults(
+            &provider,
+            &ModelCatalog::built_in(),
+            None,
+            Some(ReasoningEffort::Persistent),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("does not support"), "{error}");
+    }
+
     #[test]
     fn every_other_effort_passes_through_untouched() {
         for effort in ReasoningEffort::ALL {
-            if effort == ReasoningEffort::Ultra {
+            if matches!(effort, ReasoningEffort::Ultra | ReasoningEffort::Persistent) {
                 continue;
             }
             assert_eq!(clamp_for_bridge(effort), effort);

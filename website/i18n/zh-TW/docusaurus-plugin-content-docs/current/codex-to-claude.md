@@ -97,9 +97,21 @@ session](./background-sessions.md#每一個-claude-模型都變成-codex-模型)
 則不行。alc 會在啟動時把它降到 `max` 並明說，而不是讓請求在 session 進行到一半
 才被拒絕。
 
-GPT-6.3 Astra 在 Codex 裡另外列出 `persistent`，用於長時間執行的工作。原生的
-`alc codex` 執行的是 Codex 本身，所以 Codex 自己的 `/model` 選單仍然提供它；alc
-自己的選單不提供，橋接則停在 `max`。
+GPT-6.3 Astra 另外提供 `persistent`，用於長時間執行的工作。它是 Codex 用戶端的
+一種模式，而不是更深的推理強度：Codex 會加上要模型持續工作的指示，以及每 12 小時
+更新一次的期限，讓一個回合可以連續工作好幾個小時。從 3.7.0 起，原生的 `alc codex`
+會把它原樣交給 Codex：
+
+```sh
+alc config upsert codex --effort persistent             # Codex profile 的預設值
+alc codex -c model_reasoning_effort='"persistent"'     # 只有這一次
+```
+
+[設定用的 TUI](./configuration.md#設定用的-tui) 裡引導式的模型與強度選單也提供它：
+強度清單只列出所選模型接受的等級。
+
+橋接的 session 沒有 Codex 的 agent 迴圈可以讓它持續下去，所以 `persistent` 在那裡
+以 `max` 開始，並印出和 `ultra` 相同的說明。
 
 ## Context window
 
@@ -244,8 +256,8 @@ route，新啟動使用新世代。新版 alc-managed 更新會跨行程鎖住�
 在記憶體裡讀取。它會留下的是模型清單快取、純中繼資料用量紀錄，以及讓[背景
 session](./background-sessions.md) 持續運作的 runtime 與設定檔。
 
-alc 啟動時什麼都不印 —— 只有一種例外：你的 Codex 設定要的 `ultra` 強度被降到
-`max` 時會說一句 —— 所以你看到的就是 Claude Code。
+alc 啟動時什麼都不印 —— 只有一種例外：你的 Codex 設定要的 `ultra` 或
+`persistent` 強度被降到 `max` 時會說一句 —— 所以你看到的就是 Claude Code。
 
 ## 選單
 

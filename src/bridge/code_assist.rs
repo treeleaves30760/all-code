@@ -115,7 +115,8 @@ impl CodeAssistConfig {
 /// The efforts a model is listed at, lowest first. A model that names none
 /// is listed at its default.
 fn efforts_of(model: &ModelInfo) -> Vec<ReasoningEffort> {
-    // agy's ladder stops at max; ultra has no spelling chatgpt.com takes.
+    // agy's ladder stops at max; ultra and persistent have no spelling
+    // chatgpt.com takes.
     let ladder = [
         ReasoningEffort::Low,
         ReasoningEffort::Medium,
@@ -147,7 +148,7 @@ fn effort_label(effort: ReasoningEffort) -> &'static str {
         ReasoningEffort::Medium => "Medium",
         ReasoningEffort::High => "High",
         ReasoningEffort::Xhigh => "XHigh",
-        ReasoningEffort::Max | ReasoningEffort::Ultra => "Max",
+        ReasoningEffort::Max | ReasoningEffort::Ultra | ReasoningEffort::Persistent => "Max",
     }
 }
 

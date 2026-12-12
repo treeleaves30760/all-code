@@ -16,7 +16,8 @@
         "high",
         "xhigh",
         "max",
-        "ultra"
+        "ultra",
+        "persistent"
       ]
     },
     {
