@@ -169,15 +169,10 @@
 
   /* ------------------------------------------------------------- saving */
 
-  let saveTimer = 0;
-  let saving = false;
-  let dirty = false;
+  const saves = core.createWebSaves(writeSettings);
   /* Bumped by every local change and every finished save, so a poll that
    * was already in flight can tell its answer is older than what is here. */
   let saveSeq = 0;
-  /* The promises of every change waiting on the next write; all of them
-   * settle with that write's outcome. */
-  let waiters = [];
   /* Set by a change made mid-drag (a slider, the colour picker): the look
    * follows at once, the controls are not redrawn under the pointer. */
   let quietRender = false;
@@ -202,57 +197,36 @@
     mutate(next);
     web.settings = core.normalizeWebSettings(next);
     saveSeq += 1;
-    dirty = true;
+    const result = saves.enqueue(immediate);
     quietRender = !!quiet;
     applyLook();
     shell.emit('settings', structuredClone(web.settings));
     setSaveState(T.settingsSaving);
-    return new Promise((resolve) => {
-      waiters.push(resolve);
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(flush, immediate ? 0 : 450);
-    });
+    return result;
   }
 
-  async function flush() {
-    if (saving) {
-      // The write in flight carries an older copy; this one follows it.
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(flush, 200);
-      return;
-    }
-    const settle = waiters;
-    waiters = [];
-    saving = true;
-    dirty = false;
-    let ok = false;
+  async function writeSettings() {
     try {
       const saved = await api('/api/web/settings', { body: web.settings });
-      if (!dirty) web.settings = core.normalizeWebSettings(saved);
-      setSaveState(T.settingsSaved, 'ok');
-      ok = true;
+      if (!saves.queued) {
+        web.settings = core.normalizeWebSettings(saved);
+        setSaveState(T.settingsSaved, 'ok');
+      }
+      return true;
     } catch {
       setSaveState(T.settingsFailed, 'error');
       toast(T.settingsFailed, 'error');
+      return false;
     } finally {
-      saving = false;
       saveSeq += 1;
     }
-    for (const resolve of settle) resolve(ok);
   }
 
   /* Writes a change still waiting on its timer now, and waits for a write
    * in flight. Run before anything the server changes on its own (a
    * layout, Default, a mod's switch), so a look changed a moment earlier
    * lands before it rather than after. */
-  async function settleSaves() {
-    clearTimeout(saveTimer);
-    for (;;) {
-      while (saving) await new Promise((resolve) => setTimeout(resolve, 40));
-      if (!dirty && !waiters.length) return;
-      await flush();
-    }
-  }
+  const settleSaves = saves.settle;
 
   /* A mod is switched by its own route; settings saves cannot do it. */
   async function setModEnabled(id, on) {
@@ -1446,7 +1420,7 @@
     }
     // Anything changed here since this request left - a pending write, one
     // in flight, or one that finished meanwhile - is newer than the answer.
-    const keepLocal = dirty || saving || seqAtStart !== saveSeq;
+    const keepLocal = saves.busy || seqAtStart !== saveSeq;
     web = {
       settings: keepLocal ? web.settings : core.normalizeWebSettings(next.settings),
       themes: Array.isArray(next.themes) ? next.themes : [],

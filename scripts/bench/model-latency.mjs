@@ -16,14 +16,13 @@
  * override is missing or outside --root.
  *
  * One session (`alc claude --share`, plus `--mux` with --mux), one page
- * client on its WebSocket, and one poller asking GET /api/sessions every
- * --poll-ms (with If-None-Match when the hub sends an ETag). Per trial the
+ * client on its WebSocket, and one poller asking GET /api/sessions, waiting
+ * --poll-ms after each response (using ETags when available). Per trial the
  * client types a line and records, against the stub's clock stamp:
  *   output_ms  the binary frame carrying the stamp reached the client
  *   card_ms    a pushed `card` frame carried the new model (none: no push)
- *   poll_ms    the first /api/sessions answer carrying the new model, i.e. what
- *              the server knew, to within --poll-ms (none within --wait-ms:
- *              the server never learned it)
+ *   poll_ms    the first /api/sessions answer carrying the new model; includes
+ *              request time (none within --wait-ms: not observed in time)
  * The stub's stamp is the system's precise wall clock
  * (GetSystemTimePreciseAsFileTime); this process stamps arrivals on
  * performance.timeOrigin + performance.now(), a monotonic clock anchored to
@@ -55,6 +54,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { startPolling } from './poll.mjs';
 import { adopt, safetyProblems, sandboxEnv, stopOwned, sweep, ticksNow } from './owned.mjs';
 
 const arg = (name, fallback) => {
@@ -150,10 +150,10 @@ function findHubRecord() {
   }
 }
 
-async function getSessions(hub, etag) {
+async function getSessions(hub, etag, signal) {
   const headers = { Authorization: `Bearer ${hub.operator}` };
   if (etag) headers['If-None-Match'] = etag;
-  const response = await fetch(`http://127.0.0.1:${hub.port}/api/sessions`, { headers });
+  const response = await fetch(`http://127.0.0.1:${hub.port}/api/sessions`, { headers, signal });
   const text = await response.text();
   return { status: response.status, etag: response.headers.get('etag'), body: text ? JSON.parse(text) : null };
 }
@@ -188,6 +188,9 @@ function connect(hub, session) {
       );
     });
     socket.on('error', reject);
+    socket.once('close', () => {
+      if (!upgraded) reject(new Error('connection closed before handshake'));
+    });
     socket.on('data', (chunk) => {
       const at = nowMs();
       buffer = Buffer.concat([buffer, chunk]);
@@ -195,7 +198,10 @@ function connect(hub, session) {
         const end = buffer.indexOf('\r\n\r\n');
         if (end < 0) return;
         const head = buffer.subarray(0, end).toString();
-        if (!head.startsWith('HTTP/1.1 101')) return reject(new Error(`handshake refused: ${head.split('\r\n')[0]}`));
+        if (!head.startsWith('HTTP/1.1 101')) {
+          socket.destroy();
+          return reject(new Error(`handshake refused: ${head.split('\r\n')[0]}`));
+        }
         upgraded = true;
         buffer = buffer.subarray(end + 4);
         resolve(client);
@@ -303,7 +309,8 @@ const stats = (xs) => {
 let hub = null;
 let failed = false;
 const result = { alc, version: '', mux: pairmux ? path.resolve(pairmux) : null, trials, wait_ms: waitMs, poll_ms: pollMs, when: new Date().toISOString() };
-let poller = null;
+let stopPolling = null;
+let page = null;
 let cleaning = null;
 let clock = null;
 process.on('SIGINT', interrupted);
@@ -340,37 +347,33 @@ try {
   result.mux_card = card.mux || null;
   console.log(`hub ${hub.pid} port ${hub.port}; session ${card.id}; launch model ${JSON.stringify(card.model)}; mux ${JSON.stringify(card.mux || null)}`);
 
-  const page = await connect(hub, card.id);
+  page = await connect(hub, card.id);
   page.send({ t: 'auth', token: hub.operator });
   await until('the stub banner', () => page.output.includes('alc bench stub ready'), 60_000);
   await sleep(1000);
 
-  // The poller: what the server knows, every pollMs.
+  // The poller records only model changes and reuses the hub's ETag.
   const seen = []; // { sent, at, model }
-  let polling = true;
   let etag = null;
   let lastModel = card.model;
   let polls = 0;
   let notModified = 0;
-  poller = (async () => {
-    while (polling) {
-      const sent = nowMs();
-      try {
-        const answer = await getSessions(hub, etag);
-        polls++;
-        if (answer.status === 304) notModified++;
-        else if (answer.status === 200) {
-          etag = answer.etag;
-          const row = answer.body && answer.body.find((r) => r.id === card.id);
-          if (row && row.model !== lastModel) {
-            lastModel = row.model;
-            seen.push({ sent, at: nowMs(), model: row.model });
-          }
+  stopPolling = startPolling(pollMs, async (signal) => {
+    const sent = nowMs();
+    try {
+      const answer = await getSessions(hub, etag, signal);
+      polls++;
+      if (answer.status === 304) notModified++;
+      else if (answer.status === 200) {
+        etag = answer.etag;
+        const row = answer.body && answer.body.find((r) => r.id === card.id);
+        if (row && row.model !== lastModel) {
+          lastModel = row.model;
+          seen.push({ sent, at: nowMs(), model: row.model });
         }
-      } catch { /* a refused poll is retried */ }
-      await sleep(pollMs);
-    }
-  })();
+      }
+    } catch { /* a refused poll is retried */ }
+  });
 
   const rows = [];
   clock = clockReference(env.ALC_CLAUDE_BIN);
@@ -410,9 +413,7 @@ try {
   // After the last trial, is the launch model still what the server says?
   const final = await getSessions(hub);
   const finalRow = final.body && final.body.find((r) => r.id === card.id);
-  polling = false;
-  await poller;
-  page.close();
+  await stopPolling();
   result.final_model = finalRow ? finalRow.model : null;
   result.polls = polls;
   result.polls_not_modified = notModified;
@@ -439,6 +440,8 @@ try {
  * what is left by the rule above. Run once: at the end, or on Ctrl-C. */
 function cleanUp({ waitSeconds = 30 } = {}) {
   cleaning ??= (async () => {
+    if (stopPolling) await stopPolling().catch(() => {});
+    if (page) page.close();
     if (hub) {
       const stop = run(['hub', 'stop', '--drain']);
       result.hub_stop = `exit ${stop.status} ${(stop.stdout || '').trim()} ${(stop.stderr || '').trim()}`.trim();
