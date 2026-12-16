@@ -18,14 +18,14 @@
  *   renamed  `alc rename <id> bench-k`; that row's name reads bench-k
  *   ended    DELETE /api/sessions/<id> (the page's own stop); that row is
  *            drawn exited
- * "The hub knew it" is the first answer to a GET /api/sessions this script
- * sends every --poll-ms that carries the change; `hub_ms` is that answer's
- * arrival, and the hub learned it no earlier than the send of the poll
- * before (`hub_lo_ms`). The DOM moment is taken in the page by a
+ * "The hub knew it" is the first GET /api/sessions answer carrying the
+ * change. `hub_ms` is its arrival; `hub_lo_ms` is the previous successful
+ * poll's send time. Failed polls widen the interval. The script waits
+ * --poll-ms between responses and new requests. The DOM moment is taken by a
  * MutationObserver installed before the page's own scripts run
  * (performance.timeOrigin + now: the system clock, as this process's), and
- * `dom_ms - hub_ms` is reported (a lower bound; at most one poll interval plus
- * a round trip below the truth), with `dom_ms - hub_lo_ms` as the upper bound.
+ * `dom_ms - hub_ms` is reported as the lower bound with `dom_ms - hub_lo_ms`
+ * as the upper bound.
  *
  * Then a dropped connection: every WebSocket the page holds is closed from
  * the page's side (found with Runtime.queryObjects, no page change needed), a
@@ -37,6 +37,7 @@
  * checks document.visibilityState really is "hidden" and says so if not).
  */
 import { spawn } from 'node:child_process';
+import { startPolling } from './poll.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PageBench, arg, nowMs, sleep, spawnBaseline, stats, until } from './page-harness.mjs';
@@ -53,8 +54,7 @@ const result = { alc: path.resolve(alc), trials, poll_ms: pollMs, when: new Date
 result.spawn_start = spawnBaseline();
 let failed = false;
 let bench = null;
-let polling = false;
-let poller = null;
+let stopPolling = null;
 
 /* The page-side probe: rows by their folder (the `.cwd` title), what each
  * row shows, and when each state was first seen. */
@@ -107,32 +107,28 @@ try {
   });
   console.log(`hub ${hub.pid} port ${hub.port}; first session ${first.id} in ${first.cwd}`);
 
-  // What the hub knows, every pollMs: key -> { at, sentBefore }.
+  // What the hub knows: key -> { at, lo, id }.
   const known = new Map();
   let etag = null;
   let lastSent = nowMs();
-  polling = true;
-  poller = (async () => {
-    while (polling) {
-      const sent = nowMs();
-      try {
-        const answer = await bench.sessions(etag);
-        const at = nowMs();
-        if (answer.status === 200) {
-          etag = answer.etag;
-          for (const row of answer.body || []) {
-            const keys = [`new:${row.cwd}`, `name:${row.cwd}=${row.name}`];
-            if (row.state === 'exited') keys.push(`exited:${row.cwd}`);
-            for (const key of keys) if (!known.has(key)) known.set(key, { at, lo: lastSent, id: row.id });
-          }
+  stopPolling = startPolling(pollMs, async (signal) => {
+    const sent = nowMs();
+    try {
+      const answer = await bench.sessions(etag, signal);
+      const at = nowMs();
+      if (answer.status === 200) {
+        etag = answer.etag;
+        for (const row of answer.body || []) {
+          const keys = [`new:${row.cwd}`, `name:${row.cwd}=${row.name}`];
+          if (row.state === 'exited') keys.push(`exited:${row.cwd}`);
+          for (const key of keys) if (!known.has(key)) known.set(key, { at, lo: lastSent, id: row.id });
         }
-      } catch {
-        // A refused poll is retried.
       }
-      lastSent = sent;
-      await sleep(pollMs);
+      if (answer.status === 200 || answer.status === 304) lastSent = sent;
+    } catch {
+      // A refused poll is not evidence that the list was unchanged.
     }
-  })();
+  });
 
   await bench.startChrome();
   const page = await bench.tab();
@@ -230,8 +226,7 @@ try {
   }
 
   // Idle: what the page asks for while nothing happens.
-  polling = false;
-  await poller;
+  await stopPolling();
   const count = (from, to) => {
     const inWindow = requests.filter((r) => r.at >= from && r.at < to && r.path.startsWith('/api/'));
     const byPath = {};
@@ -260,8 +255,7 @@ try {
   result.error = String(error.stack || error);
   console.error(`FAIL: ${error.stack || error}`);
 } finally {
-  polling = false;
-  if (poller) await poller.catch(() => {});
+  if (stopPolling) await stopPolling().catch(() => {});
   if (bench) {
     const clean = await bench.close();
     Object.assign(result, bench.result);

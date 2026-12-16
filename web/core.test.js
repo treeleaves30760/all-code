@@ -12,6 +12,70 @@ const assert = require('node:assert/strict');
 
 const core = require('./core.js');
 
+function savesWithClock(write) {
+  const timers = new Map();
+  let id = 0;
+  const saves = core.createWebSaves(write, (callback, ms) => {
+    timers.set(++id, {callback, ms});
+    return id;
+  }, (key) => timers.delete(key));
+  function fire(ms) {
+    assert.equal(timers.size, 1);
+    const [key, timer] = timers.entries().next().value;
+    assert.equal(timer.ms, ms);
+    timers.delete(key);
+    timer.callback();
+  }
+  return { saves, timers, fire };
+}
+
+test('draining before a layout cancels the timer of an edit queued mid-write', async () => {
+  const writes = [];
+  const { saves, timers, fire } = savesWithClock(() => new Promise(resolve => writes.push(resolve)));
+  const first = saves.enqueue(true);
+  fire(0);
+  await Promise.resolve();
+  assert.equal(writes.length, 1);
+  const drained = Promise.all([saves.settle(), saves.settle()]);
+  const second = saves.enqueue(false);
+  const third = saves.enqueue(false);
+  assert.equal(saves.queued, true);
+  assert.equal(saves.busy, true);
+  writes[0](true);
+  await first;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 2);
+  assert.equal(timers.size, 0);
+  assert.equal(saves.queued, false);
+  writes[1](false);
+  await drained;
+  assert.deepEqual(await Promise.all([first, second, third]), [true, false, false]);
+  assert.equal(saves.busy, false);
+  await saves.settle();
+  assert.equal(writes.length, 2);
+});
+
+test('normal edits retain their debounce and a failed write does not strand the next batch', async () => {
+  let rejectFirst;
+  let count = 0;
+  const { saves, fire, timers } = savesWithClock(() => {
+    if (++count > 1) return true;
+    return new Promise((_, reject) => { rejectFirst = reject; });
+  });
+  const a = saves.enqueue(false);
+  fire(450);
+  await Promise.resolve();
+  const b = saves.enqueue(false);
+  fire(450);
+  rejectFirst(new Error('write failed'));
+  assert.equal(await a, false);
+  assert.equal(count, 1);
+  fire(200);
+  assert.equal(await b, true);
+  assert.equal(count, 2);
+  assert.equal(timers.size, 0);
+});
+
 /* ----------------------------------------------------------- reactive */
 
 test('a signal notifies on change and not on a repeat', () => {

@@ -682,6 +682,51 @@
     return { poll: false, ask: now - (s.askedAt || 0) >= LIST_CHECK_MS, drop: false, ages: !s.hidden, notify: true };
   }
 
+  /* Coalesce edits, but never let a debounce timer outlive the batch it
+   * belongs to. A layout operation needs to drain even edits that arrived
+   * while it was waiting for an earlier write. */
+  function createWebSaves(write, schedule = setTimeout, cancel = clearTimeout) {
+    let timer;
+    let active = null;
+    let pending = [];
+
+    function enqueue(immediate) {
+      const result = new Promise((resolve) => pending.push(resolve));
+      cancel(timer);
+      timer = schedule(flush, immediate ? 0 : 450);
+      return result;
+    }
+
+    function flush() {
+      if (!pending.length) return;
+      cancel(timer);
+      if (active) {
+        timer = schedule(flush, 200);
+        return;
+      }
+      const batch = pending;
+      pending = [];
+      active = Promise.resolve().then(write).catch(() => false).then((ok) => {
+        active = null;
+        for (const resolve of batch) resolve(ok);
+      });
+    }
+
+    async function settle() {
+      for (;;) {
+        if (!active) flush();
+        if (!active) return;
+        await active;
+      }
+    }
+
+    return {
+      enqueue, settle,
+      get queued() { return pending.length > 0; },
+      get busy() { return !!active || pending.length > 0; },
+    };
+  }
+
   /* The page's folder - settings, themes, mods, layouts, backgrounds -
    * followed.
    *
@@ -3155,6 +3200,7 @@
     FLOW_SCREEN_MS,
     LIST_TICK_MS,
     WEB_POLL_MS,
+    createWebSaves,
     createWebFollow,
     LIST_CHECK_MS,
     LIST_SILENCE_MS,
