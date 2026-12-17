@@ -9,12 +9,11 @@
 //! This runs the tunnel in the foreground and asks the running hub to answer
 //! to exactly that tunnel's hostname for as long as the tunnel lives (see
 //! `CtlRequest::HoldHost`). Nothing is written to `remote.toml`, no wildcard
-//! is added, and Ctrl-C - or this process dying any other way - closes the
-//! tunnel and takes the name away again.
+//! is added, and the hub drops this hold when the control connection ends.
+//! Another hold or a configured rule may still allow the same name.
 //!
-//! alc still never terminates TLS or listens on the internet itself: the
-//! tunnel program does that, talking to the hub on loopback, which is the
-//! posture the module note in `remote` describes.
+//! The tunnel program connects to the hub on loopback. The hub still uses
+//! its configured bind, which can also expose it directly on the LAN.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
@@ -120,7 +119,7 @@ fn run_cloudflare(program: &Path, local: &str, target: &Target) -> Result<u8> {
         "starting a Cloudflare quick tunnel to {local} (runtime {})…",
         target.scope
     );
-    let mut command = Command::new(program);
+    let mut command = tunnel_command(program);
     command.args(["tunnel", "--no-autoupdate", "--url", local]);
     let (mut child, lines) = spawn(command)?;
     let mut tail = VecDeque::new();
@@ -150,12 +149,12 @@ fn run_cloudflare(program: &Path, local: &str, target: &Target) -> Result<u8> {
         }
     });
     drop(hold);
-    println!("tunnel closed; the hub no longer answers to {host}");
+    println!("tunnel closed. Released this tunnel's hold on {host}");
     Ok(code)
 }
 
 fn run_tailscale(program: &Path, local: &str, target: &Target) -> Result<u8> {
-    let status = Command::new(program)
+    let status = tunnel_command(program)
         .args(["status", "--json"])
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
@@ -173,7 +172,7 @@ fn run_tailscale(program: &Path, local: &str, target: &Target) -> Result<u8> {
         "starting `tailscale serve` for https://{host} → {local} (runtime {})…",
         target.scope
     );
-    let mut command = Command::new(program);
+    let mut command = tunnel_command(program);
     command.args(["serve", local]);
     let (mut child, lines) = spawn(command)?;
     let mut tail = VecDeque::new();
@@ -196,7 +195,7 @@ fn run_tailscale(program: &Path, local: &str, target: &Target) -> Result<u8> {
         eprintln!("  tailscale: {}", line.trim_end());
     });
     drop(hold);
-    println!("tunnel closed; the hub no longer answers to {host}");
+    println!("tunnel closed. Released this tunnel's hold on {host}");
     Ok(code)
 }
 
@@ -215,6 +214,10 @@ fn announce(host: &str, target: &Target, exposure: Exposure) {
     for line in warning(exposure) {
         println!("  {line}");
     }
+    println!(
+        "  to replace this link, run `alc --runtime {} remote token --rotate` and check the result.",
+        target.scope
+    );
     println!("  ctrl-c closes the tunnel; your sessions keep running.");
 }
 
@@ -223,13 +226,22 @@ fn warning(exposure: Exposure) -> [&'static str; 2] {
     match exposure {
         Exposure::Internet => [
             "this link is on the public internet: anyone who has it can type into your sessions,",
-            "with your permissions on this machine. Keep it to yourself; `alc remote token --rotate` revokes it.",
+            "with your permissions on this machine. Keep it to yourself.",
         ],
         Exposure::Tailnet => [
             "reachable from devices in your tailnet: anyone there who has this link can type into",
-            "your sessions, with your permissions on this machine. `alc remote token --rotate` revokes it.",
+            "your sessions, with your permissions on this machine. Keep it to yourself.",
         ],
     }
+}
+
+/// The tunnel only needs the local address, never a bearer from the shell.
+fn tunnel_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in crate::remote::settings::ROLES {
+        command.env_remove(name);
+    }
+    command
 }
 
 /// Starts the tunnel program with its output collected line by line.
@@ -532,6 +544,21 @@ mod tests {
         assert!(public.contains("public internet"));
         assert!(public.contains("anyone who has it can type"));
         assert!(warning(Exposure::Tailnet).join(" ").contains("tailnet"));
+        for exposure in [Exposure::Internet, Exposure::Tailnet] {
+            assert!(!warning(exposure).join(" ").contains("revokes it"));
+        }
+    }
+
+    #[test]
+    fn a_tunnel_child_does_not_inherit_pinned_tokens() {
+        let command = tunnel_command(Path::new("tunnel"));
+        for variable in ["ALC_REMOTE_CTL", "ALC_REMOTE_OPERATOR", "ALC_REMOTE_VIEWER"] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(key, value)| key == variable && value.is_none())
+            );
+        }
     }
 
     #[test]

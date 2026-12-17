@@ -480,8 +480,17 @@ pub(crate) struct Installed {
     pub layouts: Vec<String>,
 }
 
-/// Writes a bundle into the folder. Mods arrive off unless `enable`; an
-/// existing mod or theme is replaced only with `force`.
+/// Inspect the entry itself, including a symlink whose referent is missing.
+fn target_kind(path: &Path) -> Result<Option<fs::FileType>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata.file_type())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("could not inspect {}", path.display())),
+    }
+}
+
+/// Mods arrive off unless `enable`. With `force`, replace a symlink itself
+/// and preserve it for rollback without touching its referent.
 pub(crate) fn install(
     web: &WebDir,
     bundle: &Bundle,
@@ -490,6 +499,7 @@ pub(crate) fn install(
     force: bool,
 ) -> Result<Installed> {
     web.scaffold()?;
+    let _lock = web.settings_lock()?;
     let (_, error) = web.load_settings();
     if let Some(error) = error {
         bail!("{error}; fix settings.json first (alc remote web check)");
@@ -497,58 +507,106 @@ pub(crate) fn install(
     let mods = bundle.mods();
     let themes = bundle.themes();
     let layouts = bundle.layouts();
+    ensure!(mods.iter().all(|id| is_slug(id)), "invalid mod id");
+    let paths = mods
+        .iter()
+        .map(|id| format!("mods/{id}"))
+        .chain(themes.iter().map(|id| format!("themes/{id}.json")))
+        .chain(layouts.iter().map(|id| format!("layouts/{id}.json")));
     if !force {
-        for id in &layouts {
+        for path in paths.clone() {
             ensure!(
-                !web.root()
-                    .join("layouts")
-                    .join(format!("{id}.json"))
-                    .exists(),
-                "layouts/{id}.json already exists; pass --force to replace it"
+                target_kind(&web.root().join(&path))?.is_none(),
+                "{path} already exists; pass --force to replace it"
             );
+        }
+        for id in &layouts {
             // A 2.8 packages/<id>.json would be shadowed by the new file
             // without a word, which is a replacement too.
             ensure!(
-                !web.root()
-                    .join("packages")
-                    .join(format!("{id}.json"))
-                    .exists(),
+                target_kind(&web.root().join(format!("packages/{id}.json")))?.is_none(),
                 "packages/{id}.json (from alc 2.8) has the same id and would be hidden; pass --force to install over it"
             );
         }
-        for id in &mods {
-            ensure!(
-                !web.root().join("mods").join(id).exists(),
-                "mods/{id} already exists; pass --force to replace it"
-            );
-        }
-        for id in &themes {
-            ensure!(
-                !web.root()
-                    .join("themes")
-                    .join(format!("{id}.json"))
-                    .exists(),
-                "themes/{id}.json already exists; pass --force to replace it"
-            );
-        }
     }
-    for id in &mods {
-        let dir = web.root().join("mods").join(id);
-        if dir.exists() {
-            fs::remove_dir_all(&dir).with_context(|| format!("could not replace mods/{id}"))?;
-        }
-        fs::create_dir_all(&dir)?;
-        fs::write(dir.join("SOURCE"), format!("{source_label}\n"))?;
-    }
+    // Outside the scanned directories, on the same filesystem for rename.
+    // No reader can see a half-written script or a mod without its SOURCE.
+    let stage = tempfile::Builder::new()
+        .prefix(".install-")
+        .tempdir_in(web.root())?;
     for (path, bytes) in &bundle.files {
-        let target = web.root().join(path);
+        let target = stage.path().join(path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::write(&target, bytes).with_context(|| format!("could not write {path}"))?;
     }
     for id in &mods {
-        web.set_enabled(id, enable)?;
+        fs::write(
+            stage.path().join("mods").join(id).join("SOURCE"),
+            format!("{source_label}\n"),
+        )?;
+    }
+
+    // A missing switch means ON. Save every switch in one atomic write,
+    // even for --enable, which only takes effect once the entire bundle is in.
+    let settings = web.root().join("settings.json");
+    let original = if !mods.is_empty() && settings.try_exists()? {
+        Some(fs::read(&settings)?)
+    } else {
+        None
+    };
+    if !mods.is_empty() {
+        web.save_switches(&mods, false)?;
+    }
+    // Keep the previous contents of forced replacements alongside the
+    // staged files. Every successful move has an inverse, in reverse order.
+    let mut moves = Vec::new();
+    let publish = (|| -> Result<()> {
+        for (index, path) in paths.enumerate() {
+            let target = web.root().join(&path);
+            let staged = stage.path().join(&path);
+            if let Some(kind) = target_kind(&target)? {
+                ensure!(force, "{path} already exists; pass --force to replace it");
+                ensure!(
+                    kind.is_symlink()
+                        || if staged.is_dir() {
+                            kind.is_dir()
+                        } else {
+                            kind.is_file()
+                        },
+                    "could not replace {path}: unexpected file type"
+                );
+                let backup = stage.path().join(format!("backup-{index}"));
+                fs::rename(&target, &backup)
+                    .with_context(|| format!("could not replace {path}"))?;
+                moves.push((target.clone(), backup));
+            }
+            fs::rename(&staged, &target).with_context(|| format!("could not install {path}"))?;
+            moves.push((staged, target));
+        }
+        if enable && !mods.is_empty() {
+            web.save_switches(&mods, true)?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = publish {
+        for (from, to) in moves.into_iter().rev() {
+            if let Err(restore) = fs::rename(&to, &from) {
+                // Never restore an enabled switch over a failed replacement.
+                let backup = stage.keep();
+                return Err(error.context(format!(
+                    "rollback failed ({restore}). Mods remain disabled. Backups in {}",
+                    backup.display()
+                )));
+            }
+        }
+        if let Some(original) = original {
+            crate::config::atomic_write(&settings, &original, false)?;
+        } else if !mods.is_empty() {
+            fs::remove_file(settings)?;
+        }
+        return Err(error);
     }
     Ok(Installed {
         mods,
@@ -670,6 +728,149 @@ mod tests {
         let mut code_less = BTreeMap::new();
         code_less.insert("mods/a/mod.json".to_owned(), b"{}".to_vec());
         assert!(bundle(code_less, "x").is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn install_requires_force_for_dangling_links_at_every_target() {
+        use std::os::unix::fs::symlink;
+        for (path, source) in [
+            ("mods/sample", "mods/sample/mod.js"),
+            ("themes/sample.json", "themes/sample.json"),
+            ("layouts/sample.json", "layouts/sample.json"),
+            ("packages/sample.json", "layouts/sample.json"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let web = WebDir::new(temp.path());
+            web.scaffold().unwrap();
+            let target = web.root().join(path);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            let outside = temp.path().join("absent");
+            symlink(&outside, &target).unwrap();
+            let bundle =
+                bundle(BTreeMap::from([(source.to_owned(), b"{}".to_vec())]), "x").unwrap();
+            let error = install(&web, &bundle, "me/test", false, false).unwrap_err();
+            assert!(error.to_string().contains("--force"), "{path}: {error}");
+            assert_eq!(fs::read_link(&target).unwrap(), outside);
+            assert!(!web.root().join("settings.json").exists());
+            install(&web, &bundle, "me/test", false, true).unwrap();
+            assert_eq!(fs::read(web.root().join(source)).unwrap(), b"{}");
+            assert_eq!(target.is_symlink(), path.starts_with("packages/"));
+            assert!(!outside.exists());
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn force_replaces_only_the_link_and_rollback_restores_it() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let web = WebDir::new(temp.path());
+        web.scaffold().unwrap();
+        let outside = temp.path().join("original");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("mod.js"), "keep").unwrap();
+        let linked = web.root().join("mods/a");
+        let dangling = web.root().join("themes/b.json");
+        symlink(&outside, &linked).unwrap();
+        symlink("absent", &dangling).unwrap();
+        let blocked = web.root().join("layouts/c.json");
+        fs::create_dir(&blocked).unwrap();
+        let bundle = bundle(
+            BTreeMap::from([
+                ("mods/a/mod.js".to_owned(), b"new".to_vec()),
+                ("themes/b.json".to_owned(), b"{}".to_vec()),
+                ("layouts/c.json".to_owned(), b"{}".to_vec()),
+            ]),
+            "x",
+        )
+        .unwrap();
+        let error = install(&web, &bundle, "me/test", false, true).unwrap_err();
+        assert!(error.to_string().contains("layouts/c.json"), "{error}");
+        assert_eq!(fs::read_link(&linked).unwrap(), outside);
+        assert_eq!(fs::read_link(&dangling).unwrap(), Path::new("absent"));
+        fs::remove_dir(blocked).unwrap();
+        install(&web, &bundle, "me/test", false, true).unwrap();
+        assert!(!linked.is_symlink() && !dangling.is_symlink());
+        assert_eq!(fs::read(linked.join("mod.js")).unwrap(), b"new");
+        assert_eq!(fs::read(outside.join("mod.js")).unwrap(), b"keep");
+        assert!(!outside.join("SOURCE").exists());
+    }
+
+    #[test]
+    fn install_cannot_publish_code_if_the_off_switch_will_not_fit() {
+        let temp = tempfile::tempdir().unwrap();
+        let web = WebDir::new(temp.path());
+        web.scaffold().unwrap();
+        // Valid on disk, but too big once the settings writer indents it.
+        let ids: Vec<_> = (0..5000).map(|n| format!("off-{n}")).collect();
+        let before = serde_json::json!({"disabledMods": ids}).to_string();
+        fs::write(web.root().join("settings.json"), &before).unwrap();
+        assert!(web.load_settings().1.is_none());
+        let files = BTreeMap::from([
+            ("mods/a/mod.js".to_owned(), b"one".to_vec()),
+            ("mods/b/mod.js".to_owned(), b"two".to_vec()),
+            ("themes/new.json".to_owned(), b"{}".to_vec()),
+        ]);
+        let bundle = bundle(files, "x").unwrap();
+        assert!(install(&web, &bundle, "me/pair", false, false).is_err());
+        assert!(web.script_hashes().is_empty());
+        assert!(!web.has_mod("a") && !web.has_mod("b"));
+        assert!(!web.root().join("themes/new.json").exists());
+        assert_eq!(
+            fs::read_to_string(web.root().join("settings.json")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn a_failed_forced_install_restores_the_original_bundle_and_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let web = WebDir::new(temp.path());
+        web.scaffold().unwrap();
+        let old = web.root().join("mods/a");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("mod.js"), "original").unwrap();
+        fs::write(web.root().join("settings.json"), "{}").unwrap();
+        fs::create_dir(web.root().join("themes/blocked.json")).unwrap();
+        let files = BTreeMap::from([
+            ("mods/a/mod.js".to_owned(), b"replacement".to_vec()),
+            ("mods/b/mod.js".to_owned(), b"new".to_vec()),
+            ("themes/blocked.json".to_owned(), b"{}".to_vec()),
+        ]);
+        let bundle = bundle(files, "x").unwrap();
+        assert!(install(&web, &bundle, "me/pair", false, true).is_err());
+        assert!(!web.has_mod("b"));
+        assert_eq!(fs::read_to_string(old.join("mod.js")).unwrap(), "original");
+        assert_eq!(
+            fs::read_to_string(web.root().join("settings.json")).unwrap(),
+            "{}"
+        );
+    }
+
+    #[test]
+    fn failed_enable_leaves_no_new_bundle_or_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let web = WebDir::new(temp.path());
+        web.scaffold().unwrap();
+        fs::create_dir(web.root().join("layouts/blocked.json")).unwrap();
+        let files = BTreeMap::from([
+            ("mods/new/mod.js".to_owned(), b"new".to_vec()),
+            ("themes/new.json".to_owned(), b"{}".to_vec()),
+            ("layouts/blocked.json".to_owned(), b"{}".to_vec()),
+        ]);
+        let bundle = bundle(files, "x").unwrap();
+        assert!(install(&web, &bundle, "me/new", true, true).is_err());
+        assert!(!web.has_mod("new"));
+        assert!(!web.root().join("themes/new.json").exists());
+        assert!(!web.root().join("settings.json").exists());
+        assert!(web.root().join("layouts/blocked.json").is_dir());
+        assert!(
+            !fs::read_dir(web.root())
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().starts_with(".install-"))
+        );
     }
 
     #[test]

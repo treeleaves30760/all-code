@@ -6,8 +6,7 @@
 //! inside code alc could not edit. This module is the answer to that: the same
 //! contract, in the tree, small enough to read in an afternoon.
 //!
-//! It is deliberately not the default. `ALC_BRIDGE=native` selects it;
-//! everything else keeps the vendored crate, because that one currently works.
+//! This bridge replaced the vendored crate. `ALC_BRIDGE` no longer selects it.
 //!
 //! ## Shape of the thing
 //!

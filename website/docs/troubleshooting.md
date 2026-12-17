@@ -402,6 +402,24 @@ Outside the TUI, `alc remote auto-share on` sets the same thing and `alc remote
 status` reports it. A row reading `on (inactive)` means sharing itself is off:
 run `alc remote on`.
 
+## `alc doctor` reports an invalid `max_permission`
+
+`plan (invalid max_permission "everything")` means the hub will use its
+strictest ceiling at startup. Set `max_permission` in `remote.toml` to
+`plan`, `ask`, `auto-edit`, `auto` or `full`. Omitting it selects `auto-edit`.
+Check `alc remote status` and restart the affected hub when its sessions
+finish. See [permission modes](./remote-control.md#permission-modes).
+
+## `alc remote token --rotate` exits 1
+
+Read the reason and treat old tokens as valid until you can confirm rotation.
+If alc says it couldn't update the running hub and changed only the page
+token files, the hub still accepts old links and rejects new ones. Close
+exposed tunnels. Use `alc sessions` to identify the runtime. When its sessions
+finish, run `alc --runtime <id|legacy> hub stop`, then rotate again with that
+runtime's executable before restarting.
+For environment overrides or file errors, see [replacing a link](./remote-control.md#replacing-a-link).
+
 ## `alc supports Codex 0.177.3 or newer`
 
 `alc doctor` marks the **codex** row with a warning when the installed Codex
@@ -456,7 +474,8 @@ message). The hub writes a line there for each step of a `--mux` start with
 how long it took, for a step still running after five seconds, and for every
 start that failed and why - so a slow or stuck start can be read back
 afterwards. The log holds alc's and pairmux's own messages, never a launch's
-environment or arguments, and is kept to about half a megabyte.
+environment or arguments. Once `hub.log` reaches 512 KiB, the next write
+renames it to `hub.log.1` and starts a new log.
 
 ## Secrets in output
 

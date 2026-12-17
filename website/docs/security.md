@@ -16,8 +16,8 @@ vulnerability, follow the [private reporting instructions](https://github.com/tr
 
 | Party | What they can see or do |
 | --- | --- |
-| You and processes running as you | Choose binaries, profiles, endpoints and keys. Processes running as you may read or replace those files and read the session secret from the agent's environment. |
-| Agent CLI and tools it runs | Work with your OS permissions, working directory and inherited environment. The agent controls tool approval and sandboxing. A shared launch passes the directory and environment through the local hub. With `--mux`, pairmux also handles the terminal. |
+| You and processes running as you | Choose binaries, profiles, endpoints and keys. Processes running as you can read or replace those files and, on some systems, read the session bridge secret from the agent's environment. |
+| Agent CLI and tools it runs | Work with your OS permissions and working directory. The agent controls tool approval and sandboxing. For shared launches, the hub passes on the agent's environment, including any bridge credentials, but removes the three hub token overrides. With `--mux`, pairmux also handles the terminal. |
 | Model provider | Receives the request, which can include source, prompts, tool results and earlier turns. A [fallback profile](./providers.md) can send a quota-refused turn to another account or provider. Review the whole list. |
 | Other local users | Can reach loopback ports and check the session adapter's `/healthz`. They need the session secret to make model requests or spend your quota through that adapter. |
 | Remote viewer | Can read what the agent displays, including private code and earlier output still on the hub. An operator can also act as you through the agent. |
@@ -37,6 +37,8 @@ A runtime's **run directory** is `run/g/<shortid>/`, or `run/` for legacy.
 | `usage.jsonl`, `failover.jsonl` | Launch and request metadata, counts, timing, models, endpoints and possible account/request IDs, or profile switches and status codes | Append with normal file defaults (`0666` minus umask on creation). No forced `0600`. |
 | Run directory used by the hub or background bridge | One runtime's local state | Restricted to `0700` on setup. Parent directories need not be private. |
 | `ctl.sock`, `ctl.token`, `operator.token`, `viewer.token` in that directory | Hub control socket and three separate secrets | Socket `0600`, generated files `0600` |
+| `.rotate-*` directories in the run directory | Temporary copies of old and new hub tokens. After an interruption, the next rotation or hub start cleans up abandoned directories. | Directories `0700`, files `0600` |
+| `confirm/` in the run directory | Pending permission requests, session IDs and one-use grants | Directory `0700`, files `0600` |
 | `bridge.token`, `bridge.observer-key`, `bridge/routes/` and `bridge/forward/` | Background bridge secrets and route files, including login paths or upstream metadata | Secret and route files `0600` |
 | `hub.json`, `bridge.port` | Owner, process and listener information | `0644` subject to umask inside the run directory |
 | `hub.log` and `hub.log.1` | Failed session starts, pairmux messages and `--mux` step times. The next write at or above 512 KiB rotates the log. | Normal file defaults inside the restricted run directory |
@@ -146,7 +148,7 @@ from `alc claude-credential`. The same host token protects
 
 For Claude API-key `--metrics`, the helper verifies the host's answer to a
 challenge using a separate observer key. The observer registration seals
-the control token and route details. Requests to `/f/{route}/…` carry a
+the background bridge's token and route details. Requests to `/f/{route}/…` carry a
 credential encrypted for that route and host instance. The host checks the
 loopback Host, rejects Origin and restores the key for the registered
 upstream. Request bodies still cross loopback in plaintext.
@@ -174,8 +176,9 @@ Any `Origin` header is refused. `Sec-Fetch-Site` must be absent, `none` or
 `same-origin`. A failed header check returns `403`. A missing or incorrect
 secret returns [`401`](./troubleshooting.md#session-bridge-401).
 
-Processes running as the same user can read the agent's environment on
-some systems. agy may also log the URL path containing the secret.
+agy may log the URL path containing the secret. **If a session bridge secret
+leaks, end that session and launch a new one.** Rotating hub tokens leaves
+the session and its adapter running.
 
 ### Direct API observation
 
@@ -195,8 +198,8 @@ cleartext.
 
 ### Links and access
 
-A generated hub token has 32 random bytes, persists across restarts and has no
-time limit. Its scope is the runtime's hub, including future shared sessions
+A generated hub token has 32 random bytes and remains valid across restarts
+until replaced. It covers one runtime's hub, including future shared sessions
 there. Ordinary printed links and QR codes grant **operator** access. The
 viewer token is separate. For file-backed tokens a view-only link uses the
 same address with the contents of that runtime's `viewer.token` after `#k=`.
@@ -217,26 +220,59 @@ tunnel names extend the list. Wildcard entries ignore the port.
 | Viewer | List sessions, watch screens and recent output, see page settings and usage figures. The quota report strips account labels, IDs and credential paths. No input, resize, stop, settings writes or file panel. |
 | Operator | Also type, paste, submit, resize and stop sessions, see fuller usage details, request permission changes and read files under a session's starting folder (512 KiB per file). Save page settings, install catalog items and manage layouts, backgrounds and mods. **An operator can have the hub fetch a GitHub mod from `codeload.github.com` and enable its unsandboxed JavaScript for every visitor.** |
 
-The page's permission control checks the target mode against `max_permission`
-(default `auto-edit`). Higher or explicitly gated modes need `alc confirm <ticket>`
-at a terminal within five minutes. The page has a minute to use the grant.
-The control cannot constrain commands typed directly into the agent.
+The hub reads `max_permission` from `remote.toml` at startup. The default is
+`auto-edit`. An invalid name sets the page's ceiling to **`plan`**, the strictest
+level. `alc remote status` and `alc doctor` show the invalid name and fallback.
+Doctor counts it as an issue. Restart the hub after correcting the setting.
+
+For a [mode above the ceiling or marked as an escalation](./remote-control.md#permission-modes),
+run `alc confirm <ticket>` at a terminal in the same runtime within five minutes.
+Check the session ID and level. The page has one minute to apply the grant
+once to that session and level. Only one concurrent request can succeed.
+Updated hubs reject grants without a session. The CLI warns when you confirm
+an older hub's level-only ticket. Upgrade and restart that hub.
+
+### If a link or control token leaks
+
+1. Close any exposed tunnels. `alc remote off` blocks new shares and tunnels.
+   It leaves existing sessions and links active.
+2. Find each affected runtime with `alc sessions`. Run
+   `alc --runtime <id|legacy> remote token --rotate` for each one. On success
+   (exit 0), a running hub rejects the old control, operator and viewer tokens
+   immediately and disconnects open page WebSockets. Sessions keep running.
+   With no running hub, alc replaces all three token files.
+3. **If rotation fails, treat the old tokens as valid.** An older or unreachable
+   hub can keep accepting old links until restart even if the page token files
+   changed. alc keeps the control token so you can stop it. Follow the
+   [recovery steps](./remote-control.md#replacing-a-link) before sharing again.
+   Replace compromised environment overrides separately and restart any hub
+   that inherited them.
+4. Rotation blocks new requests with the old control token. To cut an already
+   attached terminal relay, stop that hub. **`hub stop --drain` also ends its
+   live sessions.** Review enabled mods and session activity before issuing
+   new links.
 
 ### Tunnels and mods
 
 `alc remote tunnel tailscale` runs `tailscale serve` for devices with access
 in your tailnet. `alc remote tunnel cloudflare` runs a public quick tunnel
 through `cloudflared`. Both work with loopback and temporarily add the exact
-hostname. The tunnel command gets the local address. The remote browser
-then sends its token and receives session data through the tunnel.
+hostname. The tunnel command gets the local address. Like shared agents
+(including `--mux`), it runs without `ALC_REMOTE_CTL`, `ALC_REMOTE_OPERATOR`
+or `ALC_REMOTE_VIEWER`.
+The remote browser sends its token and receives session data through the tunnel.
 Cloudflare terminates HTTPS and can see authentication traffic,
-terminal contents, input and files sent through it. Ending a tunnel removes
-that route. The hub and its tokens remain.
+terminal contents, input and files sent through it. Closing a tunnel releases
+its temporary hostname entry. Another tunnel or a configured rule may still
+allow the same name. The hub and its tokens remain.
 
 `alc remote web install` reads a local folder or a GitHub archive (default
-`HEAD`, or `owner/repo@ref`). Review the source before installing, preferably
-with the hub stopped. A successful install leaves mods off unless you pass
-`--enable`. Check `web/mods/` and the enabled list after any error.
+`HEAD`, or `owner/repo@ref`). Review the source before installing. alc stages
+the bundle and saves the disabled state before publishing any mod. Mods stay
+off unless you pass `--enable`. Replacing an existing mod, theme or layout
+requires `--force`, even for a dangling symlink. alc replaces the link itself
+and leaves its target alone. A failed install rolls back the bundle. If file
+restoration also fails, the mods stay disabled and alc reports the backup path.
 
 **A remote operator can install and enable a mod without confirmation at
 the terminal.** `POST /api/web/install` tells the hub to download a package
@@ -283,14 +319,9 @@ checksums and metadata together.
 - `max_permission` does not restrict mod installation or activation. A
   viewer link prevents that viewer from changing the page, but their
   browser still runs JavaScript enabled by an operator.
-- An unrecognised `max_permission` silently falls back to `auto-edit`.
-  Check the spelling in `remote.toml`. A confirmation grants a mode in the
-  runtime and is not tied to a particular session.
-- **Rotating files does not revoke a live hub's tokens.** Close tunnels and
-  stop the affected hub before `alc remote token --rotate`. A running hub
-  keeps the old control token too, so rotating first can break management.
-  Change environment overrides separately. Stopping with `--drain` ends live
-  sessions. Repeat for other affected runtimes.
+- The ceiling covers only the page's mode control. Operators can still type
+  commands or use the agent's own mode picker. A pseudo-terminal satisfies
+  the terminal check for `alc confirm`.
 - A checksum from the same source as the archive cannot establish publisher
   identity if both are replaced. Protect the install directory and independently
   approve the artifacts you distribute.
@@ -301,12 +332,15 @@ checksums and metadata together.
       Restrict access to agent homes, caches, logs and backup copies.
 - [ ] Pin reviewed binaries and endpoints, including fallbacks. Inject only
       the keys each launch needs. Keep loopback traffic out of proxies.
-- [ ] Redact the secret path before sharing agy logs. If a session secret
-      leaks, end that session and launch a new one.
+- [ ] Redact the secret path before sharing agy logs.
 - [ ] Keep sharing off where unnecessary. Prefer loopback and tailnet access,
       use viewer links for observation and avoid public tunnels for private work.
 - [ ] Give operator links only to people you trust to use your terminal
       and choose the JavaScript that runs in everyone else's browser.
+- [ ] Check `max_permission` with `alc doctor`. Upgrade and restart older hubs
+      to enforce session-bound, single-use confirmations.
+- [ ] Rehearse token rotation for each runtime. Check the exit code and
+      verify that `hub status` still works. Plan how to disconnect attached relays.
 - [ ] Review every mod and keep approval and sandbox rules in the agent itself.
 - [ ] Test the proxy path and rollback on each platform. After a security
       update, check for older hubs and bridges before considering the rollout complete.

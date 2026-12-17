@@ -88,6 +88,9 @@ pub(crate) enum CtlRequest {
     /// allow-host` reaches a running hub without ending its sessions.
     /// Answered only by a hub whose hello lists [`LIVE_HOSTS_CAPABILITY`].
     ReloadHosts,
+    /// Mint and adopt new credentials in the owning process. No replacement
+    /// secret crosses the connection authenticated with the previous one.
+    RotateTokens,
     /// Answers to one exact hostname for as long as this connection stays
     /// open, for a tunnel `alc remote tunnel` is running in the foreground.
     ///
@@ -102,6 +105,7 @@ pub(crate) enum CtlRequest {
 
 /// A hub that can change which names it answers to without a restart.
 pub(crate) const LIVE_HOSTS_CAPABILITY: &str = "live-hosts-v1";
+pub(crate) const ROTATE_TOKENS_CAPABILITY: &str = "rotate-tokens-v1";
 
 /// Everything the hub needs to spawn an agent on the client's behalf.
 ///
@@ -677,7 +681,10 @@ const MAX_ENVELOPE: u64 = 4 * 1024 * 1024;
 
 /// Reads one request off a connection, checking the secret before anything
 /// else is looked at.
-pub(crate) fn read_request<R: BufRead>(reader: &mut R, secret: &str) -> Result<CtlRequest> {
+pub(crate) fn read_request<R: BufRead>(
+    reader: &mut R,
+    authenticate: impl FnOnce(&str) -> bool,
+) -> Result<CtlRequest> {
     let mut line = String::new();
     // Capped, because nothing on this line has been authenticated yet: on
     // Windows this is a loopback port any local account can connect to, and
@@ -693,17 +700,13 @@ pub(crate) fn read_request<R: BufRead>(reader: &mut R, secret: &str) -> Result<C
     }
     let envelope: serde_json::Value =
         serde_json::from_str(line.trim()).context("a control request was not valid JSON")?;
-    read_envelope(&envelope, secret)
-}
-
-fn read_envelope(envelope: &serde_json::Value, secret: &str) -> Result<CtlRequest> {
     let presented = envelope
         .get("secret")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    // Constant-time, for the same reason the browser plane's is: on Windows
-    // this socket is reachable by any local process.
-    if !crate::remote::request::constant_time_eq(presented.as_bytes(), secret.as_bytes()) {
+    // Check the current token after reading. A peer that connected before
+    // rotation cannot hold the old secret open by delaying its first line.
+    if !authenticate(presented) {
         bail!("the control secret does not match");
     }
     serde_json::from_value(
@@ -1050,6 +1053,10 @@ mod tests {
         );
         let text = serde_json::to_string(&record).unwrap();
         assert!(text.contains("\"started\":99"), "{text}");
+    }
+
+    fn read_request(reader: &mut impl BufRead, secret: &str) -> Result<CtlRequest> {
+        super::read_request(reader, |candidate| candidate == secret)
     }
 
     #[test]
