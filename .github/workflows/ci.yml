@@ -126,9 +126,12 @@ jobs:
           cp target/debug/alc "$fixture_dir/alc"
           cargo build --locked
           printf 'ALC_TEST_OTHER_BINARY=%s\n' "$fixture_dir/alc" >> "$GITHUB_ENV"
+      # ALC_REQUIRE_SYSTEM_CA turns the real-store test on so a green run on
+      # all three runners means the platform certificate store was read on each.
       - run: cargo test --all-targets --all-features
         env:
           ALC_REQUIRE_PAIRMUX: '1'
+          ALC_REQUIRE_SYSTEM_CA: '1'
 
   msrv:
     runs-on: ubuntu-latest
