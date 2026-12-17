@@ -238,23 +238,25 @@ PowerShell 與 uv 也各有自己的代理伺服器和信任設定。
 要搬移設定，請先準備只有本人能存取的絕對路徑，讓使用舊路徑的 session 結束，
 再停止相關服務。只複製審核過的設定和必要資料，讓程式在新位置重新產生執行狀態。
 背景輔助程式可能記住原先的絕對路徑。換用不同的設定目錄後，用量快取會移到該目錄下
-的 `cache/`。各 agent 的目錄和 alc 安裝目錄仍各自獨立。Pi 可能更新
-`PI_CODING_AGENT_DIR` 或 `~/.pi/agent` 下的 `models.json`。
+的 `cache/`。各 agent 的目錄和 alc 安裝目錄仍各自獨立。alc 會更新 Pi 在
+`PI_CODING_AGENT_DIR` 或 `~/.pi/agent` 下的 `models.json`。若 session 結束時
+Pi 的預設供應商仍是這次橋接用的供應商，alc 會還原 `settings.json` 裡的預設供應商和模型。
 Kimi 會讀取自己的設定檔，再使用暫存副本。
 
 ```sh
 alc --config-dir "$HOME/private/alc" config path
 ```
 
-使用服務帳號時，Unix 請保留 `HOME` 或 `XDG_CONFIG_HOME`，Windows 請保留
-`APPDATA` 或 `USERPROFILE`。即使已指定 `--config-dir`，每次呼叫 `Store::load`
-時仍會先查 `ALC_CONFIG_DIR`，未設定時再找系統預設目錄。如果兩者都找不到，
-載入就會失敗，設定檔 `config.toml` 和憑證檔 `credentials.toml` 都讀不到。
+指定 `--config-dir` 時，alc 會直接從該目錄載入設定，不會查詢 `ALC_CONFIG_DIR`
+或系統預設目錄。沒有家目錄的服務帳號也能載入設定。未指定時，alc 會先查
+`ALC_CONFIG_DIR`，再依平台查詢 Unix 的 `XDG_CONFIG_HOME` 或 `HOME`，
+或 Windows 的 `APPDATA` 或 `USERPROFILE`。各 agent 仍可能需要自己的家目錄。
 
 多人共用主機時，請先為每位使用者建立權限為 `0700` 的設定目錄，
 並採用較嚴格的 umask，例如 `077`。Windows 請限制 ACL 並檢查漫遊設定檔和備份政策。
-安裝目錄只開放給負責維護的人寫入。不同系統帳號仍能連到同一台機器的 loopback
-服務。若使用者之間互不信任，需要 session 橋接時請分開使用不同主機或隔離網路環境。
+安裝目錄只開放給負責維護的人寫入。其他帳號仍可連到 loopback 服務，但透過
+[個別 session 的轉接器](./security.md#個別-session-的轉接器)呼叫模型需要專屬金鑰。
+請為每位使用者建立獨立的系統帳號，以同一帳號執行的行程可能讀到 agent 的環境變數。
 
 pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常位於 `mux/`。
 若路徑太長，Unix 會改用 `/tmp/alc-<uid>-mux`，Windows 則使用系統暫存目錄下的 `alc-mux`。
@@ -283,15 +285,33 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 | `ALC_PI_BIN`、`ALC_COPILOT_BIN`、`ALC_GOOSE_BIN` | 依序指定 `pi`、`copilot` 和 `goose` 的執行檔。 |
 | `ALC_QWEN_BIN`、`ALC_KIMI_BIN`、`ALC_AGY_BIN` | 依序指定 `qwen`、`kimi` 和 `agy` 的執行檔。 |
 | `ALC_KIMI_CONFIG` | 合併 Kimi 設定時要讀取的檔案，預設為 `~/.kimi/config.toml`。 |
-| `ALC_CODE_ASSIST_UPSTREAM` | 更改 agy 轉送請求的目的地，連驗證標頭都會送過去。正式版也有效，未經核准請勿設定。 |
 | `ALC_NO_TUI` | 只要有設定，doctor、usage 和 tps 就不開啟互動式報表。 |
 | `ALC_ASCII` | 只要有設定，doctor 就會採用 ASCII，終端機也不會繪製 QR Code。 |
-| `ALC_PROVIDER_API_KEY` | alc 啟動 Codex、OpenCode、Pi 等程式時傳給子行程的金鑰。請在設定檔指定金鑰來源。 |
 
-三種權杖請分別使用不同、可放在網址中的隨機值，去掉頭尾空白後至少要有 16 個位元組。
-有值的環境變數優先於檔案。舊版直接使用指定值，各世代會用指定值和 runtime 識別碼
+用三個 `ALC_REMOTE_*` 環境變數指定 hub 權杖時，請分別使用不同、可放在網址中的
+隨機值，去掉頭尾空白後至少要有 16 個位元組。有值的環境變數優先於權杖檔。
+舊版（legacy）直接使用指定值，各世代會用指定值和 runtime 識別碼
 推導出各自的權杖。啟動 hub 和執行本機管理指令時要使用相同設定。
-輪替檔案中的權杖不會更換環境變數的值。
+alc 會從共享的 agent（包括 `--mux`）和通道程式的環境中移除這三個變數。
+
+如果檔案裡的 hub 權杖外洩，請[針對每個受影響的 runtime 更換權杖](./security.md#連結或控制權杖外洩時)
+並檢查執行結果。要中斷已連線的終端機，請停止該 hub。
+
+若用環境變數指定 hub 權杖，`alc remote token --rotate` 會拒絕更換。
+請在服務和 CLI 的環境中分別更換已外洩的值，並重新啟動受影響的 hub。
+要改用檔案，請先用現有憑證停止 hub，從兩邊移除這些變數，執行更換指令後再啟動 hub。
+
+### 由 alc 為 agent 設定的環境變數
+
+以下變數由 alc 設定，請勿自行指定。如果[個別 session 的橋接金鑰](./security.md#個別-session-的轉接器)
+外洩，請結束該 session，再啟動新的 session。更換 hub 權杖不會更動橋接憑證。
+
+| 環境變數 | 用途 |
+| --- | --- |
+| `ALC_PROVIDER_API_KEY` | Codex、OpenCode 和 Pi 直連供應商時使用的金鑰。請在設定檔指定金鑰來源。 |
+| `ALC_BRIDGE_API_KEY` | Codex CLI 和 OpenCode 使用橋接時的 session 專屬金鑰。 |
+| `ALC_BRIDGE_API_KEY_<port>` | Pi 的 session 專屬金鑰。尾端是轉接器的埠號，對應 `models.json` 裡的 `alc-codex-<port>`。 |
+| `ALC_CLAUDE_BRIDGE_TOKEN` | Claude Code 使用需要轉譯的 API 設定檔時，由 `apiKeyHelper` 讀取的 session 專屬金鑰。 |
 
 ### 建置、除錯與測試用的名稱
 
@@ -302,6 +322,7 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 | --- | --- |
 | `ALC_UPDATE_API_URL`、`ALC_VERSION_TIMEOUT_SECS` | 除錯版可更改發行版 API 網址與檢查執行檔版本的逾時秒數。 |
 | `ALC_CODEX_API_BASE`、`ALC_USAGE_API_BASE` | 除錯版可分別更改 Codex 模型查詢和額度查詢的目的地。 |
+| `ALC_CODE_ASSIST_UPSTREAM` | 僅限除錯版。更改 agy 的 Code Assist 轉送目的地，Google 驗證標頭也會一起送出。正式版會忽略此變數。 |
 | `ALC_LITELLM_URL`、`ALC_WEB_ARCHIVE_BASE` | 除錯版可指定價目表與網頁套件壓縮檔的來源。 |
 | `ALC_DISPATCH_TRACE`、`ALC_DISPATCH_PAUSE`、`ALC_DISPATCH_FILE_SYSTEM` | 除錯版用來追蹤或暫停程式分派，以及模擬 Windows 檔案系統。 |
 | `ALC_PUBLISH_CRASH`、`ALC_RELINK_FAIL` | 除錯版用來模擬安裝世代時中斷或更換 Windows 啟動程式時失敗。 |
@@ -339,8 +360,8 @@ pairmux version
 `hub.log` 與 `hub.log.1`。日誌會記錄啟動失敗的原因、各步驟耗時、UTC 時間和
 行程 ID。檔案達 512 KiB 後，下次寫入時會輪替。詳見[疑難排解](./troubleshooting.md)。
 
-送出問題單前，請移除完整連結（含 `#k=`）、QR Code、權杖、內部網址、
-帳號 ID、個人路徑和原始碼。解析 TOML 失敗時，錯誤訊息可能引用有問題的原文。
+送出問題單前，請移除完整連結（含 `#k=`）、QR Code、權杖、agy 網址中含有金鑰的路徑、
+內部網址、帳號 ID、個人路徑和原始碼。解析 TOML 失敗時，錯誤訊息可能引用有問題的原文。
 請勿附上 `credentials.toml`、登入檔、整個 run 目錄或完整的環境變數清單。
 
 ## 解除安裝

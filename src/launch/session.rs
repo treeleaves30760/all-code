@@ -23,13 +23,15 @@ use crate::config::{Agent, ProviderKind};
 /// Declaration order is drop order, and it is deliberate: the settings
 /// restore goes first, because `Bridge::drop` waits up to two seconds for
 /// its runtime thread and the user's shell should not come back before
-/// their `~/.claude/settings.json` is right again.
+/// their `~/.claude/settings.json` is right again. Remove Pi's temporary
+/// provider while the bridge still owns the port used in its name.
 pub(crate) struct SessionGuards {
     #[allow(
         dead_code,
         reason = "held for its Drop; it restores the pinned model on exit"
     )]
     claude_default: Option<crate::agents::claude::DefaultModelGuard>,
+    cleanup: CleanupFiles,
     #[allow(
         dead_code,
         reason = "held for its Drop; the bridge dies with the session"
@@ -37,7 +39,6 @@ pub(crate) struct SessionGuards {
     bridge: Option<Bridge>,
     #[allow(dead_code, reason = "held while the child uses its loopback endpoint")]
     forward: Option<crate::usage::forward::ForwardServer>,
-    cleanup: CleanupFiles,
 }
 
 impl SessionGuards {
@@ -50,9 +51,9 @@ impl SessionGuards {
     pub(crate) fn none() -> Self {
         Self {
             claude_default: None,
+            cleanup: CleanupFiles::default(),
             bridge: None,
             forward: None,
-            cleanup: CleanupFiles(Vec::new()),
         }
     }
 }
@@ -73,7 +74,7 @@ impl Prepared {
     pub(crate) fn cleanup_paths(&self) -> Vec<String> {
         self.guards
             .cleanup
-            .0
+            .paths
             .iter()
             .map(|path| path.display().to_string())
             .collect()
@@ -180,7 +181,7 @@ pub(crate) fn prepare(
             config_dir,
             network.as_ref().expect("bridge network"),
         )?;
-        agents::apply_bridge(&mut spec, &bridge.base_url(), &plan)?;
+        agents::apply_bridge(&mut spec, &bridge.base_url(), &bridge.token, &plan)?;
         Some(bridge)
     } else {
         None
@@ -230,7 +231,7 @@ pub(crate) fn prepare(
     }
 
     // Held until the child exits so a failed launch still cleans up.
-    let cleanup = CleanupFiles(process_file_setup(&spec)?);
+    let cleanup = process_file_setup(&spec)?;
     let program = resolve_program(&spec.program, spec.agent)?;
     if spec.agent == Agent::Opencode {
         crate::agents::opencode::finish_for_binary(&mut spec, &program);
@@ -248,9 +249,9 @@ pub(crate) fn prepare(
         spec,
         guards: SessionGuards {
             claude_default,
+            cleanup,
             bridge,
             forward,
-            cleanup,
         },
     })
 }

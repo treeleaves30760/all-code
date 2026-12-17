@@ -70,26 +70,34 @@ impl WebDir {
     /// hand is the person's from then on: the next layout switch or Default
     /// leaves it as they set it.
     pub(crate) fn set_enabled(&self, id: &str, on: bool) -> Result<()> {
+        let _lock = self.settings_lock()?;
         if !is_slug(id) {
             bail!("`{id}` is not a mod id");
         }
         if !self.has_mod(id) {
             bail!("there is no mods/{id}");
         }
+        self.save_switches(&[id.to_owned()], on)
+    }
+
+    /// Caller holds the settings lock. An installer can switch off a whole
+    /// bundle before any of its folders become visible.
+    pub(in crate::remote) fn save_switches(&self, ids: &[String], on: bool) -> Result<()> {
         let (mut settings, error) = self.load_settings();
         if let Some(error) = error {
             bail!("{error}; fix settings.json first (alc remote web check)");
         }
-        settings.layout_mods.retain(|mine| mine != id);
-        settings.disabled_mods.retain(|off| off != id);
+        settings.layout_mods.retain(|mine| !ids.contains(mine));
+        settings.disabled_mods.retain(|off| !ids.contains(off));
         if !on {
-            settings.disabled_mods.push(id.to_owned());
+            settings.disabled_mods.extend_from_slice(ids);
         }
         self.write_settings(&settings.clamp())
     }
 
     /// Deletes a mod's folder and forgets its switch and its saved state.
     pub(crate) fn remove_mod(&self, id: &str) -> Result<()> {
+        let _lock = self.settings_lock()?;
         if !is_slug(id) {
             bail!("`{id}` is not a mod id");
         }
@@ -223,9 +231,10 @@ impl WebDir {
     /// A mod alc shipped, or one written here (no SOURCE file): nothing a
     /// person has not had the chance to read before it runs.
     pub(super) fn is_trusted_mod(&self, id: &str) -> bool {
-        match fs::read_to_string(self.root.join("mods").join(id).join("SOURCE")) {
-            Ok(source) => source.trim() == OFFICIAL_SOURCE,
-            Err(_) => true,
+        match read_capped(&self.root.join("mods").join(id).join("SOURCE"), 4096) {
+            Ok(Some(source)) => source.trim() == OFFICIAL_SOURCE,
+            Ok(None) => true,
+            Err(_) => false,
         }
     }
 }
@@ -334,6 +343,14 @@ mod tests {
         assert!(web.set_enabled("ghost", true).is_err());
         assert!(web.set_enabled("ghost", false).is_err());
         assert!(!web.root().join("settings.json").exists());
+    }
+
+    #[test]
+    fn an_unreadable_source_cannot_skip_a_layouts_review() {
+        let (_temp, web) = dir();
+        write(&web, "mods/clock/mod.css", "body{}");
+        fs::create_dir(web.root().join("mods/clock/SOURCE")).unwrap();
+        assert!(!web.is_trusted_mod("clock"));
     }
 
     #[test]

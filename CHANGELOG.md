@@ -26,6 +26,39 @@ release commits.
   in shared and `--mux` sessions and after Claude Code restarts a background
   session.
 
+### Security
+
+- The session bridge now authenticates every request except `/healthz` with a
+  per-session secret. It checks `Host`, `Origin` and `Sec-Fetch-Site` to block
+  requests from web pages.
+- Release builds ignore `ALC_CODE_ASSIST_UPSTREAM`, so it can no longer
+  redirect agy's Code Assist requests and Google credentials.
+- A successful `alc remote token --rotate` immediately revokes the selected
+  hub's old control, operator and viewer tokens and disconnects open pages.
+  Sessions keep running. Stop the hub to cut attached terminal relays.
+- An invalid `max_permission` now selects `plan`, the strictest level.
+  Status, config and doctor show the invalid value and the fallback.
+- Each `alc confirm` grant works once for the specified session and level,
+  even if two requests arrive together. Upgrade and restart older hubs.
+- Mod installs save the disabled state before publishing files and roll back
+  on failure. Replacing a symlink requires `--force` and leaves its target alone.
+- Shared agents and tunnel programs no longer inherit remote token overrides.
+  Closing a tunnel releases only its own temporary hostname entry.
+
+### Fixed
+
+- Two `alc --codex pi` sessions can now run side by side without overwriting
+  each other's endpoint. When a session ends, alc restores Pi's previous
+  default provider and model if the session's provider is still the default.
+- Token rotation recovers from a stale control socket and rolls back failed
+  writes. It reports hub refusals and any tokens left unchanged. If the hub
+  is too old or unreachable, it keeps the control token and warns that old
+  links still work until restart.
+- `--config-dir` works even when alc cannot find the default directory.
+- `alc confirm` removes the session ID when it discards an expired request.
+- `alc remote off` explains that existing links still work. The agy provider
+  error now includes compatible APIs available through the bridge.
+
 ## [3.8.0] - 2026-12-17
 
 ### Added

@@ -15,10 +15,10 @@ description: alc 將金鑰和用量紀錄存在哪裡，誰能連到橋接程式
 
 | 對象 | 能看到或操作的範圍 |
 | --- | --- |
-| 你和以你身分執行的程式 | 你可以選擇執行檔、設定檔、端點和金鑰。具備相同檔案權限的程式也能讀取或更換其中許多項目。 |
-| Agent CLI 和它呼叫的工具 | 使用你的作業系統權限、工作目錄與繼承的環境變數。工具是否需要核准、是否在沙箱中執行，由 agent 控制。共享時，工作目錄和環境變數會經過本機 hub。加上 `--mux` 後，pairmux 也會處理終端機的輸入與輸出。 |
+| 你和以你身分執行的程式 | 你可以選擇執行檔、設定檔、端點和金鑰。以你身分執行的程式能讀取或更換這些檔案，在部分系統上也能從 agent 的環境變數取得該 session 的橋接金鑰。 |
+| Agent CLI 和它呼叫的工具 | 使用你的作業系統權限與工作目錄。工具是否需要核准、是否在沙箱中執行，由 agent 控制。共享時，hub 會將環境變數連同橋接憑證傳給 agent，但會移除指定 hub 權杖的三個變數。加上 `--mux` 後，pairmux 也會處理終端機的輸入與輸出。 |
 | 模型供應商 | 收到的請求可能包含原始碼、提示詞、工具執行結果和先前的對話。當額度不足時，[備援設定檔](./providers.md)可能把這一輪送到另一個帳號或供應商，請逐一檢查。 |
-| 同一台機器上的其他使用者 | 檔案權限能區隔帳號，但其他本機程式仍可連到 loopback TCP 連接埠，包括其他使用者執行的程式。 |
+| 同一台機器上的其他使用者 | 能連到 loopback 連接埠，透過 `/healthz` 確認轉接器是否在執行。要透過轉接器呼叫模型、消耗你的額度，必須有該 session 的金鑰。 |
 | 遠端檢視者 | 看得到 agent 顯示的內容，包括未公開的程式碼和 hub 還保留的輸出。持有操作連結的人還能透過 agent 以你的身分執行工作。 |
 
 ## 檔案位置與權限
@@ -36,10 +36,12 @@ description: alc 將金鑰和用量紀錄存在哪裡，誰能連到橋接程式
 | `usage.jsonl`、`failover.jsonl` | 前者記錄啟動和請求的中繼資料、用量、時間、模型與端點，可能含帳號或請求 ID。後者記錄備援切換和狀態碼。 | 附加寫入，建立檔案時從 `0666` 扣掉 umask 遮掉的權限，沒有強制設成 `0600`。 |
 | hub 或背景橋接程式使用的 run 目錄 | 個別 runtime 的本機狀態 | 初始化時設為 `0700`，上層目錄可能有其他人能讀取。 |
 | run 目錄內的 `ctl.sock`、`ctl.token`、`operator.token`、`viewer.token` | hub 的控制 socket 與三組獨立權杖 | socket 和新產生的權杖檔案都是 `0600` |
+| run 目錄內的 `.rotate-*` 目錄 | 暫存新舊 hub 權杖。若更換過程中斷，下次更換權杖或啟動 hub 時會清理遺留的目錄。 | 目錄 `0700`，檔案 `0600` |
+| run 目錄內的 `confirm/` | 待確認的權限要求、session ID 和單次授權 | 目錄 `0700`，檔案 `0600` |
 | `bridge.token`、`bridge.observer-key`、`bridge/routes/` 和 `bridge/forward/` | 背景橋接的驗證資料和路由檔，包含登入檔路徑或上游端點資訊 | 驗證資料與路由檔為 `0600` |
 | `hub.json`、`bridge.port` | 所屬 runtime、行程與監聽位址資訊 | 位於受限的 run 目錄內，以 `0644` 為基準，受 umask 影響 |
 | `hub.log` 和 `hub.log.1` | session 啟動失敗的原因、pairmux 訊息與 `--mux` 各步驟的耗時。檔案達 512 KiB 後，下次寫入時輪替。 | 位於受限的 run 目錄內，採用一般檔案的預設權限 |
-| 各世代 run 目錄或舊版設定目錄下的 `claude/settings-*.json` | 保留給背景 session 重新啟動時使用。若合併了自備的 `--settings`，內容可能含有機密資料。 | `0600` |
+| 各世代 run 目錄或舊版設定目錄下的 `claude/settings-*.json` | 保留給背景 session 重新啟動時使用。session 金鑰只放在 agent 的環境變數裡，但合併的 `--settings` 可能含有其他機密資料。 | `0600` |
 
 Windows 檔案會繼承目錄的存取權限。請檢查整個目錄的存取控制清單（ACL），
 也要確認漫遊設定檔與備份政策。Windows 上的控制通道使用獨立的 `127.0.0.1` TCP
@@ -55,14 +57,14 @@ Windows 檔案會繼承目錄的存取權限。請檢查整個目錄的存取控
 alc 儲存**自己的金鑰**時沒有使用作業系統的鑰匙圈。若 `api_key_env` 指定的環境變數
 有值，就優先使用，否則才讀取設定檔對應的金鑰。依[各 agent](./agents.md)的接法，
 金鑰可能透過子行程的環境變數、Claude 的 `apiKeyHelper`、暫存檔或橋接程式傳遞。
-Kimi 合併後的暫存 TOML 可能含有真實金鑰（Unix 權限為 `0600`，正常結束時會移除）。
-Pi 長期保留的 `models.json` 則可以引用環境變數中的金鑰。
+Kimi 合併後的暫存 TOML 可能含有供應商金鑰或 session 金鑰（Unix 權限為 `0600`，
+正常結束時會移除）。Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名稱。
 
 | 憑證 | 用途與傳送對象 |
 | --- | --- |
 | Codex 的 `auth.json` | 橋接程式用存取權杖與帳號 ID 呼叫 `chatgpt.com/backend-api/codex/responses`，查詢模型時用 `/backend-api/codex/models`。需要更新時，可能將更新權杖送到 `auth.openai.com/oauth/token`，再將新憑證寫回檔案。 |
 | Claude Code 登入資料 | Anthropic 設定檔沒有金鑰時，alc 會讀取 `.credentials.json` 來查詢額度。macOS 上的 CLI 會先查 Claude 的鑰匙圈項目，hub 只讀檔案。查詢額度不會更新登入憑證。 |
-| Antigravity 登入資料 | Google 登入由 `agy` 管理。使用橋接時，agy 自有模型的請求和其他 Code Assist 呼叫可能連同標頭經 alc 送到 `daily-cloudcode-pa.googleapis.com`。`ALC_CODE_ASSIST_UPSTREAM` 會更改這個目的地。其他 agent 可以透過 MCP 把工作交給 `agy`。 |
+| Antigravity 登入資料 | Google 登入由 `agy` 管理。使用橋接時，alc 會將 agy 自有模型的請求和其他 Code Assist 呼叫連同 Google 驗證標頭送到 `daily-cloudcode-pa.googleapis.com`。只有除錯版會讀取 `ALC_CODE_ASSIST_UPSTREAM`。其他 agent 可以透過 MCP 把工作交給 `agy`。 |
 | 供應商金鑰 | 無論直接呼叫或經過轉譯，請求都會送到選定的端點。提供金鑰前先檢查 `base_url` 和 `anthropic_base_url`。本機伺服器即使平常不要求金鑰，也可能收到已設定的金鑰。 |
 
 ### 對外連線
@@ -115,6 +117,12 @@ alc 的對外 HTTPS 請求一律使用 rustls 與隨附的 WebPKI 根憑證。�
 以下服務都在 IPv4 loopback 介面上接收 HTTP 請求。即使關閉遠端分享，
 這些服務仍可能在執行。
 
+| 監聽服務 | 如何保護模型請求 |
+| --- | --- |
+| 背景橋接程式 | Claude Code 使用 Codex 帳號時會驗證背景程式的權杖，觀測 Claude API 金鑰用量時則使用加密的憑證 |
+| 個別 session 的轉接器 | 每個 session 都有專屬金鑰，另會檢查主機名稱與瀏覽器送出的標頭 |
+| `--metrics` 暫時啟動的轉送程式 | 使用機密路徑，檢查主機名稱與瀏覽器送出的標頭，並視需要驗證金鑰 |
+
 ### 背景橋接程式
 
 [Claude Code 使用 Codex 帳號](./background-sessions.md)時，背景橋接程式會從
@@ -125,7 +133,7 @@ alc 的對外 HTTPS 請求一律使用 rustls 與隨附的 WebPKI 根憑證。�
 `/healthz` 不需要驗證。
 
 Claude 使用 API 金鑰並開啟 `--metrics` 時，輔助程式會用獨立的觀測金鑰驗證
-背景程式對隨機挑戰的回應。註冊時，控制權杖和路由資訊會加密傳送。
+背景程式對隨機挑戰的回應。註冊時，背景橋接程式的權杖和路由資訊會加密傳送。
 送往 `/f/{route}/…` 的請求會帶上加密的憑證，綁定到該路由和這次啟動的背景程式。
 背景程式會核對 loopback 的 Host，拒絕帶有 Origin 的請求，再還原金鑰，
 轉送到已註冊的上游。請求本文仍以明文通過 loopback。
@@ -133,10 +141,28 @@ Claude 使用 API 金鑰並開啟 `--metrics` 時，輔助程式會用獨立的�
 ### 個別 session 的轉接器
 
 {/* <!-- session-bridge-auth --> */}
-需要單獨轉譯的 session 會綁定 `127.0.0.1:0`，由作業系統分配連接埠，使用到轉接器結束為止。
-Messages、計算 token 數、Responses、Chat 和選用的 Code Assist 路由都**沒有驗證本機請求**。
-本機程式也能直接存取 `/healthz`。只要連得到這個連接埠，本機其他行程就能使用該
-session 的上游權限發出請求，消耗帳號額度。傳給 agent 的占位金鑰沒有防護作用。
+alc 綁定 `127.0.0.1:0`，由作業系統分配連接埠，並為每個 session 產生一組
+256 位元的隨機金鑰。只有供啟動程式確認服務是否在執行的 `/healthz` 不需要驗證。
+其餘路由都要驗證金鑰並檢查瀏覽器送出的標頭，包括計算 token 數和 Code Assist。
+
+| 使用轉接器的 agent | 如何傳送 session 金鑰 |
+| --- | --- |
+| Claude Code 使用需要轉譯的 API 設定檔 | `apiKeyHelper` 提供憑證，由 `Authorization: Bearer …` 或 `x-api-key` 傳送。使用 Codex 帳號時則走前述的背景橋接程式。 |
+| Codex CLI 使用需要轉譯的設定檔，或 OpenCode、Pi、Kimi、Copilot、Goose、Qwen Code 使用 Codex 帳號 | 相容於 OpenAI 的用戶端透過 `Authorization: Bearer …` 傳送。 |
+| Antigravity CLI（`agy`） | 金鑰放在 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。alc 轉送到 Google 前會移除這段路徑和 `Referer`，保留 agy 的 Google 存取權杖。 |
+
+除了 agy，轉接器都接受透過 `Authorization: Bearer …`、`x-api-key` 或
+`x-goog-api-key` 傳來的金鑰。
+
+驗證任何 agent 的憑證前，轉接器都會先確認請求只有一個 `Host`，
+值必須是 `127.0.0.1:<port>`、`localhost:<port>` 或 `[::1]:<port>`，
+其中的埠號必須與分配到的連接埠相符。只要帶有 `Origin` 就會拒絕。
+`Sec-Fetch-Site` 可以省略，若有則只能是 `none` 或 `same-origin`。
+標頭檢查未通過會回傳 `403`，缺少金鑰或金鑰錯誤則回傳 [`401`](./troubleshooting.md#session-橋接程式回傳-401)。
+
+agy 的日誌可能記下網址路徑中的金鑰。**如果某個 session 的橋接金鑰外洩，
+請結束該 session，再啟動新的 session。** 更換 hub 權杖後，原本的 session
+和轉接器仍會繼續執行。
 
 ### 直接呼叫 API 時的用量觀測
 
@@ -155,7 +181,7 @@ HTTP 和 WebSocket 流量都以明文傳輸，**包括權杖**。
 
 ### 連結與存取權限
 
-alc 用 32 個隨機位元組產生每個權杖，重啟後沿用，沒有到期時間。權限涵蓋該 runtime
+alc 用 32 個隨機位元組產生每個 hub 權杖。更換前，即使重啟也會沿用。權限涵蓋該 runtime
 的整個 hub，也包括日後在同一個 hub 分享的 session。平常印出的連結和 QR Code 都有
 **操作權限**。檢視權杖是另一組。若使用檔案保存權杖，唯讀連結沿用同一個網址，
 把 `#k=` 後面的值換成該 runtime 的 `viewer.token` 內容即可。
@@ -175,23 +201,50 @@ hub 會檢查每個請求的 `Host`，包括不需權杖的首頁、靜態資源
 | 檢視者 | 列出 session、觀看畫面和近期輸出、查看網頁設定與用量。額度報表會移除帳號標籤、ID 和憑證路徑。無法輸入、調整大小、停止 session、儲存設定或開啟檔案面板。 |
 | 操作者 | 還能打字、貼上、送出內容、調整大小、停止 session、查看較完整的用量資訊、要求變更權限模式，以及讀取 session 啟動目錄下的檔案（每個檔案上限為 512 KiB）。也能儲存網頁設定、安裝官方套件，並管理版面、背景與 mod。**操作者可以讓 hub 從 `codeload.github.com` 下載 GitHub 上的 mod 並啟用。每個人開啟網頁時，瀏覽器都會執行該 mod 的 JavaScript，沒有沙箱隔離。** |
 
-網頁上的權限控制會將目標模式與 `max_permission`（預設 `auto-edit`）比對。
-超過上限或明訂需要核准的模式，必須在五分鐘內從終端機執行 `alc confirm <ticket>`。
-核准後，網頁有一分鐘可以使用這張票。這項控制無法限制直接輸入 agent 的指令。
+hub 啟動時會讀取 `remote.toml` 的 `max_permission`，預設為 `auto-edit`。
+名稱無效時，網頁的權限上限會改用最嚴格的 **`plan`**。`alc remote status`
+和 `alc doctor` 會顯示無效的名稱和實際採用的層級，`alc doctor` 也會列出這項問題。
+修正設定後，請重新啟動 hub。
+
+如果[目標模式超過上限或標示為需要提升權限](./remote-control.md#權限模式)，
+請在五分鐘內，於同一個 runtime 的終端機執行 `alc confirm <ticket>`。
+請核對 session ID 和層級。確認後一分鐘內，網頁只能針對該 session 和層級套用一次。
+即使同時送出多個請求，也只有一個能成功。新版 hub 會拒絕未綁定 session 的授權。
+舊版 hub 發出的票號只記錄層級，CLI 確認時會顯示警告。請升級並重新啟動該 hub。
+
+### 連結或控制權杖外洩時
+
+1. 關閉對外開放的通道。`alc remote off` 會停止接受新的分享和通道，
+   現有的 session 和連結仍可使用。
+2. 用 `alc sessions` 找出受影響的 runtime，逐一執行
+   `alc --runtime <id|legacy> remote token --rotate`。成功時（結束代碼 0），
+   執行中的 hub 會立即拒絕舊的控制、操作和檢視權杖，並中斷網頁已建立的 WebSocket 連線。
+   原本的 session 會繼續執行。沒有 hub 在執行時，alc 會更換三個權杖檔。
+3. **如果更換失敗，請當作舊權杖仍然有效。** 若 hub 版本太舊或連不上，即使網頁的
+   權杖檔已更新，舊連結在 hub 重新啟動前仍可能有效。alc 會保留控制權杖，
+   讓你仍能停止該 hub。再次分享前，請依照[更換連結](./remote-control.md#更換連結)
+   的步驟處理。環境變數中已外洩的權杖要另外更換，並重新啟動繼承這些變數的 hub。
+4. 更換成功後，hub 會拒絕用舊控制權杖送出的新請求。要中斷已連線的終端機，
+   請停止該 hub。**`hub stop --drain` 也會一併結束執行中的 session。**
+   發出新連結前，請檢查已啟用的 mod 和各 session 中執行過的操作。
 
 ### 通道與 mod
 
 `alc remote tunnel tailscale` 會執行 `tailscale serve`，讓 tailnet 裡有權限的裝置連線。
 `alc remote tunnel cloudflare` 透過 `cloudflared` 建立公開的臨時通道。兩者都能連到
-loopback，只在執行期間加入該通道的完整主機名稱。通道指令取得的是本機位址，
-之後遠端瀏覽器才會透過通道送出權杖、接收 session 資料。Cloudflare 會終結 HTTPS 連線，
-因此能看到通過它的驗證資料、終端機內容、輸入和檔案。關閉通道後，這條路徑會消失，
-hub 和權杖仍然有效。
+loopback，只在執行期間加入該通道的完整主機名稱。通道指令取得的是本機位址。
+通道程式和共享的 agent（包括 `--mux`）都不會繼承 `ALC_REMOTE_CTL`、
+`ALC_REMOTE_OPERATOR` 或 `ALC_REMOTE_VIEWER`。遠端瀏覽器會透過通道送出權杖、
+接收 session 資料。Cloudflare 會終止 HTTPS 連線，因此能看到通過它的驗證資料、
+終端機內容、輸入和檔案。關閉通道時，hub 會移除這條通道暫時加入的主機名稱。
+其他通道或設定檔裡的規則仍可能允許同一個名稱。hub 和權杖仍然有效。
 
 `alc remote web install` 可以讀取本機資料夾或 GitHub 壓縮檔（預設取 `HEAD`，
-也可用 `owner/repo@ref` 指定版本）。安裝前先審查來源，建議在 hub 停止時安裝。
-安裝成功後，除非加上 `--enable`，否則預設不啟用 mod。安裝過程若發生錯誤，
-請檢查 `web/mods/` 與已啟用的清單。
+也可用 `owner/repo@ref` 指定版本）。安裝前請先審查來源。alc 會先暫存整包檔案，
+儲存停用清單後，才讓網頁看得到新 mod。除非加上 `--enable`，否則不會啟用。
+要取代既有的 mod、主題或版面，必須加上 `--force`。安裝位置已有符號連結時，
+即使目標不存在也一樣。alc 只會取代連結本身，不會更動它指向的檔案或目錄。
+安裝失敗時會還原整包檔案。若檔案也無法還原，mod 會維持停用，alc 會顯示備份位置。
 
 **遠端操作者不必請人在終端機前確認，就能安裝並啟用 mod。** 操作者可以透過
 `POST /api/web/install` 讓 hub 從 `codeload.github.com` 下載套件。網頁只接受
@@ -219,28 +272,29 @@ JavaScript，**沒有沙箱隔離**，使用檢視連結的人也一樣。程式
 
 ## 限制
 
-- 檔案權限無法隔離使用同一帳號的程式。既有檔案的權限也可能不同。
+- 檔案權限無法隔離以同一帳號執行的行程，這些行程可能讀到暫存檔裡的 session 金鑰。
+  既有檔案的權限也可能不同。
   用量紀錄和 hub 日誌在寫入失敗時可能缺漏，無法當成完整的稽核紀錄。
-- 遮蔽功能只辨識 alc 在啟動時標記為機密、長度至少八個位元組且連續出現的原始值。
+- 遮蔽功能只辨識 alc 在啟動時標記為機密、長度至少八個位元組且連續出現的原始值，
+  包括 session 金鑰和 agy 的 `CLOUD_CODE_URL`。
   共享畫面和檔案預覽都會遮蔽，分次讀取仍能比對。使用者輸入的密碼、新核發的權杖、
   轉換過的內容或中間插入終端機控制碼的金鑰都可能漏掉。本機的 pairmux 用戶端
-  會直接收到未經遮蔽的輸出。
+  會直接收到未經遮蔽的輸出。遮蔽功能也不會更動 agent 自己的日誌。
 - `max_permission` 無法限制操作者安裝或啟用 mod。檢視者雖然不能更改網頁，
   瀏覽器仍會執行操作者啟用的 JavaScript。
-- 如果 alc 無法辨識 `max_permission` 的值，會直接採用 `auto-edit`，不會提出警告。
-  請核對 `remote.toml` 裡的拼法。核准的權限模式適用於該 runtime，沒有綁定特定的 session。
-- **更換檔案中的權杖不會撤銷執行中 hub 的權杖。** 請先關閉通道、停止受影響的 hub，
-  再執行 `alc remote token --rotate`。hub 仍保留舊的控制權杖，若先換權杖，
-  可能無法再透過指令管理它。環境變數指定的權杖要另外更換。停止時若加上 `--drain`，
-  會結束執行中的 session。其他受影響的 runtime 也要逐一處理。
+- 上限只適用於網頁的權限控制項。操作者仍能直接輸入指令或用 agent 自己的選單
+  切換模式。虛擬終端機也能通過 `alc confirm` 的終端機檢查。
 - 如果壓縮檔和同一來源的檢查碼同時遭到替換，光靠比對無法確認發布者身分。
   請保護安裝目錄，並在內部分發前另行審核檔案。
 
 ## 團隊安全檢查清單
 
 - [ ] 每位工程師使用獨立的系統帳號和私人設定目錄，限制他人讀取 agent 目錄、快取、日誌和備份。
-- [ ] 固定使用審核過的執行檔和端點，包含備援設定。每次只提供必要的金鑰。多人共用主機時隔離需要橋接的工作。
+- [ ] 固定使用審核過的執行檔和端點，包含備援設定。每次只提供必要的金鑰，並讓 loopback 連線略過代理伺服器。
+- [ ] 分享 agy 日誌前，先遮掉網址路徑中的金鑰。
 - [ ] 不需要分享時就關閉。優先使用 loopback 和 tailnet，旁觀時使用檢視連結，機密工作避免走公開通道。
 - [ ] 只把操作連結交給你信任的人，因為對方既能操作你的終端機，也能決定其他人開啟網頁時會執行哪些 JavaScript。
+- [ ] 用 `alc doctor` 檢查 `max_permission`。升級並重新啟動舊版 hub，確保每份授權都綁定 session 且只能使用一次。
+- [ ] 針對每個 runtime 演練更換權杖，檢查結束代碼，確認 `hub status` 仍可使用，並規劃如何中斷已連線的終端機。
 - [ ] 逐一審核 mod，並在 agent 本身設定核准規則和沙箱。
 - [ ] 在各平台測試代理伺服器連線與回復舊版的流程。安全性更新後，確認還有哪些 hub 和橋接程式仍在使用舊版，再結束部署。

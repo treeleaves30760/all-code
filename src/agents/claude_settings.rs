@@ -11,8 +11,9 @@
 //!
 //! The document never holds a secret. Where a credential is needed Claude
 //! Code asks alc for it through `apiKeyHelper` (`alc claude-credential`),
-//! which reads the same `credentials.toml` alc always has - so moving the
-//! wiring onto disk costs no second copy of any key.
+//! which resolves the profile key or bridge credential. Only the in-process
+//! adapter depends on the launching child's environment for its token. That
+//! adapter itself ends with the launch.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -31,6 +32,11 @@ use crate::model_catalog::ModelInfo;
 /// Stands in for the bridge's origin in a Codex document until
 /// `launch::prepare` knows the port.
 pub(crate) const BRIDGE_ORIGIN: &str = "{alc-bridge-origin}";
+
+/// The helper reads this session's token from Claude's environment, so
+/// neither the helper command nor its persistent settings hold the token.
+pub(crate) const SESSION_ROUTE: &str = "session";
+pub(crate) const SESSION_TOKEN_ENV: &str = "ALC_CLAUDE_BRIDGE_TOKEN";
 
 /// Where alc keeps the settings documents it hands Claude Code.
 pub(crate) fn settings_dir(config_dir: &Path) -> PathBuf {
@@ -281,8 +287,8 @@ pub(crate) struct LocalDocument<'a> {
     pub model: &'a str,
     pub small_model: Option<&'a str>,
     pub context_window: Option<u64>,
-    /// `ollama` for Ollama, `alc` for anything else that wants a non-empty
-    /// token and authenticates nothing.
+    /// Empty for the session bridge (its helper supplies the credential),
+    /// `ollama` for Ollama, or `alc` for other keyless endpoints.
     pub placeholder: &'a str,
     /// A local server serves only the model it loaded, so every alias lands
     /// on this model and the Claude-only features go off. A keyless custom
@@ -296,7 +302,8 @@ pub(crate) struct LocalDocument<'a> {
     pub local_env: &'a [(&'static str, &'static str)],
 }
 
-/// A keyless endpoint: a local server, or a custom one with no key.
+/// A local endpoint or a custom one with no key. The session bridge adds
+/// its credential helper after merging user settings.
 pub(crate) fn local_document(inputs: &LocalDocument<'_>) -> Value {
     let mut env = Map::new();
     put(&mut env, "ANTHROPIC_BASE_URL", inputs.base_url);
@@ -477,8 +484,8 @@ fn helper_command_for(
 
 /// Refuses a route alc did not mint.
 ///
-/// A route is `codex-` and twelve hex digits, or `profile:` and a profile
-/// name. The charset of a profile name is checked by `Config::validate`,
+/// Besides the fixed session route and generated route IDs, a route can
+/// name a profile. The charset of a profile name is checked by `Config::validate`,
 /// which runs on a save, in `doctor` and in the TUI - but never on
 /// `Store::load`, so a hand-edited `config.toml` carries whatever it says all
 /// the way here. cmd would split `my profile` into two arguments, expand
@@ -492,7 +499,11 @@ fn check_route(route: &str) -> Result<()> {
     let named = route
         .strip_prefix("profile:")
         .is_some_and(|profile| validate_profile_name(profile).is_ok());
-    if !named && !valid_route_id(route) && !crate::bridge_host::files::valid_forward_id(route) {
+    if route != SESSION_ROUTE
+        && !named
+        && !valid_route_id(route)
+        && !crate::bridge_host::files::valid_forward_id(route)
+    {
         bail!(
             "refusing to build an apiKeyHelper for route {route:?}: alc's routes are `codex-` \
              and twelve hex digits, or `profile:` and a profile name of letters, numbers, '-' and '_'"

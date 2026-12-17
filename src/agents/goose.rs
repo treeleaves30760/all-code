@@ -119,13 +119,17 @@ pub(crate) fn build(
 }
 
 /// Wires the bundled Codex bridge (listening on `base_url`) into Goose as an
-/// OpenAI-shaped provider speaking Chat Completions. The loopback bridge
-/// ignores auth entirely, so `OPENAI_API_KEY` is a fixed placeholder.
-pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgePlan) -> Result<()> {
+/// OpenAI-shaped provider speaking Chat Completions.
+pub(crate) fn apply_bridge(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+) -> Result<()> {
     spec.env
         .insert(OsString::from("GOOSE_PROVIDER"), OsString::from("openai"));
-    spec.env
-        .insert(OsString::from("OPENAI_API_KEY"), OsString::from("alc"));
+    spec.set_secret_env("OPENAI_API_KEY", token);
+    spec.env_remove.push("OPENAI_CUSTOM_HEADERS".into());
     spec.env
         .insert(OsString::from("OPENAI_HOST"), OsString::from(base_url));
     spec.env.insert(
@@ -448,13 +452,21 @@ mod tests {
             "codex branch obeys the same empty-passthrough -> session rule"
         );
 
-        super::apply_bridge(&mut spec, "http://127.0.0.1:9", &plan).unwrap();
+        super::apply_bridge(&mut spec, "http://127.0.0.1:9", "test-session", &plan).unwrap();
 
         assert_eq!(
             env_value(&spec, "GOOSE_PROVIDER").as_deref(),
             Some("openai")
         );
-        assert_eq!(env_value(&spec, "OPENAI_API_KEY").as_deref(), Some("alc"));
+        assert_eq!(
+            env_value(&spec, "OPENAI_API_KEY").as_deref(),
+            Some("test-session")
+        );
+        assert!(
+            spec.env_remove
+                .iter()
+                .any(|key| key == "OPENAI_CUSTOM_HEADERS")
+        );
         assert_eq!(
             env_value(&spec, "OPENAI_HOST").as_deref(),
             Some("http://127.0.0.1:9")

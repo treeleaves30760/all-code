@@ -985,7 +985,11 @@ fn remote_status_reports_the_posture_without_binding_anything() {
 #[test]
 fn remote_can_be_turned_off_and_back_on() {
     let temp = tempfile::tempdir().unwrap();
-    alc(&temp).args(["remote", "off"]).assert().success();
+    alc(&temp)
+        .args(["remote", "off"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("existing links still work"));
     alc(&temp)
         .args(["remote", "status"])
         .assert()
@@ -1000,8 +1004,109 @@ fn remote_can_be_turned_off_and_back_on() {
     alc(&temp).args(["remote", "on"]).assert().success();
 }
 
-/// alc has no command that prints a token: a link is minted at launch and
-/// handed over once. `--rotate` is the only thing this subcommand does.
+#[test]
+fn explicit_config_dir_needs_no_home() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .env_remove("ALC_CONFIG_DIR")
+        .env_remove("HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("APPDATA")
+        .env_remove("USERPROFILE")
+        .arg("--config-dir")
+        .arg(temp.path())
+        .args(["remote", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(temp.path().display().to_string()));
+}
+
+#[test]
+#[cfg(unix)]
+fn rotation_ignores_a_stale_control_socket_without_a_hub_record() {
+    // Use short relative paths even in a worktree too deep for sockaddr_un.
+    let temp = tempfile::tempdir_in(".").unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    let run = temp
+        .path()
+        .strip_prefix(&cwd)
+        .unwrap_or(temp.path())
+        .join("run");
+    std::fs::create_dir(&run).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(run.join("ctl.sock")).unwrap();
+    let roles = ["operator.token", "viewer.token", "ctl.token"];
+    for name in roles {
+        std::fs::write(run.join(name), format!("old-{name}")).unwrap();
+    }
+    // An answering listener without a record could belong to an older hub.
+    alc(&temp)
+        .current_dir(temp.path())
+        .env("ALC_CONFIG_DIR", ".")
+        .args(["remote", "token", "--rotate"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("until the hub restarts"));
+    assert_eq!(
+        std::fs::read_to_string(run.join("ctl.token")).unwrap(),
+        "old-ctl.token"
+    );
+    drop(listener);
+    let before = roles.map(|name| std::fs::read(run.join(name)).unwrap());
+    alc(&temp)
+        .current_dir(temp.path())
+        .env("ALC_CONFIG_DIR", ".")
+        .args(["remote", "token", "--rotate"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("rotated the stored"))
+        .stderr(predicate::str::contains("hub stop").not());
+    for (name, old) in roles.into_iter().zip(before) {
+        assert_ne!(std::fs::read(run.join(name)).unwrap(), old);
+    }
+}
+
+#[test]
+fn rotation_warns_if_the_recorded_hub_is_unreachable() {
+    let temp = tempfile::tempdir().unwrap();
+    let run = temp.path().join("run");
+    std::fs::create_dir(&run).unwrap();
+    let record = serde_json::json!({
+        "pid": std::process::id(), "port": 8787, "instance": "old", "alc": "1.2.0"
+    });
+    std::fs::write(run.join("hub.json"), record.to_string()).unwrap();
+    std::fs::write(run.join("ctl.token"), "old-control-token").unwrap();
+    std::fs::write(run.join("operator.token"), "old-operator-token").unwrap();
+    alc(&temp)
+        .args(["remote", "token", "--rotate"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("until the hub restarts"))
+        .stderr(predicate::str::contains("Old page tokens"))
+        .stdout(predicate::str::contains("existing links no longer work").not());
+    assert_eq!(
+        std::fs::read_to_string(run.join("ctl.token")).unwrap(),
+        "old-control-token"
+    );
+    assert_ne!(
+        std::fs::read_to_string(run.join("operator.token")).unwrap(),
+        "old-operator-token"
+    );
+}
+
+#[test]
+fn rotation_does_not_claim_to_replace_an_environment_override() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .env("ALC_REMOTE_OPERATOR", "a-pinned-operator-token")
+        .args(["remote", "token", "--rotate"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("ALC_REMOTE_OPERATOR"))
+        .stderr(predicate::str::contains("a-pinned-operator-token").not());
+    assert!(!temp.path().join("run/ctl.token").exists());
+}
+
+/// Only the page commands print a credential. Rotation never does.
 #[test]
 fn remote_token_never_prints_a_token() {
     let temp = tempfile::tempdir().unwrap();
@@ -1155,6 +1260,35 @@ fn a_shared_agy_session_gets_a_permission_flag_only_when_asked() {
         .stdout(predicate::str::contains(
             "--sandbox --dangerously-skip-permissions",
         ));
+}
+
+#[test]
+fn invalid_permission_ceiling_is_reported_as_plan() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("remote.toml"),
+        "max_permission = \"typo\"\n",
+    )
+    .unwrap();
+    for command in [
+        ["remote", "status"],
+        ["remote", "--dry-run"],
+        ["doctor", "--plain"],
+    ] {
+        let output = alc(&temp).args(command).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.lines().any(|line| line.contains("ceiling")
+                && line.contains("typo")
+                && line.contains("invalid")
+                && line.contains("plan")),
+            "{text}"
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(command[0] == "doctor"))
+        );
+    }
 }
 
 #[test]
@@ -1404,6 +1538,35 @@ fn a_hub_starts_answers_and_stops() {
         .assert()
         .success()
         .stdout(predicate::str::contains("hub running"));
+
+    let port = page_port(&temp);
+    let token = |name: &str| std::fs::read_to_string(temp.path().join("run").join(name)).unwrap();
+    let status = |bearer: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(stream, "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {bearer}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        reply.split_whitespace().nth(1).unwrap().to_owned()
+    };
+    let old = [token("operator.token"), token("viewer.token")];
+    for bearer in &old {
+        assert_eq!(status(bearer), "200");
+    }
+    alc(&temp)
+        .args(["remote", "token", "--rotate"])
+        .assert()
+        .success();
+    for bearer in old {
+        assert_eq!(status(&bearer), "401");
+    }
+    let operator = token("operator.token");
+    assert_eq!(status(&operator), "200");
+    assert_eq!(status(&token("viewer.token")), "200");
+    alc(&temp)
+        .args(["remote", "url"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!("/#k={operator}")));
 
     alc(&temp)
         .args(["hub", "status"])
@@ -3405,6 +3568,30 @@ fn the_routes_row_says_a_stopped_bridge_is_serving_nothing() {
         .stdout(predicate::str::contains("not running"))
         .stdout(predicate::str::contains(
             "1 · on disk; nothing is being served",
+        ));
+}
+
+#[test]
+fn claude_credential_session_reads_only_the_launch_token() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .env("ANTHROPIC_AUTH_TOKEN", "ambient-bearer")
+        .env("ANTHROPIC_API_KEY", "ambient-key")
+        .env("ALC_CLAUDE_BRIDGE_TOKEN", "test-session-token")
+        .args(["claude-credential", "session"])
+        .assert()
+        .success()
+        .stdout("test-session-token\n")
+        .stderr("");
+    alc(&temp)
+        .env("ANTHROPIC_AUTH_TOKEN", "ambient-bearer")
+        .env_remove("ALC_CLAUDE_BRIDGE_TOKEN")
+        .args(["claude-credential", "session"])
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "session bridge credential is missing",
         ));
 }
 

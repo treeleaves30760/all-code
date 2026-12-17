@@ -142,16 +142,23 @@ fn build_on_bridge(
     Ok(())
 }
 
-/// Points agy at the bridge's Code Assist surface. agy on its own login is
-/// never bridged.
-pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgePlan) -> Result<()> {
+/// agy 1.5.32 preserves CLOUD_CODE_URL's path on both RPCs and resource
+/// requests. This leaves Authorization available for agy's Google login.
+pub(crate) fn apply_bridge(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+) -> Result<()> {
     if plan.api != BridgeApi::CodeAssist {
         bail!(
             "agy was handed a {:?} adapter plan; this is an alc bug - please report it",
             plan.api
         );
     }
-    spec.env.insert("CLOUD_CODE_URL".into(), base_url.into());
+    spec.set_secret_env("CLOUD_CODE_URL", format!("{base_url}/{token}"));
+    // HTTP traces can show a relative path without the rest of the URL.
+    spec.mark_secret_value(token);
     Ok(())
 }
 
@@ -511,10 +518,22 @@ mod tests {
         assert_eq!(plan.api, BridgeApi::CodeAssist);
         assert_eq!(plan.effort, Some(ReasoningEffort::High));
 
-        apply_bridge(&mut spec, "http://127.0.0.1:9", &plan).unwrap();
+        crate::agents::apply_bridge(&mut spec, "http://127.0.0.1:9", "test-session", &plan)
+            .unwrap();
+        assert!(
+            spec.secret_values
+                .iter()
+                .any(|value| value == "test-session")
+        );
+        assert!(!spec.redacted_command().contains("test-session"));
+        assert!(
+            spec.secret_env
+                .contains(std::ffi::OsStr::new("CLOUD_CODE_URL"))
+        );
+        assert_eq!(spec.env.len(), 1);
         assert_eq!(
             spec.env.get(std::ffi::OsStr::new("CLOUD_CODE_URL")),
-            Some(&OsString::from("http://127.0.0.1:9"))
+            Some(&OsString::from("http://127.0.0.1:9/test-session"))
         );
     }
 

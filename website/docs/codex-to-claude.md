@@ -21,8 +21,9 @@ keywords:
 
 # Codex bridge
 
-`alc --codex <agent>` starts a loopback adapter and points one agent's session
-at it. One `codex login` serves every agent alc launches. The Antigravity CLI
+One `codex login` serves every agent alc launches. Codex CLI uses it directly.
+With `alc --codex <agent>`, Claude Code connects to a background host and the
+other seven agents each get a per-session loopback adapter. The Antigravity CLI
 keeps its own Google login for its own models and gains the Codex models next to
 them ([On the Codex login](./agents.md#on-the-codex-login)). That Google login
 stays agy's alone; no other agent runs on it
@@ -47,10 +48,8 @@ the model and effort in every request, so alc pins neither on the adapter.
 agy is pointed at the adapter with `CLOUD_CODE_URL` and lists one Codex entry
 per effort; whatever is not a Codex model goes on to Google. Pointing the
 official client at another endpoint is not something Antigravity sanctions, so
-`alc --codex agy` is at your own risk. The others are
-wired through the same mechanism each already uses for the `openai`
-kind, pointed at the adapter with a placeholder key — see
-[Agents](./agents.md) for what each one receives.
+`alc --codex agy` is at your own risk. The other clients use their usual
+[OpenAI provider settings](./agents.md) to reach the adapter.
 
 ## Models
 
@@ -157,7 +156,8 @@ alc --codex claude --context max --save
 profile. Without them a session starts on the profile's values, then the
 selected Codex profile, then the model's own default; the context choice comes
 only from `--context` or the profile, and is the standard window otherwise.
-Anything after `--` goes to the agent untouched and wins.
+Arguments after `--` can override the agent's model selection. Overriding
+its provider or credentials can cause a [session bridge 401](./troubleshooting.md#session-bridge-401).
 
 A model chosen with `/model` applies to that session only; the next launch
 starts from the profile again.
@@ -246,14 +246,21 @@ override alc's Claude Code defaults.
 
 ## How it works
 
-The bridge is alc's own code. For Claude Code it runs as a background process
+For Claude Code on the Codex login, the bridge runs as a background process
 of its own on a loopback port it keeps (`alc bridge`), because a session moved
 into the background outlives the `alc` that started it — see [Background
-sessions](./background-sessions.md#the-background-bridge). For every other
-agent it runs inside the `alc` process on a random port, serving only the agent
-it launched and stopping when that session ends. It reads and may refresh
-`~/.codex/auth.json`; no credential is ever copied into alc's own
-configuration. New helpers and hosts are pinned to their runtime generation;
+sessions](./background-sessions.md#the-background-bridge). This host checks
+a token from Claude Code's credential helper.
+
+Per-session adapters run inside `alc` on a random loopback-only port until the
+session ends. They check the host and port, reject requests with `Origin` or a
+`Sec-Fetch-Site` other than `none` or `same-origin`, and require a fresh secret
+per session. Only `/healthz` stays open. agy sends the secret in the URL path.
+The adapter strips it before forwarding requests to Google, but agy's own
+logs may contain the secret. Redact it before sharing those logs.
+
+The bridge reads and may refresh `~/.codex/auth.json`. Codex credentials stay
+out of alc's own configuration. New helpers and hosts are pinned to their runtime generation;
 updates leave existing hosts/session routes in place and new launches use the
 new generation. New alc-managed refreshes lock the canonical auth path across
 processes and reread after locking. Older hosts and external Codex CLI do not
@@ -296,14 +303,16 @@ selectable entry. The Default row follows the alc default.
 
 ## How the other agents are wired
 
-OpenCode, Pi, and Kimi Code CLI speak the adapter's OpenAI Responses surface
-directly; Copilot CLI, Goose, and Qwen Code speak its OpenAI Chat Completions
-surface. Each is wired in with its own mechanism — `alc-codex` in
-`OPENCODE_CONFIG_CONTENT`, an `alc-codex` `models.json` entry, an `alc-codex`
-temp config, or the same BYOK environment variables and `--auth-type` each
-already uses for the `openai` kind — pointed at the loopback adapter instead of
-an in-session picker. Codex CLI itself (`alc codex`) runs natively on its own
-login, with no bridge and its own picker.
+OpenCode, Pi and Kimi Code CLI use OpenAI Responses. OpenCode's inline
+`alc-codex` provider reads `ALC_BRIDGE_API_KEY`. Pi's `models.json` has one
+`alc-codex-<port>` provider per session, each referencing its own
+`$ALC_BRIDGE_API_KEY_<port>`. Kimi reads the secret from the temporary
+`alc-codex` provider in its `--config-file`.
+
+Copilot CLI, Goose and Qwen Code use OpenAI Chat Completions. alc supplies
+the session secret in `COPILOT_PROVIDER_API_KEY` for Copilot and
+`OPENAI_API_KEY` for Goose and Qwen. See the [agent guide](./agents.md)
+for the individual settings.
 
 ## Upstream references
 

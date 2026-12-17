@@ -267,25 +267,28 @@ path and stop their hosts. Copy only reviewed settings and required data.
 Regenerate runtime state on the destination. Background helpers can retain
 absolute paths. With a different config directory, the usage cache moves
 to its `cache/` subdirectory. Agent homes and the install directory are
-independent. Pi can update `models.json` under `PI_CODING_AGENT_DIR` or
-`~/.pi/agent`. Kimi reads its own config and uses a temporary copy.
+independent. alc updates Pi's `models.json` under `PI_CODING_AGENT_DIR` or
+`~/.pi/agent`. When a bridged session ends, alc restores the previous defaults
+in `settings.json` if the session's provider is still the default. Kimi
+reads its own config and uses a temporary copy.
 
 ```sh
 alc --config-dir "$HOME/private/alc" config path
 ```
 
-For service accounts, keep `HOME` or `XDG_CONFIG_HOME` set on Unix, or
-`APPDATA` or `USERPROFILE` on Windows. Even with `--config-dir`, every call
-to `Store::load` first resolves `ALC_CONFIG_DIR` or the platform default.
-If neither is available, the call fails before it reads either `config.toml`
-or `credentials.toml`.
+With `--config-dir`, alc loads configuration directly from that directory.
+It skips both `ALC_CONFIG_DIR` and the platform default. This works for a
+service account without a home directory. Without the flag, alc checks
+`ALC_CONFIG_DIR` first, then `XDG_CONFIG_HOME` or `HOME` on Unix and
+`APPDATA` or `USERPROFILE` on Windows. Agents may still need their own homes.
 
 On shared machines, pre-create each configuration directory as `0700` and
 use a restrictive umask such as `077`. On Windows restrict the ACL and check
 roaming and backup policies. Keep executable directories writable only by
-the intended maintainer. Separate OS accounts alone do not isolate loopback
-listeners. Use separate machines or isolated network environments for
-mutually untrusted users of session bridges.
+the intended maintainer. Other accounts can reach loopback listeners, but
+the [session adapter](./security.md#per-session-adapter) requires a secret
+for model requests. Give each user a separate OS account. Processes running
+as the same user may read the agent's environment.
 
 Pairmux state goes under the runtime's `mux-state/<id>/`. Its socket
 directory normally starts at `mux/`. If the path is too long, alc uses
@@ -315,16 +318,37 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 | `ALC_PI_BIN`, `ALC_COPILOT_BIN`, `ALC_GOOSE_BIN` | Override `pi`, `copilot` and `goose`. |
 | `ALC_QWEN_BIN`, `ALC_KIMI_BIN`, `ALC_AGY_BIN` | Override `qwen`, `kimi` and `agy`. |
 | `ALC_KIMI_CONFIG` | Source file for Kimi's merge, normally `~/.kimi/config.toml`. |
-| `ALC_CODE_ASSIST_UPSTREAM` | Changes the destination of relayed agy requests, including auth headers, even in release builds. Leave unset unless explicitly approved. |
 | `ALC_NO_TUI` | If present, disables interactive doctor, usage and tps reports. |
 | `ALC_ASCII` | If present, selects ASCII for doctor and suppresses terminal QR drawing. |
-| `ALC_PROVIDER_API_KEY` | Child environment value set by alc for some adapters, including Codex, OpenCode and Pi. Configure the profile's key source instead. |
 
-Use distinct random, URL-safe values for all token overrides (minimum
-16 bytes after trimming). Non-empty overrides win over files. Legacy uses
-the supplied value. Each generation derives a separate token from it and
-the runtime identity. Keep settings consistent between the hub and local
-management commands. File rotation cannot change an override.
+For the three `ALC_REMOTE_*` hub overrides, use distinct random, URL-safe
+values (at least 16 bytes after trimming). Non-empty values override the
+token files. Legacy uses the supplied value. Each generation derives its
+own token from the value and runtime identity. Use the same settings for
+the hub and local management commands. Shared agents (including `--mux`)
+and tunnel programs do not inherit these variables.
+
+If a file-backed hub token leaks, [rotate it in each affected runtime](./security.md#if-a-link-or-control-token-leaks)
+and check the result. Stop the hub to disconnect attached terminal relays.
+
+`alc remote token --rotate` refuses hub overrides.
+Replace exposed overrides in both the service and CLI environments and
+restart affected hubs. To switch to files, stop the hub with its current
+credentials, remove the overrides from both environments and rotate before
+restarting.
+
+### Set by alc for the agent
+
+Leave these variables to alc. If a [session bridge secret](./security.md#per-session-adapter)
+leaks, end that session and launch a new one. Hub token rotation leaves
+bridge credentials unchanged.
+
+| Variable | Use |
+| --- | --- |
+| `ALC_PROVIDER_API_KEY` | Provider key for direct Codex, OpenCode and Pi profiles. Configure the profile's key source instead. |
+| `ALC_BRIDGE_API_KEY` | Per-session secret for bridged Codex CLI and OpenCode. |
+| `ALC_BRIDGE_API_KEY_<port>` | Pi's per-session secret. The suffix is the adapter's port, matching `alc-codex-<port>` in `models.json`. |
+| `ALC_CLAUDE_BRIDGE_TOKEN` | Per-session secret read by Claude Code's `apiKeyHelper` for translated API profiles. |
 
 ### Build, debug and test names
 
@@ -335,6 +359,7 @@ programs or comments, and debug endpoint overrides can redirect credentials.
 | --- | --- |
 | `ALC_UPDATE_API_URL`, `ALC_VERSION_TIMEOUT_SECS` | Debug builds can replace the release API and the packaged version probe timeout. |
 | `ALC_CODEX_API_BASE`, `ALC_USAGE_API_BASE` | Debug builds can redirect Codex model discovery and quota calls respectively. |
+| `ALC_CODE_ASSIST_UPSTREAM` | Debug builds only. Redirects agy's Code Assist relay, including the Google authorization header. Release builds ignore it. |
 | `ALC_LITELLM_URL`, `ALC_WEB_ARCHIVE_BASE` | Debug overrides for the price list and web package archives. |
 | `ALC_DISPATCH_TRACE`, `ALC_DISPATCH_PAUSE`, `ALC_DISPATCH_FILE_SYSTEM` | Debug dispatch tracing, pause and Windows filesystem simulation. |
 | `ALC_PUBLISH_CRASH`, `ALC_RELINK_FAIL` | Debug fault injection during publication and Windows entry point replacement. |
@@ -375,9 +400,10 @@ with UTC times and process IDs. The next write after reaching 512 KiB
 rotates the file. See [troubleshooting](./troubleshooting.md).
 
 Before filing a ticket, remove full links (including `#k=`), QR codes,
-tokens, private URLs, account IDs, user paths and any source text. A parser
-error can quote a bad line of TOML. Never attach `credentials.toml`, a login
-file, the whole run directory or a dump of the environment.
+tokens, agy's secret URL path, private URLs, account IDs, user paths and
+source text. A parser error can quote a bad line of TOML. Never attach
+`credentials.toml`, a login file, the whole run directory or a dump of
+the environment.
 
 ## Uninstall
 

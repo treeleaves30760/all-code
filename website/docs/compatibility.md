@@ -56,9 +56,14 @@ your launch uses before rolling out a new CLI.
 | Claude Code (`claude`) | Uses `--settings` and, on managed credential routes, `apiKeyHelper`. The [model picker](./codex-to-claude.md) uses `modelPicker` from 2.1.243. Older clients still get a selectable launch default. |
 | Codex CLI (`codex`) | Supported from 0.177.3. A bridged ChatGPT login needs the `auth.json` written by `codex login`. Native `alc codex` handles `persistent` effort. |
 | OpenCode (`opencode`) | alc checks the major version. For ordinary sessions it adds `--standalone` on 2 and later to isolate the launch environment. Version 1 rejects that flag. |
-| Pi (`pi`) | Uses `models.json`, `--provider`, `--model` and, when configured, `--thinking`. |
+| Pi (`pi`) | Uses `models.json`, `--provider`, `--model` and, when configured, `--thinking`. On Codex, Pi must expand `$NAME` in `apiKey` and send the bearer token for `authHeader: true`. |
 | Copilot CLI (`copilot`) | Uses the `COPILOT_PROVIDER_*` and `COPILOT_MODEL` environment variables for provider keys and model selection. |
 | Goose (`goose`) | Uses `GOOSE_PROVIDER`, `GOOSE_MODEL` and the chosen provider's variables. |
 | Qwen Code (`qwen`) | Uses `--auth-type` and the matching OpenAI, Anthropic or Gemini variables. |
 | Kimi Code CLI (`kimi`) | Accepts an alc-generated TOML file via `--config-file`. Supplying your own `--config` or `--config-file` skips that merge. |
-| Antigravity CLI (`agy`) | Uses its own Google login. The MCP adapter records `stream-json` output from 1.5.18 as an example. No version check requires that build. |
+| Antigravity CLI (`agy`) | Uses its own Google login. Bridged sessions require the client to preserve the `CLOUD_CODE_URL` path on both RPC and resource requests, as observed in 1.5.32. The MCP `stream-json` example is from 1.5.18. Neither version is an enforced minimum. |
+
+When testing an agent upgrade, start a fresh session through alc. The client
+must use the [session credential](./security.md#per-session-adapter) supplied
+at launch. If a saved provider or an existing server overrides it, see
+[Session bridge 401](./troubleshooting.md#session-bridge-401).
