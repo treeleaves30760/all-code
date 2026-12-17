@@ -5,6 +5,11 @@ release commits.
 
 ## [Unreleased]
 
+## [3.8.1] - 2026-12-17
+
+A running hub or session keeps the behaviour of the alc that started it.
+After updating, restart hubs and sessions started by an older release.
+
 ### Added
 
 - [Security overview](website/docs/security.md), [deployment guide](website/docs/administration.md)
@@ -160,7 +165,8 @@ release commits.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.8.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.8.1...HEAD
+[3.8.1]: https://github.com/treeleaves30760/all-code/compare/v3.8.0...v3.8.1
 [3.8.0]: https://github.com/treeleaves30760/all-code/compare/v3.7.0...v3.8.0
 [3.7.0]: https://github.com/treeleaves30760/all-code/compare/v3.6.0...v3.7.0
 [3.6.0]: https://github.com/treeleaves30760/all-code/compare/v3.5.0...v3.6.0

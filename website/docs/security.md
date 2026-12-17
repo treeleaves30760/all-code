@@ -323,6 +323,9 @@ checksums and metadata together.
 
 ## Team hardening checklist
 
+- [ ] Run alc 3.8.1 or newer on every machine, and restart hubs and sessions
+      started by an older release. Before 3.8.1 any local program could use a
+      session's bridge port, and a rotated remote token kept working until its hub restarted.
 - [ ] Give each engineer a separate OS account and private config directory.
       Restrict access to agent homes, caches, logs and backup copies.
 - [ ] Pin reviewed binaries and endpoints, including fallbacks. Inject only
