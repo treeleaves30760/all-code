@@ -130,6 +130,10 @@ and dictation answer the agent. It listens on loopback only until you allow
 more: `--bind-lan` for your own Wi-Fi, or a tunnel, which the hub answers to
 only while it runs.
 
+With `--mux` and pairmux 1.12.0 or newer, the session list shows whether each
+agent is working, idle or waiting for approval. The indicator uses only the
+state the agent's CLI reports and stores nothing the agent says.
+
 The link is the credential: anyone who has it can type into the session.
 Shared Claude Code, Codex, OpenCode and agy sessions start in **ask** mode, and
 loosening a session past the ceiling you set needs `alc confirm <ticket>` typed

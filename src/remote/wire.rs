@@ -111,10 +111,10 @@ pub(crate) enum ServerFrame {
         /// learns when another page took it.
         holder: Option<u64>,
     },
-    /// The session's card changed while this viewer was attached: the model
-    /// or effort the agent reports, its name, or its permission mode. Carries
-    /// the whole card, as `hello` does, so a page replaces what it drew
-    /// rather than merging fields it has to know the names of.
+    /// The session's card changed while this viewer was attached: the model,
+    /// effort or activity the agent reports, its name or its permission
+    /// mode. Carries the whole card, as `hello` does, so a page replaces
+    /// what it drew rather than merging fields it has to know the names of.
     ///
     /// New after 3.2.0. A page from 3.2.0 or before ignores a `t` it does
     /// not know (`onControl`'s default), and a newer page against an older
@@ -156,6 +156,17 @@ pub(crate) enum SessionState {
     Exited,
 }
 
+/// What the agent's own CLI last reported about its turn. All three are
+/// running sessions, even when the agent is waiting for someone to approve
+/// a tool call. Only the terminal can tell us the process has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum AgentActivity {
+    Working,
+    Idle,
+    Blocked,
+}
+
 /// How a session ended. A signalled death and a plain `exit 1` are the same
 /// byte in a process exit code, and a card that cannot tell them apart
 /// reports a killed agent as a failing one.
@@ -180,6 +191,10 @@ pub(crate) struct SessionCard {
     /// terminal without hunting for it.
     pub pid: Option<u32>,
     pub state: SessionState,
+    /// A missing report says nothing about whether the agent is idle.
+    /// Leave it out altogether, as a hub from before agent hooks does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<AgentActivity>,
     pub exit: Option<ExitInfo>,
     pub cols: u16,
     pub rows: u16,
@@ -272,6 +287,7 @@ mod tests {
             cwd: "/work".to_owned(),
             pid: Some(42),
             state: SessionState::Running,
+            activity: None,
             exit: None,
             cols: 80,
             rows: 24,
@@ -293,12 +309,49 @@ mod tests {
         assert_eq!(value["session"]["id"], "claude-ABCDEFGHJK");
         assert_eq!(value["session"]["model"], "Opus 4.1");
         assert_eq!(value["session"]["effort"], "high");
+        assert!(value["session"].get("activity").is_none());
         assert_eq!(value["session"]["permission"]["confidence"], "assumed");
         // The same shape as a hello's card, so one reader handles both.
         let back: SessionCard = serde_json::from_value(value["session"].clone()).unwrap();
         assert_eq!(back.name, "claude@work");
+        assert_eq!(back.activity, None);
         // `t`, `session` and `gen`, nothing else.
         assert_eq!(value.as_object().unwrap().len(), 3, "{rendered}");
+    }
+
+    #[test]
+    fn a_card_from_before_agent_hooks_can_carry_each_activity_and_drop_it_again() {
+        let mut card: SessionCard = serde_json::from_str(
+            r#"{
+                "id":"claude-ABCDEFGHJK","name":"claude@work","agent":"claude",
+                "provider":"anthropic","provider_kind":"anthropic","model":null,"effort":null,
+                "cwd":"/work","pid":42,"state":"running","exit":null,"cols":80,"rows":24,
+                "viewers":1,"started_at":1,"unsandboxed":false,
+                "permission":{"rung":null,"native":null,"confidence":"assumed"},
+                "mux":null,"fitted":false
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(card.activity, None);
+        for (activity, word) in [
+            (AgentActivity::Working, "working"),
+            (AgentActivity::Idle, "idle"),
+            (AgentActivity::Blocked, "blocked"),
+        ] {
+            card.activity = Some(activity);
+            let value = serde_json::to_value(&card).unwrap();
+            assert_eq!(value["activity"], word);
+            card = serde_json::from_value(value).unwrap();
+            assert_eq!(card.activity, Some(activity));
+            assert_eq!(card.state, SessionState::Running);
+        }
+        card.activity = None;
+        assert!(
+            serde_json::to_value(card)
+                .unwrap()
+                .get("activity")
+                .is_none()
+        );
     }
 
     #[test]
