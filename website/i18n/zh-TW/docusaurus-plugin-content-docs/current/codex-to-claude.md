@@ -46,9 +46,8 @@ Claude Code 與 Antigravity CLI 能在 session 中途切換，因為它們每次
 模型與推理強度，所以 alc 兩者都不必釘在轉接器上。agy 是透過 `CLOUD_CODE_URL`
 指向轉接器，每個強度列出一筆 Codex 模型；不是 Codex 模型的請求就繼續送往
 Google。讓官方用戶端改連其他端點並不是 Antigravity 認可的做法，所以
-`alc --codex agy` 請自行承擔風險。其他 agent 則是沿用它們各自處理
-`openai` 這個 kind 的那套既有機制接上來，只是改指向轉接器、帶一個佔位用的
-key —— 每個 agent 實際收到什麼，見[支援的 agent](./agents.md)。
+`alc --codex agy` 請自行承擔風險。其他用戶端則沿用各自的
+[OpenAI 供應商設定](./agents.md) 連上轉接器。
 
 ## 模型
 
@@ -226,13 +225,21 @@ Codex 額度。除了 `anthropic` 這個 kind，其他每個 provider 也都是�
 
 ## 運作方式
 
-橋接是 alc 自己的程式碼。給 Claude Code 用的時候，它是一個獨立的背景行程，綁在
+Claude Code 使用 Codex 登入時，橋接會以獨立的背景行程執行，綁在
 一個它會一直留著的 loopback port 上（`alc bridge`），因為一個被移到背景的
 session，活得比啟動它的那個 `alc` 還久 —— 見[背景
-session](./background-sessions.md#背景橋接)。其他每一個 agent 則仍然跑在 `alc`
-行程內、綁在隨機的 port 上，只服務它啟動的那個 agent，並在該 session 結束時
-關閉。它會讀取、必要時更新 `~/.codex/auth.json`；憑證絕不會被複製進 alc 自己的
-設定裡。新 helper 與 host 都釘住 runtime 世代；更新保留既有 host／session
+session](./background-sessions.md#背景橋接)。背景橋接會驗證 Claude Code
+透過憑證輔助程式取得的權杖。
+
+每個 session 的轉接器都在 `alc` 行程內執行，只監聽本機回送位址（loopback）
+上的隨機連接埠，並在 session 結束時關閉。轉接器會核對主機名稱與連接埠，
+拒絕帶有 `Origin` 的請求。若有 `Sec-Fetch-Site`，則只接受 `none` 或
+`same-origin`。除了 `/healthz`，所有請求都必須帶有該 session 專屬的隨機金鑰。
+agy 會把金鑰放在網址路徑中。轉接器會在把請求轉送給 Google 前移除金鑰，
+但 agy 自己的記錄檔可能會留下金鑰。分享記錄檔前，請先遮蔽金鑰。
+
+橋接會讀取 `~/.codex/auth.json`，並在必要時更新。alc 不會把 Codex 憑證複製到
+自己的設定裡。新 helper 與 host 都釘住 runtime 世代；更新保留既有 host／session
 route，新啟動使用新世代。新版 alc-managed 更新會跨行程鎖住正規 auth 路徑，
 鎖定後再讀一次。舊 host 與外部 Codex CLI 不配合這把鎖，共用登入輪替仍可能
 影響它們。

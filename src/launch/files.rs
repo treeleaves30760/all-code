@@ -8,16 +8,15 @@ use anyhow::{Context, Result};
 use super::{FileSetup, LaunchSpec};
 use crate::config::atomic_write;
 
-/// Performs every `spec.file_setup` entry, returning the `WriteTemp` paths
-/// that asked to be removed once the child process exits.
+/// Performs every `spec.file_setup` entry, returning the guard that undoes
+/// temporary files and session-specific JSON entries on exit.
 ///
 /// Accumulates into a `CleanupFiles` guard as it goes (not just at the end):
 /// if a later entry fails, the guard is still holding the `cleanup: true`
 /// paths written by earlier entries in this same call, so its `Drop` removes
-/// those partials instead of orphaning them. On success the accumulated
-/// paths are moved out to the caller, leaving the guard empty (a no-op drop).
-pub(super) fn process_file_setup(spec: &LaunchSpec) -> Result<Vec<PathBuf>> {
-    let mut guard = CleanupFiles(Vec::new());
+/// those partials instead of orphaning them.
+pub(super) fn process_file_setup(spec: &LaunchSpec) -> Result<CleanupFiles> {
+    let mut guard = CleanupFiles::default();
     for entry in &spec.file_setup {
         match entry {
             FileSetup::UpsertJson {
@@ -25,8 +24,18 @@ pub(super) fn process_file_setup(spec: &LaunchSpec) -> Result<Vec<PathBuf>> {
                 pointer,
                 key,
                 value,
+                cleanup,
             } => {
-                upsert_json_key(path, pointer, key, value.clone())?;
+                let previous = upsert_json_key(path, pointer, key, value.clone())?;
+                if *cleanup {
+                    guard.entries.push(TemporaryEntry {
+                        path: path.clone(),
+                        pointer: pointer.clone(),
+                        key: key.clone(),
+                        value: value.clone(),
+                        previous,
+                    });
+                }
             }
             FileSetup::WriteTemp {
                 path,
@@ -36,24 +45,40 @@ pub(super) fn process_file_setup(spec: &LaunchSpec) -> Result<Vec<PathBuf>> {
             } => {
                 atomic_write(path, contents.as_bytes(), *secret)?;
                 if *cleanup {
-                    guard.0.push(path.clone());
+                    guard.paths.push(path.clone());
                 }
             }
         }
     }
-    Ok(std::mem::take(&mut guard.0))
+    Ok(guard)
 }
 
 /// Merges `value` under `root[pointer][key]` of the JSON file at `path`,
 /// creating the file and any intermediate objects along `pointer` as needed.
 /// A file that exists but fails to parse is left untouched and this returns
 /// an error.
-///
-/// On unix, a pre-existing file's permission bits are restored after the
-/// write: `atomic_write` always creates its temp file at 0644 before renaming
-/// it over `path`, which would otherwise silently relax a mode-restricted
-/// target (e.g. a 0600 agent config holding a token) to 0644.
-fn upsert_json_key(path: &Path, pointer: &str, key: &str, value: serde_json::Value) -> Result<()> {
+fn upsert_json_key(
+    path: &Path,
+    pointer: &str,
+    key: &str,
+    value: serde_json::Value,
+) -> Result<Option<serde_json::Value>> {
+    let mut previous = None;
+    edit_json_object(path, pointer, |target| {
+        previous = target.insert(key.to_owned(), value);
+        true
+    })?;
+    Ok(previous)
+}
+
+/// Serialize the entire read-modify-write across concurrent Pi launches
+/// and exits. Atomic replacement alone would lose another session's edit.
+fn edit_json_object(
+    path: &Path,
+    pointer: &str,
+    edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> bool,
+) -> Result<()> {
+    let _lock = crate::file_lock::lock_for(path)?;
     #[cfg(unix)]
     let previous_mode = unix_mode(path)?;
 
@@ -73,11 +98,15 @@ fn upsert_json_key(path: &Path, pointer: &str, key: &str, value: serde_json::Val
                 path.display()
             )
         })?;
-        target.insert(key.to_owned(), value);
+        if !edit(target) {
+            return Ok(());
+        }
     }
 
     let encoded = serde_json::to_vec_pretty(&document).context("failed to encode JSON")?;
-    atomic_write(path, &encoded, false)?;
+    // Start private even if the previous file contained credentials, then
+    // restore its original mode.
+    atomic_write(path, &encoded, true)?;
 
     #[cfg(unix)]
     if let Some(mode) = previous_mode {
@@ -125,14 +154,42 @@ fn json_pointer_object_mut<'a>(
         .context("pointer does not resolve to a JSON object")
 }
 
-/// Deletes the wrapped paths when dropped, so a `WriteTemp { cleanup: true }`
-/// file is removed after the child exits, even if the launch failed.
-pub(crate) struct CleanupFiles(pub(super) Vec<PathBuf>);
+struct TemporaryEntry {
+    path: PathBuf,
+    pointer: String,
+    key: String,
+    value: serde_json::Value,
+    previous: Option<serde_json::Value>,
+}
+
+/// The hub's orphan cleanup may delete temporary files, never an entire
+/// shared document containing one session's temporary entry.
+#[derive(Default)]
+pub(crate) struct CleanupFiles {
+    pub(super) paths: Vec<PathBuf>,
+    entries: Vec<TemporaryEntry>,
+}
 
 impl Drop for CleanupFiles {
     fn drop(&mut self) {
-        for path in &self.0 {
+        for path in &self.paths {
             let _ = fs::remove_file(path);
+        }
+        for entry in self.entries.drain(..).rev() {
+            if !entry.path.exists() {
+                continue;
+            }
+            let _ = edit_json_object(&entry.path, &entry.pointer, |target| {
+                if target.get(&entry.key) != Some(&entry.value) {
+                    return false;
+                }
+                if let Some(previous) = entry.previous {
+                    target.insert(entry.key, previous);
+                } else {
+                    target.remove(&entry.key);
+                }
+                true
+            });
         }
     }
 }
@@ -224,6 +281,95 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_pi_bridges_survive_reloads_and_clean_up_only_their_own_entries() {
+        use crate::config::{Agent, Config, Credentials, ReasoningEffort, Store};
+        use crate::launch::{self, LaunchOverrides};
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models.json");
+        let original = json!({"providers": {"personal": {"name": "mine"}, "alc-codex-9001": {"name": "previous"}}});
+        fs::write(&path, original.to_string()).unwrap();
+        let store = Store {
+            dir: temp.path().into(),
+            config: Config::default(),
+            credentials: Credentials::default(),
+        };
+        let make = |port: u16, token: &str| {
+            let options = LaunchOverrides {
+                model: Some("test-model".into()),
+                reasoning_effort: Some(ReasoningEffort::Medium),
+                ..Default::default()
+            };
+            let mut spec = launch::build(&store, Agent::Pi, Some("codex"), &[], &options).unwrap();
+            let plan = spec.bridge.clone().unwrap();
+            crate::agents::apply_bridge(
+                &mut spec,
+                &format!("http://127.0.0.1:{port}"),
+                token,
+                &plan,
+            )
+            .unwrap();
+            let [
+                FileSetup::UpsertJson {
+                    path: target,
+                    cleanup: true,
+                    ..
+                },
+            ] = spec.file_setup.as_mut_slice()
+            else {
+                panic!("expected a temporary Pi provider");
+            };
+            *target = path.clone();
+            spec
+        };
+        let first = make(9001, "first-secret");
+        let second = make(9002, "second-secret");
+        let (guard_a, guard_b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| process_file_setup(&first).unwrap());
+            let b = scope.spawn(|| process_file_setup(&second).unwrap());
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert!(guard_a.paths.is_empty() && guard_b.paths.is_empty());
+        let reload = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+        let both = reload();
+        assert!(!both.to_string().contains("-secret"));
+        for (spec, port, token) in [
+            (&first, 9001, "first-secret"),
+            (&second, 9002, "second-secret"),
+        ] {
+            let provider = spec
+                .args
+                .windows(2)
+                .find(|pair| pair[0] == "--provider")
+                .unwrap()[1]
+                .to_str()
+                .unwrap();
+            let entry = &both["providers"][provider];
+            assert_eq!(entry["baseUrl"], format!("http://127.0.0.1:{port}/v1"));
+            let name = entry["apiKey"].as_str().unwrap().strip_prefix('$').unwrap();
+            assert_eq!(spec.env[std::ffi::OsStr::new(name)], token);
+        }
+        drop(guard_a);
+        assert_eq!(
+            reload()["providers"]["alc-codex-9002"],
+            both["providers"]["alc-codex-9002"]
+        );
+        drop(guard_b);
+        assert_eq!(reload(), original);
+
+        let guard = process_file_setup(&second).unwrap();
+        upsert_json_key(
+            &path,
+            "providers",
+            "alc-codex-9002",
+            json!({"name": "edited"}),
+        )
+        .unwrap();
+        drop(guard);
+        assert_eq!(reload()["providers"]["alc-codex-9002"]["name"], "edited");
+    }
+
+    #[test]
     fn process_file_setup_applies_both_variants_and_only_flags_write_temp_for_cleanup() {
         let temp = tempfile::tempdir().unwrap();
         let json_path = temp.path().join("config.json");
@@ -236,6 +382,7 @@ mod tests {
                 pointer: "/mcpServers".to_owned(),
                 key: "alc".to_owned(),
                 value: json!({"url": "http://127.0.0.1:1"}),
+                cleanup: false,
             },
             FileSetup::WriteTemp {
                 path: temp_path.clone(),
@@ -246,7 +393,7 @@ mod tests {
         ];
 
         let cleanup = process_file_setup(&spec).unwrap();
-        assert_eq!(cleanup, vec![temp_path.clone()]);
+        assert_eq!(cleanup.paths, vec![temp_path.clone()]);
 
         let document: Value =
             serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
@@ -256,7 +403,7 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&temp_path).unwrap(), "shh");
 
-        drop(CleanupFiles(cleanup));
+        drop(cleanup);
         assert!(
             !temp_path.exists(),
             "CleanupFiles must remove cleanup:true WriteTemp paths on drop"
@@ -281,7 +428,7 @@ mod tests {
 
         let cleanup = process_file_setup(&spec).unwrap();
 
-        assert!(cleanup.is_empty());
+        assert!(cleanup.paths.is_empty());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep-me");
     }
 
@@ -305,11 +452,14 @@ mod tests {
                 pointer: "/servers".to_owned(),
                 key: "alc".to_owned(),
                 value: json!({"url": "http://x"}),
+                cleanup: false,
             },
         ];
 
         assert!(!temp_path.exists(), "sanity: not written yet");
-        let error = process_file_setup(&spec).unwrap_err();
+        let Err(error) = process_file_setup(&spec) else {
+            panic!("broken JSON was accepted");
+        };
 
         assert!(
             error.to_string().to_lowercase().contains("json")

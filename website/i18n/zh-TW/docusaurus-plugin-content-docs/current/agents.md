@@ -65,8 +65,8 @@ model_reasoning_effort=<level>`。非 Codex 的 provider 還會拿到一整組
 `ALC_PROVIDER_API_KEY`。Ollama profile 則改成 `--oss --local-provider
 ollama`。
 
-Codex CLI 是唯一完全不經過橋接的 agent：`codex` kind 的 profile 直接用你原生
-的登入執行它。
+`codex` profile 會直接使用你的原生登入。需要橋接轉譯時，
+`model_providers.alc_bridge.env_key` 會指向該 session 的 `ALC_BRIDGE_API_KEY`。
 
 alc 支援 Codex CLI **0.177.3 以上**的版本，這是第一個自己的模型清單就有 GPT-6.3
 Astra 的版本。alc 隨 Codex 為新模型更新而跟進，不為舊版保留相容；升級只要
@@ -112,6 +112,10 @@ alc 會把一筆 `alc-<profile>` 項目合併進
 解析失敗的 `models.json` 會讓 alc 拒絕動作，而不是把它換掉。沒有存金鑰的
 `anthropic` profile 會完全跳過合併，直接以 `--provider anthropic` 啟動，讓
 Pi 使用它自己的訂閱登入。
+
+執行 `alc --codex pi` 時，每個 session 都有自己的 `alc-codex-<連接埠>` 項目，
+檔案裡只會寫入存放金鑰的環境變數名稱。重新載入 `models.json` 後，各個 session
+仍會連到自己的連接埠。正常結束時，alc 會移除該項目，除非內容已經變更。
 
 ```sh
 alc pi
@@ -214,7 +218,8 @@ MCP 伺服器把工作交給 agy，`alc claude --with-agy` 則會替 Claude Code
 
 ### 在 Codex 登入上
 
-`alc --codex agy` 會啟動 alc 的橋接，並把 agy 的 `CLOUD_CODE_URL` 指向它。橋接
+`alc --codex agy` 會啟動 alc 的橋接，並把 agy 的 `CLOUD_CODE_URL` 指向它。
+網址路徑中含有該 session 的金鑰，分享 agy 的記錄檔前請先遮蔽金鑰。橋接
 會把 Codex 的模型加進 agy 自己的模型清單，每個推理強度一筆
 （`gpt-6.2-sol-high`）：agy 的 `/model` 選單會顯示成 `GPT-6.2-Sol · Codex`，
 搭配 agy 自己從 `low` 到 `max` 的強度滑桿，Codex 的 `ultra` 與 `persistent` 則以 `max` 執行。

@@ -1,4 +1,4 @@
-//! `POST /v1internal:*` — the Antigravity CLI, on the Codex login.
+//! Code Assist RPCs and resources for the Antigravity CLI.
 //!
 //! agy speaks Google's Code Assist API, and reads its endpoint from
 //! `CLOUD_CODE_URL`. Pointed here, it reaches a Code Assist that answers in
@@ -58,14 +58,16 @@ const AGY_PLANNER_TOKENS: u64 = 88_000;
 /// The least output cap a model with a small window is still offered at.
 const MIN_OUTPUT_CAP: u64 = 8_192;
 const RPC_PREFIX: &str = "/v1internal:";
-/// Headers that describe one hop rather than the request.
-const HOP_HEADERS: [&str; 6] = [
+/// Headers that must stay on this hop.
+const HOP_HEADERS: [&str; 7] = [
     "host",
     "content-length",
     "connection",
     "transfer-encoding",
     "accept-encoding",
     "keep-alive",
+    // A referring URL could contain agy's local session credential.
+    "referer",
 ];
 
 /// What the surface needs beyond the bridge's own config.
@@ -156,7 +158,36 @@ fn effort_label(effort: ReasoningEffort) -> &'static str {
 // Handler
 // ---------------------------------------------------------------------------
 
-/// Every `/v1internal:*` request agy makes.
+/// agy POSTs single-name actions, including Google's login and discovery
+/// RPCs. Its cascadeNuxes read uses a resource path and GET instead.
+/// Restrict the raw suffix before a URL parser could interpret encoded
+/// separators, backslashes or dot segments relative to Google's base.
+fn operation<'a>(method: &Method, path: &'a str) -> Result<Option<&'a str>, BridgeError> {
+    let (expected, rpc) = if let Some(name) = path.strip_prefix(RPC_PREFIX) {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(BridgeError::invalid("invalid Code Assist RPC name"));
+        }
+        (Method::POST, Some(name))
+    } else if path == "/v1internal/cascadeNuxes" {
+        (Method::GET, None)
+    } else {
+        return Err(BridgeError::new(
+            StatusCode::NOT_FOUND,
+            "not_found_error",
+            "unknown Code Assist path",
+        ));
+    };
+    if method != expected {
+        return Err(BridgeError::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "invalid_request_error",
+            format!("this Code Assist operation requires {expected}"),
+        ));
+    }
+    Ok(rpc)
+}
+
+/// The session guard has already removed the local credential from `uri`.
 pub(crate) async fn handle(
     State(state): State<Arc<BridgeState>>,
     method: Method,
@@ -167,18 +198,21 @@ pub(crate) async fn handle(
     let Some(config) = state.config.code_assist.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(rpc) = uri.path().strip_prefix(RPC_PREFIX) else {
-        return StatusCode::NOT_FOUND.into_response();
+    let rpc = match operation(&method, uri.path()) {
+        Err(error) => return google_error(&error),
+        Ok(rpc) => rpc,
     };
     let result = match rpc {
-        "streamGenerateContent" | "generateContent" => match codex_target(&config, &body) {
-            Some((model, effort)) => {
-                generate(&state, &body, model, effort, rpc == "streamGenerateContent").await
+        Some(rpc @ ("streamGenerateContent" | "generateContent")) => {
+            match codex_target(&config, &body) {
+                Some((model, effort)) => {
+                    generate(&state, &body, model, effort, rpc == "streamGenerateContent").await
+                }
+                None => relay(&state, &config, &method, &uri, &headers, body).await,
             }
-            None => relay(&state, &config, &method, &uri, &headers, body).await,
-        },
-        "countTokens" if codex_target(&config, &body).is_some() => Ok(count_tokens(&body)),
-        "fetchAvailableModels" => {
+        }
+        Some("countTokens") if codex_target(&config, &body).is_some() => Ok(count_tokens(&body)),
+        Some("fetchAvailableModels") => {
             available_models(&state, &config, &method, &uri, &headers, body).await
         }
         _ => relay(&state, &config, &method, &uri, &headers, body).await,
@@ -196,9 +230,9 @@ fn codex_target(
 }
 
 /// Google's error envelope, which agy parses into its own message.
-fn google_error(error: &BridgeError) -> Response {
+pub(super) fn google_error(error: &BridgeError) -> Response {
     let status = match error.status.as_u16() {
-        400 => "INVALID_ARGUMENT",
+        400 | 405 => "INVALID_ARGUMENT",
         401 => "UNAUTHENTICATED",
         403 => "PERMISSION_DENIED",
         404 => "NOT_FOUND",
@@ -1029,6 +1063,35 @@ async fn aggregate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_assist_posts_actions_and_reads_cascade_nuxes_with_get() {
+        for name in [
+            "generateContent",
+            "streamGenerateContent",
+            "countTokens",
+            "fetchAvailableModels",
+            "loadCodeAssist",
+            "listExperiments",
+        ] {
+            let path = format!("/v1internal:{name}");
+            assert_eq!(operation(&Method::POST, &path).unwrap(), Some(name));
+            for method in [Method::GET, Method::PUT, Method::DELETE, Method::OPTIONS] {
+                assert_eq!(
+                    operation(&method, &path).unwrap_err().status,
+                    StatusCode::METHOD_NOT_ALLOWED
+                );
+            }
+        }
+        let path = "/v1internal/cascadeNuxes";
+        assert_eq!(operation(&Method::GET, path).unwrap(), None);
+        for method in [Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS] {
+            assert_eq!(
+                operation(&method, path).unwrap_err().status,
+                StatusCode::METHOD_NOT_ALLOWED
+            );
+        }
+    }
 
     fn sol() -> ModelInfo {
         ModelInfo {

@@ -3394,6 +3394,30 @@ fn the_routes_row_says_a_stopped_bridge_is_serving_nothing() {
 }
 
 #[test]
+fn claude_credential_session_reads_only_the_launch_token() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .env("ANTHROPIC_AUTH_TOKEN", "ambient-bearer")
+        .env("ANTHROPIC_API_KEY", "ambient-key")
+        .env("ALC_CLAUDE_BRIDGE_TOKEN", "test-session-token")
+        .args(["claude-credential", "session"])
+        .assert()
+        .success()
+        .stdout("test-session-token\n")
+        .stderr("");
+    alc(&temp)
+        .env("ANTHROPIC_AUTH_TOKEN", "ambient-bearer")
+        .env_remove("ALC_CLAUDE_BRIDGE_TOKEN")
+        .args(["claude-credential", "session"])
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "session bridge credential is missing",
+        ));
+}
+
+#[test]
 fn claude_credential_prints_a_saved_key_and_nothing_else() {
     let temp = tempfile::tempdir().unwrap();
     alc(&temp)

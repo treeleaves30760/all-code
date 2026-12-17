@@ -55,10 +55,12 @@ as described below, never the raw vendor key over loopback HTTP. A key available
 only in the original shell may be missing on a later background restart; save it
 with `alc config key <profile>`. The helper never falls back to your Claude login.
 
-A background session keeps the settings alc merged at launch. If you pass your
-own `--settings`, alc merges it into the document it writes, yours winning,
-because Claude Code reads only one - so later edits to your file reach the
-sessions you launch afterwards, not the ones already running. New alc
+A background session keeps the settings alc merged at launch. Claude Code
+reads one `--settings` file, so alc merges your settings into that file.
+Your settings take precedence except for the endpoint and credentials of a
+per-session adapter. For those launches, `claude-credential session` reads
+the secret from Claude Code's environment. The adapter stops when the
+launcher exits. Later edits to your settings apply to new sessions. New alc
 compatibility defaults apply only to sessions started after the upgrade.
 The helper executable and explicit runtime identity stay with the session's
 generation even when the stable entry point activates a newer version. Older

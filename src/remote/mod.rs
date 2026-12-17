@@ -77,6 +77,7 @@ use crate::remote::settings::RemoteSettings;
 
 // Re-exported for the configuration TUI, which edits these directly.
 pub(crate) use crate::remote::caps::SafetyRung;
+pub(crate) use crate::remote::request::constant_time_eq;
 pub(crate) use crate::remote::settings::{Bind as RemoteBind, RemoteSettings as Settings};
 // The background bridge keeps its token and port in the same 0700 run
 // directory, minted the same way. `Secrets` is also this module's own.

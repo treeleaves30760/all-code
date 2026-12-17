@@ -66,8 +66,8 @@ model_reasoning_effort=<level>`. A non-Codex provider also gets a full
 `ALC_PROVIDER_API_KEY`. An Ollama profile gets `--oss --local-provider ollama`
 instead.
 
-Codex CLI is the one agent that never goes through the bridge: a `codex`-kind
-profile runs it directly on your native login.
+A `codex` profile uses your native login directly. For translated providers,
+`model_providers.alc_bridge.env_key` points to the session's `ALC_BRIDGE_API_KEY`.
 
 alc supports Codex CLI **0.177.3 or newer**, the first release whose own model
 list has GPT-6.3 Astra. alc follows Codex forward as it adds models
@@ -115,6 +115,11 @@ atomic, and a `models.json` that fails to parse makes alc refuse rather than
 replace it. An `anthropic` profile with no stored key skips the merge entirely
 and launches with `--provider anthropic`, so Pi uses its own subscription
 login.
+
+For `alc --codex pi`, each running session has its own `alc-codex-<port>`
+entry. The file holds an environment variable name for the session key.
+Reloading `models.json` keeps each session on its own port. alc removes the
+entry on normal exit if it is still unchanged.
 
 ```sh
 alc pi
@@ -224,6 +229,7 @@ handles permissions.
 ### On the Codex login
 
 `alc --codex agy` starts alc's bridge and points agy's `CLOUD_CODE_URL` at it.
+The URL path contains the session secret. Redact it before sharing agy's logs.
 The bridge adds the Codex models to agy's own model list, one entry per
 reasoning effort (`gpt-6.2-sol-high`): agy's `/model` picker shows them as
 `GPT-6.2-Sol · Codex`, with agy's own effort slider from `low` to `max`, and

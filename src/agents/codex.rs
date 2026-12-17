@@ -191,7 +191,12 @@ fn push_codex_config(args: &mut Vec<OsString>, key: &str, value: String) {
 /// The window travels too: Codex has no metadata for a slug it does not
 /// ship, and without one it neither compacts a long session nor shows how
 /// much context is left - the session would end on the provider's limit.
-pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgePlan) -> Result<()> {
+pub(crate) fn apply_bridge(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+) -> Result<()> {
     let (id, name) = if plan.upstream.is_some() {
         (
             "alc_bridge",
@@ -221,6 +226,12 @@ pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgeP
         &mut flags,
         &format!("model_providers.{id}.requires_openai_auth"),
         "false".to_owned(),
+    );
+    spec.set_secret_env("ALC_BRIDGE_API_KEY", token);
+    push_codex_config(
+        &mut flags,
+        &format!("model_providers.{id}.env_key"),
+        toml_string("ALC_BRIDGE_API_KEY"),
     );
     if let Some(window) = plan.context_window {
         push_codex_config(&mut flags, "model_context_window", window.to_string());
@@ -268,7 +279,7 @@ mod tests {
             }),
         };
         let unwindowed = spec.clone();
-        apply_bridge(&mut spec, "http://127.0.0.1:9", &plan).unwrap();
+        apply_bridge(&mut spec, "http://127.0.0.1:9", "test-session", &plan).unwrap();
         let args: Vec<String> = spec
             .args
             .iter()
@@ -285,6 +296,14 @@ mod tests {
             args.contains(&"model_providers.alc_bridge.wire_api=\"responses\"".to_owned()),
             "{args:?}"
         );
+        assert!(
+            args.contains(&"model_providers.alc_bridge.env_key=\"ALC_BRIDGE_API_KEY\"".to_owned())
+        );
+        assert_eq!(
+            spec.env[std::ffi::OsStr::new("ALC_BRIDGE_API_KEY")],
+            "test-session"
+        );
+        assert!(!args.join(" ").contains("test-session"));
         assert_eq!(
             &args[args.len() - 3..],
             ["--model", "deepseek-chat", "exec"]
@@ -301,7 +320,7 @@ mod tests {
             context_window: None,
             ..plan
         };
-        apply_bridge(&mut spec, "http://127.0.0.1:9", &plan).unwrap();
+        apply_bridge(&mut spec, "http://127.0.0.1:9", "test-session", &plan).unwrap();
         assert!(
             !spec
                 .args
@@ -315,7 +334,8 @@ mod tests {
             upstream: None,
             ..plan
         };
-        apply_bridge(&mut native, "http://127.0.0.1:9", &plan).unwrap();
+        apply_bridge(&mut native, "http://127.0.0.1:9", "test-session", &plan).unwrap();
+        assert!(native.env.is_empty());
         assert!(
             native.args.is_empty(),
             "Codex on its own login has no bridge to point at"

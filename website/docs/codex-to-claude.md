@@ -47,10 +47,8 @@ the model and effort in every request, so alc pins neither on the adapter.
 agy is pointed at the adapter with `CLOUD_CODE_URL` and lists one Codex entry
 per effort; whatever is not a Codex model goes on to Google. Pointing the
 official client at another endpoint is not something Antigravity sanctions, so
-`alc --codex agy` is at your own risk. The others are
-wired through the same mechanism each already uses for the `openai`
-kind, pointed at the adapter with a placeholder key — see
-[Agents](./agents.md) for what each one receives.
+`alc --codex agy` is at your own risk. The other clients use their usual
+[OpenAI provider settings](./agents.md) to reach the adapter.
 
 ## Models
 
@@ -246,14 +244,21 @@ override alc's Claude Code defaults.
 
 ## How it works
 
-The bridge is alc's own code. For Claude Code it runs as a background process
+For Claude Code on the Codex login, the bridge runs as a background process
 of its own on a loopback port it keeps (`alc bridge`), because a session moved
 into the background outlives the `alc` that started it — see [Background
-sessions](./background-sessions.md#the-background-bridge). For every other
-agent it runs inside the `alc` process on a random port, serving only the agent
-it launched and stopping when that session ends. It reads and may refresh
-`~/.codex/auth.json`; no credential is ever copied into alc's own
-configuration. New helpers and hosts are pinned to their runtime generation;
+sessions](./background-sessions.md#the-background-bridge). This host checks
+a token from Claude Code's credential helper.
+
+Per-session adapters run inside `alc` on a random loopback-only port until the
+session ends. They check the host and port, reject requests with `Origin` or a
+`Sec-Fetch-Site` other than `none` or `same-origin`, and require a fresh secret
+per session. Only `/healthz` stays open. agy sends the secret in the URL path.
+The adapter strips it before forwarding requests to Google, but agy's own
+logs may contain the secret. Redact it before sharing those logs.
+
+The bridge reads and may refresh `~/.codex/auth.json`. Codex credentials stay
+out of alc's own configuration. New helpers and hosts are pinned to their runtime generation;
 updates leave existing hosts/session routes in place and new launches use the
 new generation. New alc-managed refreshes lock the canonical auth path across
 processes and reread after locking. Older hosts and external Codex CLI do not
