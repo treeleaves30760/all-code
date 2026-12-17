@@ -528,13 +528,15 @@ impl Hub {
         // in pairmux: the pty then hosts a `pairmux attach` client, and the
         // agent lives in a terminal on the other side of the server.
         //
-        // `prepared.spec` is what reaches the agent, untouched - the same
-        // argv, the same environment, the permission flag
-        // `permission::arm_at_launch` put at the front of it. Only the socket
-        // and terminal names reach the attach client. Getting that backwards
-        // would arm the gate on pairmux and leave the agent running in
-        // whatever mode it defaults to, while the card reported the rung the
-        // user asked for at the highest confidence alc has.
+        // `prepared.spec` is passed to `new` for the agent, including the
+        // permission flag `permission::arm_at_launch` put at the front of
+        // its argv. With `--bare --agent-hooks`, pairmux adds flags and
+        // preserves the permission flag and Claude Code's `--settings` path.
+        // Only the socket and terminal names reach the attach client.
+        // Getting that backwards would arm the gate on pairmux and leave
+        // the agent running in whatever mode it defaults to, while the card
+        // reported the rung the user asked for at the highest confidence
+        // alc has.
         //
         // Kept alongside `mux` because `Session::start` takes ownership of
         // it, and the failure path below still has to reach the server.
@@ -558,7 +560,7 @@ impl Hub {
                 // running, so the session is stopped either way.
                 let creating = Instant::now();
                 let created = session
-                    .create(&found.binary, &launch, &cwd, cols, rows)
+                    .create(&found, &launch, &cwd, cols, rows)
                     .inspect_err(|_| {
                         step_note(&id, "pairmux new", creating);
                         let _ = session.stop(&found.binary);

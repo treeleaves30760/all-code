@@ -358,6 +358,18 @@ test('a session is described by what it is, without repeating itself', () => {
   );
 });
 
+test('the activity chip names only known turns and calls out approval', () => {
+  const chip = (activity, locale = 'en', state = 'running') =>
+    core.activityChip({ state, activity }, core.strings(locale));
+  assert.deepEqual(chip('working'), { text: 'working', tone: '' });
+  assert.deepEqual(chip('idle'), { text: 'idle', tone: '' });
+  assert.deepEqual(chip('blocked'), { text: 'needs approval', tone: 'warn' });
+  assert.deepEqual(chip('blocked', 'zh-TW'), { text: '等待核准', tone: 'warn' });
+  assert.equal(chip(undefined), null);
+  assert.equal(chip('new-state'), null);
+  assert.equal(chip('working', 'en', 'exited'), null);
+});
+
 test('age reads coarsely at every scale', () => {
   const now = 1_000_000_000_000;
   const ago = (seconds) => core.formatAge(now / 1000 - seconds, now);
@@ -1627,6 +1639,21 @@ test('a new model redraws the header and nothing else', () => {
   assert.equal(merged.header, true);
   assert.equal(merged.permission, false);
   assert.equal(held.model, 'Opus 4.1', 'the held card is not edited in place');
+});
+
+test('a newer activity push wins over an older list even when it clears the chip', () => {
+  const held = liveCard({ activity: 'working' });
+  const blocked = liveCard({ activity: 'blocked' });
+  const merged = core.mergeSessionCard(held, blocked);
+  assert.equal(merged.card.activity, 'blocked');
+  assert.equal(merged.header, false);
+  assert.equal(merged.permission, false);
+  const older = { gen: 1, sessions: [held] };
+  const pushed = [{ gen: 2, card: blocked }];
+  assert.equal(core.cardsFromListFrame(older, pushed).cards[0].activity, 'blocked');
+  pushed.push({ gen: 3, card: liveCard() });
+  assert.equal('activity' in core.cardsFromListFrame(older, pushed).cards[0], false);
+  assert.equal(held.activity, 'working');
 });
 
 test('a rename redraws the header', () => {

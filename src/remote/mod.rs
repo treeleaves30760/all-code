@@ -281,10 +281,7 @@ pub fn share(
         // pairmux's prefix, and its server reads no configuration of the
         // user's that could change it.
         Some(found) => {
-            println!(
-                "  keys  ctrl-b then d detaches ({}); the session keeps running",
-                found.label()
-            );
+            println!("{}", mux_keys(found));
             // The one thing about `--mux` a user has to be told, because it
             // is not what a terminal usually promises: an open page sets the
             // size until this terminal acts on it again. A terminal showing
@@ -306,6 +303,20 @@ pub fn share(
         cols,
         rows,
         Arrival::Launch,
+    )
+}
+
+/// The local client runs with `--quiet`. Whether `Ctrl-b` then `?` brings up
+/// help depends on that client's version, which can differ from the hub's.
+fn mux_keys(found: &mux::Found) -> String {
+    let help = if found.version >= mux::AGENT_STATE_VERSION {
+        ", ctrl-b then ? lists the keys"
+    } else {
+        ""
+    };
+    format!(
+        "  keys  ctrl-b then d detaches{help} ({}); the session keeps running",
+        found.label()
     )
 }
 
@@ -1193,9 +1204,10 @@ fn owned_sessions(owners: &[Owner]) -> Result<Vec<OwnedSession>> {
 }
 
 /// One row of `alc hub sessions`. The format is a script-facing contract kept
-/// exactly as it always was: whitespace-separated columns with the bare rung
-/// (or `-`). How much is known about the mode is in `--json`
-/// (`permission.confidence`), not in this table.
+/// exactly as it always was: whitespace-separated columns with the process
+/// state (`running` or `exited`) and the bare rung (or `-`). The agent's
+/// activity and how much is known about the mode (`permission.confidence`)
+/// are in `--json` only.
 fn session_row(session: &OwnedSession) -> String {
     let card = &session.card;
     let state = match card.state {
@@ -1897,6 +1909,7 @@ mod tests {
                 cwd: "/work".to_owned(),
                 pid: Some(42),
                 state: wire::SessionState::Running,
+                activity: None,
                 exit: None,
                 cols: 80,
                 rows: 24,
@@ -1908,6 +1921,44 @@ mod tests {
                 fitted: false,
             },
             runtime: "default".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_keys_line_only_offers_help_when_the_quiet_client_has_it() {
+        let keys = |version| {
+            mux_keys(&mux::Found {
+                binary: PathBuf::from("pairmux"),
+                version,
+            })
+        };
+        assert_eq!(
+            keys((1, 11, 3)),
+            "  keys  ctrl-b then d detaches (pairmux 1.11.3); the session keeps running"
+        );
+        assert_eq!(
+            keys((1, 12, 0)),
+            "  keys  ctrl-b then d detaches, ctrl-b then ? lists the keys (pairmux 1.12.0); the session keeps running"
+        );
+    }
+
+    #[test]
+    fn activity_is_in_json_and_the_table_still_says_running() {
+        let mut session = owned(PermState::unknown());
+        session.card.mux = Some(mux::Mux::for_session(&session.card.id, Path::new("/r")).unwrap());
+        for (activity, word) in [
+            (wire::AgentActivity::Working, "working"),
+            (wire::AgentActivity::Idle, "idle"),
+            (wire::AgentActivity::Blocked, "blocked"),
+        ] {
+            session.card.activity = Some(activity);
+            assert_eq!(
+                session_row(&session),
+                "claude-ABCDEFGHJK      claude   running   -          mux    default      /work"
+            );
+            let json = serde_json::to_value(&session).unwrap();
+            assert_eq!(json["state"], "running");
+            assert_eq!(json["activity"], word);
         }
     }
 

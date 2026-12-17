@@ -1,0 +1,317 @@
+---
+id: security
+title: Security overview
+sidebar_position: 7
+description: Where alc puts keys and usage records, who can reach the bridges and remote hub, and what leaves the machine.
+---
+
+# Security overview
+
+Run alc as the person who owns the checkout. **An operator link lets its
+holder type into every shared session and install JavaScript that runs in
+other people's browsers when they open the hub's page.** For a suspected
+vulnerability, follow the [private reporting instructions](https://github.com/treeleaves30760/all-code/blob/main/SECURITY.md).
+
+## Who has to be trusted
+
+| Party | What they can see or do |
+| --- | --- |
+| You and processes running as you | Choose binaries, profiles, endpoints and keys. A process with your file access can read or replace much of that state. |
+| Agent CLI and tools it runs | Work with your OS permissions, working directory and inherited environment. The agent controls tool approval and sandboxing. A shared launch passes the directory and environment through the local hub, which strips the three remote token overrides before starting the agent. With `--mux`, pairmux also handles the terminal. |
+| Model provider | Receives the request, which can include source, prompts, tool results and earlier turns. A [fallback profile](./providers.md) can send a quota-refused turn to another account or provider. Review the whole list. |
+| Other local users | File permissions can separate accounts. A loopback TCP port can still be reached by other processes on the same host, including other users. |
+| Remote viewer | Can read what the agent displays, including private code and earlier output still on the hub. An operator can also act as you through the agent. |
+
+## Files and permissions
+
+Paths below start in the [configuration directory](./configuration.md).
+On macOS and Linux that is `$XDG_CONFIG_HOME/alc` or `~/.config/alc`. On
+Windows it is `%APPDATA%\alc`, falling back to `%USERPROFILE%\AppData\Roaming\alc`.
+A runtime's **run directory** is `run/g/<shortid>/`, or `run/` for legacy.
+
+| Location | Contents | Unix permissions |
+| --- | --- | --- |
+| Config directory and intermediate folders | Shared across generations, including `web/` for page settings, themes and mods | Ordinary directory creation, subject to umask. Pre-create the config directory as `0700`. |
+| `config.toml`, `remote.toml` | Providers, URLs and defaults, sharing policy | Written with `0644` subject to umask |
+| `credentials.toml` | Saved API keys in plaintext | `0600` on save |
+| `usage.jsonl`, `failover.jsonl` | Launch and request metadata, counts, timing, models, endpoints and possible account/request IDs, or profile switches and status codes | Append with normal file defaults (`0666` minus umask on creation). No forced `0600`. |
+| Run directory used by the hub or background bridge | One runtime's local state | Restricted to `0700` on setup. Parent directories need not be private. |
+| `ctl.sock`, `ctl.token`, `operator.token`, `viewer.token` in that directory | Hub control socket and three separate secrets | Socket `0600`, generated files `0600` |
+| `confirm/` in the run directory | Pending permission requests, session IDs and one-use grants | Directory `0700`, files `0600` |
+| `bridge.token`, `bridge.observer-key`, `bridge/routes/` and `bridge/forward/` | Background bridge secrets and route files, including login paths or upstream metadata | Secret and route files `0600` |
+| `hub.json`, `bridge.port` | Owner, process and listener information | `0644` subject to umask inside the run directory |
+| `hub.log` and `hub.log.1` | Failed session starts, pairmux messages and `--mux` step times. The next write at or above 512 KiB rotates the log. | Normal file defaults inside the restricted run directory |
+| `claude/settings-*.json` in a generation's run directory or under the legacy config root | Retained for background restarts. A merged user `--settings` document can include secrets. | `0600` |
+
+Windows uses the directory's inherited access controls. Check the ACLs and
+roaming or backup policy for the whole tree. The Windows control channel
+uses a separate ephemeral `127.0.0.1` TCP port recorded in `hub.json` in
+place of `ctl.sock`. Both control channels require the control token, including
+for creating a session. A page token cannot authorise a control request.
+
+The ledger records metadata without prompt or response bodies. [Usage](./usage.md)
+can also read existing Claude and Codex histories and cache the parsed data.
+The agents maintain their own transcripts. Treat both the histories and the
+[local caches](./administration.md) as private.
+
+## Credentials and destinations
+
+alc has no OS keychain for its **own** stored keys. The non-empty variable
+named by `api_key_env` wins over the profile's saved key. Depending on the
+[agent](./agents.md), the key reaches a child environment, Claude's
+`apiKeyHelper`, a temporary file or a bridge. Kimi's merged temporary TOML
+can contain a real key (`0600` on Unix, removed on normal cleanup). Pi's
+persistent `models.json` can refer to a key in the environment.
+
+| Credential | Where it goes |
+| --- | --- |
+| Codex `auth.json` | The bridge uses the access token and account ID at `chatgpt.com/backend-api/codex/responses`. Model lookup uses `/backend-api/codex/models`. The bridge can send a refresh token to `auth.openai.com/oauth/token` and write rotated credentials back. |
+| Claude Code login | For quota on an Anthropic profile without a key, alc reads `.credentials.json`. On macOS the CLI tries Claude's Keychain entry first. The hub uses files only. Quota reads don't refresh logins. |
+| Antigravity login | `agy` owns the Google login. When bridged, requests for its own models and other Code Assist calls can pass through alc with their headers to `daily-cloudcode-pa.googleapis.com`. `ALC_CODE_ASSIST_UPSTREAM` changes that destination. Other agents can delegate work to `agy` over MCP. |
+| Provider keys | Direct or translated calls go to the selected endpoint. Check `base_url` and `anthropic_base_url` before supplying a key. A local server can receive a configured key too, even when it normally works without one. |
+
+### Outbound connections
+
+Start your firewall review with the built-in profiles. Each can name a
+different key variable or endpoint, including a plain HTTP server.
+
+| Default key variable | Default API host |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | `api.anthropic.com` |
+| `OPENAI_API_KEY` | `api.openai.com` |
+| `OPENROUTER_API_KEY` | `openrouter.ai` |
+| `DEEPSEEK_API_KEY` | `api.deepseek.com` |
+| `MOONSHOT_API_KEY` | `api.moonshot.ai` |
+| `ZAI_API_KEY` | `api.z.ai` |
+| `MINIMAX_API_KEY` | `api.minimax.io` |
+| `GROQ_API_KEY` | `api.groq.com` |
+| `XAI_API_KEY` | `api.x.ai` |
+| `GEMINI_API_KEY` | `generativelanguage.googleapis.com` |
+| `LLAMA_API_KEY` | `localhost:8080` |
+
+Ollama, vLLM and custom profiles have no default key variable. Include the
+following services when reviewing access for probes and downloads.
+
+| Use | Destinations |
+| --- | --- |
+| Local presets and probes | `localhost` on 11434 (Ollama), 8000 (vLLM) or 8080 (llama.cpp), unless configured otherwise |
+| Login quota | `chatgpt.com/backend-api/wham/usage`, `api.anthropic.com/api/oauth/usage` |
+| Key quota or balance | `openrouter.ai/api/v1/key`, `api.deepseek.com/user/balance`, `api.moonshot.ai/v1/users/me/balance`, `www.minimax.io/v1/token_plan/remains`, `api.z.ai/api/monitor/usage/quota/limit` |
+| Downloads | `api.github.com` for release metadata, `github.com` and release asset redirects for downloads, `raw.githubusercontent.com` for installer scripts and LiteLLM prices, `codeload.github.com` for remote page packages |
+
+Quota checks use fixed vendor endpoints with the corresponding credential.
+They can cover several enabled profiles, including when someone opens the
+page's Usage tab. `alc usage --offline` avoids live lookups. The price lookup
+downloads a public map. **alc has no telemetry uploader** in this tree.
+`--metrics` records local request measurements. Agents, mods, tunnel programs,
+browser dictation and installation tools have their own network behaviour.
+
+### TLS and proxies
+
+Both Rust clients use rustls and bundled WebPKI roots. Installing a private
+CA in the OS alone won't make alc trust a TLS inspection certificate.
+[reqwest 0.12.28](https://docs.rs/crate/reqwest/0.12.28/features) has default
+features disabled with `rustls-tls` enabled. Its bridge clients still use
+[environment proxies](https://docs.rs/hyper-util/0.1.20/src/hyper_util/client/proxy/matcher.rs.html).
+[ureq 3.5.2](https://github.com/algesten/ureq/blob/3.5.2/README.md) uses its
+defaults for updates, quota, model probes and downloads.
+
+Both recognise `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and
+lowercase forms. reqwest uses scheme-specific settings before the catch-all.
+[ureq chooses a single proxy](https://github.com/algesten/ureq/blob/3.5.2/src/proxy.rs)
+in the order `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`. Bridge management
+disables proxies. The direct API `--metrics` forwarder also disables them,
+including **to the upstream**. See [deployment behind a proxy](./administration.md).
+
+## Local bridges
+
+All these listeners speak HTTP on IPv4 loopback. They can be present even
+when remote sharing is off.
+
+### Background host
+
+[Claude Code on Codex](./background-sessions.md) uses a host that remembers
+a port chosen from 20000–29999. Claude's `apiKeyHelper` obtains `bridge.token`
+from `alc claude-credential`. The same host token protects
+`/r/{route}/v1/messages` and its `/count_tokens` endpoint, `/alc/hello`,
+`/alc/stop` and `/alc/forward`. They accept it in `x-api-key` or
+`Authorization: Bearer …`. The host supplies the upstream login separately.
+`/healthz` is public.
+
+For Claude API-key `--metrics`, the helper verifies the host's answer to a
+challenge using a separate observer key. The observer registration seals
+the control token and route details. Requests to `/f/{route}/…` carry a
+credential encrypted for that route and host instance. The host checks the
+loopback Host, rejects Origin and restores the key for the registered
+upstream. Request bodies still cross loopback in plaintext.
+
+### Per-session adapter
+
+{/* <!-- session-bridge-auth --> */}
+A session needing its own translator binds `127.0.0.1:0`, so the OS picks a
+port for the life of the adapter. **There is no local request authentication**
+on its Messages, count, Responses or Chat routes, or the optional Code Assist
+handler. `/healthz` is open too. Any local process that can reach the port
+can make requests using the session's upstream access and spend its quota.
+A placeholder key passed to an agent offers no protection here.
+
+### Direct API observation
+
+For other supported direct `--metrics` launches the temporary forwarder
+uses its own ephemeral loopback port, a random secret path, a strict Host
+check and no browser Origin. It checks configured key digests where required
+and forwards to a fixed upstream. Keep that path secret even for keyless APIs.
+
+## Remote hub and page
+
+[Sharing](./remote-control.md) is opt-in by default. A hub starts on demand
+and can outlive your terminal. Its page listens on `127.0.0.1:8787` by
+default. A busy port or `port = 0` can mean another port. Either `--bind-lan`
+or `bind = "lan"` at startup listens on `0.0.0.0`. An existing hub keeps
+its bind. On a LAN, HTTP and WebSocket traffic, **including tokens**, is
+cleartext.
+
+### Links and access
+
+A generated token has 32 random bytes, persists across restarts and has no
+time limit. Its scope is the runtime's hub, including future shared sessions
+there. Ordinary printed links and QR codes grant **operator** access. The
+viewer token is separate. For file-backed tokens a view-only link uses the
+same address with the contents of that runtime's `viewer.token` after `#k=`.
+
+The initial request omits the URL fragment. The page removes it from the
+address bar and uses the tab's `sessionStorage` when available. It sends
+the token in an HTTP Bearer header or the first WebSocket message. Closing
+the tab doesn't revoke a copied link.
+
+The hub checks `Host` on every request, including the public page, assets
+and health check. Any `Origin` must use HTTP or HTTPS and a host on the
+same allowlist. WebSocket upgrades require it. Loopback names include the
+port, as do detected LAN addresses on a LAN bind. `allowed_hosts` and live
+tunnel names extend the list. Wildcard entries ignore the port.
+
+| Link | Access on this hub |
+| --- | --- |
+| Viewer | List sessions, watch screens and recent output, see page settings and usage figures. The quota report strips account labels, IDs and credential paths. No input, resize, stop, settings writes or file panel. |
+| Operator | Also type, paste, submit, resize and stop sessions, see fuller usage details, request permission changes and read files under a session's starting folder (512 KiB per file). Save page settings, install catalog items and manage layouts, backgrounds and mods. **An operator can have the hub fetch a GitHub mod from `codeload.github.com` and enable its unsandboxed JavaScript for every visitor.** |
+
+The hub reads `max_permission` from `remote.toml` at startup. The default is
+`auto-edit`. An invalid name sets the page's ceiling to **`plan`**, the strictest
+level. `alc remote status` and `alc doctor` show the invalid name and fallback.
+Doctor counts it as an issue. Restart the hub after correcting the setting.
+
+For a [mode above the ceiling or marked as an escalation](./remote-control.md#permission-modes),
+run `alc confirm <ticket>` at a terminal in the same runtime within five minutes.
+Check the session ID and level. The page has one minute to apply the grant
+once to that session and level. Only one concurrent request can succeed.
+Updated hubs reject grants without a session. The CLI warns when you confirm
+an older hub's level-only ticket. Upgrade and restart that hub.
+
+### If a link or control token leaks
+
+1. Close any exposed tunnels. `alc remote off` blocks new shares and tunnels.
+   It leaves existing sessions and links active.
+2. Find each affected runtime with `alc sessions`. Run
+   `alc --runtime <id|legacy> remote token --rotate` for each one. On success
+   (exit 0), a running hub rejects the old control, operator and viewer tokens
+   immediately and disconnects open page WebSockets. Sessions keep running.
+   With no running hub, alc replaces all three token files.
+3. **If rotation fails, treat the old tokens as valid.** An older or unreachable
+   hub can keep accepting old links until restart even if the page token files
+   changed. alc keeps the control token so you can stop it. Follow the
+   [recovery steps](./remote-control.md#replacing-a-link) before sharing again.
+   Replace compromised environment overrides separately and restart any hub
+   that inherited them.
+4. Rotation blocks new requests with the old control token. To cut an already
+   attached terminal relay, stop that hub. **`hub stop --drain` also ends its
+   live sessions.** Review enabled mods and session activity before issuing
+   new links.
+
+### Tunnels and mods
+
+`alc remote tunnel tailscale` runs `tailscale serve` for devices with access
+in your tailnet. `alc remote tunnel cloudflare` runs a public quick tunnel
+through `cloudflared`. Both work with loopback and temporarily add the exact
+hostname. The tunnel command gets the local address. alc removes
+`ALC_REMOTE_CTL`, `ALC_REMOTE_OPERATOR` and `ALC_REMOTE_VIEWER` from the
+environment of tunnel programs and shared agents, including `--mux`.
+The remote browser sends its token and receives session data through the tunnel.
+Cloudflare terminates HTTPS and can see authentication traffic,
+terminal contents, input and files sent through it. Closing a tunnel releases
+its temporary hostname entry. Another tunnel or a configured rule may still
+allow the same name. The hub and its tokens remain.
+
+`alc remote web install` reads a local folder or a GitHub archive (default
+`HEAD`, or `owner/repo@ref`). Review the source before installing. alc stages
+the bundle and saves the disabled state before publishing any mod. Mods stay
+off unless you pass `--enable`. Replacing an existing mod, theme or layout
+requires `--force`, even for a dangling symlink. alc replaces the link itself
+and leaves its target alone. A failed install rolls back the bundle. If file
+restoration also fails, the mods stay disabled and alc reports the backup path.
+
+**A remote operator can install and enable a mod without confirmation at
+the terminal.** `POST /api/web/install` tells the hub to download a package
+from `codeload.github.com`. The page accepts GitHub sources only. An operator
+can also install items from the built-in catalog.
+
+Operators can create, enable, disable or delete mods, upload or delete
+backgrounds, and save, apply, reset or delete layouts. Applying a layout
+with `enableMods` set to `true` can turn on the mods it names.
+
+An enabled [mod](./mods.md) runs its JavaScript **without a sandbox** in
+the browser of everyone who opens or reloads that hub's page, including
+viewers. It has the privileges of the link each person used. The page's
+script hashes pin the bytes served for that load. They do not identify
+the author.
+
+## Updates and release provenance
+
+On a `v*` tag, [GitHub Actions](https://github.com/treeleaves30760/all-code/blob/main/.github/workflows/release.yml)
+builds with stable Rust and the locked dependencies, packages six archives,
+then publishes them and `checksums.txt` to GitHub Releases. The workflow
+produces no release signatures or software bill of materials (SBOM).
+
+`alc update` looks up the latest release for this platform, checks the
+archive's SHA-256 and the extracted program's version, then publishes a
+generation under `.alc/generations/<digest>` beside the entry point.
+`--rollback previous` reactivates a retained generation. Running hosts can
+stay on older code. [Offline bundles](./administration.md) carry the archive,
+checksums and metadata together.
+
+## Limits
+
+- File modes do not isolate processes running under the same account. Existing
+  files may have different permissions. The ledger and hub log are best-effort
+  diagnostics and cannot serve as a complete audit trail.
+- The scrubber masks exact, contiguous values of at least eight bytes that
+  alc marked as secrets at launch. It works across read boundaries on the
+  mirrored stream and on file previews. It can miss typed or newly issued
+  secrets, transformed values and text interrupted by terminal control codes.
+  The local pairmux client sees its own unfiltered stream.
+- `max_permission` does not restrict mod installation or activation. A
+  viewer link prevents that viewer from changing the page, but their
+  browser still runs JavaScript enabled by an operator.
+- The ceiling covers only the page's mode control. Operators can still type
+  commands or use the agent's own mode picker. A pseudo-terminal satisfies
+  the terminal check for `alc confirm`.
+- A checksum from the same source as the archive cannot establish publisher
+  identity if both are replaced. Protect the install directory and independently
+  approve the artifacts you distribute.
+
+## Team hardening checklist
+
+- [ ] Give each engineer a separate OS account and private config directory.
+      Restrict access to agent homes, caches, logs and backup copies.
+- [ ] Pin reviewed binaries and endpoints, including fallbacks. Inject only
+      the keys each launch needs. Isolate bridged workloads on shared machines.
+- [ ] Keep sharing off where unnecessary. Prefer loopback and tailnet access,
+      use viewer links for observation and avoid public tunnels for private work.
+- [ ] Give operator links only to people you trust to use your terminal
+      and choose the JavaScript that runs in everyone else's browser.
+- [ ] Check `max_permission` with `alc doctor`. Upgrade and restart older hubs
+      to enforce session-bound, single-use confirmations.
+- [ ] Rehearse token rotation for each runtime. Check the exit code and
+      verify that `hub status` still works. Plan how to disconnect attached relays.
+- [ ] Review every mod and keep approval and sandbox rules in the agent itself.
+- [ ] Test the proxy path and rollback on each platform. After a security
+      update, check for older hubs and bridges before considering the rollout complete.

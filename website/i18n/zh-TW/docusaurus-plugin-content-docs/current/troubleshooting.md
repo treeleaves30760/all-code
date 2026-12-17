@@ -344,6 +344,22 @@ bundle 裡的腳本；請為此平台取得新的已驗證 bundle。驗證失敗
 在 TUI 之外，`alc remote auto-share on` 設定的是同一個東西，`alc remote status`
 會回報它。某一列顯示 `on (inactive)`，代表共享本身是關的：請執行 `alc remote on`。
 
+## `alc doctor` 顯示 `max_permission` 無效
+
+`plan (invalid max_permission "everything")` 表示 hub 啟動時會採用最嚴格的權限上限。
+請將 `remote.toml` 的 `max_permission` 設為 `plan`、`ask`、`auto-edit`、`auto`
+或 `full`。省略時預設採用 `auto-edit`。用 `alc remote status` 檢查設定，
+等 session 結束後再重新啟動該 hub。詳見[權限模式](./remote-control.md#權限模式)。
+
+## `alc remote token --rotate` 的結束代碼為 1
+
+請先查看失敗原因。在確認更換成功前，請當作舊權杖仍然有效。若 alc 顯示無法更新
+執行中的 hub，只更換了網頁的權杖檔，hub 仍會接受舊連結、拒絕新連結。
+請關閉對外開放的通道，用 `alc sessions` 找出該 runtime。等 session 結束後，
+執行 `alc --runtime <id|legacy> hub stop`，
+再用該 runtime 的執行檔更換一次權杖，然後重新啟動 hub。
+若用環境變數指定權杖或遇到檔案錯誤，請見[更換連結](./remote-control.md#更換連結)。
+
 ## `alc supports Codex 0.177.3 or newer`
 
 已安裝的 Codex CLI 比 alc 支援的最舊版本還舊時，`alc doctor` 會在 **codex**
@@ -390,7 +406,8 @@ brew install --cask treeleaves30760/pairmux/pairmux      # macOS (or: brew upgra
 `hub.log`（訊息裡有完整路徑）。hub 會在那裡為 `--mux` 啟動的每一步寫一行花了多久，
 五秒後還在跑的步驟也寫一行，每次失敗的啟動和原因也都寫下來——所以很慢或卡住的
 啟動事後可以讀回來。日誌只有 alc 和 pairmux 自己的訊息，絕不包含啟動的環境變數或
-參數，大小維持在約半 MB。
+參數。`hub.log` 達 512 KiB 後，下次寫入時會先把舊檔改名為 `hub.log.1`，
+再開始寫入新的日誌。
 
 ## 輸出裡的機密資料
 
