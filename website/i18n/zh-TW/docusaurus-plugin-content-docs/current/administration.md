@@ -1,0 +1,277 @@
+---
+id: administration
+title: 在組織內部署 alc
+sidebar_label: 部署與管理
+sidebar_position: 8
+description: 固定 alc 版本、準備離線更新包、設定代理伺服器和個人目錄，以及收集診斷資料。
+---
+
+# 在組織內部署 alc
+
+先確認各台機器的[平台與 agent 版本](./compatibility.md)。執行檔和旁邊的 `.alc`
+目錄要放在一起。每位使用者都應有獨立的設定目錄和 agent 登入帳號。
+開放 session 分享前，請先閱讀[安全性總覽](./security.md)。
+
+## 安裝與指定版本
+
+| 來源 | 部署方式 |
+| --- | --- |
+| 安裝程式 | macOS 和 Linux（含 WSL）使用 `install.sh`，Windows 使用 `install.ps1`。未指定版本時，腳本會下載 GitHub 上最新的發行版。 |
+| 發行版壓縮檔 | 從[同一個發行版](https://github.com/treeleaves30760/all-code/releases)取得符合平台的 tar.gz 或 zip 和 `checksums.txt`。先用核准的 SHA-256 摘要核對壓縮檔，再取出 `alc` 或 `alc.exe`。分發時請保留授權聲明。 |
+| 原始碼 | 取出審核過的標籤版本，用 Rust 1.88 以上執行 `cargo build --release --locked`。產出的 `target/release/alc`（Windows 為 `alc.exe`）已內建橋接程式。 |
+
+集中管理時，除了指定要下載的版本，安裝腳本也要取自核准的標籤。執行前請先檢查內容。
+以下假設已將 [install.sh](https://github.com/treeleaves30760/all-code/blob/v3.7.0/install.sh)
+或 [install.ps1](https://github.com/treeleaves30760/all-code/blob/v3.7.0/install.ps1)
+存到本機，並由管理員另行管理 PATH 和 pairmux。
+
+```sh
+ALC_VERSION=v3.7.0 ALC_NO_PATH_UPDATE=1 ALC_NO_PAIRMUX_INSTALL=1 sh ./install.sh
+```
+
+```powershell
+$env:ALC_VERSION = 'v3.7.0'
+$env:ALC_NO_PATH_UPDATE = '1'
+$env:ALC_NO_PAIRMUX_INSTALL = '1'
+.\install.ps1
+```
+
+PowerShell 的環境變數會保留到這個工作階段結束。兩個腳本都會在安裝前核對壓縮檔
+的檢查碼與執行檔的版本，也會移除目的目錄裡舊版留下的 `claude-codex` 輔助程式。
+**指定的版本只對安裝程式有效**，之後執行 `alc update` 仍會查詢最新版。
+要固定版本，請控管安裝目錄的寫入權限，並只分發核准的更新包。
+若要讓新舊兩版並存，請將舊版裝到另一個目錄。
+
+| 平台 | 預設目錄 | PATH 裡沒有這個目錄時 |
+| --- | --- | --- |
+| macOS 和 Linux | `~/.local/bin` | 僅在使用預設安裝位置時，腳本才會把 PATH 設定附加到 `.zshrc`、`.bashrc` 或 `.profile`。請重新開啟終端機。 |
+| Windows | `%USERPROFILE%\.local\bin` | PowerShell 可以更新使用者和目前工作階段的 PATH，自訂安裝目錄也適用。 |
+
+### pairmux 會另外安裝
+
+除非明確停用，兩個安裝程式都會先檢查 PATH 上第一個找到的 `pairmux`。
+若版本符合需求就保留。否則，只要找得到 `uv`，就會執行
+`uv tool install --upgrade pairmux`，從 uv 設定的套件索引（預設為 PyPI）
+另外下載，沒有固定版本。若未安裝 uv 或安裝過程失敗，腳本會顯示警告，alc 仍可使用。
+腳本不會安裝 uv 或各個 agent CLI。若要自行提供核准的 pairmux，
+請設 `ALC_NO_PAIRMUX_INSTALL=1`。只設 `ALC_NO_PATH_UPDATE=1` 仍會下載。
+
+一般分享不需要 pairmux。使用 `--share --mux` 時，每個 session 各自啟動一個
+pairmux 內建伺服器，帶有 `--no-log` 和獨立的 `XDG_CONFIG_HOME`。
+**平常設定的 pairmux 核准政策不會套用到這次啟動。** 請在 agent 和作業系統上
+一併落實必要的控管。
+
+## 離線安裝與更新
+
+1. 找一台可上網、作業系統和處理器架構都與目標機器相同的電腦，用已安裝的 alc
+   準備一個全新或空白目錄。每種平台各準備一份。
+
+   ```sh
+   alc update --download-only "$HOME/alc-bundle"
+   ```
+
+2. 核准前先確認版本。即使已安裝最新版，這個指令仍會下載最新發行版，現有安裝維持原狀。
+   請透過可信任的管道搬移**整個目錄**，包括該平台的壓縮檔、`checksums.txt`、
+   `release.json` 和 `bundle.json`。四個檔案要一起保護，沒有獨立的簽章可供驗證。
+
+3. 目標機器若已安裝 alc，請用該機器的啟動程式讀取複製過來的目錄。`--from`
+   會在本機檢查平台、中繼資料、檢查碼、執行檔摘要與版本，不會連到 GitHub。
+
+   ```sh
+   alc update --from "$HOME/alc-bundle" --offline
+   alc --version
+   ```
+
+4. 若要在離線機器上**首次安裝**，請另外提供可信任的 alc 執行檔，或從核准且
+   已驗證的壓縮檔取出。把執行檔以原名放到預定安裝目錄，在該目錄執行下列指令。
+   加上 `--force` 後，即使版本相同也會建立存放各世代的目錄結構。
+
+   ```sh
+   ./alc update --from "$HOME/alc-bundle" --offline --force
+   ```
+
+   ```powershell
+   .\alc.exe update --from "$HOME\alc-bundle" --offline --force
+   ```
+
+請自行把目錄加入 PATH，另行準備 agent 和選用的 pairmux。這裡的 `--offline`
+只適用於這次更新。之後啟動 agent 時仍可能連到供應商。
+
+### 啟用新版與回復舊版
+
+`alc update --check` 會連線查詢。`alc update` 驗證後會把新世代放進
+`.alc/generations/<digest>/`，再透過 `.alc/active.json` 選用它。既有 session、
+hub 和橋接程式可以繼續使用舊世代。即使加了 `--force`，更新也不會降版。
+若要切回保留且完好的世代，請用 `alc update --rollback previous --offline`，
+也可指定摘要或短 ID。設定、憑證和用量紀錄會維持原狀。
+
+若目前的世代損壞，切回舊版前請先以同版或新版修復。Unix 上較早安裝的啟動程式
+可能得靠安裝腳本修復。若有尚未完成的啟用作業，請見[更新與修復](./getting-started.md#更新)。
+
+## 代理伺服器與 HTTPS 檢查
+
+請使用組織核准、能直接轉送 HTTPS 而不解密的代理伺服器。loopback 連線應留在本機。
+將下列排除項目併入環境原有的清單，再用這組設定啟動相關服務。
+
+```sh
+export HTTPS_PROXY=http://proxy.example.com:8080
+export HTTP_PROXY="$HTTPS_PROXY"
+export NO_PROXY=localhost,127.0.0.1,::1
+```
+
+| 連線用途 | 檢查項目 |
+| --- | --- |
+| 安裝程式 | Unix 用 curl 或 wget。PowerShell 先試 curl，失敗時改用 `Invoke-WebRequest`。這些工具、uv 和 agent CLI 各有自己的信任與代理設定，安裝成功不代表 alc 一定連得出去。 |
+| 轉譯橋接 | reqwest 讀取 `HTTP_PROXY` 和 `HTTPS_PROXY`，缺少相應設定時才用 `ALL_PROXY`。 |
+| 更新、額度、價目表、模型清單、本機伺服器探測與 mod 下載 | ureq 依序從 `ALL_PROXY`、`HTTPS_PROXY`、`HTTP_PROXY` 選第一個可用的設定。若環境中留有 `ALL_PROXY`，可能會走到不同的代理伺服器。 |
+| 例外 | 兩個用戶端都接受小寫形式和 `NO_PROXY`。本機橋接管理連線不經代理。直接呼叫 API 時，`--metrics` 連送往供應商的請求也不經代理。若網路要求必須走代理，請省略這個參數。 |
+
+兩個用戶端都使用隨附的 WebPKI 根憑證。alc 沒有指定 CA 憑證包或略過驗證的選項。
+若錯誤來自 HTTPS 檢查設備，只在作業系統安裝企業根憑證無法解決。請網管針對
+[必要的連線目的地](./security.md)允許端對端 TLS。若無法放行，請分發離線更新包，
+並用 `alc usage --offline` 查看本機報表。模型推論可改用能連線、憑證受信任且經核准的
+端點，或使用本機模型。離線更新包無法讓遭封鎖的帳號服務恢復連線。
+
+## 設定與狀態
+
+`alc config path` 會列出設定檔和憑證檔的路徑，`alc config show` 可查看設定。
+沒有 `config.toml` 時，alc 會使用內建預設值。要把預設值寫入檔案，
+請執行 `alc config init`。範例請見[設定指南](./configuration.md)。
+
+| 項目 | 優先順序，由高到低 |
+| --- | --- |
+| 設定目錄 | `--config-dir DIR`、`ALC_CONFIG_DIR`、平台預設值 |
+| 供應商 | `--provider NAME` 或 `--codex` 等捷徑擇一，再依序看 agent 在 `[defaults]` 的設定和內建預設值。優先用名稱完全相符的設定檔。若以類型查找，只能有一個符合的選項。 |
+| 金鑰 | `api_key_env` 指定且有值的環境變數，接著才是 `credentials.toml` 中該設定檔對應的非空白金鑰 |
+| 橋接使用的 Codex 登入資料 | 設定檔的 `codex_home/auth.json`、`CCP_CODEX_AUTH_FILE`、`$CODEX_HOME/auth.json`、`~/.codex/auth.json` |
+| Claude 登入目錄 | 設定檔的 `claude_config_dir`、`CLAUDE_CONFIG_DIR`、`~/.claude` |
+| Claude 使用 Codex 帳號時 | 本次指定的模型與推理強度、alc 設定檔、指定 Codex profile 時的 `<codex_home>/<profile>.config.toml`、`<codex_home>/config.toml`、預設值。Context window 優先採用本次指定的值，其次是設定檔的值，最後用模型的標準 window。 |
+| 分享 | `--no-share` 可取消本次分享。明確要求分享時，必須有終端機且允許分享。其餘情況由 `remote.toml` 的 `auto_share` 決定，預設關閉。 |
+
+### 使用者檔案的位置
+
+| 平台 | 預設設定目錄 | 預設用量快取 |
+| --- | --- | --- |
+| macOS | `$XDG_CONFIG_HOME/alc` 或 `~/.config/alc` | `~/Library/Caches/alc/cache` |
+| Linux | `$XDG_CONFIG_HOME/alc` 或 `~/.config/alc` | `$XDG_CACHE_HOME/alc/cache` 或 `~/.cache/alc/cache` |
+| Windows | `%APPDATA%\alc` 或 `%USERPROFILE%\AppData\Roaming\alc` | `%LOCALAPPDATA%\alc\cache` 或 `%USERPROFILE%\AppData\Local\alc\cache` |
+
+設定目錄也存放 `remote.toml`、`web/`、`usage.jsonl`、`failover.jsonl`、
+選用的 `pricing.toml`、模型清單和價目表快取，以及 `run/g/<shortid>/`（舊版為 `run/`）。
+獨立執行檔可能在 `runtime/.alc/` 留下供背景程式固定使用的版本。
+`--runtime <id|legacy>` 可指定要管理哪一個 runtime 的服務。
+
+要搬移設定，請先準備只有本人能存取的絕對路徑，讓使用舊路徑的 session 結束，
+再停止相關服務。只複製審核過的設定和必要資料，讓程式在新位置重新產生執行狀態。
+背景輔助程式可能記住原先的絕對路徑。換用不同的設定目錄後，用量快取會移到該目錄下
+的 `cache/`。各 agent 的目錄和 alc 安裝目錄仍各自獨立。Pi 可能更新
+`PI_CODING_AGENT_DIR` 或 `~/.pi/agent` 下的 `models.json`。
+Kimi 會讀取自己的設定檔，再使用暫存副本。
+
+```sh
+alc --config-dir "$HOME/private/alc" config path
+```
+
+使用服務帳號時，Unix 請保留 `HOME` 或 `XDG_CONFIG_HOME`，Windows 請保留
+`APPDATA` 或 `USERPROFILE`。即使已指定 `--config-dir`，每次呼叫 `Store::load`
+時仍會先查 `ALC_CONFIG_DIR`，未設定時再找系統預設目錄。如果兩者都找不到，
+載入就會失敗，設定檔 `config.toml` 和憑證檔 `credentials.toml` 都讀不到。
+
+多人共用主機時，請先為每位使用者建立權限為 `0700` 的設定目錄，
+並採用較嚴格的 umask，例如 `077`。Windows 請限制 ACL 並檢查漫遊設定檔和備份政策。
+安裝目錄只開放給負責維護的人寫入。不同系統帳號仍能連到同一台機器的 loopback
+服務。若使用者之間互不信任，需要 session 橋接時請分開使用不同主機或隔離網路環境。
+
+pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常位於 `mux/`。
+若路徑太長，Unix 會改用 `/tmp/alc-<uid>-mux`，Windows 則使用系統暫存目錄下的 `alc-mux`。
+
+## 環境變數
+
+### 安裝程式與正式版執行檔
+
+| 環境變數 | 用途 |
+| --- | --- |
+| `ALC_VERSION` | 安裝程式要下載的版本，例如 `3.7.0` 或 `v3.7.0`。預設為 `latest`。 |
+| `ALC_INSTALL_DIR` | 安裝程式放置執行檔的目錄。 |
+| `ALC_NO_PATH_UPDATE` | 設為 `1`，安裝程式就不會修改 PATH。 |
+| `ALC_NO_PAIRMUX_INSTALL`、`ALC_NO_TMUX_INSTALL` | 任一項設為 `1` 就會略過 pairmux 安裝。第二項是舊版保留的名稱。 |
+| `ALC_CONFIG_DIR` | 未指定 `--config-dir` 時使用的設定目錄。 |
+| `ALC_SHARE` | 對應 `--share` 的布林值。設為 `true` 代表明確要求分享。 |
+| `ALC_REMOTE_CTL` | 指定本機控制權杖，優先於 `ctl.token`。 |
+| `ALC_REMOTE_OPERATOR` | 指定網頁操作權杖，優先於 `operator.token`。 |
+| `ALC_REMOTE_VIEWER` | 指定唯讀權杖，優先於 `viewer.token`。 |
+| `ALC_PAIRMUX` | 指定執行時使用的 pairmux 執行檔。若找不到指定的程式，啟動就會失敗。 |
+| `ALC_CLAUDE_BIN`、`ALC_CODEX_BIN`、`ALC_OPENCODE_BIN` | 依序指定 `claude`、`codex` 和 `opencode` 的執行檔。 |
+| `ALC_PI_BIN`、`ALC_COPILOT_BIN`、`ALC_GOOSE_BIN` | 依序指定 `pi`、`copilot` 和 `goose` 的執行檔。 |
+| `ALC_QWEN_BIN`、`ALC_KIMI_BIN`、`ALC_AGY_BIN` | 依序指定 `qwen`、`kimi` 和 `agy` 的執行檔。 |
+| `ALC_KIMI_CONFIG` | 合併 Kimi 設定時要讀取的檔案，預設為 `~/.kimi/config.toml`。 |
+| `ALC_CODE_ASSIST_UPSTREAM` | 更改 agy 轉送請求的目的地，連驗證標頭都會送過去。正式版也有效，未經核准請勿設定。 |
+| `ALC_NO_TUI` | 只要有設定，doctor、usage 和 tps 就不開啟互動式報表。 |
+| `ALC_ASCII` | 只要有設定，doctor 就會採用 ASCII，終端機也不會繪製 QR Code。 |
+| `ALC_PROVIDER_API_KEY` | alc 啟動 Codex、OpenCode、Pi 等程式時傳給子行程的金鑰。請在設定檔指定金鑰來源。 |
+
+三種權杖請分別使用不同、可放在網址中的隨機值，去掉頭尾空白後至少要有 16 個位元組。
+有值的環境變數優先於檔案。舊版直接使用指定值，各世代會用指定值和 runtime 識別碼
+推導出各自的權杖。啟動 hub 和執行本機管理指令時要使用相同設定。
+輪替檔案中的權杖不會更換環境變數的值。
+
+### 建置、除錯與測試用的名稱
+
+部署環境請勿設定下列項目。有些名稱只在測試程式或註解出現。
+使用除錯版時，更改端點可能把憑證送到其他主機。
+
+| 環境變數 | 用途 |
+| --- | --- |
+| `ALC_UPDATE_API_URL`、`ALC_VERSION_TIMEOUT_SECS` | 除錯版可更改發行版 API 網址與檢查執行檔版本的逾時秒數。 |
+| `ALC_CODEX_API_BASE`、`ALC_USAGE_API_BASE` | 除錯版可分別更改 Codex 模型查詢和額度查詢的目的地。 |
+| `ALC_LITELLM_URL`、`ALC_WEB_ARCHIVE_BASE` | 除錯版可指定價目表與網頁套件壓縮檔的來源。 |
+| `ALC_DISPATCH_TRACE`、`ALC_DISPATCH_PAUSE`、`ALC_DISPATCH_FILE_SYSTEM` | 除錯版用來追蹤或暫停程式分派，以及模擬 Windows 檔案系統。 |
+| `ALC_PUBLISH_CRASH`、`ALC_RELINK_FAIL` | 除錯版用來模擬安裝世代時中斷或更換 Windows 啟動程式時失敗。 |
+| `ALC_RUNTIME_ORIGIN`、`ALC_RUNTIME_SELECTOR`、`ALC_RUNTIME_SCOPE`、`ALC_RUNTIME_GENERATION`、`ALC_RUNTIME_ID`、`ALC_RUNTIME_INSTALL` | 舊版的 runtime 選擇方式，驗證與分派時會清除。請使用 `--runtime`。 |
+| `ALC_BUILD_ID` | 由 `build.rs` 在編譯時產生，用來辨識快取版本。 |
+| `ALC_REQUIRE_PAIRMUX`、`ALC_TEST_OTHER_BINARY` | CI 要求實際啟動 pairmux 進行測試。在 Unix 上還會用相同版本的原始碼另行建置一份執行檔，測試兩個世代能否同時運作。 |
+| `ALC_TEST_RELEASE_DIR`、`ALC_PAIRMUX_FIXTURE`、`ALC_REAP_PAIRS` | Windows 安裝測試資料與測試行程清理。 |
+| `ALC_TEST_REFRESH_AUTH`、`ALC_TEST_REFRESH_ENDPOINT` | 測試 Codex 更新權杖時使用的檔案與端點。 |
+| `ALC_MUX_TIMING`、`ALC_MUX_PROBE_OUT`、`ALC_MUX_PROBE_VALUE`、`ALC_TEST_CODEX_LIKE_STUB` | 測試 session 耗時、pairmux 環境變數傳遞及模擬 Codex session。 |
+| `ALC_TEST`、`ALC_MARKER`、`ALC_TEST_KEY`、`ALC_TEST_KEY_<pid>` | 測試啟動、環境變數與機密值遮蔽。 |
+| `ALC_FAKE_ARGS`、`ALC_FAKE_ENV`、`ALC_FAKE_DONE` | 模擬 agent 的參數、環境變數和完成標記檔。 |
+| `ALC_AGY_NO_KEYRING`、`ALC_AGY_CREDENTIAL_FILE` | 測試與效能測試環境仍會設定。目前的 CLI 不會透過這兩項讀取 agy 憑證。 |
+| `ALC_BENCH_STUB_LOG`、`ALC_BENCH_STUB_MODE`、`ALC_BENCH_TICKS`、`ALC_BENCH_TICK_MS` | 效能測試的日誌、模擬 agent 模式和計時參數。 |
+| `ALC_BRIDGE`、`ALC_MUX`、`ALC_TRACE` | 只在註解裡提到。要使用 pairmux 請加上 `--mux`。 |
+
+`ALC_OWNED_FLAGS` 是 Rust 常數。`ALC_REMOTE_` 是效能測試清理環境時比對的前綴。
+兩者都不是設定項目。
+
+## 收集診斷資料
+
+請以發生問題的使用者身分，在相同的設定目錄和 PATH 環境下執行。
+
+```sh
+alc --version
+alc config path
+alc doctor --plain
+alc hub status
+alc bridge status
+pairmux version
+```
+
+在終端機執行 `alc doctor` 會開啟互動式報表，檢查安裝狀態、設定檔、金鑰、
+執行檔、登入狀態和分享設定。過程中會啟動子行程，也會探測已啟用的模型伺服器。
+若 `--mux` 無法啟動，請按 runtime 和發生時間，查看該 runtime 的 run 目錄裡的
+`hub.log` 與 `hub.log.1`。日誌會記錄啟動失敗的原因、各步驟耗時、UTC 時間和
+行程 ID。檔案達 512 KiB 後，下次寫入時會輪替。詳見[疑難排解](./troubleshooting.md)。
+
+送出問題單前，請移除完整連結（含 `#k=`）、QR Code、權杖、內部網址、
+帳號 ID、個人路徑和原始碼。解析 TOML 失敗時，錯誤訊息可能引用有問題的原文。
+請勿附上 `credentials.toml`、登入檔、整個 run 目錄或完整的環境變數清單。
+
+## 解除安裝
+
+1. 記下設定檔路徑並檢查每個 runtime。等 session 和背景工作結束，關閉通道，
+   再用 `alc --runtime <id> hub stop` 和 `alc --runtime <id> bridge stop`
+   停止已不用的服務。`hub stop --all` 會結束 session。停止橋接程式可能中斷處理中的請求。
+2. 確認沒有輔助程式或 session 需要這份安裝後，移除 `alc` 或 `alc.exe` 啟動程式和
+   旁邊的 `.alc` 目錄。只移除其他程式不再依賴的 PATH 設定。
+3. 若也要清除本機資料，請先確認保存規定，再移除使用者的 alc 設定目錄和另外存放的
+   alc 快取。這會刪除已存的金鑰、設定與用量紀錄。各 agent 的帳號與原生歷程、
+   Pi 設定項目和另行安裝的 pairmux 需分別處理。

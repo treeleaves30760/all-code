@@ -13,6 +13,8 @@ phone, and see what every login has left and what every request cost.
 📖 **[Documentation](https://treeleaves30760.github.io/all-code/)** ·
 🇹🇼 **[繁體中文](https://treeleaves30760.github.io/all-code/zh-TW/)**
 
+[Security overview](https://treeleaves30760.github.io/all-code/security) · [Administration](https://treeleaves30760.github.io/all-code/administration) · [Compatibility](https://treeleaves30760.github.io/all-code/compatibility)
+
 ## Quick start
 
 ```sh

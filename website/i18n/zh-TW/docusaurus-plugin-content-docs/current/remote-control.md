@@ -202,7 +202,7 @@ alc remote tunnel cloudflare     # 或是公開的 quick tunnel，在哪裡都�
   open  https://quiet-river-blue-lamp.trycloudflare.com/#k=…
   （這個連結的 QR code）
   this link is on the public internet: anyone who has it can type into your sessions,
-  with your permissions on this machine. Keep it to yourself; `alc remote token --rotate` revokes it.
+  with your permissions on this machine. …
   ctrl-c closes the tunnel; your sessions keep running.
 ```
 
@@ -220,8 +220,8 @@ alc remote tunnel cloudflare     # 或是公開的 quick tunnel，在哪裡都�
 - **Cloudflare** 跑的是 quick tunnel：在哪裡都連得到，行動網路也行，主機名稱
   每次執行都隨機換新。TLS 由 Cloudflare 終結，quick tunnel 也沒有可用性保證；
   要長期使用，請自己跑具名 tunnel、在前面加上 Access，再自行允許它的名字。
-- token 只會印在你的終端機上。它不會交給 tunnel 程式、不會寫進任何 log，而帶著
-  它的 fragment 也從不送到伺服器 —— 但你給誰看了連結或 QR code，誰就能打字。
+- alc 在本機印出連結。啟動 tunnel 只需要本機位址，之後瀏覽器會透過 tunnel
+  送出權杖來驗證身分。拿到操作連結或 QR Code 的人都能輸入指令。
 
 **你自己的 Wi-Fi** —— 什麼都不必裝，但走的是純 HTTP，token 會以明文穿過網路。
 在家沒問題；在咖啡廳的 Wi-Fi 上請改用 tunnel。頁面上的語音輸入也需要 HTTPS，
@@ -291,8 +291,10 @@ claude-7QK2M9XB4T      claude   running   ask        ~/src/all-code
 codex-68B8XMJ6F5       codex    running   plan       ~/src/api
 ```
 
-每一個允許的名字各有一行。`alc remote token --rotate` 讓選定 runtime 的連結
-失效，不會讓其他 owner 的所有連結一起失效。
+這裡印出的連結都有操作權限。如果連結外洩，請**先**關閉 tunnel 並停止受影響的
+hub，再針對該 runtime 執行 `alc remote token --rotate`。執行中的 hub 仍使用記憶體裡
+的舊權杖，連停止 hub 所需的控制權杖也一樣。用環境變數指定的權杖也要另外更換。
+對執行中 session 的影響請見[安全性總覽](./security.md)。
 
 ## 預設就分享
 
@@ -310,10 +312,10 @@ alc --no-share claude        # opt one launch out
 
 一個能對 coding agent 打字的網頁，等於是在你的機器上遠端執行程式碼。
 
-- **fragment 就是憑證。** 拿到 `#k=…` 那一段的人就能打字。fragment 永遠不會
-  送到伺服器，所以它不會留在存取紀錄和 proxy 裡，但它會進到你的剪貼簿。
-  請把它當成密碼看待。
-- **Host 與 Origin 都會檢查**，連 port 都算，而 token 是以固定時間比對的。
+- **請把連結當成密碼保管。** 瀏覽器第一次請求頁面時不會傳送 `#k=…` 片段，
+  之後網頁會把操作或檢視權杖放進 HTTP 標頭或第一則 WebSocket 訊息。
+- hub 會用同一份允許清單檢查 `Host` 和請求中出現的 `Origin`。
+  升級為 WebSocket 時必須附上 `Origin`。萬用字元規則不比對連接埠。
 - **分享出去的 session 就是分享螢幕。** alc 會遮蔽它自己放進環境裡的 API
   key，每一個畫面都遮，包括你自己的終端機（用了 `--mux` 時，除了你自己的終端機
   以外的畫面都遮，見下文）。agent 一次完整印出的金鑰，不管畫面怎麼折行都認得出來；
@@ -368,8 +370,8 @@ Shift+Tab 或打 `/mode` 指令（在 `--mux` 下根本不經過 alc）都會在
 目前的模式。模型也一樣：Claude Code 或 Codex
 在畫面上說 `/model` 已經切換時，頁面標題和工作階段清單不必重新整理就會顯示新模型。
 
-`remote.toml` 裡的 `max_permission`（預設 `auto-edit`）是頁面自己能達到的
-最寬鬆模式。收緊永遠不必問人；比它更寬鬆的，一律換來一張票：
+頁面上的權限控制有上限，由 `remote.toml` 的 `max_permission` 設定（預設為
+`auto-edit`）。目標模式超過上限或標示為需要提升權限時，就得用票號確認。
 
 ```text
 $ alc confirm 7QK2M9XB4T
@@ -377,9 +379,8 @@ granted: auto
 the page can apply it once, within the next minute.
 ```
 
-`alc confirm` 沒有終端機就拒絕執行，所以這個確認來自坐在機器前面的人，
-而不是握有連結的人。超過上限的每一級，每一次都要重新放行，因為 alc 對
-「現在是哪個模式」的認知是一種相信，不是事實。
+`alc confirm` 會檢查標準輸入是否來自終端機。這項限制適用於頁面上的權限控制，
+持有操作連結的人仍能直接在 agent 裡輸入指令。
 
 ## session 與 hub
 
@@ -414,8 +415,10 @@ id 長得像 `claude-7QK2M9XB4T`；任何不會有歧義的前綴，或者只寫
 
 每一次啟動都帶著提出要求的 shell 的工作目錄與環境。Hub 若被直接砍掉，agent
 可能繼續 detached 執行；替代 host 先取得 owner lock，再只清理自己的命名空間，
-不碰另一個世代的 session。它不留 log 檔；hub 起不來的時候，用
-`alc hub start --foreground` 看它說什麼。
+不碰另一個世代的 session。hub 會把 session 啟動失敗的原因和 `--mux` 各步驟的
+耗時寫進該 runtime 的 run 目錄下的 `hub.log`。檔案達 512 KiB 後，下次寫入時會
+先把舊檔改名為 `hub.log.1`，詳見[疑難排解](./troubleshooting.md)。
+若 hub 無法啟動，可用 `alc hub start --foreground` 查看錯誤。
 
 ## 尺寸歸誰管
 
@@ -524,7 +527,7 @@ alc --no-share <agent>       # never mirror, whatever the settings say
 
 alc remote status
 alc remote on | off
-alc remote token --rotate
+alc remote token --rotate    # 先停止該 hub
 alc remote url
 alc remote qr                # the link as a QR code, for a link a phone can reach
 alc remote tunnel tailscale|cloudflare   # tunnel + link + QR code until Ctrl-C
@@ -559,7 +562,7 @@ alc confirm <ticket>
 | `bind` | `"loopback"` | `loopback` 或 `lan`。 |
 | `port` | `8787` | `0` 表示隨機挑一個 port；被佔用時會自動換一個。 |
 | `allowed_hosts` | `[]` | 除了這台機器自己的名字，還要回應哪些名字。 |
-| `max_permission` | `"auto-edit"` | 頁面自己能達到的最寬鬆模式。 |
+| `max_permission` | `"auto-edit"` | 網頁權限控制的上限。 |
 | `scrollback_bytes` | `1048576` | 重新連上的觀看者能往回補多少內容。 |
 | `max_connections` | `64` | 同時服務的連線數。頁面的工作階段清單連線另外計算，上限相同。 |
 

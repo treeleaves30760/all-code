@@ -1,0 +1,64 @@
+---
+id: compatibility
+title: Compatibility
+sidebar_position: 9
+description: Release targets, CI coverage and the versions of Codex CLI, pairmux and other agents that matter to alc.
+---
+
+# Compatibility
+
+Check the machine that will **run** alc. The [installer](./administration.md)
+chooses an archive for that OS and CPU. Install the agents separately.
+
+## Release builds and CI
+
+| OS | x86-64 target | Arm64 target | Release build |
+| --- | --- | --- | --- |
+| macOS | `x86_64-apple-darwin` | `aarch64-apple-darwin` | `macos-15-intel` and `macos-15`, tar.gz |
+| Linux | `x86_64-unknown-linux-musl` | `aarch64-unknown-linux-musl` | Cross-built on `ubuntu-latest`, tar.gz |
+| Windows | `x86_64-pc-windows-msvc` | `aarch64-pc-windows-msvc` | `windows-latest` with MSVC, x64 host and Arm64 cross tools, zip |
+
+[CI](https://github.com/treeleaves30760/all-code/blob/main/.github/workflows/ci.yml)
+runs Clippy and Rust tests, including live pairmux tests, on the default hosts
+for `ubuntu-latest`, `macos-latest` and `windows-latest`. It also tests the Unix
+installer on Ubuntu and macOS, and the Windows installer with a local x64
+payload under Windows PowerShell 5.1 and PowerShell 7. Ubuntu runs the web
+page's JavaScript tests and verifies vendored assets.
+
+The [release workflow](https://github.com/treeleaves30760/all-code/blob/main/.github/workflows/release.yml)
+builds all six targets and smoke-tests the published Windows installer under
+both shells. The test matrix doesn't run every target above. In particular,
+don't infer native Linux or Windows Arm64 tests, tests of each musl binary,
+or a minimum supported OS version from a runner name. Source builds require
+**Rust 1.88** or newer. CI checks 1.88 on Ubuntu and uses stable Rust for tests.
+
+## Codex and pairmux
+
+| Feature | Version | What happens with an older installation |
+| --- | --- | --- |
+| Codex CLI | **0.177.3** or newer | `alc doctor` warns if it can parse an older version. Launch still proceeds. This is the catalog baseline for GPT-6.3 Astra. |
+| `--share --mux` (`--tmux` also works) | **pairmux 1.10.0** or newer | alc checks `pairmux version` and refuses `--mux` for a missing, unreadable or too-old version. Plain `--share` works without pairmux. |
+| Activity indicator in alc 3.8.0 | **pairmux 1.12.0** or newer | The remote session list shows whether a `--mux` agent is working, waiting for approval at a prompt or idle when its CLI reports that state. With pairmux 1.10.x or 1.11.x, `--mux` still works without the indicator. |
+
+Use `alc doctor` and `pairmux version` in the same environment as the launch.
+The installer checks the first pairmux on PATH. If you set `ALC_PAIRMUX`,
+check that executable too. A prerelease of the minimum, such as
+`1.10.0-rc.1`, falls below it.
+
+## Agent CLIs
+
+The [agent guide](./agents.md) describes the provider combinations in detail.
+Only Codex has a declared overall minimum. For the rest, check the feature
+your launch uses before rolling out a new CLI.
+
+| Agent | What the repository records |
+| --- | --- |
+| Claude Code (`claude`) | Uses `--settings` and, on managed credential routes, `apiKeyHelper`. The [model picker](./codex-to-claude.md) uses `modelPicker` from 2.1.243. Older clients still get a selectable launch default. |
+| Codex CLI (`codex`) | Supported from 0.177.3. A bridged ChatGPT login needs the `auth.json` written by `codex login`. Native `alc codex` handles `persistent` effort. |
+| OpenCode (`opencode`) | alc checks the major version. For ordinary sessions it adds `--standalone` on 2 and later to isolate the launch environment. Version 1 rejects that flag. |
+| Pi (`pi`) | Uses `models.json`, `--provider`, `--model` and, when configured, `--thinking`. |
+| Copilot CLI (`copilot`) | Uses the `COPILOT_PROVIDER_*` and `COPILOT_MODEL` environment variables for provider keys and model selection. |
+| Goose (`goose`) | Uses `GOOSE_PROVIDER`, `GOOSE_MODEL` and the chosen provider's variables. |
+| Qwen Code (`qwen`) | Uses `--auth-type` and the matching OpenAI, Anthropic or Gemini variables. |
+| Kimi Code CLI (`kimi`) | Accepts an alc-generated TOML file via `--config-file`. Supplying your own `--config` or `--config-file` skips that merge. |
+| Antigravity CLI (`agy`) | Uses its own Google login. The MCP adapter records `stream-json` output from 1.5.18 as an example. No version check requires that build. |

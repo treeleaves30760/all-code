@@ -12,6 +12,8 @@ agent 也一樣，用同一個登入，或是你指給它們的任何一家 prov
 📖 **[完整文件](https://treeleaves30760.github.io/all-code/zh-TW/)** ·
 🇬🇧 **[English](https://treeleaves30760.github.io/all-code/)**
 
+[安全性總覽](https://treeleaves30760.github.io/all-code/zh-TW/security) · [部署與管理](https://treeleaves30760.github.io/all-code/zh-TW/administration) · [相容性](https://treeleaves30760.github.io/all-code/zh-TW/compatibility)
+
 ## 快速開始
 
 ```sh
