@@ -5,15 +5,29 @@ release commits.
 
 ## [Unreleased]
 
+## [3.10.0] - 2026-12-18
+
+For machines on a company network. alc can now trust the certificates your
+company installed on the machine, so it works behind a TLS-inspecting proxy
+without a certificate file to find and point at. And `alc remote tunnel` no
+longer reports a clean stop when the tunnel behind your link has died.
+
 ### Added
 
-- Set `ALC_SYSTEM_CA=1` to let alc also trust the operating system's
-  certificate store (for example, on a company machine whose TLS-inspecting
-  root CA is installed by device management without a separate PEM file). It
-  is off by default, reads from `SSL_CERT_FILE` or `SSL_CERT_DIR` instead of
-  the OS store when either is set (`alc doctor` reports which), and a hub or
-  background host that is already running keeps the store it first read, so
-  restart it after the OS store changes.
+- `ALC_SYSTEM_CA=1` makes alc also trust the operating system's certificate
+  store: the Keychain on macOS, the Windows certificate store, the system
+  bundle on Linux. On a company machine the root certificate of a
+  TLS-inspecting proxy is usually installed there by device management, with
+  no PEM file to point `ALC_CA_BUNDLE` at. The store is added to alc's
+  built-in roots and to any bundle, it does not replace them. It is off by
+  default, because alc sends API keys and subscription tokens to model
+  providers, and trusting a store that device management can add to should be
+  a decision. `alc doctor` shows how many certificates were read. Two things
+  to know: if `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, certificates are read
+  from there, which on macOS and Windows means the platform store is not read
+  (`alc doctor` says so); and a hub or background host that is already
+  running keeps the store it first read, so restart it after the store
+  changes. An unknown-issuer error now names this setting.
 
 ### Fixed
 
@@ -234,7 +248,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.9.1...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.10.0...HEAD
+[3.10.0]: https://github.com/treeleaves30760/all-code/compare/v3.9.1...v3.10.0
 [3.9.1]: https://github.com/treeleaves30760/all-code/compare/v3.9.0...v3.9.1
 [3.9.0]: https://github.com/treeleaves30760/all-code/compare/v3.8.1...v3.9.0
 [3.8.1]: https://github.com/treeleaves30760/all-code/compare/v3.8.0...v3.8.1
