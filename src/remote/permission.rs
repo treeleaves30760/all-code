@@ -462,35 +462,28 @@ impl EscalationGate {
         if !grant.try_exists()? {
             return Ok(false);
         }
-        // Only the winner of the rename may read the target and act. Even
-        // a concurrent old CLI writing the grant again cannot reissue it.
+        // Creating the marker is the claim. Exclusive creation has one
+        // winner on every platform; a rename does not on Windows, where it
+        // moves the file behind an open handle and so succeeds for every
+        // caller that opened the binding before the first move. The marker
+        // stays until the sweep, so a ticket is claimed at most once.
         let claimed = self.dir.join(format!("{ticket}.claimed"));
-        let target = self.target_path(ticket);
-        let mut waits = 0;
-        loop {
-            match fs::rename(&target, &claimed) {
-                Ok(()) => break,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-                // Windows answers a rename that lost to another one with
-                // "access is denied" while the winner's move is in flight.
-                // The race is lost once the binding is gone; only a binding
-                // that stays where it was is a real failure.
-                Err(error) => {
-                    if !target.try_exists().unwrap_or(true) {
-                        return Ok(false);
-                    }
-                    if !cfg!(windows) || waits == 40 {
-                        return Err(error.into());
-                    }
-                    waits += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-            }
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&claimed)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(error) => return Err(error.into()),
         }
+        let target = self.target_path(ticket);
         let valid = age(&grant).is_ok_and(|age| age <= GRANT_LIFETIME)
-            && fs::read_to_string(&claimed).is_ok_and(|id| id == session)
+            && fs::read_to_string(&target).is_ok_and(|id| id == session)
             && fs::read_to_string(&grant).is_ok_and(|recorded| recorded.trim() == rung.as_str());
-        let _ = fs::remove_file(claimed);
+        // The binding goes first. Without it nothing is left to redeem,
+        // even if a concurrent old CLI writes the grant again.
+        let _ = fs::remove_file(target);
         let _ = fs::remove_file(&grant);
         let _ = fs::remove_file(self.request_path(ticket));
         Ok(valid)
