@@ -23,6 +23,8 @@ release commits.
   sessions to fail. alc now always exempts loopback from proxying, including
   in shared and `--mux` sessions and after Claude Code restarts a background
   session.
+- Model lookups, quota checks and server probes no longer follow redirects
+  that could send account details or local requests to another server.
 
 ## [3.8.1] - 2026-12-17
 

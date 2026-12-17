@@ -19,6 +19,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::network::{Network, Redirects};
+
 use super::accounts::{ClaudeLogin, CodexLogin, KeyVendor};
 use super::{AccountState, Balance, Credits, Window};
 
@@ -99,7 +101,9 @@ struct Fetched {
 }
 
 fn get(url: &str, headers: &[(&str, &str)]) -> Result<Fetched, String> {
-    let agent = crate::network::blocking(QUOTA_TIMEOUT, None).map_err(|error| error.to_string())?;
+    let agent = Network::current()
+        .and_then(|network| network.blocking(QUOTA_TIMEOUT, None, Redirects::Never))
+        .map_err(|error| error.to_string())?;
     let mut request = agent.get(url);
     for (name, value) in headers {
         request = request.header(*name, *value);
@@ -1161,6 +1165,51 @@ mod tests {
         assert!(throttled.error.unwrap().contains("rate limiting"));
 
         assert!(refused(200, CODEX_USAGE_URL, "unused").is_none());
+    }
+
+    #[test]
+    fn quota_redirects_never_reach_the_second_listener() {
+        use std::io::{self, BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let origin = match TcpListener::bind("127.0.0.1:0") {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                eprintln!("loopback bind denied, skipping quota redirect test");
+                return;
+            }
+            Err(error) => panic!("loopback: {error}"),
+        };
+        let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+        destination.set_nonblocking(true).unwrap();
+        let target = destination.local_addr().unwrap();
+        let url = format!("http://{}/usage", origin.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = origin.accept().unwrap();
+            stream.set_read_timeout(Some(QUOTA_TIMEOUT)).unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+            }
+            let headers = headers.to_ascii_lowercase();
+            assert!(headers.contains("authorization: bearer test-token"));
+            assert!(headers.contains("chatgpt-account-id: test-account"));
+            write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{target}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let result = get(
+            &url,
+            &[
+                ("authorization", "Bearer test-token"),
+                ("chatgpt-account-id", "test-account"),
+            ],
+        );
+        assert_eq!(
+            destination.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(result.unwrap().status, 302);
+        server.join().unwrap();
     }
 
     #[test]

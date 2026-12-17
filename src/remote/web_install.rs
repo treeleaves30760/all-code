@@ -416,7 +416,13 @@ fn wanted(relative: &str) -> bool {
 }
 
 fn download(url: &str) -> Result<Vec<u8>> {
-    crate::network::download(url, Duration::from_secs(60), MAX_ARCHIVE, &[])
+    crate::network::download(
+        url,
+        Duration::from_secs(60),
+        MAX_ARCHIVE,
+        &[],
+        crate::network::Redirects::Never,
+    )
 }
 
 /// The tarball URL for a GitHub source. `HEAD` is the default branch.

@@ -14,6 +14,7 @@
 
 use std::time::Duration;
 
+use crate::network::{Network, Redirects};
 use crate::usage::accounts::CodexLogin;
 
 use super::upstream;
@@ -60,7 +61,14 @@ pub(crate) fn fetch_account_models(
 
     let url = format!("{}?client_version={client_version}", endpoint());
     let bearer = format!("Bearer {}", login.access_token);
-    let agent = crate::network::blocking(CATALOG_TIMEOUT, Some(CATALOG_CONNECT_TIMEOUT))
+    let agent = Network::current()
+        .and_then(|network| {
+            network.blocking(
+                CATALOG_TIMEOUT,
+                Some(CATALOG_CONNECT_TIMEOUT),
+                Redirects::Never,
+            )
+        })
         .map_err(|error| error.to_string())?;
     let mut request = agent
         .get(&url)

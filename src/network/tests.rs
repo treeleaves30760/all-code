@@ -102,7 +102,7 @@ fn the_first_bundle_wins_and_doctor_counts_all_its_certificates() {
         vec![("ALC_CA_BUNDLE", path), ("SSL_CERT_FILE", "missing")],
         vec![("SSL_CERT_FILE", path)],
     ] {
-        let rows = report_for(&vars(&pairs));
+        let rows = report_for(&vars(&pairs), false);
         let ca = rows[0].1.as_ref().unwrap();
         assert!(
             ca.contains(pairs[0].0) && ca.contains(path) && ca.contains("2 certificates"),
@@ -186,14 +186,45 @@ fn exclusions_keep_both_lists_in_order_and_add_loopback_once() {
 }
 
 #[test]
+fn doctor_counts_exclusion_variables_by_name_not_value() {
+    let check = |names: &[&str], case_insensitive, expected: &str| {
+        let env = names
+            .iter()
+            .map(|name| (OsString::from(name), OsString::from("intranet")))
+            .collect();
+        let get = session_vars(&env, case_insensitive);
+        let rows = report_for(&get, case_insensitive);
+        let (_, loopback) = rows.iter().find(|(name, _)| *name == "Loopback").unwrap();
+        assert_eq!(loopback.as_deref().unwrap(), expected);
+    };
+    for name in ["NO_PROXY", "no_proxy", "No_Proxy"] {
+        check(&[name], true, "exempt (automatic, merged with NO_PROXY)");
+    }
+    check(
+        &["no_proxy"],
+        false,
+        "exempt (automatic, merged with no_proxy)",
+    );
+    check(
+        &["NO_PROXY", "no_proxy"],
+        false,
+        "exempt (automatic, merged with NO_PROXY and no_proxy)",
+    );
+    check(&[], true, "exempt (automatic)");
+}
+
+#[test]
 fn doctor_shows_only_selected_proxy_names_hosts_and_ports() {
-    let rows = report_for(&vars(&[
-        ("HTTP_PROXY", "http://user:secret@http.corp:8080"),
-        ("http_proxy", "http://shadowed.corp"),
-        ("https_proxy", "other:p%40ss@[::1]:3128"),
-        ("ALL_PROXY", "http://fallback.corp"),
-        ("NO_PROXY", "do-not-print@internal"),
-    ]));
+    let rows = report_for(
+        &vars(&[
+            ("HTTP_PROXY", "http://user:secret@http.corp:8080"),
+            ("http_proxy", "http://shadowed.corp"),
+            ("https_proxy", "other:p%40ss@[::1]:3128"),
+            ("ALL_PROXY", "http://fallback.corp"),
+            ("NO_PROXY", "do-not-print@internal"),
+        ]),
+        false,
+    );
     let report = format!("{rows:?}");
     assert_eq!(rows[1].0, "HTTP_PROXY");
     assert_eq!(rows[1].1.as_deref().unwrap(), "http.corp:8080");
@@ -218,7 +249,7 @@ fn doctor_shows_only_selected_proxy_names_hosts_and_ports() {
         "http://user:secret@proxy/?token=private",
         "http://user:secret@bad host",
     ] {
-        let rows = report_for(&vars(&[("ALL_PROXY", bad)]));
+        let rows = report_for(&vars(&[("ALL_PROXY", bad)]), false);
         let error = rows[1].1.as_ref().unwrap_err().to_string();
         assert_eq!(error, "invalid HTTP(S) proxy in ALL_PROXY");
     }
@@ -231,7 +262,7 @@ fn doctor_explains_cgi_suppression_and_includes_default_proxy_ports() {
         ("HTTP_PROXY", "http://untrusted:password@plain.example"),
         ("HTTPS_PROXY", "https://secure.example"),
     ];
-    let rows = report_for(&vars(&settings));
+    let rows = report_for(&vars(&settings), false);
     assert_eq!(
         rows[1].1.as_deref().unwrap(),
         "ignored because REQUEST_METHOD is set"
@@ -239,7 +270,7 @@ fn doctor_explains_cgi_suppression_and_includes_default_proxy_ports() {
     assert!(proxies(&vars(&settings)).unwrap().rules.is_empty());
     let report = format!("{rows:?}");
     assert!(!report.contains("password") && !report.contains("example"));
-    let rows = report_for(&vars(&settings[1..]));
+    let rows = report_for(&vars(&settings[1..]), false);
     assert_eq!(rows[1].1.as_deref().unwrap(), "plain.example:80");
     assert_eq!(rows[2].1.as_deref().unwrap(), "secure.example:443");
 }
@@ -414,21 +445,34 @@ fn reqwest_bypasses_the_proxy_for_loopback_and_propagates_the_tls_error() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("ca.pem"), pem).unwrap();
     let url = format!("https://{}/", listener.local_addr().unwrap());
+    let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+    destination.set_nonblocking(true).unwrap();
+    let redirect = format!(
+        "HTTP/1.1 302 Found\r\nLocation: http://{}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        destination.local_addr().unwrap()
+    );
     let timeout = Duration::from_secs(5);
     let thread = std::thread::spawn(move || {
-        for trusted in [false, true] {
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+        let asset = "HTTP/1.1 302 Found\r\nLocation: /asset\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        for exchange in [
+            None,
+            Some(("/", asset)),
+            Some(("/asset", ok)),
+            Some(("/", redirect.as_str())),
+        ] {
             let (socket, _) = listener.accept().unwrap();
             socket.set_read_timeout(Some(timeout)).unwrap();
             socket.set_write_timeout(Some(timeout)).unwrap();
             let tls = ServerConnection::new(server.clone()).unwrap();
             let mut request = BufReader::new(rustls::StreamOwned::new(tls, socket));
             let mut line = String::new();
-            if !trusted {
+            let Some((path, response)) = exchange else {
                 assert!(matches!(request.read_line(&mut line), Err(_) | Ok(0)));
                 continue;
-            }
+            };
             request.read_line(&mut line).unwrap();
-            assert_eq!(line, "GET / HTTP/1.1\r\n");
+            assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
             loop {
                 line.clear();
                 assert_ne!(request.read_line(&mut line).unwrap(), 0);
@@ -436,10 +480,7 @@ fn reqwest_bypasses_the_proxy_for_loopback_and_propagates_the_tls_error() {
                     break;
                 }
             }
-            request
-                .get_mut()
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                .unwrap();
+            request.get_mut().write_all(response.as_bytes()).unwrap();
             request.get_mut().flush().unwrap();
         }
     });
@@ -448,11 +489,19 @@ fn reqwest_bypasses_the_proxy_for_loopback_and_propagates_the_tls_error() {
     let error = request_error(&network, &url, |builder| builder.timeout(timeout));
     assert_eq!(error, CA_HINT);
     let network = Network::load(&vars(&[proxy, ("ALC_CA_BUNDLE", "ca.pem")]), dir.path()).unwrap();
-    let client = blocking::ClientBuilder::from(network.builder())
-        .timeout(timeout)
-        .build()
+    let client = network
+        .blocking(timeout, None, Redirects::ReleaseAsset)
         .unwrap();
-    assert_eq!(client.get(url).send().unwrap().text().unwrap(), "ok");
+    assert_eq!(client.get(&url).send().unwrap().text().unwrap(), "ok");
+
+    let result = probe_with(&url, Some("probe-key"), None, || Ok(network));
+    // The listener queues connections even before accept. Once the probe
+    // returns there can be no redirect still in flight.
+    assert_eq!(
+        destination.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(result.unwrap(), (302, Vec::new()));
     thread.join().unwrap();
 }
 

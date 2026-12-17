@@ -122,6 +122,8 @@ back. An older Unix entry point may require the installer. See
 
 ## Corporate networks
 
+CA bundles and automatic loopback proxy exclusions require alc 3.9.0 or newer.
+
 ### Trust a company CA
 
 If a proxy inspects HTTPS and signs new certificates, ask IT for the approved

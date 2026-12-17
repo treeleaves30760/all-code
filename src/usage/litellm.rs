@@ -137,6 +137,7 @@ fn download(url: &str) -> Result<String> {
         Duration::from_secs(15),
         LIMIT,
         &[],
+        crate::network::Redirects::Never,
     )?)?;
     // Never replace a good cache with something that is not the map.
     ensure!(

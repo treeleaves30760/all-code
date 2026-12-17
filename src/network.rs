@@ -203,6 +203,13 @@ fn proxies(get: &Lookup<'_>) -> Result<Proxies> {
     Ok(result)
 }
 
+/// Only public release assets need a second origin. Account headers can
+/// survive a cross-origin redirect even when Authorization is stripped.
+pub(crate) enum Redirects {
+    Never,
+    ReleaseAsset,
+}
+
 pub(crate) struct Network {
     bundle: Option<Bundle>,
     proxies: Proxies,
@@ -253,6 +260,26 @@ impl Network {
             builder = builder.proxy(proxy.clone());
         }
         builder
+    }
+
+    pub(crate) fn blocking(
+        &self,
+        timeout: Duration,
+        connect: Option<Duration>,
+        redirects: Redirects,
+    ) -> Result<blocking::Client> {
+        let policy = match redirects {
+            Redirects::Never => reqwest::redirect::Policy::none(),
+            Redirects::ReleaseAsset => reqwest::redirect::Policy::limited(10),
+        };
+        // Keep the total deadline on the async request as well as the blocking
+        // wait. A peer dribbling bytes must not extend a download indefinitely.
+        let builder = self.builder().redirect(policy).timeout(timeout);
+        let mut builder = blocking::ClientBuilder::from(builder).timeout(timeout);
+        if let Some(connect) = connect {
+            builder = builder.connect_timeout(connect);
+        }
+        Ok(builder.build()?)
     }
 
     pub(crate) fn client(
@@ -319,17 +346,6 @@ fn issuer_hint(mut error: &(dyn Error + 'static), extra_roots: bool) -> Option<&
     }
 }
 
-pub(crate) fn blocking(timeout: Duration, connect: Option<Duration>) -> Result<blocking::Client> {
-    // Keep the total deadline on the async request as well as the blocking
-    // wait. A peer dribbling bytes must not extend a download indefinitely.
-    let builder = Network::current()?.builder().timeout(timeout);
-    let mut builder = blocking::ClientBuilder::from(builder).timeout(timeout);
-    if let Some(connect) = connect {
-        builder = builder.connect_timeout(connect);
-    }
-    Ok(builder.build()?)
-}
-
 pub(crate) fn send(request: blocking::RequestBuilder) -> Result<blocking::Response> {
     request.send().map_err(|error| {
         match issuer_hint(&error, bundle_path(&|name| env::var_os(name)).is_some()) {
@@ -355,8 +371,10 @@ pub(crate) fn download(
     timeout: Duration,
     limit: u64,
     headers: &[(&str, &str)],
+    redirects: Redirects,
 ) -> Result<Vec<u8>> {
-    let mut request = blocking(timeout, None)?
+    let mut request = Network::current()?
+        .blocking(timeout, None, redirects)?
         .get(url)
         .header("User-Agent", concat!("alc/", env!("CARGO_PKG_VERSION")));
     for &(name, value) in headers {
@@ -377,6 +395,15 @@ pub(crate) fn probe(
     url: &str,
     key: Option<&str>,
     body: Option<&serde_json::Value>,
+) -> Result<(u16, Vec<u8>)> {
+    probe_with(url, key, body, Network::current)
+}
+
+fn probe_with(
+    url: &str,
+    key: Option<&str>,
+    body: Option<&serde_json::Value>,
+    network: impl FnOnce() -> Result<Network>,
 ) -> Result<(u16, Vec<u8>)> {
     const TIMEOUT: Duration = Duration::from_millis(1500);
     const LIMIT: u64 = 10 * 1024 * 1024;
@@ -418,7 +445,8 @@ pub(crate) fn probe(
                 .read_to_vec()?,
         ));
     }
-    let client = blocking(TIMEOUT, None)?;
+    // A local HTTPS endpoint must not be able to forward a probe off-machine.
+    let client = network()?.blocking(TIMEOUT, None, Redirects::Never)?;
     let mut request = match body {
         Some(body) => client.post(url).json(body),
         None => client.get(url),
@@ -435,10 +463,10 @@ pub(crate) fn probe(
 }
 
 pub(crate) fn report() -> Vec<(&'static str, Result<String>)> {
-    report_for(&|name| env::var_os(name))
+    report_for(&|name| env::var_os(name), cfg!(windows))
 }
 
-fn report_for(get: &Lookup<'_>) -> Vec<(&'static str, Result<String>)> {
+fn report_for(get: &Lookup<'_>, case_insensitive: bool) -> Vec<(&'static str, Result<String>)> {
     let ca = bundle(get, Path::new("")).map(|bundle| match bundle {
         None => "built-in roots only".to_owned(),
         Some(bundle) => {
@@ -466,8 +494,16 @@ fn report_for(get: &Lookup<'_>) -> Vec<(&'static str, Result<String>)> {
                 .map(|(name, host)| (name, Ok(host))),
         ),
     }
-    let sources: Vec<_> = ["NO_PROXY", "no_proxy"]
-        .into_iter()
+    // On Windows both spellings read the same variable. Equal values on
+    // Unix can still come from two independently configured variables.
+    let names: &[&str] = if case_insensitive {
+        &["NO_PROXY"]
+    } else {
+        &["NO_PROXY", "no_proxy"]
+    };
+    let sources: Vec<_> = names
+        .iter()
+        .copied()
         .filter(|name| get(name).is_some_and(|s| !s.is_empty()))
         .collect();
     let source = if sources.is_empty() {
