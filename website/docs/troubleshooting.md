@@ -28,11 +28,26 @@ either way: non-zero when there is an issue.
 
 ## TLS certificate has an unknown issuer
 
-If your company inspects HTTPS, get the approved CA bundle from IT. Point
-`ALC_CA_BUNDLE` or `SSL_CERT_FILE` at the PEM file and run `alc doctor --plain`
-to check the path and certificate count. If only the agent fails, check its
-own CA settings, such as `NODE_EXTRA_CA_CERTS` for Claude Code. Restart
-affected background hosts after sessions finish. See
+If your company inspects HTTPS and its root CA is already installed on this
+machine, set `ALC_SYSTEM_CA=1` so alc also trusts the operating system's
+certificate store (it is off by default because alc carries API keys and
+subscription tokens to model providers, so trusting an OS store that device
+management can add to is opt-in). Check it with `ALC_SYSTEM_CA=1 alc doctor --plain`:
+the `System store` row shows how many certificates were added (and any skipped
+or read from `SSL_CERT_FILE` / `SSL_CERT_DIR` instead of the OS store).
+
+If you have a PEM file from IT instead — or the OS store does not hold the
+issuing CA — point `ALC_CA_BUNDLE` or `SSL_CERT_FILE` at the file and run
+`alc doctor --plain` to check the path and certificate count. Both options add
+to alc's built-in roots and work together.
+
+alc reads the system store once per process, so a running hub or background
+bridge host keeps the store it first read: restart it after sessions finish
+whenever the OS store changes. For shared sessions, the hub reads
+`ALC_SYSTEM_CA` from the launching shell's environment (so new sessions pick it
+up without restarting the hub), while a running background bridge host keeps
+the environment it started with. If only the agent fails, check its own CA
+settings, such as `NODE_EXTRA_CA_CERTS` for Claude Code. See
 [Corporate networks](./administration.md#corporate-networks).
 
 ## `'claude' is not installed or not on PATH`
