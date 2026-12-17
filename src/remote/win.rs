@@ -307,7 +307,8 @@ fn set_mode(id: STD_HANDLE, mode: CONSOLE_MODE) {
     }
 }
 
-/// Keeps Ctrl+C and Ctrl+Break from ending this process.
+/// Keeps Ctrl+C and Ctrl+Break from ending this process, and records that
+/// one arrived.
 ///
 /// Every process attached to a console receives its control events - this
 /// one and every child sharing its console alike. A child decides what
@@ -319,10 +320,15 @@ fn set_mode(id: STD_HANDLE, mode: CONSOLE_MODE) {
 /// for them too; a routine is this process's alone.
 pub(crate) fn ignore_console_interrupts() {
     unsafe extern "system" fn handler(event: u32) -> windows_sys::core::BOOL {
-        windows_sys::core::BOOL::from(event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT)
+        if event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT {
+            crate::remote::tunnel::record_interrupt();
+            return 1;
+        }
+        0
     }
     // SAFETY: registers a handler with the signature the API requires; the
-    // function is a plain `extern "system" fn` that touches no state.
+    // function is a plain `extern "system" fn` that only stores to a
+    // process-wide AtomicBool.
     unsafe {
         SetConsoleCtrlHandler(Some(handler), 1);
     }

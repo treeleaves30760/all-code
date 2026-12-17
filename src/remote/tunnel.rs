@@ -16,9 +16,11 @@
 //! its configured bind, which can also expose it directly on the LAN.
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read};
+use std::fmt;
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -126,20 +128,47 @@ fn run_cloudflare(program: &Path, local: &str, target: &Target) -> Result<u8> {
 
     // The hostname is cloudflared's to choose, so nothing can be allowed
     // until it has said what it is.
-    let host = wait_for(&mut child, &lines, &mut tail, CLOUDFLARE_STARTUP, |line| {
+    let host = match wait_for(&mut child, &lines, &mut tail, CLOUDFLARE_STARTUP, |line| {
         cloudflare_host(line)
-    })
-    .context("cloudflared did not open a quick tunnel")?;
+    }) {
+        Ok(host) => host,
+        Err(error) if startup_cancelled(INTERRUPTED.load(Ordering::Acquire), &error) => {
+            println!("tunnel cancelled before it started.");
+            return Ok(0);
+        }
+        Err(error) => {
+            return Err(
+                anyhow::Error::new(error).context("cloudflared did not open a quick tunnel")
+            );
+        }
+    };
     let hold = ctl::hold_host_at(&target.run_dir, &target.ctl, &host)?;
-    // Not fatal: the hostname is live, cloudflared just has not said its
-    // edge connection is registered yet.
-    let _ = wait_for(
+    let connected = wait_for(
         &mut child,
         &lines,
         &mut tail,
         CLOUDFLARE_CONNECTED,
         |line| line.contains("Registered tunnel connection").then_some(()),
     );
+    match connected {
+        Ok(()) => {}
+        Err(error) if startup_cancelled(INTERRUPTED.load(Ordering::Acquire), &error) => {
+            release_hold(hold, &host, 0);
+            return Ok(0);
+        }
+        Err(error @ WaitError::Exited { .. }) => {
+            drop(hold);
+            return Err(anyhow::Error::new(error)
+                .context("cloudflared exited before registering a tunnel connection"));
+        }
+        Err(WaitError::TimedOut { .. }) => {
+            // Not fatal: the hostname is live, cloudflared just has not said
+            // its edge connection is registered yet.
+            eprintln!(
+                "cloudflared has not confirmed its connection yet; the link may take a moment to start working"
+            );
+        }
+    }
 
     announce(&host, target, Exposure::Internet);
     let code = follow(&mut child, &lines, |line| {
@@ -148,8 +177,7 @@ fn run_cloudflare(program: &Path, local: &str, target: &Target) -> Result<u8> {
             eprintln!("  cloudflared: {}", line.trim());
         }
     });
-    drop(hold);
-    println!("tunnel closed. Released this tunnel's hold on {host}");
+    release_hold(hold, &host, code);
     Ok(code)
 }
 
@@ -186,17 +214,29 @@ fn run_tailscale(program: &Path, local: &str, target: &Target) -> Result<u8> {
         tailscale_ready(line, &host).then_some(())
     });
     if let Err(error) = ready {
+        if startup_cancelled(INTERRUPTED.load(Ordering::Acquire), &error) {
+            release_hold(hold, &host, 0);
+            return Ok(0);
+        }
         drop(hold);
-        return Err(error.context("`tailscale serve` did not start"));
+        return Err(anyhow::Error::new(error).context("`tailscale serve` did not start"));
     }
 
     announce(&host, target, Exposure::Tailnet);
     let code = follow(&mut child, &lines, |line| {
         eprintln!("  tailscale: {}", line.trim_end());
     });
-    drop(hold);
-    println!("tunnel closed. Released this tunnel's hold on {host}");
+    release_hold(hold, &host, code);
     Ok(code)
+}
+
+fn release_hold(hold: ctl::CtlStream, host: &str, code: u8) {
+    drop(hold);
+    if code == 0 {
+        println!("tunnel closed. Released this tunnel's hold on {host}");
+    } else {
+        eprintln!("released this tunnel's hold on {host}.");
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,6 +329,26 @@ fn pump(pipe: impl Read + Send + 'static, sender: mpsc::Sender<String>) {
         .ok();
 }
 
+/// Why `wait_for` stopped without seeing the line it looked for.
+#[derive(Debug)]
+enum WaitError {
+    Exited { status: ExitStatus, tail: String },
+    TimedOut { tail: String },
+}
+
+impl fmt::Display for WaitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exited { status, tail } => write!(f, "it exited ({status}){tail}"),
+            Self::TimedOut { tail } => {
+                write!(f, "it gave no sign of being ready in time{tail}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for WaitError {}
+
 /// Reads lines until `found` picks one, the program exits, or `limit`
 /// passes. On failure the error carries the program's last lines, which is
 /// usually where it said why.
@@ -298,10 +358,16 @@ fn wait_for<T>(
     tail: &mut VecDeque<String>,
     limit: Duration,
     mut found: impl FnMut(&str) -> Option<T>,
-) -> Result<T> {
+) -> std::result::Result<T, WaitError> {
     let deadline = Instant::now().checked_add(limit);
     loop {
-        match lines.recv_timeout(Duration::from_millis(250)) {
+        let step = match deadline {
+            Some(deadline) => deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(250)),
+            None => Duration::from_millis(250),
+        };
+        match lines.recv_timeout(step) {
             Ok(line) => {
                 if let Some(value) = found(&line) {
                     return Ok(value);
@@ -318,10 +384,13 @@ fn wait_for<T>(
             }
         }
         if let Ok(Some(status)) = child.0.try_wait() {
-            bail!("it exited ({status}){}", shown(tail));
+            return Err(WaitError::Exited {
+                status,
+                tail: shown(tail),
+            });
         }
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            bail!("it gave no sign of being ready in time{}", shown(tail));
+            return Err(WaitError::TimedOut { tail: shown(tail) });
         }
     }
 }
@@ -350,11 +419,42 @@ fn follow(child: &mut ChildGuard, lines: &Receiver<String>, mut each: impl FnMut
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    // A tunnel ended by Ctrl-C exits non-zero on some platforms and zero on
-    // others; either way it ended because it was asked to, so this is a
-    // success. A tunnel that fell over on its own said why above.
-    let _ = child.0.wait();
-    0
+    let (code, message) = tunnel_exit(INTERRUPTED.load(Ordering::Acquire), child.0.wait());
+    if let Some(message) = message {
+        eprintln!("{message}");
+    }
+    code
+}
+
+/// Whether a failed start-up wait was a user-requested cancel rather than a
+/// start-up failure.
+///
+/// Only a program exit after an interrupt counts: a timeout with no exit
+/// means the tunnel did not stop on Ctrl-C (or timed out before one arrived).
+fn startup_cancelled(interrupted: bool, error: &WaitError) -> bool {
+    interrupted && matches!(error, WaitError::Exited { .. })
+}
+
+/// Decides the exit code and stderr line once the tunnel process has ended.
+///
+/// A tunnel ended by Ctrl-C exits non-zero on some platforms and zero on
+/// others; either way it ended because it was asked to, so that is a
+/// success. Without an interrupt, the tunnel died on its own and the caller
+/// (a person or a service manager) needs a non-zero exit.
+fn tunnel_exit(interrupted: bool, wait: io::Result<ExitStatus>) -> (u8, Option<String>) {
+    if interrupted {
+        return (0, None);
+    }
+    let detail = match wait {
+        Ok(status) => status.to_string(),
+        Err(error) => format!("could not read exit status: {error}"),
+    };
+    (
+        1,
+        Some(format!(
+            "tunnel ended on its own ({detail}); the link no longer works"
+        )),
+    )
 }
 
 /// Kills the tunnel if alc leaves early, so an error path cannot leave a
@@ -370,6 +470,14 @@ impl Drop for ChildGuard {
     }
 }
 
+/// Whether Ctrl-C (or Ctrl-Break on Windows) arrived while the tunnel was
+/// running, so `follow` can tell a requested close from a tunnel that died.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn record_interrupt() {
+    INTERRUPTED.store(true, Ordering::Release);
+}
+
 /// Lets Ctrl-C end the tunnel and not alc.
 ///
 /// The terminal delivers Ctrl-C to the tunnel program and to alc alike.
@@ -378,14 +486,18 @@ impl Drop for ChildGuard {
 /// ignore disposition, because an ignored SIGINT is inherited across exec
 /// and the tunnel would then never stop.
 fn interrupts_reach_only_the_tunnel() {
+    INTERRUPTED.store(false, Ordering::Release);
     #[cfg(unix)]
     {
-        extern "C" fn nothing(_: libc::c_int) {}
-        // SAFETY: the handler does nothing, which is async-signal-safe.
+        extern "C" fn on_sigint(_: libc::c_int) {
+            record_interrupt();
+        }
+        // SAFETY: the handler only stores to a process-wide AtomicBool, which
+        // is async-signal-safe.
         unsafe {
             libc::signal(
                 libc::SIGINT,
-                nothing as extern "C" fn(libc::c_int) as libc::sighandler_t,
+                on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t,
             );
         }
     }
@@ -566,5 +678,118 @@ mod tests {
         let hint = Provider::Cloudflare.install_hint();
         assert!(hint.contains("cloudflared"), "{hint}");
         assert!(Provider::Tailscale.install_hint().contains("tailscale.com"));
+    }
+
+    fn exit_status(code: i32) -> ExitStatus {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            ExitStatus::from_raw(code << 8)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            ExitStatus::from_raw(code as u32)
+        }
+    }
+
+    #[test]
+    fn tunnel_exit_succeeds_only_when_an_interrupt_was_recorded() {
+        assert_eq!(tunnel_exit(true, Ok(exit_status(0))), (0, None));
+        assert_eq!(tunnel_exit(true, Ok(exit_status(1))), (0, None));
+
+        for status in [exit_status(0), exit_status(1)] {
+            let expected_status = status.to_string();
+            let (code, message) = tunnel_exit(false, Ok(status));
+            assert_eq!(code, 1);
+            let message = message.expect("unexpected exit prints a diagnostic");
+            assert!(message.contains(&expected_status), "{message}");
+            assert!(message.contains("link no longer works"), "{message}");
+        }
+
+        let (code, message) = tunnel_exit(false, Err(io::Error::other("wait failed")));
+        assert_eq!(code, 1);
+        let message = message.expect("wait failure prints a diagnostic");
+        assert!(message.contains("wait failed"), "{message}");
+        assert!(message.contains("link no longer works"), "{message}");
+    }
+
+    #[test]
+    fn startup_cancelled_only_when_interrupted_and_exited() {
+        let exited = WaitError::Exited {
+            status: exit_status(1),
+            tail: String::new(),
+        };
+        let timed_out = WaitError::TimedOut {
+            tail: String::new(),
+        };
+        assert!(startup_cancelled(true, &exited));
+        assert!(!startup_cancelled(false, &exited));
+        assert!(!startup_cancelled(true, &timed_out));
+        assert!(!startup_cancelled(false, &timed_out));
+    }
+
+    /// Child target for `wait_for_distinguishes_exit_from_timeout`. Returns at
+    /// once during normal test runs so `--include-ignored` never stalls here.
+    #[test]
+    fn wait_for_test_sleeper() {
+        if std::env::var_os("ALC_TUNNEL_TEST_SLEEP").is_none() {
+            return;
+        }
+        thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
+    fn wait_for_distinguishes_exit_from_timeout() {
+        let exe = std::env::current_exe().unwrap();
+
+        let mut fast = Command::new(&exe);
+        fast.args(["--exact", "__alc_tunnel_wait_for_noop__"]);
+        let (mut child, lines) = spawn(fast).unwrap();
+        let mut tail = VecDeque::new();
+        let exited = wait_for(
+            &mut child,
+            &lines,
+            &mut tail,
+            Duration::from_secs(10),
+            |line| line.contains("Registered tunnel connection").then_some(()),
+        );
+        let error = exited.unwrap_err();
+        assert!(
+            matches!(error, WaitError::Exited { .. }),
+            "expected Exited, got {error:?}"
+        );
+        assert!(error.to_string().starts_with("it exited ("), "{error}");
+
+        let mut slow = Command::new(&exe);
+        slow.env("ALC_TUNNEL_TEST_SLEEP", "1")
+            .args(["--exact", "remote::tunnel::tests::wait_for_test_sleeper"]);
+        let (mut child, lines) = spawn(slow).unwrap();
+        let mut tail = VecDeque::new();
+        let timed_out = wait_for(
+            &mut child,
+            &lines,
+            &mut tail,
+            Duration::from_millis(100),
+            |line| line.contains("Registered tunnel connection").then_some(()),
+        );
+        let error = timed_out.unwrap_err();
+        assert!(
+            matches!(error, WaitError::TimedOut { .. }),
+            "expected TimedOut, got {error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with("it gave no sign of being ready in time"),
+            "{error}"
+        );
+        let before_drop = Instant::now();
+        drop(child);
+        assert!(
+            before_drop.elapsed() < Duration::from_secs(5),
+            "ChildGuard took {:?} to stop the timed-out child",
+            before_drop.elapsed()
+        );
     }
 }

@@ -248,6 +248,10 @@ alc remote tunnel cloudflare     # or a public quick tunnel, reachable from anyw
   sends the token through the tunnel, where the service terminating TLS can
   see it. Anyone with the operator link or QR code can type.
 
+`alc remote tunnel` exits 0 when you close it with Ctrl-C. If the tunnel
+program ends by itself, alc releases the hostname hold, reports the failure on
+stderr, and exits non-zero so a service manager such as systemd can restart it.
+
 **Your own Wi-Fi** — nothing to install, but plain HTTP, so the token crosses
 the network in clear. Fine at home; use a tunnel on café Wi-Fi. Dictation on
 the page also needs HTTPS, so it works through a tunnel and not here.
@@ -324,7 +328,10 @@ codex-68B8XMJ6F5       codex    running   plan       ~/src/api
 
 These links grant operator access. Use `--runtime <id|legacy>` to select one
 owner. Otherwise `remote url` and `remote qr` list all discoverable hubs.
-Wildcard rules have no single link to print.
+Wildcard rules have no single link to print. If a running hub's page token
+cannot be read, `remote url` and `remote qr` warn on stderr with the
+`alc --runtime <id|legacy> remote token --rotate` command for that runtime, and
+exit non-zero when no link could be printed.
 
 ### Replacing a link
 

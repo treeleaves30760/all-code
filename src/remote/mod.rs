@@ -705,13 +705,20 @@ pub fn run_command(store: &Store, command: RemoteCommand) -> Result<u8> {
             Ok(0)
         }
         RemoteCommand::Url => {
-            for url in page_urls(store)? {
+            let urls = page_urls(store)?;
+            if urls.is_empty() {
+                return Ok(1);
+            }
+            for url in urls {
                 println!("{url}");
             }
             Ok(0)
         }
         RemoteCommand::Qr => {
             let urls = page_urls(store)?;
+            if urls.is_empty() {
+                return Ok(1);
+            }
             let terminal = qr::Terminal::detect();
             // One explanation for all the loopback links, not one per link.
             let mut loopback = false;
@@ -949,14 +956,23 @@ pub fn run_hub(store: &Store, command: HubCommand) -> Result<u8> {
                 }
                 return Ok(1);
             }
-            for owner in owners {
+            let settings = RemoteSettings::load(&store.dir)?;
+            for owner in &owners {
                 println!("runtime:  {}", owner.scope);
                 println!(
                     "hub:      running (pid {}, alc {})",
                     owner.record.pid, owner.record.alc
                 );
-                for url in owner.page_urls(&RemoteSettings::load(&store.dir)?) {
-                    println!("page:     {url}");
+                let urls = owner.page_urls(&settings);
+                if urls.is_empty() {
+                    println!(
+                        "page:     unavailable ({})",
+                        unreadable_token_message(&owner.scope)
+                    );
+                } else {
+                    for url in urls {
+                        println!("page:     {url}");
+                    }
                 }
                 println!("sessions: {}", list_at(&owner.run_dir, &owner.ctl)?.len());
             }
@@ -977,8 +993,17 @@ pub fn run_hub(store: &Store, command: HubCommand) -> Result<u8> {
             }
             let settings = RemoteSettings::load(&store.dir)?;
             for owner in &owners {
-                for url in owner.page_urls(&settings) {
-                    println!("page [{}] {url}", owner.scope);
+                let urls = owner.page_urls(&settings);
+                if urls.is_empty() {
+                    println!(
+                        "page [{}] unavailable ({})",
+                        owner.scope,
+                        unreadable_token_message(&owner.scope)
+                    );
+                } else {
+                    for url in urls {
+                        println!("page [{}] {url}", owner.scope);
+                    }
                 }
             }
             println!();
@@ -1237,6 +1262,36 @@ fn list_at(run_dir: &Path, ctl_secret: &str) -> Result<Vec<wire::SessionCard>> {
     }
 }
 
+struct CollectedPages {
+    urls: Vec<String>,
+    unreadable: Vec<RuntimeScope>,
+}
+
+/// Splits running hubs into the links that can be shown and the runtimes whose
+/// operator token could not be read, so callers never mistake an unreadable
+/// token for "no links".
+fn collect_page_urls(owners: &[Owner], settings: &RemoteSettings) -> CollectedPages {
+    let mut urls = Vec::new();
+    let mut unreadable = Vec::new();
+    for owner in owners {
+        if owner.operator.is_none() {
+            unreadable.push(owner.scope.clone());
+        } else {
+            urls.extend(owner.page_urls(settings));
+        }
+    }
+    CollectedPages { urls, unreadable }
+}
+
+/// One wording for a running hub whose page token cannot be read, shared by
+/// `remote url`, `remote qr`, `remote tunnel`, `hub status` and `sessions` so
+/// they cannot drift.
+fn unreadable_token_message(scope: &RuntimeScope) -> String {
+    format!(
+        "could not read the page token for runtime {scope}; `alc --runtime {scope} remote token --rotate` makes a fresh one"
+    )
+}
+
 /// Each page is paired with the token of its real owner.
 pub(crate) fn page_urls(store: &Store) -> Result<Vec<String>> {
     let owners = owners(store)?;
@@ -1244,10 +1299,11 @@ pub(crate) fn page_urls(store: &Store) -> Result<Vec<String>> {
         bail!("no hub is running; start one with `alc <agent> --share`");
     }
     let settings = RemoteSettings::load(&store.dir)?;
-    Ok(owners
-        .iter()
-        .flat_map(|owner| owner.page_urls(&settings))
-        .collect())
+    let collected = collect_page_urls(&owners, &settings);
+    for scope in &collected.unreadable {
+        eprintln!("{}", unreadable_token_message(scope));
+    }
+    Ok(collected.urls)
 }
 
 /// `alc remote tunnel`: finds the hub, makes sure it can take a new name
@@ -1295,10 +1351,7 @@ fn open_tunnel(store: &Store, provider: TunnelProvider) -> Result<u8> {
         );
     }
     let Some(operator) = owner.operator.clone() else {
-        bail!(
-            "could not read the page token for runtime {}; `alc remote token --rotate` makes a fresh one",
-            owner.scope
-        );
+        bail!("{}", unreadable_token_message(&owner.scope));
     };
     tunnel::run(
         provider,
@@ -2035,5 +2088,90 @@ mod tests {
         let json = serde_json::to_value(owned(state(Confidence::Launched))).unwrap();
         assert_eq!(json["permission"]["confidence"], "launched");
         assert_eq!(json["permission"]["rung"], "auto-edit");
+    }
+
+    fn owner(scope: RuntimeScope, port: u16, operator: Option<&str>) -> Owner {
+        Owner {
+            scope,
+            run_dir: PathBuf::from("/run"),
+            record: ctl::HubRecord {
+                pid: 42,
+                started: None,
+                port,
+                instance: "inst".to_owned(),
+                alc: "test".to_owned(),
+                generation: None,
+                protocol: ctl::PROTOCOL,
+                lan: false,
+                #[cfg(not(unix))]
+                ctl_port: 0,
+            },
+            ctl: "ctl-secret".to_owned(),
+            operator: operator.map(str::to_owned),
+            capabilities: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn collect_page_urls_separates_readable_links_from_unreadable_runtimes() {
+        let settings = RemoteSettings::default();
+        let gen_scope = RuntimeScope::parse("0123456789ab").unwrap();
+
+        let empty = collect_page_urls(&[], &settings);
+        assert!(empty.urls.is_empty());
+        assert!(empty.unreadable.is_empty());
+
+        let all_readable = collect_page_urls(
+            &[
+                owner(RuntimeScope::Legacy, 8787, Some("tok-a")),
+                owner(gen_scope.clone(), 8788, Some("tok-b")),
+            ],
+            &settings,
+        );
+        assert_eq!(
+            all_readable.urls,
+            vec![
+                "http://127.0.0.1:8787/#k=tok-a",
+                "http://127.0.0.1:8788/#k=tok-b",
+            ]
+        );
+        assert!(all_readable.unreadable.is_empty());
+
+        let mixed = collect_page_urls(
+            &[
+                owner(RuntimeScope::Legacy, 8787, Some("tok-a")),
+                owner(gen_scope.clone(), 8788, None),
+            ],
+            &settings,
+        );
+        assert_eq!(mixed.urls, vec!["http://127.0.0.1:8787/#k=tok-a"]);
+        assert_eq!(mixed.unreadable, vec![gen_scope.clone()]);
+
+        let all_unreadable = collect_page_urls(
+            &[
+                owner(RuntimeScope::Legacy, 8787, None),
+                owner(gen_scope.clone(), 8788, None),
+            ],
+            &settings,
+        );
+        assert!(all_unreadable.urls.is_empty());
+        assert_eq!(
+            all_unreadable.unreadable,
+            vec![RuntimeScope::Legacy, gen_scope]
+        );
+    }
+
+    #[test]
+    fn unreadable_token_message_always_qualifies_the_runtime() {
+        let gen_scope = RuntimeScope::parse("0123456789ab").unwrap();
+
+        assert_eq!(
+            unreadable_token_message(&RuntimeScope::Legacy),
+            "could not read the page token for runtime legacy; `alc --runtime legacy remote token --rotate` makes a fresh one"
+        );
+        assert_eq!(
+            unreadable_token_message(&gen_scope),
+            "could not read the page token for runtime 0123456789ab; `alc --runtime 0123456789ab remote token --rotate` makes a fresh one"
+        );
     }
 }
