@@ -144,7 +144,7 @@ pub(crate) fn build(
                     .as_deref()
                     .filter(|value| !value.is_empty()),
                 context_window: plan.context_window,
-                placeholder: "alc",
+                placeholder: "",
                 local_server: true,
                 local_env: &[],
             });
@@ -163,6 +163,22 @@ pub(crate) fn build(
     };
     if let Some(user) = &user_settings {
         claude_settings::merge_user_settings(&mut document, user);
+    }
+    if spec.bridge.is_some() {
+        // The command-line settings must win over the user's and project's
+        // credentials, including any --settings merged above. Keep the helper
+        // in the plan so prepare publishes the pinned executable as usual.
+        document["apiKeyHelper"] = Value::String(helper(store, claude_settings::SESSION_ROUTE)?);
+        let env = document["env"]
+            .as_object_mut()
+            .context("Claude Code's bridged launch needs a settings environment")?;
+        env.insert(
+            "ANTHROPIC_BASE_URL".into(),
+            claude_settings::BRIDGE_ORIGIN.into(),
+        );
+        env.insert("ANTHROPIC_API_KEY".into(), "".into());
+        env.insert("ANTHROPIC_AUTH_TOKEN".into(), "".into());
+        env.remove(claude_settings::SESSION_TOKEN_ENV);
     }
     if let Some(original) = &route
         && matches!(
@@ -206,19 +222,29 @@ pub(crate) fn build(
 
 /// Points Claude Code's settings at the in-process bridge that translates
 /// for a provider it cannot speak to ([`crate::launch::api_bridge_plan`]).
-pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgePlan) -> Result<()> {
+pub(crate) fn apply_bridge(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+) -> Result<()> {
     if plan.upstream.is_none() {
         bail!(
             "Claude Code was handed an in-process adapter plan for a login it reaches through the \
              background bridge; this is an alc bug - please report it"
         );
     }
-    let document = &mut spec
+    let env = spec
         .settings_plan
         .as_mut()
-        .context("Claude Code's bridged launch lost its settings document; this is an alc bug")?
-        .document;
-    document["env"]["ANTHROPIC_BASE_URL"] = Value::String(base_url.to_owned());
+        .and_then(|plan| plan.document.get_mut("env"))
+        .and_then(Value::as_object_mut)
+        .context("Claude Code's bridged launch needs a settings environment")?;
+    env.insert(
+        "ANTHROPIC_BASE_URL".into(),
+        Value::String(base_url.to_owned()),
+    );
+    spec.set_secret_env(claude_settings::SESSION_TOKEN_ENV, token);
     Ok(())
 }
 

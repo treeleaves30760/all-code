@@ -14,11 +14,23 @@ which alc depended on through 1.4.1. That license is kept in
 made possible.
 
 The bridge reads and may refresh the Codex CLI's own `~/.codex/auth.json`.
-Session-owned adapters run inside `alc` and stop with the session. Claude Code
-instead uses a loopback-only background host that survives launcher exit,
-restarts through its credential helper, and stops after an hour idle or with
-`alc bridge stop`. Model requests require local authentication; native Codex
-credentials are never copied into the alc configuration.
+Native Codex credentials stay out of the alc configuration. Both bridges
+listen only on loopback. For the Codex login, Claude Code uses a background
+host that authenticates model requests with a token from its credential
+helper. The host survives launcher exit and stops after an hour idle or with
+`alc bridge stop`. The helper restarts it on demand.
+
+Per-session adapters run inside `alc` and stop with the session. They check
+the loopback host and port and reject any `Origin` header or a `Sec-Fetch-Site`
+value other than `none` or `same-origin`. Every request except `/healthz`
+requires the session's random 256-bit secret. agy sends it in the URL path
+so it can use its Google bearer for Code Assist. The adapter strips the
+secret before forwarding requests, but agy's own logs may contain it.
+
+每個 session 的轉接器只監聽本機回送位址（loopback），並檢查主機名稱、連接埠
+及瀏覽器送出的標頭。除了 `/healthz`，所有請求都必須帶有該 session 專屬的
+256 位元隨機金鑰。agy 會把金鑰放在網址路徑中，保留原有的 Google 登入憑證。
+轉接器會在轉送請求前移除金鑰，但 agy 自己的記錄檔可能會留下金鑰。
 
 # Bundled chart font
 

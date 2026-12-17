@@ -43,25 +43,22 @@ pub fn build(
     }
 }
 
-/// Wires the running bridge (listening on `base_url`) into `spec` for
-/// `spec.agent`. Each agent speaks a different dialect of "point me at a
-/// local OpenAI-ish endpoint," so this is agent-specific.
-pub fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgePlan) -> Result<()> {
-    let agent = spec.agent;
-    match agent {
-        // Claude Code reaches the Codex and agy logins through the background
-        // bridge, and any other provider it cannot speak through this one.
-        Agent::Claude => claude::apply_bridge(spec, base_url, plan),
-        // Codex runs natively on its own login and is bridged on agy's.
-        Agent::Codex => codex::apply_bridge(spec, base_url, plan),
-        Agent::Copilot => copilot::apply_bridge(spec, base_url, plan),
-        Agent::Opencode => opencode::apply_bridge(spec, base_url, plan),
-        Agent::Pi => pi::apply_bridge(spec, base_url, plan),
-        Agent::Goose => goose::apply_bridge(spec, base_url, plan),
-        Agent::Qwen => qwen::apply_bridge(spec, base_url, plan),
-        Agent::Kimi => kimi::apply_bridge(spec, base_url, plan),
-        // The Antigravity CLI runs on its own login, and is bridged only on
-        // the Codex one.
-        Agent::Agy => agy::apply_bridge(spec, base_url, plan),
+/// Hand the agent the running session bridge's endpoint and credential.
+pub fn apply_bridge(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+) -> Result<()> {
+    match spec.agent {
+        Agent::Claude => claude::apply_bridge(spec, base_url, token, plan),
+        Agent::Codex => codex::apply_bridge(spec, base_url, token, plan),
+        Agent::Copilot => copilot::apply_bridge(spec, base_url, token, plan),
+        Agent::Goose => goose::apply_bridge(spec, base_url, token, plan),
+        Agent::Kimi => kimi::apply_bridge(spec, base_url, token, plan),
+        Agent::Opencode => opencode::apply_bridge(spec, base_url, token, plan),
+        Agent::Pi => pi::apply_bridge(spec, base_url, token, plan),
+        Agent::Qwen => qwen::apply_bridge(spec, base_url, token, plan),
+        Agent::Agy => agy::apply_bridge(spec, base_url, token, plan),
     }
 }

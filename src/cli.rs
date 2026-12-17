@@ -350,7 +350,7 @@ enum BridgeCommand {
 
 #[derive(Debug, Args)]
 struct ClaudeCredentialArgs {
-    /// `codex-<id>` or `profile:<name>`, as alc wrote it.
+    /// A bridge route, `session` or `profile:<name>`, as alc wrote it.
     route: String,
 }
 

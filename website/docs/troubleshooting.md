@@ -50,6 +50,27 @@ way. Turn it on with `alc config upsert <profile> --enable`, adding
 Save one with `alc config key <profile>`, or set the variable named in the
 profile's `api_key_env`.
 
+## Session bridge 401
+
+If the message starts with `alc's session bridge requires a valid credential.`,
+the [local adapter](./security.md#per-session-adapter) rejected a missing or
+incorrect session secret before contacting the provider. Start a fresh session
+through alc without extra agent flags. If that works, check which setting or
+wrapper replaced the credential. Leave the secret out of shell profiles,
+config files and bug reports.
+
+| Agent | What to check |
+| --- | --- |
+| Claude Code | For translated API profiles, keep the generated `--settings` and let the helper inherit `ALC_CLAUDE_BRIDGE_TOKEN`. alc overrides `apiKeyHelper`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_API_KEY` in user and project settings. You can leave those settings in place. `alc --codex claude` uses a separate background host. |
+| Codex CLI | Check `-c model_providers.alc_bridge.…` or `--config` arguments and `[model_providers.alc_bridge]` in `config.toml` for a different `env_key`, bearer token or authorization header. The generated `env_key` is `ALC_BRIDGE_API_KEY`. |
+| OpenCode | Retry without `--attach`. An existing server may lack this launch's `OPENCODE_CONFIG_CONTENT` and `ALC_BRIDGE_API_KEY`. |
+| Pi | Omit any `--provider` override so alc selects this session's `alc-codex-<port>`. Its `models.json` entry must reference `$ALC_BRIDGE_API_KEY_<port>` with the same port. |
+| Copilot CLI | Check whether a wrapper replaces `COPILOT_PROVIDER_API_KEY`. alc already removes inherited `COPILOT_PROVIDER_BEARER_TOKEN` and `COPILOT_PROVIDER_API_KEY_COMMAND`. |
+| Goose | Keep the launcher's `OPENAI_API_KEY`. Check for a wrapper adding an authorization header after alc clears `OPENAI_CUSTOM_HEADERS`. |
+| Qwen Code | Drop a custom `--auth-type` so alc can select `openai` and supply the session's `OPENAI_API_KEY`. |
+| Kimi Code CLI | Omit `--config-file` and `--config`. Either skips the temporary configuration that supplies the endpoint and key together. |
+| Antigravity CLI (`agy`) | Preserve the first path segment of `CLOUD_CODE_URL`. A header cannot replace it. Redact the path before sharing agy's logs. |
+
 ## `Codex credentials were not found`
 
 Run `codex login`, then retry. [`alc usage`](./usage.md) shows which logins are
@@ -217,10 +238,11 @@ alc hub stop
 
 ## Your apiKeyHelper script is failing
 
-Claude Code says this when `alc claude-credential` — the helper named in the
-settings file alc wrote — exits without printing a credential. Four things stop
-it:
+Claude Code says this when `alc claude-credential`, the helper in the
+generated settings, exits without printing a credential.
 
+- **Missing session secret.** For a translated API profile, relaunch Claude
+  Code through alc. The helper needs the original agent environment.
 - **No Codex login.** Run `codex login` and retry.
 - **A key only one shell knew.** A profile whose key lives in an environment
   variable is readable by the sessions started from that shell and by nothing
@@ -440,7 +462,8 @@ environment or arguments, and is kept to about half a megabyte.
 
 `alc --dry-run` redacts API keys and auth tokens, `alc config show` prints only
 whether a profile has a key, and `alc usage` never prints a credential of any
-kind.
+kind. The hub masks the session secret in mirrored output. agy's own logs
+may contain it in a URL path, so redact that path before sharing logs.
 
 ## What `alc doctor` checks
 

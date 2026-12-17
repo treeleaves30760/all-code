@@ -64,6 +64,7 @@ pub(crate) fn build(
         pointer: "providers".to_owned(),
         key: provider_id.clone(),
         value,
+        cleanup: false,
     });
 
     inject_launch_args(spec, &provider_id, model, effort, passthrough);
@@ -71,10 +72,15 @@ pub(crate) fn build(
 }
 
 /// Wires the bundled Codex bridge (listening on `base_url`) into Pi's
-/// `models.json` as an `alc-codex` OpenAI-Responses provider, pinning every
+/// `models.json` as a session-specific OpenAI-Responses provider, pinning every
 /// offered model's context window (the one the profile chose) so Pi's own
 /// picker can offer them.
-pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgePlan) -> Result<()> {
+pub(crate) fn apply_bridge(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+) -> Result<()> {
     let models: Vec<Value> = if plan.options.is_empty() {
         vec![bridge_model_entry(
             &plan.model,
@@ -88,17 +94,42 @@ pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgeP
             .collect()
     };
 
+    // Pi reloads a shared models.json. The bound port distinguishes live
+    // adapters, so another launch cannot redirect this provider on reload.
+    // Each child can resolve only its own entry's credential.
+    let port = reqwest::Url::parse(base_url)?
+        .port_or_known_default()
+        .context("Pi's session bridge needs a port")?;
+    let provider = format!("alc-codex-{port}");
+    let key_env = format!("ALC_BRIDGE_API_KEY_{port}");
+    for index in 0..spec.args.len() {
+        if spec.args[index] == "--provider=alc-codex" {
+            spec.args[index] = format!("--provider={provider}").into();
+            break;
+        }
+        if spec.args[index] == "--provider" {
+            if let Some(value) = spec.args.get_mut(index + 1)
+                && value == "alc-codex"
+            {
+                *value = provider.clone().into();
+            }
+            break;
+        }
+    }
+    spec.set_secret_env(&key_env, token);
     let value = json!({
         "baseUrl": format!("{base_url}/v1"),
         "api": "openai-responses",
-        "apiKey": "alc",
+        "apiKey": format!("${key_env}"),
+        "authHeader": true,
         "models": models,
     });
     spec.file_setup.push(FileSetup::UpsertJson {
         path: agent_dir().join("models.json"),
         pointer: "providers".to_owned(),
-        key: "alc-codex".to_owned(),
+        key: provider,
         value,
+        cleanup: true,
     });
     Ok(())
 }
@@ -261,6 +292,7 @@ mod tests {
                     pointer,
                     key,
                     value,
+                    ..
                 },
             ] => (path.clone(), pointer.clone(), key.clone(), value.clone()),
             other => panic!("expected exactly one UpsertJson entry, got {other:?}"),
@@ -510,14 +542,21 @@ mod tests {
             Some("medium")
         );
 
-        super::apply_bridge(&mut spec, "http://127.0.0.1:9", &plan).unwrap();
+        super::apply_bridge(&mut spec, "http://127.0.0.1:9", "test-session", &plan).unwrap();
 
         let (_, pointer, key, value) = only_upsert(&spec);
         assert_eq!(pointer, "providers");
-        assert_eq!(key, "alc-codex");
+        assert_eq!(key, "alc-codex-9");
+        assert_eq!(
+            option_value(&spec.args, "--provider").as_deref(),
+            Some(key.as_str())
+        );
         assert_eq!(value["baseUrl"], json!("http://127.0.0.1:9/v1"));
         assert_eq!(value["api"], json!("openai-responses"));
-        assert_eq!(value["apiKey"], json!("alc"));
+        assert_eq!(value["apiKey"], json!("$ALC_BRIDGE_API_KEY_9"));
+        assert_eq!(value["authHeader"], true);
+        assert_eq!(spec.env[OsStr::new("ALC_BRIDGE_API_KEY_9")], "test-session");
+        assert!(!value.to_string().contains("test-session"));
 
         let models = value["models"].as_array().expect("models array");
         assert_eq!(models.len(), 9);

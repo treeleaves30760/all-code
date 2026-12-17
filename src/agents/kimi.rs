@@ -53,9 +53,6 @@ pub(crate) fn build(
             store.credentials.key_for(profile_name, provider),
         )?
     };
-    // The key reaches Kimi through a temp config file rather than the
-    // environment, so it is marked directly.
-    spec.mark_secret_value(&api_key);
     let model = overrides.model.as_deref().unwrap_or(&provider.model);
 
     let path = queue_config_file(
@@ -79,7 +76,12 @@ pub(crate) fn build(
 /// `--config-file` flag is prepended ahead of it instead of pushed, and the
 /// check for a user-supplied `--config-file`/`--config` reads `spec.args`
 /// itself rather than a separate passthrough slice.
-pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgePlan) -> Result<()> {
+pub(crate) fn apply_bridge(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+) -> Result<()> {
     if has_config_flag(&spec.args) {
         return Ok(());
     }
@@ -88,7 +90,7 @@ pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgeP
         "codex",
         "openai_responses",
         &format!("{base_url}/v1"),
-        "alc",
+        token,
         &plan.model,
     )?;
     let path = path.to_string_lossy().into_owned();
@@ -128,6 +130,8 @@ fn queue_config_file(
     })?;
 
     let temp_path = temp_config_path();
+    // Both provider keys and session tokens reach Kimi through this file.
+    spec.mark_secret_value(api_key);
     spec.file_setup.push(FileSetup::WriteTemp {
         path: temp_path.clone(),
         contents,
@@ -590,13 +594,18 @@ api_key = "existing-key"
         assert_eq!(plan.model, "gpt-5.6-terra");
         assert_eq!(spec.args, vec![OsString::from("some-positional")]);
 
-        super::apply_bridge(&mut spec, "http://127.0.0.1:9", &plan).unwrap();
+        super::apply_bridge(&mut spec, "http://127.0.0.1:9", "test-session", &plan).unwrap();
 
         let (path, contents, secret, cleanup) = only_write_temp(&spec);
         assert!(secret);
         assert!(cleanup);
         assert!(contents.contains(r#"type = "openai_responses""#));
         assert!(contents.contains("http://127.0.0.1:9/v1"));
+        let config: toml::Value = toml::from_str(&contents).unwrap();
+        assert_eq!(
+            config["providers"]["alc-codex"]["api_key"].as_str(),
+            Some("test-session")
+        );
         assert!(contents.contains(r#"default_model = "alc-codex""#));
 
         assert_eq!(
@@ -629,9 +638,10 @@ api_key = "existing-key"
         .unwrap();
         let plan = spec.bridge.clone().expect("codex bridge plan");
 
-        super::apply_bridge(&mut spec, "http://127.0.0.1:9", &plan).unwrap();
+        super::apply_bridge(&mut spec, "http://127.0.0.1:9", "test-session", &plan).unwrap();
 
         assert!(spec.file_setup.is_empty());
+        assert!(spec.secret_values.is_empty());
         assert_eq!(
             spec.args,
             vec![OsString::from("--config-file"), OsString::from("mine.toml"),]

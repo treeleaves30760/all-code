@@ -150,12 +150,8 @@ pub(crate) fn api_endpoint(
 
 /// What the bridge needs to serve this one plan.
 ///
-/// A `Messages` client sends its own model and effort on every request, so
-/// pinning either would freeze a slider the user can see; every other client
-/// chooses once at launch. Claude Code, the `Messages` client this was shaped
-/// around, now runs on the background bridge instead, so in practice every
-/// plan that reaches here is pinned. Pure, so the distinction stays asserted
-/// rather than assumed.
+/// Claude Code on a translated API uses Messages and sends its own model
+/// and effort on every request. Its Codex login uses the background host.
 fn bridge_config(
     auth_file: PathBuf,
     plan: &BridgePlan,
@@ -187,6 +183,7 @@ fn bridge_config(
 
 pub(crate) struct Bridge {
     port: u16,
+    pub(super) token: String,
     /// Dropped to tell the server to stop; the runtime thread ends with it.
     shutdown: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -276,6 +273,9 @@ impl Bridge {
         let listener = TcpListener::bind("127.0.0.1:0")
             .with_context(|| format!("failed to reserve a loopback port for the {adapter}"))?;
         let port = listener.local_addr()?.port();
+        // Mint the credential where the listener lives, after planning and
+        // any handoff to the hub. It never enters a preview or a BridgePlan.
+        let (router, token) = crate::bridge::server::router(state, port)?;
         listener
             .set_nonblocking(true)
             .with_context(|| format!("failed to prepare the {adapter}'s listener"))?;
@@ -314,7 +314,7 @@ impl Bridge {
                     let shutdown = async {
                         let _ = stopped.await;
                     };
-                    let _ = crate::bridge::serve(listener, state, shutdown).await;
+                    let _ = crate::bridge::serve(listener, router, shutdown).await;
                 });
             })
             .with_context(|| format!("failed to start the {adapter} thread"))?;
@@ -327,6 +327,7 @@ impl Bridge {
 
         let bridge = Self {
             port,
+            token,
             shutdown: Some(shutdown),
             thread: Some(thread),
         };

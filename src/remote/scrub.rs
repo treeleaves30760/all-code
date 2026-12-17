@@ -215,6 +215,72 @@ mod tests {
     }
 
     #[test]
+    fn every_injected_session_key_is_masked_in_diagnostics_and_the_mirror() {
+        use crate::config::{
+            Agent, Config, Credentials, Provider, ProviderKind, ReasoningEffort, Store,
+        };
+        use crate::launch::{self, LaunchOverrides};
+
+        let mut store = Store {
+            dir: "test".into(),
+            config: Config::default(),
+            credentials: Credentials::default(),
+        };
+        store
+            .config
+            .providers
+            .insert("groq".into(), Provider::for_kind(ProviderKind::Groq));
+        for profile in ["groq", "openai"] {
+            store.config.providers.get_mut(profile).unwrap().api_key_env = None;
+            store
+                .credentials
+                .api_keys
+                .insert(profile.into(), "upstream-key".into());
+        }
+        let codex = store.config.providers.get_mut("codex").unwrap();
+        codex.model = "test-model".into();
+        codex.reasoning_effort = Some(ReasoningEffort::Medium);
+        for agent in Agent::ALL {
+            let profile = match agent {
+                Agent::Claude => "openai",
+                Agent::Codex => "groq",
+                _ => "codex",
+            };
+            let mut spec = launch::build(
+                &store,
+                agent,
+                Some(profile),
+                &[],
+                &LaunchOverrides::default(),
+            )
+            .unwrap();
+            let plan = spec.bridge.clone().unwrap();
+            crate::agents::apply_bridge(&mut spec, "http://127.0.0.1:9", KEY, &plan).unwrap();
+            assert!(!spec.redacted_command().contains(KEY), "{agent}");
+            assert!(!format!("{spec:?}").contains(KEY), "{agent}");
+            let mut scrubber = SecretScrubber::new(&spec.secret_values);
+            assert_eq!(
+                drain(&mut scrubber, &[b"sk-secret", b"-value"]),
+                MASKED,
+                "{agent}"
+            );
+            if agent == Agent::Agy {
+                let mut scrubber = SecretScrubber::new(&spec.secret_values);
+                let line = drain(
+                    &mut scrubber,
+                    &[
+                        b"CLOUD_CODE_URL=http://127.0.0.1:9/sk-sec",
+                        b"ret-value GET /sk-secret-val",
+                        b"ue/v1internal/cascadeNuxes",
+                    ],
+                );
+                assert!(!line.contains(KEY));
+                assert!(line.contains(&format!("GET /{MASKED}/v1internal/")));
+            }
+        }
+    }
+
+    #[test]
     fn a_secret_whole_in_one_chunk_is_masked() {
         let line = format!("ANTHROPIC_API_KEY={KEY}\n");
         assert_eq!(

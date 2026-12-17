@@ -126,8 +126,13 @@ pub(crate) fn build(
 
 /// Wires the bundled bridge (listening on `base_url`) into an OpenCode
 /// session as an `@ai-sdk/openai` provider named `alc-codex`, pointed at the
-/// loopback bridge instead of api.openai.com - on the Codex login or agy's.
-pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgePlan) -> Result<()> {
+/// loopback bridge on the Codex login.
+pub(crate) fn apply_bridge(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+) -> Result<()> {
     let models: Map<String, Value> = if plan.options.is_empty() {
         let mut fallback = Map::new();
         fallback.insert(plan.model.clone(), json!({ "name": plan.model }));
@@ -141,6 +146,7 @@ pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgeP
 
     // Merged rather than replaced: a shared session's `default_agent` was
     // written here before the bridge's port was known.
+    spec.set_secret_env("ALC_BRIDGE_API_KEY", token);
     let mut inline = inline_document(&spec.env);
     if !has_model_override(&spec.args) {
         inline["model"] = Value::String(format!("alc-codex/{}", plan.model));
@@ -150,10 +156,8 @@ pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgeP
             "npm": "@ai-sdk/openai",
             "name": "alc: Codex subscription",
             "options": {
-                // The loopback bridge ignores auth entirely; the SDK still
-                // requires some non-empty apiKey value to be configured.
                 "baseURL": format!("{base_url}/v1"),
-                "apiKey": "alc",
+                "apiKey": "{env:ALC_BRIDGE_API_KEY}",
             },
             "models": models,
         }
@@ -325,7 +329,7 @@ mod tests {
             api: BridgeApi::Responses,
             upstream: None,
         };
-        apply_bridge(&mut spec, "http://127.0.0.1:1", &plan).unwrap();
+        apply_bridge(&mut spec, "http://127.0.0.1:1", "test-session", &plan).unwrap();
         let inline: Value =
             serde_json::from_str(&spec.env[&OsString::from(INLINE_CONFIG)].to_string_lossy())
                 .unwrap();

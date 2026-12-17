@@ -22,13 +22,13 @@ Each agent has its own idea of how a provider is configured, so alc translates
 one provider list into whatever the agent you are launching expects. This page
 is what it sets, agent by agent.
 
-Every agent also runs on one `codex login` through the [Codex
-bridge](./codex-to-claude.md); `alc --codex <agent>` is the same command
-throughout, so it is not repeated below. The [Antigravity
-CLI](#antigravity-cli-agy) is the one that works differently there: it keeps
-its own Google login and gains the Codex models next to its own ([On the Codex
-login](#on-the-codex-login)). That Google login is agy's alone; other agents
-hand tasks to agy through `alc mcp agy` instead.
+One [`codex login`](./codex-to-claude.md) works with all nine agents. Codex CLI uses it directly.
+With `alc --codex <agent>`, Claude Code uses the [background
+bridge](./background-sessions.md) and the other seven agents use a
+[per-session adapter](./security.md#per-session-adapter). The [Antigravity
+CLI](#antigravity-cli-agy) keeps its Google login for its own models
+alongside the [Codex models](#on-the-codex-login). Other agents can hand
+tasks to agy through `alc mcp agy`.
 
 ## Claude Code
 
@@ -43,6 +43,11 @@ helper calls retain legacy behavior. On Claude Code's own login the login answer
 and the file carries the endpoint and model. See [Background
 sessions](./background-sessions.md).
 An Ollama profile gets more — see [Local models](./local-models.md).
+
+For API profiles that need translation, alc sets the local endpoint and
+`apiKeyHelper` after merging your `--settings` and blanks `ANTHROPIC_AUTH_TOKEN`
+and `ANTHROPIC_API_KEY` there. The helper reads `ALC_CLAUDE_BRIDGE_TOKEN` from
+Claude Code's environment. The session secret stays out of the settings file.
 
 ```sh
 alc claude
@@ -60,14 +65,14 @@ OpenAI Responses API; a Chat Completions or Anthropic-only provider through
 alc's bridge, as `model_providers.alc_bridge`.
 
 alc sets `--model` and, when configured, `--config
-model_reasoning_effort=<level>`. A non-Codex provider also gets a full
+model_reasoning_effort=<level>`. A direct Responses API profile also gets a full
 `model_providers.<id>.*` override (`base_url`, `wire_api=responses`,
 `requires_openai_auth=false`) and, when it needs a key, `env_key` plus
 `ALC_PROVIDER_API_KEY`. An Ollama profile gets `--oss --local-provider ollama`
 instead.
 
-Codex CLI is the one agent that never goes through the bridge: a `codex`-kind
-profile runs it directly on your native login.
+A `codex` profile uses your native login directly. For translated providers,
+`model_providers.alc_bridge.env_key` points to the session's `ALC_BRIDGE_API_KEY`.
 
 alc supports Codex CLI **0.177.3 or newer**, the first release whose own model
 list has GPT-6.3 Astra. alc follows Codex forward as it adds models
@@ -95,6 +100,10 @@ vLLM, llama.cpp, custom and the newer presets; for the first four only when the 
 has been pointed away from that kind's default. `options.apiKey` appears only
 when the profile needs a key, so a default Ollama profile gets none.
 
+For `alc --codex opencode`, the inline provider is `alc-codex` and
+`options.apiKey` is `{env:ALC_BRIDGE_API_KEY}`. The server needs the
+environment of this launch.
+
 ```sh
 alc opencode
 alc --zai opencode
@@ -110,11 +119,17 @@ alc merges an `alc-<profile>` entry into
 `$PI_CODING_AGENT_DIR/models.json` (default `~/.pi/agent/models.json`) and
 passes `--provider`, `--model` and, with an effort configured, `--thinking`.
 
-The merge is additive: alc only ever writes keys named `alc-*`, the write is
-atomic, and a `models.json` that fails to parse makes alc refuse rather than
-replace it. An `anthropic` profile with no stored key skips the merge entirely
-and launches with `--provider anthropic`, so Pi uses its own subscription
-login.
+alc updates only `alc-*` providers, writes `models.json` atomically and stops
+if it cannot parse the file. An `anthropic` profile with no stored key skips
+the merge and launches with `--provider anthropic` so Pi uses its own
+subscription login.
+
+For `alc --codex pi`, each running session has its own `alc-codex-<port>`
+entry. Its `apiKey` field references `$ALC_BRIDGE_API_KEY_<port>`.
+Reloading `models.json` keeps each session on its own port. alc removes the
+entry on normal exit if it is still unchanged. If Pi saved that provider
+as the default in `settings.json`, alc restores the previous provider and
+model. Choosing a different provider leaves that choice in place.
 
 ```sh
 alc pi
@@ -128,8 +143,9 @@ alc --minimax pi
 
 alc sets `COPILOT_PROVIDER_TYPE`, `COPILOT_PROVIDER_BASE_URL`,
 `COPILOT_PROVIDER_API_KEY` (skipped for keyless providers) and
-`COPILOT_MODEL`. Pure BYOK: no file is written and no GitHub Copilot login is
-needed.
+`COPILOT_MODEL`. No file or GitHub Copilot login is needed. On the Codex
+bridge, `COPILOT_PROVIDER_API_KEY` carries the session secret. alc removes
+inherited `COPILOT_PROVIDER_BEARER_TOKEN` and `COPILOT_PROVIDER_API_KEY_COMMAND`.
 
 ```sh
 alc copilot
@@ -144,7 +160,8 @@ Anthropic-compatible.
 alc sets `GOOSE_PROVIDER`, `GOOSE_MODEL`, an optional `GOOSE_FAST_MODEL`, and
 the BYOK variables that provider needs: `OPENROUTER_API_KEY`, `OLLAMA_HOST`,
 `ANTHROPIC_API_KEY` (plus `ANTHROPIC_HOST` when it differs from goose's
-default), or the `OPENAI_*` set.
+default), or the `OPENAI_*` set. On the Codex bridge, alc puts the session
+secret in `OPENAI_API_KEY` and removes inherited `OPENAI_CUSTOM_HEADERS`.
 
 With no arguments of your own, alc appends goose's interactive `session`
 subcommand; pass your own and they are forwarded exactly as given.
@@ -161,7 +178,8 @@ Anthropic- or Gemini-compatible.
 
 alc sets `--auth-type <anthropic|openai|gemini>` and `--model`, plus the
 matching environment: `ANTHROPIC_*`, `GEMINI_API_KEY` for the `google` kind,
-or `OPENAI_*`.
+or `OPENAI_*`. On the Codex bridge, alc supplies `OPENAI_API_KEY` and
+selects `--auth-type openai` unless you pass your own `--auth-type`.
 
 ```sh
 alc qwen
@@ -175,10 +193,10 @@ or Anthropic-compatible.
 
 alc reads your existing config (`~/.kimi/config.toml`, or `ALC_KIMI_CONFIG`),
 merges in `providers.alc-<profile>`, `models.alc-<profile>` and
-`default_model`, and writes the merged result to a new temp file (mode 0600)
-passed as `--config-file`. Your real config is never written to, and the temp
-file is deleted when Kimi exits, so the key touches disk only for the life of
-that process. Passing your own `--config-file` disables all of this.
+`default_model`, and passes the result as a temporary `--config-file`
+(`0600` on Unix). On the Codex bridge, `providers.alc-codex.api_key` holds
+the session secret. alc leaves your config untouched and deletes the copy
+on normal exit. Passing `--config-file` or `--config` skips the merge.
 
 ```sh
 alc kimi
@@ -190,10 +208,8 @@ alc --moonshot kimi
 `agy` — Google's Antigravity CLI · runs on its own Google login, and on the
 Codex login or any API provider through alc's bridge.
 
-agy signs in to Google itself, so alc has no endpoint, key or config file to
-hand it and touches none of agy's credentials. It runs on the `antigravity`
-profile the starter configuration ships, and alc sets only `--model` from that
-profile and, when the profile names one, `--effort`. agy's efforts are `low`,
+On the starter `antigravity` profile, agy signs in to Google itself. alc
+supplies only `--model` and, when configured, `--effort`. agy's efforts are `low`,
 `medium`, `high`, `xhigh` and `max`; a profile set to `ultra` or `persistent` launches on `max`,
 with a note saying so. A `--model` or `--effort` of your own after `alc agy` is
 forwarded as is, and alc then sends none of its own. agy lists wire ids only,
@@ -224,14 +240,14 @@ handles permissions.
 ### On the Codex login
 
 `alc --codex agy` starts alc's bridge and points agy's `CLOUD_CODE_URL` at it.
+The URL path contains the session secret. Redact it before sharing agy's logs.
 The bridge adds the Codex models to agy's own model list, one entry per
 reasoning effort (`gpt-6.2-sol-high`): agy's `/model` picker shows them as
 `GPT-6.2-Sol · Codex`, with agy's own effort slider from `low` to `max`, and
 Codex's `ultra` and `persistent` run as `max`. Turns on a Codex model go to your `codex login`.
-Everything else agy asks — its own Gemini, Claude and GPT-OSS models, login
-checks, quota, and helper turns such as titles and checkpoints — is relayed to
-Google unchanged, with the token agy itself sent; alc reads and keeps no agy
-credential. agy therefore still needs its own Google sign-in, and `/model`
+For agy's own models, login checks, quota, titles and checkpoints, alc
+removes the session prefix and `Referer` before relaying requests to Google
+with agy's Google token. agy still needs its own Google sign-in, and `/model`
 switches between Codex and Google models mid-session.
 
 :::caution
