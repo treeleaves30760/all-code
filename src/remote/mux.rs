@@ -3522,8 +3522,11 @@ mod live_windows {
         }
     }
 
+    /// The limit is for a slow runner, not for the agent: a Windows runner
+    /// that took three times as long over the whole suite once needed more
+    /// than 20 s to start this test binary in a pane and see it exit.
     fn wait_for_end(live: &Live) -> Option<Snapshot> {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(90);
         while Instant::now() < deadline {
             if let Some(snapshot) = live.mux.probe(&live.binary).filter(|snap| snap.dead) {
                 return Some(snapshot);
@@ -3727,7 +3730,14 @@ mod live_windows {
         );
         let live = start(&found, "claude-WINLAUNCH1", &agent, &cwd);
         let _mirror = mirror(&live, 96, 28);
-        let exit = wait_for_end(&live).and_then(|snapshot| snapshot.exit);
+        // Two assertions, so a failure says which it was: the agent never
+        // ended in time, or it ended without the status it exits with.
+        let end = wait_for_end(&live);
+        assert!(
+            end.is_some(),
+            "the agent had not ended when the wait gave up"
+        );
+        let exit = end.and_then(|snapshot| snapshot.exit);
         assert_eq!(exit.and_then(|exit| exit.code), Some(7));
 
         let seen: serde_json::Value =
