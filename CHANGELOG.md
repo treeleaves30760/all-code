@@ -5,6 +5,22 @@ release commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- A tunnel outlived the `alc remote tunnel` that started it. Ending alc with
+  `kill`, from a service manager, or by closing its session (SIGTERM or
+  SIGHUP) stopped alc at once and left `cloudflared` or `tailscale serve`
+  running with no parent: the hub stopped answering to the tunnel's hostname,
+  but the tunnel itself stayed up, pointed at the hub's port, with nothing
+  left to close it. alc now takes those signals as a request to close, the
+  way it takes Ctrl-C: it asks the tunnel program to stop, kills it if it is
+  still running 10 seconds later (and says so), releases the hostname and
+  exits 0.
+- When alc is ended in a way it cannot react to, the tunnel now ends with it
+  on Linux (alc killed with SIGKILL, or crashed) and on Windows (`taskkill
+  /F`, Task Manager). macOS has no way to arrange that: after `kill -9` on
+  alc there, stop the tunnel program yourself.
+
 ## [3.10.0] - 2026-12-18
 
 For machines on a company network. alc can now trust the certificates your

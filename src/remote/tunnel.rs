@@ -82,6 +82,12 @@ const CLOUDFLARE_STARTUP: Duration = Duration::from_secs(60);
 /// a registered connection before printing the link anyway.
 const CLOUDFLARE_CONNECTED: Duration = Duration::from_secs(15);
 
+/// How long alc waits after sending SIGTERM to the tunnel before killing it.
+///
+/// cloudflared finishes requests in flight before exiting, and a service
+/// manager stopping alc waits longer than this before escalating to SIGKILL.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+
 /// Lines of the tunnel program's output kept to show if it fails.
 const TAIL: usize = 30;
 
@@ -128,11 +134,17 @@ fn run_cloudflare(program: &Path, local: &str, target: &Target) -> Result<u8> {
 
     // The hostname is cloudflared's to choose, so nothing can be allowed
     // until it has said what it is.
-    let host = match wait_for(&mut child, &lines, &mut tail, CLOUDFLARE_STARTUP, |line| {
-        cloudflare_host(line)
-    }) {
+    let host = match wait_for(
+        &mut child,
+        &lines,
+        &mut tail,
+        CLOUDFLARE_STARTUP,
+        &STOP,
+        STOP_GRACE,
+        cloudflare_host,
+    ) {
         Ok(host) => host,
-        Err(error) if startup_cancelled(INTERRUPTED.load(Ordering::Acquire), &error) => {
+        Err(error) if startup_cancelled(STOP.is_interrupted(), &error) => {
             println!("tunnel cancelled before it started.");
             return Ok(0);
         }
@@ -148,11 +160,13 @@ fn run_cloudflare(program: &Path, local: &str, target: &Target) -> Result<u8> {
         &lines,
         &mut tail,
         CLOUDFLARE_CONNECTED,
+        &STOP,
+        STOP_GRACE,
         |line| line.contains("Registered tunnel connection").then_some(()),
     );
     match connected {
         Ok(()) => {}
-        Err(error) if startup_cancelled(INTERRUPTED.load(Ordering::Acquire), &error) => {
+        Err(error) if startup_cancelled(STOP.is_interrupted(), &error) => {
             release_hold(hold, &host, 0);
             return Ok(0);
         }
@@ -171,7 +185,7 @@ fn run_cloudflare(program: &Path, local: &str, target: &Target) -> Result<u8> {
     }
 
     announce(&host, target, Exposure::Internet);
-    let code = follow(&mut child, &lines, |line| {
+    let code = follow(&mut child, &lines, &STOP, STOP_GRACE, |line| {
         // cloudflared logs every connection event; only its errors are news.
         if line.contains(" ERR ") {
             eprintln!("  cloudflared: {}", line.trim());
@@ -209,12 +223,20 @@ fn run_tailscale(program: &Path, local: &str, target: &Target) -> Result<u8> {
     // to be enabled on the tailnet, with a link to do it - so they are all
     // passed through, and the page link is printed once tailscale says it is
     // serving rather than on a guess.
-    let ready = wait_for(&mut child, &lines, &mut tail, Duration::MAX, |line| {
-        eprintln!("  tailscale: {}", line.trim_end());
-        tailscale_ready(line, &host).then_some(())
-    });
+    let ready = wait_for(
+        &mut child,
+        &lines,
+        &mut tail,
+        Duration::MAX,
+        &STOP,
+        STOP_GRACE,
+        |line| {
+            eprintln!("  tailscale: {}", line.trim_end());
+            tailscale_ready(line, &host).then_some(())
+        },
+    );
     if let Err(error) = ready {
-        if startup_cancelled(INTERRUPTED.load(Ordering::Acquire), &error) {
+        if startup_cancelled(STOP.is_interrupted(), &error) {
             release_hold(hold, &host, 0);
             return Ok(0);
         }
@@ -223,7 +245,7 @@ fn run_tailscale(program: &Path, local: &str, target: &Target) -> Result<u8> {
     }
 
     announce(&host, target, Exposure::Tailnet);
-    let code = follow(&mut child, &lines, |line| {
+    let code = follow(&mut child, &lines, &STOP, STOP_GRACE, |line| {
         eprintln!("  tailscale: {}", line.trim_end());
     });
     release_hold(hold, &host, code);
@@ -285,14 +307,56 @@ fn tunnel_command(program: &Path) -> Command {
 }
 
 /// Starts the tunnel program with its output collected line by line.
+///
+/// Ties the tunnel's lifetime to alc where the platform supports it: on Linux
+/// via `PR_SET_PDEATHSIG` (SIGTERM when alc dies, including on SIGKILL) and on
+/// Windows via a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` job object. macOS has no
+/// kernel equivalent to `PR_SET_PDEATHSIG`, so a `SIGKILL` to alc there cannot
+/// stop the tunnel automatically; SIGTERM, SIGHUP and SIGINT are handled.
 fn spawn(mut command: Command) -> Result<(ChildGuard, Receiver<String>)> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+
+        // `PR_SET_PDEATHSIG` fires when the thread that called `fork` exits,
+        // not merely when the whole process does. `tunnel::run` runs
+        // synchronously on the main thread for the entire lifetime of
+        // `alc remote tunnel`, so that thread only exits when alc itself does.
+        let parent_pid = std::process::id() as libc::pid_t;
+        // SAFETY: `prctl`, `getppid`, and `_exit` are async-signal-safe and
+        // perform no allocation or locking between `fork` and `exec`.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // Close the fork-to-prctl race: if alc died before `prctl`
+                // ran, our parent has already changed and PDEATHSIG will never
+                // fire.
+                if libc::getppid() != parent_pid {
+                    libc::_exit(0);
+                }
+                Ok(())
+            });
+        }
+    }
     let mut child = command
         .spawn()
         .with_context(|| format!("failed to start {:?}", command.get_program()))?;
+    #[cfg(windows)]
+    let job = match crate::remote::win::KillOnCloseJob::assign(&child) {
+        Ok(job) => Some(job),
+        Err(error) => {
+            eprintln!(
+                "warning: could not bind tunnel to a Windows job object ({error}); the tunnel would outlive alc if alc is killed"
+            );
+            None
+        }
+    };
     let (sender, lines) = mpsc::channel();
     if let Some(stdout) = child.stdout.take() {
         pump(stdout, sender.clone());
@@ -300,7 +364,18 @@ fn spawn(mut command: Command) -> Result<(ChildGuard, Receiver<String>)> {
     if let Some(stderr) = child.stderr.take() {
         pump(stderr, sender);
     }
-    Ok((ChildGuard(child), lines))
+    Ok((
+        ChildGuard {
+            child,
+            #[cfg(unix)]
+            term_sent: None,
+            #[cfg(unix)]
+            killed: false,
+            #[cfg(windows)]
+            _job: job,
+        },
+        lines,
+    ))
 }
 
 /// Forwards one pipe's lines. Kept reading for the tunnel's whole life, or
@@ -352,44 +427,69 @@ impl std::error::Error for WaitError {}
 /// Reads lines until `found` picks one, the program exits, or `limit`
 /// passes. On failure the error carries the program's last lines, which is
 /// usually where it said why.
+///
+/// An exit is only reported once the output has run dry: the program's last
+/// lines are still in the channel when it is first seen to have gone, and
+/// they are the ones that say why. A stop that was asked for is passed on
+/// to the program on every turn of the loop, output or not.
 fn wait_for<T>(
     child: &mut ChildGuard,
     lines: &Receiver<String>,
     tail: &mut VecDeque<String>,
     limit: Duration,
+    signals: &StopSignals,
+    grace: Duration,
     mut found: impl FnMut(&str) -> Option<T>,
 ) -> std::result::Result<T, WaitError> {
     let deadline = Instant::now().checked_add(limit);
+    let mut disconnected = false;
     loop {
+        // While a stop is in progress the deadline no longer applies, and a
+        // deadline already passed must not turn this into a busy loop.
         let step = match deadline {
-            Some(deadline) => deadline
+            Some(deadline) if !signals.should_terminate_child() => deadline
                 .saturating_duration_since(Instant::now())
                 .min(Duration::from_millis(250)),
-            None => Duration::from_millis(250),
+            _ => Duration::from_millis(250),
         };
-        match lines.recv_timeout(step) {
-            Ok(line) => {
-                if let Some(value) = found(&line) {
-                    return Ok(value);
+        let mut dry = disconnected;
+        if disconnected {
+            // Both pipes are closed but the program may still be running.
+            thread::sleep(Duration::from_millis(50));
+        } else {
+            match lines.recv_timeout(step) {
+                Ok(line) => {
+                    if let Some(value) = found(&line) {
+                        return Ok(value);
+                    }
+                    if tail.len() == TAIL {
+                        tail.pop_front();
+                    }
+                    tail.push_back(line.trim_end().to_owned());
                 }
-                if tail.len() == TAIL {
-                    tail.pop_front();
+                Err(RecvTimeoutError::Timeout) => dry = true,
+                Err(RecvTimeoutError::Disconnected) => {
+                    disconnected = true;
+                    dry = true;
                 }
-                tail.push_back(line.trim_end().to_owned());
-                continue;
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                let _ = child.0.wait();
             }
         }
-        if let Ok(Some(status)) = child.0.try_wait() {
-            return Err(WaitError::Exited {
-                status,
-                tail: shown(tail),
-            });
+        match child.poll_stop(signals, grace) {
+            StopStep::Exited(status) if dry => {
+                return Err(WaitError::Exited {
+                    status,
+                    tail: shown(tail),
+                });
+            }
+            StopStep::Killed(notice) => eprintln!("{notice}"),
+            StopStep::Exited(_) | StopStep::Running | StopStep::Unknown(_) => {}
         }
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        // A stop in progress ends with the program's exit, which the kill
+        // after the grace period guarantees; it is not a start-up timeout.
+        if dry
+            && !signals.should_terminate_child()
+            && deadline.is_some_and(|deadline| Instant::now() >= deadline)
+        {
             return Err(WaitError::TimedOut { tail: shown(tail) });
         }
     }
@@ -407,19 +507,41 @@ fn shown(tail: &VecDeque<String>) -> String {
 }
 
 /// Passes output on until the tunnel ends, then says how it ended.
-fn follow(child: &mut ChildGuard, lines: &Receiver<String>, mut each: impl FnMut(&str)) -> u8 {
-    loop {
-        match lines.recv_timeout(Duration::from_millis(250)) {
-            Ok(line) => each(&line),
-            Err(RecvTimeoutError::Timeout) => {
-                if let Ok(Some(_)) = child.0.try_wait() {
-                    break;
+///
+/// Like `wait_for`, it reads what the program still had to say before it
+/// reports the exit.
+fn follow(
+    child: &mut ChildGuard,
+    lines: &Receiver<String>,
+    signals: &StopSignals,
+    grace: Duration,
+    mut each: impl FnMut(&str),
+) -> u8 {
+    let mut disconnected = false;
+    let status = loop {
+        let mut dry = disconnected;
+        if disconnected {
+            thread::sleep(Duration::from_millis(50));
+        } else {
+            match lines.recv_timeout(Duration::from_millis(250)) {
+                Ok(line) => each(&line),
+                Err(RecvTimeoutError::Timeout) => dry = true,
+                Err(RecvTimeoutError::Disconnected) => {
+                    disconnected = true;
+                    dry = true;
                 }
             }
-            Err(RecvTimeoutError::Disconnected) => break,
         }
-    }
-    let (code, message) = tunnel_exit(INTERRUPTED.load(Ordering::Acquire), child.0.wait());
+        match child.poll_stop(signals, grace) {
+            StopStep::Exited(status) if dry => break Ok(status),
+            StopStep::Killed(notice) => eprintln!("{notice}"),
+            // With its output closed and its status unreadable there is
+            // nothing left that could say the program ended.
+            StopStep::Unknown(error) if disconnected => break Err(error),
+            StopStep::Exited(_) | StopStep::Running | StopStep::Unknown(_) => {}
+        }
+    };
+    let (code, message) = tunnel_exit(signals.is_interrupted(), status);
     if let Some(message) = message {
         eprintln!("{message}");
     }
@@ -457,47 +579,175 @@ fn tunnel_exit(interrupted: bool, wait: io::Result<ExitStatus>) -> (u8, Option<S
     )
 }
 
+/// What alc says when the tunnel program had to be killed.
+#[cfg(unix)]
+fn forced_kill_notice() -> &'static str {
+    "tunnel did not stop when asked and was killed"
+}
+
+/// What one look at the tunnel program found.
+enum StopStep {
+    Running,
+    /// It outlasted the grace period after being asked to stop, and was
+    /// killed just now. Carries the line to print.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Killed(&'static str),
+    Exited(ExitStatus),
+    /// Its status could not be read.
+    Unknown(io::Error),
+}
+
 /// Kills the tunnel if alc leaves early, so an error path cannot leave a
 /// public tunnel running to a hub that no longer answers to it.
-struct ChildGuard(Child);
+struct ChildGuard {
+    child: Child,
+    #[cfg(unix)]
+    term_sent: Option<Instant>,
+    #[cfg(unix)]
+    killed: bool,
+    // Closed on drop after `child` has been waited for in `Drop::drop`.
+    #[cfg(windows)]
+    _job: Option<crate::remote::win::KillOnCloseJob>,
+}
+
+impl ChildGuard {
+    fn poll_stop(&mut self, signals: &StopSignals, grace: Duration) -> StopStep {
+        match self.child.try_wait() {
+            Ok(Some(status)) => return StopStep::Exited(status),
+            Ok(None) => {}
+            Err(error) => return StopStep::Unknown(error),
+        }
+        #[cfg(unix)]
+        {
+            if !signals.should_terminate_child() {
+                return StopStep::Running;
+            }
+            if let Some(sent) = self.term_sent {
+                if !self.killed && sent.elapsed() >= grace {
+                    let _ = self.child.kill();
+                    self.killed = true;
+                    return StopStep::Killed(forced_kill_notice());
+                }
+            } else {
+                send_sigterm(self.child.id());
+                self.term_sent = Some(Instant::now());
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (signals, grace);
+        StopStep::Running
+    }
+}
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if let Ok(None) = self.0.try_wait() {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
     }
 }
 
-/// Whether Ctrl-C (or Ctrl-Break on Windows) arrived while the tunnel was
-/// running, so `follow` can tell a requested close from a tunnel that died.
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn record_interrupt() {
-    INTERRUPTED.store(true, Ordering::Release);
+#[cfg(unix)]
+fn send_sigterm(pid: u32) {
+    if let Ok(pid) = libc::pid_t::try_from(pid)
+        && pid > 0
+    {
+        // SAFETY: `try_wait` returned `None` on this thread immediately before
+        // this call, so the child has not been reaped and its pid cannot have
+        // been reused. `pid > 0` ensures we never signal our own process group.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
 }
 
-/// Lets Ctrl-C end the tunnel and not alc.
+/// Signals observed while a tunnel is running.
+///
+/// `interrupted` is set for any requested close (Ctrl-C, SIGTERM, SIGHUP, or
+/// Ctrl-Break on Windows). `terminate_child` is set only when alc itself was
+/// signalled without the terminal also signalling the tunnel child (SIGTERM or
+/// SIGHUP on Unix), so alc must forward termination to the child.
+struct StopSignals {
+    interrupted: AtomicBool,
+    terminate_child: AtomicBool,
+}
+
+impl StopSignals {
+    const fn new() -> Self {
+        Self {
+            interrupted: AtomicBool::new(false),
+            terminate_child: AtomicBool::new(false),
+        }
+    }
+
+    fn reset(&self) {
+        self.interrupted.store(false, Ordering::Release);
+        self.terminate_child.store(false, Ordering::Release);
+    }
+
+    fn record_interrupt(&self) {
+        self.interrupted.store(true, Ordering::Release);
+    }
+
+    #[cfg(unix)]
+    fn record_terminate(&self) {
+        // Store `interrupted` before `terminate_child` so any thread observing
+        // `terminate_child` with Acquire also observes `interrupted`.
+        self.interrupted.store(true, Ordering::Release);
+        self.terminate_child.store(true, Ordering::Release);
+    }
+
+    fn is_interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::Acquire)
+    }
+
+    fn should_terminate_child(&self) -> bool {
+        self.terminate_child.load(Ordering::Acquire)
+    }
+}
+
+/// Process-wide signal flags for `alc remote tunnel`.
+static STOP: StopSignals = StopSignals::new();
+
+pub(crate) fn record_interrupt() {
+    STOP.record_interrupt();
+}
+
+/// Lets Ctrl-C end the tunnel and not alc, and forwards SIGTERM/SIGHUP from
+/// alc to the tunnel.
 ///
 /// The terminal delivers Ctrl-C to the tunnel program and to alc alike.
 /// The tunnel should die of it; alc should outlive it by long enough to
 /// close the hold and say the tunnel is gone. A handler rather than an
 /// ignore disposition, because an ignored SIGINT is inherited across exec
-/// and the tunnel would then never stop.
+/// and the tunnel would then never stop. SIGTERM and SIGHUP reach alc alone
+/// (e.g. from `kill` or a service manager), so their handler asks the wait
+/// loop to signal the tunnel child.
 fn interrupts_reach_only_the_tunnel() {
-    INTERRUPTED.store(false, Ordering::Release);
+    STOP.reset();
     #[cfg(unix)]
     {
         extern "C" fn on_sigint(_: libc::c_int) {
             record_interrupt();
         }
-        // SAFETY: the handler only stores to a process-wide AtomicBool, which
+        extern "C" fn on_terminate(_: libc::c_int) {
+            STOP.record_terminate();
+        }
+        // SAFETY: both handlers only store to process-wide AtomicBools, which
         // is async-signal-safe.
         unsafe {
             libc::signal(
                 libc::SIGINT,
                 on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
+            libc::signal(
+                libc::SIGTERM,
+                on_terminate as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
+            libc::signal(
+                libc::SIGHUP,
+                on_terminate as extern "C" fn(libc::c_int) as libc::sighandler_t,
             );
         }
     }
@@ -747,11 +997,14 @@ mod tests {
         fast.args(["--exact", "__alc_tunnel_wait_for_noop__"]);
         let (mut child, lines) = spawn(fast).unwrap();
         let mut tail = VecDeque::new();
+        let signals = StopSignals::new();
         let exited = wait_for(
             &mut child,
             &lines,
             &mut tail,
             Duration::from_secs(10),
+            &signals,
+            STOP_GRACE,
             |line| line.contains("Registered tunnel connection").then_some(()),
         );
         let error = exited.unwrap_err();
@@ -771,6 +1024,8 @@ mod tests {
             &lines,
             &mut tail,
             Duration::from_millis(100),
+            &signals,
+            STOP_GRACE,
             |line| line.contains("Registered tunnel connection").then_some(()),
         );
         let error = timed_out.unwrap_err();
@@ -791,5 +1046,288 @@ mod tests {
             "ChildGuard took {:?} to stop the timed-out child",
             before_drop.elapsed()
         );
+    }
+
+    /// The program's last lines are what say why it ended, and they are
+    /// still on their way through the pipe when it is first seen to be gone.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_program_said_last_is_read_before_its_exit_is_reported() {
+        let script = r#"i=0; while [ $i -lt 200 ]; do echo "line $i"; i=$((i+1)); done; echo last-words; exit 2"#;
+        let signals = StopSignals::new();
+
+        // Long enough for the program to have gone before the first line is
+        // read, so every line is one that was left behind.
+        let gone = Duration::from_millis(300);
+
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        let (mut child, lines) = spawn(command).unwrap();
+        thread::sleep(gone);
+        let mut tail = VecDeque::new();
+        let error = wait_for(
+            &mut child,
+            &lines,
+            &mut tail,
+            Duration::from_secs(10),
+            &signals,
+            STOP_GRACE,
+            |_| None::<()>,
+        )
+        .unwrap_err();
+        match &error {
+            WaitError::Exited { status, tail } => {
+                assert_eq!(status.code(), Some(2));
+                assert!(tail.ends_with("last-words"), "{tail}");
+            }
+            other => panic!("expected Exited, got {other:?}"),
+        }
+
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        let (mut child, lines) = spawn(command).unwrap();
+        thread::sleep(gone);
+        let mut seen = Vec::new();
+        let code = follow(&mut child, &lines, &signals, STOP_GRACE, |line| {
+            seen.push(line.trim_end().to_owned());
+        });
+        assert_eq!(code, 1, "the program ended by itself");
+        assert_eq!(seen.len(), 201);
+        assert_eq!(seen.last().map(String::as_str), Some("last-words"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminate_signal_stops_child_during_follow() {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let (mut child, lines) = spawn(command).unwrap();
+        let signals = StopSignals::new();
+        let start = Instant::now();
+
+        let code = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(100));
+                signals.record_terminate();
+            });
+            follow(&mut child, &lines, &signals, STOP_GRACE, |_| {})
+        });
+
+        assert_eq!(code, 0);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "follow took {:?} to stop sleep",
+            start.elapsed()
+        );
+        assert!(child.child.try_wait().unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminate_signal_cancels_wait_for_with_bounded_and_unbounded_limits() {
+        for limit in [Duration::from_secs(60), Duration::MAX] {
+            let mut command = Command::new("sleep");
+            command.arg("30");
+            let (mut child, lines) = spawn(command).unwrap();
+            let mut tail = VecDeque::new();
+            let signals = StopSignals::new();
+            let start = Instant::now();
+
+            let result = thread::scope(|scope| {
+                scope.spawn(|| {
+                    thread::sleep(Duration::from_millis(100));
+                    signals.record_terminate();
+                });
+                wait_for(
+                    &mut child,
+                    &lines,
+                    &mut tail,
+                    limit,
+                    &signals,
+                    STOP_GRACE,
+                    |_| None::<()>,
+                )
+            });
+
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error, WaitError::Exited { .. }),
+                "limit {limit:?}: expected Exited, got {error:?}"
+            );
+            assert!(startup_cancelled(signals.is_interrupted(), &error));
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "limit {limit:?}: wait_for took {:?}",
+                start.elapsed()
+            );
+            assert!(child.child.try_wait().unwrap().is_some());
+        }
+    }
+
+    /// Uses `exec sleep 30` after `trap "" TERM` so `sh` is replaced in place
+    /// (POSIX preserves ignored signals across `exec`): there is no separate
+    /// `sleep` grandchild left behind when alc kills the child after the grace.
+    #[cfg(unix)]
+    #[test]
+    fn child_ignoring_sigterm_is_killed_after_grace() {
+        let notice = forced_kill_notice();
+        assert!(
+            notice.contains("did not stop") && notice.contains("killed"),
+            "{notice}"
+        );
+
+        let mut command = Command::new("sh");
+        command.args(["-c", r#"trap "" TERM; echo ready; exec sleep 30"#]);
+        let (mut child, lines) = spawn(command).unwrap();
+        let mut tail = VecDeque::new();
+        let signals = StopSignals::new();
+        wait_for(
+            &mut child,
+            &lines,
+            &mut tail,
+            Duration::from_secs(5),
+            &signals,
+            STOP_GRACE,
+            |line| line.contains("ready").then_some(()),
+        )
+        .unwrap();
+
+        let grace = Duration::from_millis(200);
+        signals.record_terminate();
+        let start = Instant::now();
+        let code = follow(&mut child, &lines, &signals, grace, |_| {});
+
+        assert_eq!(code, 0);
+        assert!(child.killed, "expected child to be killed after grace");
+        assert!(
+            start.elapsed() >= grace && start.elapsed() < Duration::from_secs(5),
+            "elapsed {:?}",
+            start.elapsed()
+        );
+        assert!(child.child.try_wait().unwrap().is_some());
+    }
+
+    /// Ctrl-C sets `interrupted` without `terminate_child`, because the
+    /// terminal already delivered SIGINT to the tunnel; alc must not send
+    /// SIGTERM on its own.
+    #[cfg(unix)]
+    #[test]
+    fn interrupt_without_terminate_does_not_signal_child() {
+        let mut command = Command::new("sh");
+        command.args(["-c", r#"trap "exit 42" TERM; echo ready; sleep 1; exit 7"#]);
+        let (mut child, lines) = spawn(command).unwrap();
+        let mut tail = VecDeque::new();
+        let signals = StopSignals::new();
+        wait_for(
+            &mut child,
+            &lines,
+            &mut tail,
+            Duration::from_secs(5),
+            &signals,
+            STOP_GRACE,
+            |line| line.contains("ready").then_some(()),
+        )
+        .unwrap();
+
+        signals.record_interrupt();
+        let error = wait_for(
+            &mut child,
+            &lines,
+            &mut tail,
+            Duration::from_secs(10),
+            &signals,
+            STOP_GRACE,
+            |_| None::<()>,
+        )
+        .unwrap_err();
+        match &error {
+            WaitError::Exited { status, .. } => assert_eq!(
+                status.code(),
+                Some(7),
+                "child should exit normally with 7, not 42 from SIGTERM: {status}"
+            ),
+            other => panic!("expected Exited, got {other:?}"),
+        }
+        assert!(startup_cancelled(signals.is_interrupted(), &error));
+    }
+
+    /// Stands in for alc: starts a long-lived program the way the tunnel is
+    /// started, says its pid, and waits to be killed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stand_in_that_holds_a_program() {
+        if std::env::var_os("ALC_TUNNEL_TEST_HOLDER").is_none() {
+            return;
+        }
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        let (child, _lines) = spawn(command).unwrap();
+        println!("held={}", child.child.id());
+        // The parent-death signal is tied to the thread that forked, so this
+        // one has to stay. Bounded, so a test that failed before killing this
+        // process leaves nothing behind for long.
+        thread::sleep(Duration::from_secs(30));
+    }
+
+    /// The promise itself rather than the setting: the setting is kept per
+    /// thread, so a test running on a thread of its own cannot read it back,
+    /// and what matters is that the program goes when its parent is killed
+    /// with no chance to run anything.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_started_here_ends_when_this_process_is_killed_outright() {
+        /// Gone, or a zombie nobody has reaped yet, is not running.
+        fn running(pid: u32) -> bool {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                // The state follows the name, which is in brackets and may
+                // itself hold brackets and spaces.
+                stat.rsplit(')')
+                    .next()
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .is_some_and(|state| state != "Z" && state != "X")
+            })
+        }
+
+        let mut holder = Command::new(std::env::current_exe().unwrap())
+            .env("ALC_TUNNEL_TEST_HOLDER", "1")
+            .args([
+                "--exact",
+                "remote::tunnel::tests::stand_in_that_holds_a_program",
+                "--nocapture",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(holder.stdout.take().unwrap());
+        let pid: u32 = loop {
+            let mut line = String::new();
+            assert_ne!(
+                output.read_line(&mut line).unwrap(),
+                0,
+                "the stand-in ended without naming the program it started"
+            );
+            // The harness may print the test's name on the same line first.
+            if let Some(at) = line.find("held=") {
+                break line[at + "held=".len()..].trim().parse().unwrap();
+            }
+        };
+        assert!(
+            running(pid),
+            "the program should be running before the kill"
+        );
+
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while running(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "the program outlived the process that started it"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 }

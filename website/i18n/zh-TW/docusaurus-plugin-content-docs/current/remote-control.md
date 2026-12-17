@@ -229,9 +229,17 @@ alc remote tunnel cloudflare     # 或是公開的 quick tunnel，在哪裡都�
   移除指定遠端權杖的變數。之後瀏覽器會透過 tunnel 送出權杖，負責終止 TLS 連線的
   服務看得到這個權杖。拿到操作連結或 QR Code 的人都能輸入指令。
 
-用 Ctrl-C 關閉時，`alc remote tunnel` 會以 0 結束。如果 tunnel 程式自行結束，
-alc 會釋放主機名稱的暫時允許、在 stderr 回報失敗原因，並以非零結束代碼離開，
-方便服務管理程式（例如 systemd）自動重啟。
+用 Ctrl-C 關閉時，`alc remote tunnel` 會以 0 結束。用其他方式停止 alc 也會一併
+關閉 tunnel：收到 `kill`、服務管理程式的停止要求，或工作階段關閉（SIGTERM 或
+SIGHUP）時，alc 會要求 tunnel 程式停止，10 秒後還在執行就強制結束，接著釋放
+主機名稱的暫時允許，並以 0 結束。如果 tunnel 程式自行結束，alc 會釋放主機名稱的
+暫時允許、在 stderr 回報失敗原因，並以 1 結束。所以 systemd 這類服務管理程式
+可以分辨「自己要求的停止」（0）與「tunnel 掛掉」（1），只在後者重新啟動。
+
+如果 alc 是被無法攔截的方式結束，在 Linux（`kill -9`、當機）與 Windows
+（`taskkill /F`、工作管理員）上，tunnel 會跟著結束。macOS 做不到這一點：在
+macOS 上對 alc 執行 `kill -9` 之後，請自行停止 `cloudflared` 或
+`tailscale serve`。
 
 **你自己的 Wi-Fi** —— 什麼都不必裝，但走的是純 HTTP，token 會以明文穿過網路。
 在家沒問題；在咖啡廳的 Wi-Fi 上請改用 tunnel。頁面上的語音輸入也需要 HTTPS，
