@@ -542,11 +542,14 @@ agent's terminal size; the agent's output waits for it to attach
 (`pairmux new --hold-output`), so nothing the agent prints first is lost. Your
 terminal attaches as a second client that never sets the size
 (`pairmux attach --ignore-size`), and cannot start the agent's output early.
-The agent gets its arguments, working folder
-and environment exactly as in a plain `--share` session: the environment is
-handed over on stdin, never in an argument list, a file or pairmux's own
-environment, pairmux writes nothing the agent prints to disk, and the agent is
-not told it runs inside pairmux.
+The agent gets the same working folder and environment as in a plain `--share`
+session. Its environment travels over stdin and stays out of the argument
+list, files and pairmux's own environment. Starting with 1.12.0, pairmux
+can add per-run flags to Claude Code, Codex and agy so the session list can
+show when the agent is working, idle or waiting for approval. All the flags
+alc passed stay intact. For Claude Code, pairmux adds `--plugin-dir` and
+leaves `--settings` pointing to the file its background sessions can read
+again later. pairmux writes nothing the agent prints to disk.
 
 Keystrokes from the page go straight to the agent (`pairmux send --hex`), so a
 viewer typing `ctrl-b` cannot detach or control anything; your own terminal is

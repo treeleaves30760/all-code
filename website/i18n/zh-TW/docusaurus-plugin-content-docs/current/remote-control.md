@@ -484,10 +484,13 @@ pairmux 完全不會被動到，這個 session 也不會出現在你的 `pairmux
 輸出，而不是重新畫過的畫面），而且只有它會設定 agent 終端機的尺寸；agent 的輸出會
 等它接上才開始送（`pairmux new --hold-output`），所以 agent 最先印出的東西不會遺失。
 你的終端機是以第二個 client 接上，從不設定尺寸（`pairmux attach --ignore-size`），
-也沒辦法讓 agent 的輸出提早開始送。agent 拿到的
-參數、工作資料夾與環境變數，和一般 `--share` session 完全一樣：環境變數經由 stdin
-交給它，不會出現在參數列、檔案或 pairmux 自己的環境裡；pairmux 不會把 agent 印出
-的任何東西寫到磁碟上；agent 也不會被告知它跑在 pairmux 裡。
+也沒辦法讓 agent 的輸出提早開始送。agent 的工作資料夾與環境變數和一般 `--share`
+session 一樣。環境變數經由 stdin 傳給它，不會出現在參數列、檔案或 pairmux 自己的
+環境裡。從 1.12.0 起，pairmux 可以替 Claude Code、Codex 和 agy 加上只在這次執行
+時生效的參數，讓 session 清單顯示 agent 正在工作、閒置中，或正在等待核准。
+alc 傳入的參數都會原樣保留。以 Claude Code 為例，pairmux 會加上 `--plugin-dir`，
+而 `--settings` 仍指向原本的檔案，讓背景 session 日後可以重新讀取。pairmux
+不會把 agent 印出的任何內容寫到磁碟上。
 
 從頁面送出的按鍵直接送進 agent（`pairmux send --hex`），所以看頁面的人就算按了
 `ctrl-b`，也沒辦法 detach 或控制任何東西；你自己的終端機是完整的 client，可以。
