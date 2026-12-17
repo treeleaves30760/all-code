@@ -10,16 +10,9 @@
 //! every question carries the profile's key when it has one: a server started
 //! with `--api-key` refuses even `/v1/models` without it.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 
 use crate::config::Provider;
-
-/// Long enough for a busy server, or one behind an SSH tunnel, to answer a
-/// metadata call; short enough that a stopped one does not make `alc claude`
-/// feel slow.
-const TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// The server root: the profile's base URL without the `/v1` its OpenAI
 /// routes sit under. llama.cpp's `/props` and vLLM's `/version` live here.
@@ -36,7 +29,7 @@ pub enum Answer {
     /// Any other status, 4xx and 5xx included.
     Status(u16),
     /// No answer at all: refused, timed out, or not JSON.
-    Unreachable,
+    Unreachable(String),
 }
 
 /// What `/v1/models` says, with llama.cpp's `/props` filling in what vLLM
@@ -69,7 +62,7 @@ pub enum Reach {
     Answered(ServerFacts),
     /// It answered `/v1/models` with this status: 401 or 403 is the key.
     Refused(u16),
-    Unreachable,
+    Unreachable(String),
 }
 
 /// The context window Claude Code should assume for `model` on this
@@ -85,12 +78,12 @@ pub fn context_window(provider: &Provider, key: Option<&str>, model: &str) -> Op
 /// Everything `alc doctor` shows about the server behind a profile.
 pub fn inspect(provider: &Provider, key: Option<&str>, model: &str) -> Reach {
     let Some(root) = root(provider) else {
-        return Reach::Unreachable;
+        return Reach::Unreachable("missing base URL".to_owned());
     };
     let models = match get(&format!("{root}/v1/models"), key) {
         Answer::Json(models) => models,
         Answer::Status(status) => return Reach::Refused(status),
-        Answer::Unreachable => return Reach::Unreachable,
+        Answer::Unreachable(error) => return Reach::Unreachable(error),
     };
     let props = match get(&format!("{root}/props"), key) {
         Answer::Json(props) => Some(props),
@@ -125,7 +118,7 @@ pub fn serves_messages(provider: &Provider, key: Option<&str>) -> Option<bool> {
     let root = root(provider)?;
     match post(&format!("{root}/v1/messages"), key, &json!({})) {
         Answer::Json(_) => Some(true),
-        Answer::Status(401 | 403) | Answer::Unreachable => None,
+        Answer::Status(401 | 403) | Answer::Unreachable(_) => None,
         Answer::Status(status) => Some(status != 404),
     }
 }
@@ -194,41 +187,20 @@ fn entries(models: &Value) -> impl Iterator<Item = &Value> {
         .flatten()
 }
 
-/// As in `ollama`: a stopped local server is refused at once, and a remote
-/// one (an SSH tunnel's far end, a GPU box) is reached as before.
-fn agent() -> ureq::Agent {
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
-        .build();
-    crate::local_net::http_agent(config)
-}
-
 fn get(url: &str, key: Option<&str>) -> Answer {
-    let mut request = agent().get(url);
-    if let Some(key) = key {
-        request = request.header("Authorization", &format!("Bearer {key}"));
-    }
-    answer(request.call())
+    answer(crate::network::probe(url, key, None))
 }
 
 fn post(url: &str, key: Option<&str>, body: &Value) -> Answer {
-    let mut request = agent().post(url).header("Content-Type", "application/json");
-    if let Some(key) = key {
-        request = request.header("Authorization", &format!("Bearer {key}"));
-    }
-    answer(request.send(body.to_string().as_bytes()))
+    answer(crate::network::probe(url, key, Some(body)))
 }
 
-fn answer(result: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Answer {
+fn answer(result: anyhow::Result<(u16, Vec<u8>)>) -> Answer {
     match result {
-        Ok(mut response) => response
-            .body_mut()
-            .read_to_string()
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .map_or(Answer::Unreachable, Answer::Json),
-        Err(ureq::Error::StatusCode(status)) => Answer::Status(status),
-        Err(_) => Answer::Unreachable,
+        Ok((200..=299, bytes)) => serde_json::from_slice(&bytes)
+            .map_or_else(|error| Answer::Unreachable(error.to_string()), Answer::Json),
+        Ok((status, _)) => Answer::Status(status),
+        Err(error) => Answer::Unreachable(error.to_string()),
     }
 }
 
@@ -321,7 +293,10 @@ mod tests {
         // Nothing listens on port 9 (discard) on a developer machine or CI.
         provider.base_url = Some("http://127.0.0.1:9/v1".into());
         assert_eq!(context_window(&provider, None, "m"), None);
-        assert_eq!(inspect(&provider, Some("k"), "m"), Reach::Unreachable);
+        assert!(matches!(
+            inspect(&provider, Some("k"), "m"),
+            Reach::Unreachable(_)
+        ));
         assert_eq!(serves_messages(&provider, None), None);
     }
 }

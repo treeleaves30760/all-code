@@ -191,11 +191,16 @@ fn no_codex_login(_: &Path) -> Arc<AuthManager> {
 
 fn failover(dir: &Path, plans: Vec<FallbackPlan>, clock: Clock) -> Failover {
     Failover::new(
-        "primary",
-        Agent::Claude,
-        Arc::default(),
+        Setup {
+            config_dir: dir,
+            network: &crate::network::Network::current().unwrap(),
+            primary: "primary",
+            agent: Agent::Claude,
+            primary_login: None,
+            primary_cooldown: Arc::default(),
+            ledger: Some(dir.join(LEDGER_FILE)),
+        },
         plans,
-        Some(&dir.join(LEDGER_FILE)),
         Some(dir.join(EVENTS_FILE)),
         &no_codex_login,
     )
@@ -1034,7 +1039,9 @@ fn a_bridge_builds_no_failover_unless_the_profile_asks_and_notes_what_it_cannot_
         .fallback
         .clear();
     store.save().unwrap();
+    let network = crate::network::Network::current().unwrap();
     let setup = |primary| Setup {
+        network: &network,
         config_dir: dir.path(),
         primary,
         agent: Agent::Claude,

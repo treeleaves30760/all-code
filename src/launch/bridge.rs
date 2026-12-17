@@ -194,7 +194,12 @@ impl Bridge {
     /// (`codex_auth_file`). Resolving it here instead
     /// would read the environment of whichever process is starting the
     /// bridge, which on the shared path is the hub.
-    pub(super) fn start(plan: &BridgePlan, spec: &LaunchSpec, config_dir: &Path) -> Result<Self> {
+    pub(super) fn start(
+        plan: &BridgePlan,
+        spec: &LaunchSpec,
+        config_dir: &Path,
+        network: &crate::network::Network,
+    ) -> Result<Self> {
         let ledger = Some(config_dir.join(crate::usage::ledger::LEDGER_FILE));
         // No model allowlist, on purpose: a stale one is the whole reason
         // this code exists. Upstream decides what it will serve, and says so
@@ -237,15 +242,21 @@ impl Bridge {
             (config, "Codex adapter", "codex-bridge")
         };
 
-        // Built here, on the calling thread and before any runtime exists,
-        // rather than inside `block_on`: blocking I/O does not belong on an
-        // async worker. A failure is reported as itself, before a port is
-        // even reserved.
+        // Keep file and credential reads on the launching thread. Enter
+        // the serving runtime here so every client, including failover,
+        // is built in the same context that will drive its requests.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .with_context(|| format!("failed to start the {adapter} runtime"))?;
+        let entered = runtime.enter();
         // The profile's fallbacks, read where this bridge runs: a shared
         // session's hub reads keys and logins from its own environment.
         let failover = crate::bridge::failover::for_bridge(
             crate::bridge::failover::Setup {
                 config_dir,
+                network,
                 primary: &spec.provider_name,
                 agent: spec.agent,
                 primary_login: plan
@@ -259,7 +270,7 @@ impl Bridge {
                 std::sync::Arc::new(crate::bridge::auth::AuthManager::new(auth_file.to_owned()))
             },
         );
-        let state = crate::bridge::BridgeState::new(native)
+        let state = crate::bridge::BridgeState::with_network(native, network)
             .map(|state| match failover {
                 Some(failover) => state.with_failover(failover),
                 None => state,
@@ -267,9 +278,7 @@ impl Bridge {
             .map(std::sync::Arc::new)
             .map_err(|error| anyhow::anyhow!("the {adapter} could not start: {error:#}"))?;
 
-        // Bound with the standard library, so the port is known before the
-        // runtime exists and `base_url` can be handed to the agent builders
-        // without waiting for anything to start.
+        drop(entered);
         let listener = TcpListener::bind("127.0.0.1:0")
             .with_context(|| format!("failed to reserve a loopback port for the {adapter}"))?;
         let port = listener.local_addr()?.port();
@@ -286,17 +295,6 @@ impl Bridge {
         let thread = thread::Builder::new()
             .name(thread_name.to_owned())
             .spawn(move || {
-                let runtime = match tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .enable_all()
-                    .build()
-                {
-                    Ok(runtime) => runtime,
-                    Err(error) => {
-                        let _ = ready.send(Err(error.to_string()));
-                        return;
-                    }
-                };
                 runtime.block_on(async move {
                     let listener = match tokio::net::TcpListener::from_std(listener) {
                         Ok(listener) => listener,

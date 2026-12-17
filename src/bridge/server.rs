@@ -211,7 +211,7 @@ mod tests {
         })
         .expect("the state builds without touching the auth file");
         // The relay test must reach only its local mock even on a proxy host.
-        state.http = reqwest::Client::builder().no_proxy().build().unwrap();
+        state.http = crate::network::Http::local();
         router(Arc::new(state), 12345).unwrap()
     }
 

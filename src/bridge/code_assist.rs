@@ -312,11 +312,21 @@ async fn forward(
     headers: &HeaderMap,
     body: Bytes,
 ) -> Result<reqwest::Response, BridgeError> {
-    let request = relay_request(&state.http, &config.google_base, method, uri, headers, body)?;
+    let request = relay_request(
+        &state.http.client,
+        &config.google_base,
+        method,
+        uri,
+        headers,
+        body,
+    )?;
     request.send().await.map_err(|error| {
         BridgeError::upstream(
             StatusCode::BAD_GATEWAY,
-            format!("could not reach Google's Code Assist for agy: {error}"),
+            format!(
+                "could not reach Google's Code Assist for agy: {}",
+                state.http.describe(error)
+            ),
         )
     })
 }

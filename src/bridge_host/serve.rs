@@ -159,6 +159,13 @@ impl Host {
                 )
             })?;
         let ledger = Some(self.config_dir.join(crate::usage::ledger::LEDGER_FILE));
+        let network = crate::network::Network::current().map_err(|error| {
+            BridgeError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "api_error",
+                format!("{error:#}"),
+            )
+        })?;
         let built = match record.kind {
             RouteKind::Codex => {
                 let login = self.login(&record.auth_file);
@@ -167,6 +174,7 @@ impl Host {
                 let failover = crate::bridge::failover::for_bridge(
                     crate::bridge::failover::Setup {
                         config_dir: &self.config_dir,
+                        network: &network,
                         primary: &record.profile,
                         agent: Agent::Claude,
                         primary_login: Some(&record.auth_file),
@@ -192,7 +200,7 @@ impl Host {
                     claude_tiers: Some(record.tiers),
                     upstream: UpstreamKind::Codex,
                 };
-                BridgeState::with_auth(config, login).map(|state| match failover {
+                BridgeState::with_auth(config, login, &network).map(|state| match failover {
                     Some(failover) => state.with_failover(failover),
                     None => state,
                 })
@@ -417,7 +425,7 @@ async fn register_observer_forward(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let _activity = InFlight::begin(Arc::clone(&host));
-    register_forward_inner(&host, control.registration)
+    register_forward_inner(host, control.registration).await
 }
 
 async fn register_forward(
@@ -431,10 +439,20 @@ async fn register_forward(
     let Ok(registration) = serde_json::from_slice::<super::ForwardRegistration>(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    register_forward_inner(&host, registration)
+    register_forward_inner(host, registration).await
 }
 
-fn register_forward_inner(host: &Host, registration: super::ForwardRegistration) -> Response {
+async fn register_forward_inner(
+    host: Arc<Host>,
+    registration: super::ForwardRegistration,
+) -> Response {
+    // Route and CA bundle reads must not stall a worker serving active streams.
+    tokio::task::spawn_blocking(move || build_forward_target(&host, registration))
+        .await
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn build_forward_target(host: &Host, registration: super::ForwardRegistration) -> Response {
     if registration.key_digests.is_empty()
         || registration.key_digests.len() > 4
         || registration.key_digests.iter().any(|digest| {
@@ -798,8 +816,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn forwarding_registration_merges_keys_only_inside_one_frozen_route() {
+    #[tokio::test]
+    async fn forwarding_registration_merges_keys_only_inside_one_frozen_route() {
         let temp = tempfile::tempdir().unwrap();
         let host = host(temp.path());
         let route = files::ForwardRoute::new(
@@ -825,12 +843,13 @@ mod tests {
         ] {
             assert_eq!(
                 register_forward_inner(
-                    &host,
+                    Arc::clone(&host),
                     super::super::ForwardRegistration {
                         route: id.clone(),
                         key_digests: vec![digest.clone()],
                     }
                 )
+                .await
                 .status(),
                 StatusCode::NO_CONTENT
             );

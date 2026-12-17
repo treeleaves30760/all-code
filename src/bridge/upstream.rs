@@ -1262,6 +1262,7 @@ async fn post_once(
     };
     let request = state
         .http
+        .client
         .post(CODEX_RESPONSES_URL)
         .headers(headers)
         .body(body);
@@ -1270,7 +1271,10 @@ async fn post_once(
         Ok(Err(error)) => Err(BridgeError::new(
             StatusCode::BAD_GATEWAY,
             "api_error",
-            format!("could not reach chatgpt.com: {}", describe(&error)),
+            format!(
+                "could not reach chatgpt.com: {}",
+                state.http.describe(error)
+            ),
         )),
         Err(_) => Err(BridgeError::new(
             StatusCode::GATEWAY_TIMEOUT,

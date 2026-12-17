@@ -110,20 +110,15 @@ browser dictation and installation tools have their own network behaviour.
 
 ### TLS and proxies
 
-Both Rust clients use rustls and bundled WebPKI roots. Installing a private
-CA in the OS alone won't make alc trust a TLS inspection certificate.
-[reqwest 0.12.28](https://docs.rs/crate/reqwest/0.12.28/features) has default
-features disabled with `rustls-tls` enabled. Its bridge clients still use
-[environment proxies](https://docs.rs/hyper-util/0.1.20/src/hyper_util/client/proxy/matcher.rs.html).
-[ureq 3.5.2](https://github.com/algesten/ureq/blob/3.5.2/README.md) uses its
-defaults for updates, quota, model probes and downloads.
+alc uses rustls with bundled WebPKI roots for every outbound HTTPS request.
+`ALC_CA_BUNDLE` or, if unset, `SSL_CERT_FILE` adds trusted issuers. An OS-only
+certificate installation won't change that list. Anyone who controls an
+added CA can sign certificates for provider and update hosts. An inspecting
+proxy can read credentials and traffic, including prompts and responses.
 
-Both recognise `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and
-lowercase forms. reqwest uses scheme-specific settings before the catch-all.
-[ureq chooses a single proxy](https://github.com/algesten/ureq/blob/3.5.2/src/proxy.rs)
-in the order `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`. Bridge management
-disables proxies. The direct API `--metrics` forwarder also disables them,
-including **to the upstream**. See [deployment behind a proxy](./administration.md).
+Local bridge control and loopback connections bypass proxies. Other requests,
+including `--metrics` forwarding to an external provider, use the configured
+proxies and exclusions. See [Corporate networks](./administration.md#corporate-networks).
 
 ## Local bridges
 

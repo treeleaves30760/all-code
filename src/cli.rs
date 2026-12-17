@@ -1461,6 +1461,40 @@ fn routable_model_options(catalog: &ModelCatalog) -> Vec<ModelInfo> {
         .collect()
 }
 
+// Merge in the launching shell before a hub or pairmux takes over.
+// A child may also have its own proxy settings, absent from this shell.
+fn loopback_exclusions(
+    store: &Store,
+    spec: &mut launch::LaunchSpec,
+) -> Option<[(&'static str, String); 2]> {
+    let local =
+        |url: &str| reqwest::Url::parse(url).is_ok_and(|url| crate::network::loopback(&url));
+    let local_provider = store
+        .config
+        .providers
+        .get(&spec.provider_name)
+        .is_some_and(|provider| {
+            [
+                provider.effective_base_url(),
+                provider.effective_anthropic_base_url(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(local)
+        });
+    let local_settings = spec
+        .settings_plan
+        .as_ref()
+        .and_then(|plan| plan.document.pointer("/env/ANTHROPIC_BASE_URL")?.as_str())
+        .is_some_and(local);
+    (spec.is_bridged() || spec.forward.is_some() || local_provider || local_settings).then(|| {
+        match &mut spec.settings_plan {
+            Some(plan) => plan.exempt_loopback(),
+            None => crate::network::child_exclusions(&[]),
+        }
+    })
+}
+
 fn run_spec(
     store: &Store,
     mut spec: launch::LaunchSpec,
@@ -1503,6 +1537,9 @@ fn run_spec(
         );
     }
 
+    // The document's contents determine its filename, even in a preview.
+    // Keep private host lists out of the printed command line.
+    let exclusions = loopback_exclusions(store, &mut spec);
     if dry_run {
         if share_now {
             remote::arm_for_dry_run(&mut spec, sharing.permission.as_deref())?;
@@ -1607,6 +1644,11 @@ fn run_spec(
             }
         }
         return Ok(0);
+    }
+    if let Some(exclusions) = exclusions {
+        for (name, value) in exclusions {
+            spec.env.insert(name.into(), value.into());
+        }
     }
     if share_now {
         return remote::share(

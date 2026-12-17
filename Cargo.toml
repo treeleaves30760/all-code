@@ -51,6 +51,7 @@ plotters = { version = "0.3.7", default-features = false, features = ["bitmap_ba
 qrcodegen = "1.8"
 ratatui = "0.30"
 reqwest = { version = "0.12", default-features = false, features = [
+    "blocking",
     "json",
     "stream",
     "rustls-tls",
@@ -59,6 +60,10 @@ rpassword = "7.4"
 # Authenticate the durable observer locally and seal its route credentials;
 # already present through reqwest's rustls dependency.
 ring = "0.17"
+# The same verifier and trust anchors reqwest uses. Parse the bundle with
+# that verifier so doctor rejects a broken certificate before the first call.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

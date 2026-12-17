@@ -14,6 +14,7 @@
 
 use std::time::Duration;
 
+use crate::network::{Network, Redirects};
 use crate::usage::accounts::CodexLogin;
 
 use super::upstream;
@@ -60,14 +61,15 @@ pub(crate) fn fetch_account_models(
 
     let url = format!("{}?client_version={client_version}", endpoint());
     let bearer = format!("Bearer {}", login.access_token);
-    let config = ureq::Agent::config_builder()
-        .timeout_connect(Some(CATALOG_CONNECT_TIMEOUT))
-        .timeout_global(Some(CATALOG_TIMEOUT))
-        // A 401 body says which login was refused; throwing it away would
-        // leave alc guessing at the reason.
-        .http_status_as_error(false)
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
+    let agent = Network::current()
+        .and_then(|network| {
+            network.blocking(
+                CATALOG_TIMEOUT,
+                Some(CATALOG_CONNECT_TIMEOUT),
+                Redirects::Never,
+            )
+        })
+        .map_err(|error| error.to_string())?;
     let mut request = agent
         .get(&url)
         .header("authorization", &bearer)
@@ -83,8 +85,7 @@ pub(crate) fn fetch_account_models(
         request = request.header("chatgpt-account-id", account);
     }
 
-    let mut response = request
-        .call()
+    let response = crate::network::send(request)
         .map_err(|error| format!("could not reach chatgpt.com: {error}"))?;
     let status = response.status().as_u16();
     match status {
@@ -100,11 +101,7 @@ pub(crate) fn fetch_account_models(
         429 => return Err("chatgpt.com is rate limiting alc; try again later".to_owned()),
         other => return Err(format!("chatgpt.com answered {other}")),
     }
-    response
-        .body_mut()
-        .with_config()
-        .limit(CATALOG_BODY_LIMIT)
-        .read_to_string()
+    crate::network::read_text(response, CATALOG_BODY_LIMIT)
         .map_err(|error| format!("could not read chatgpt.com's model catalog: {error}"))
 }
 

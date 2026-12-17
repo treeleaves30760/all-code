@@ -25,6 +25,14 @@ Antigravity CLI 的執行檔與 profile。
 檢視](./usage.md#互動式檢視)）。導向管線或檔案、`--plain` 或 `ALC_NO_TUI=1` 則
 改印文字報告，兩種情況的結束碼都一樣：有問題時為非零。
 
+## TLS 憑證的簽發者不受信任（unknown issuer）
+
+若公司會檢查 HTTPS 流量，請向網管索取核准的 CA 憑證包。用 `ALC_CA_BUNDLE`
+或 `SSL_CERT_FILE` 指向 PEM 檔，再執行 `alc doctor --plain` 確認路徑與憑證張數。
+若只有 agent 連線失敗，請檢查它自己的 CA 設定，例如 Claude Code 的
+`NODE_EXTRA_CA_CERTS`。等 session 結束後，重新啟動受影響的背景服務。
+詳見[企業網路](./administration.md#企業網路)。
+
 ## `'claude' is not installed or not on PATH`
 
 alc 只啟動已經裝好的 agent。請先安裝那個 agent，或用[覆寫變數](./agents.md#執行檔覆寫)把
