@@ -3270,11 +3270,37 @@ mod mux_handover {
     /// have had its backlog thrown away and been sent a rendering instead.
     #[test]
     fn a_flood_arrives_whole_in_order_and_masked() {
+        // The viewer is a thread of this test, fed through the same bounded
+        // queue as any viewer. Where more tests run than there are cores it
+        // can be kept off the CPU long enough for that queue to fill, and
+        // the fan-out then drops frames for it, as it is meant to for a
+        // viewer that does not keep up. Such a run says nothing about what
+        // the mirror delivered, so it is repeated, not judged. Every run
+        // lagging is a failure: then it is not the scheduler.
+        const RUNS: usize = 3;
+        for run in 1..=RUNS {
+            match flood(&format!("claude-SCRUBFLOD{run}")) {
+                Flood::Arrived | Flood::NoPairmux => return,
+                Flood::ViewerLagged => eprintln!("flood run {run}: the viewer fell behind"),
+            }
+        }
+        panic!("the viewer fell behind and missed frames in all {RUNS} runs");
+    }
+
+    enum Flood {
+        /// Every line arrived, in order, once, and masked.
+        Arrived,
+        /// This test's own reader was not scheduled often enough to keep up.
+        ViewerLagged,
+        NoPairmux,
+    }
+
+    fn flood(id: &str) -> Flood {
         const LINES: usize = 90_000;
         let secret = long_secret();
         let filler = "x".repeat(100);
         let Some(running) = agent(
-            "claude-SCRUBFLOD1",
+            id,
             &format!(
                 "read go; awk -v k=\"$ALC_TEST_KEY\" 'BEGIN {{ \
                  for (i = 0; i < {LINES}; i++) {{ \
@@ -3286,13 +3312,15 @@ mod mux_handover {
             80,
             24,
         ) else {
-            return;
+            return Flood::NoPairmux;
         };
         let session = &running.session;
         let viewer = session.subscribe();
         let handle = Arc::clone(&viewer.handle);
         let reader = thread::spawn(move || {
-            let mut seen = Vec::new();
+            // Sized up front: growing a buffer of this size copies it, and
+            // that is time the queue behind this thread fills in.
+            let mut seen = Vec::with_capacity(12 * 1024 * 1024);
             let deadline = std::time::Instant::now() + Duration::from_secs(120);
             while std::time::Instant::now() < deadline {
                 let Ok(frame) = viewer.rx.recv_timeout(Duration::from_secs(1)) else {
@@ -3306,10 +3334,9 @@ mod mux_handover {
         });
         session.input(b"go\r").unwrap();
         let seen = reader.join().unwrap();
-        assert!(
-            !handle.take_lagging(),
-            "the viewer fell behind and missed frames"
-        );
+        if handle.take_lagging() {
+            return Flood::ViewerLagged;
+        }
         assert!(contains_end(&seen), "FLOOD-END never arrived");
         assert!(seen.len() > 8 * 1024 * 1024, "{} bytes", seen.len());
         assert_masked("what a viewer was sent", &seen, &secret);
@@ -3344,6 +3371,7 @@ mod mux_handover {
         }
         assert_eq!(next, LINES);
         assert_eq!(masked, LINES.div_ceil(64));
+        Flood::Arrived
     }
 
     fn contains_end(seen: &[u8]) -> bool {
