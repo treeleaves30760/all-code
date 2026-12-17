@@ -233,29 +233,34 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 | `ALC_NO_TUI` | If present, disables interactive doctor, usage and tps reports. |
 | `ALC_ASCII` | If present, selects ASCII for doctor and suppresses terminal QR drawing. |
 
-Use distinct random, URL-safe values for all token overrides (minimum
-16 bytes after trimming). Non-empty overrides win over files. Legacy uses
-the supplied value. Each generation derives a separate token from it and
-the runtime identity. Keep settings consistent between the hub and local
-management commands. alc removes these three variables from the environment
-of shared agents (including `--mux`) and tunnel programs.
+For the three `ALC_REMOTE_*` hub overrides, use distinct random, URL-safe
+values (at least 16 bytes after trimming). Non-empty values override the
+token files. Legacy uses the supplied value. Each generation derives its
+own token from the value and runtime identity. Use the same settings for
+the hub and local management commands. Shared agents (including `--mux`)
+and tunnel programs do not inherit these variables.
 
-If a token leaks, [rotate it in each affected runtime](./security.md#if-a-link-or-control-token-leaks)
-and check the result. A successful `alc remote token --rotate` revokes old
-links on a running hub. Stop the hub to disconnect attached terminal relays.
-The command refuses environment overrides. Replace exposed values in the
-service and CLI environments and restart affected hubs. To switch to files,
-stop the hub with its current credentials, remove the overrides from both
-environments and rotate before restarting.
+If a file-backed hub token leaks, [rotate it in each affected runtime](./security.md#if-a-link-or-control-token-leaks)
+and check the result. Stop the hub to disconnect attached terminal relays.
+
+`alc remote token --rotate` refuses hub overrides.
+Replace exposed overrides in both the service and CLI environments and
+restart affected hubs. To switch to files, stop the hub with its current
+credentials, remove the overrides from both environments and rotate before
+restarting.
 
 ### Set by alc for the agent
+
+Leave these variables to alc. If a [session bridge secret](./security.md#per-session-adapter)
+leaks, end that session and launch a new one. Hub token rotation leaves
+bridge credentials unchanged.
 
 | Variable | Use |
 | --- | --- |
 | `ALC_PROVIDER_API_KEY` | Provider key for direct Codex, OpenCode and Pi profiles. Configure the profile's key source instead. |
-| `ALC_BRIDGE_API_KEY` | Per-session secret for bridged Codex CLI and OpenCode. Do not set it yourself. |
-| `ALC_BRIDGE_API_KEY_<port>` | Pi's per-session secret. The suffix is the adapter's port, matching `alc-codex-<port>` in `models.json`. Do not set it yourself. |
-| `ALC_CLAUDE_BRIDGE_TOKEN` | Per-session secret read by Claude Code's `apiKeyHelper` for translated API profiles. Do not set it yourself. |
+| `ALC_BRIDGE_API_KEY` | Per-session secret for bridged Codex CLI and OpenCode. |
+| `ALC_BRIDGE_API_KEY_<port>` | Pi's per-session secret. The suffix is the adapter's port, matching `alc-codex-<port>` in `models.json`. |
+| `ALC_CLAUDE_BRIDGE_TOKEN` | Per-session secret read by Claude Code's `apiKeyHelper` for translated API profiles. |
 
 ### Build, debug and test names
 
@@ -307,9 +312,10 @@ with UTC times and process IDs. The next write after reaching 512 KiB
 rotates the file. See [troubleshooting](./troubleshooting.md).
 
 Before filing a ticket, remove full links (including `#k=`), QR codes,
-tokens, private URLs, account IDs, user paths and any source text. A parser
-error can quote a bad line of TOML. Never attach `credentials.toml`, a login
-file, the whole run directory or a dump of the environment.
+tokens, agy's secret URL path, private URLs, account IDs, user paths and
+source text. A parser error can quote a bad line of TOML. Never attach
+`credentials.toml`, a login file, the whole run directory or a dump of
+the environment.
 
 ## Uninstall
 

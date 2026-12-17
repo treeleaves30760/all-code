@@ -16,8 +16,8 @@ vulnerability, follow the [private reporting instructions](https://github.com/tr
 
 | Party | What they can see or do |
 | --- | --- |
-| You and processes running as you | Choose binaries, profiles, endpoints and keys. Processes running as you may read or replace those files and read the session secret from the agent's environment. |
-| Agent CLI and tools it runs | Work with your OS permissions, working directory and inherited environment. The agent controls tool approval and sandboxing. A shared launch passes the directory and environment through the local hub, which strips the three remote token overrides before starting the agent. With `--mux`, pairmux also handles the terminal. |
+| You and processes running as you | Choose binaries, profiles, endpoints and keys. Processes running as you can read or replace those files and, on some systems, read the session bridge secret from the agent's environment. |
+| Agent CLI and tools it runs | Work with your OS permissions and working directory. The agent controls tool approval and sandboxing. For shared launches, the hub passes on the agent's environment, including any bridge credentials, but removes the three hub token overrides. With `--mux`, pairmux also handles the terminal. |
 | Model provider | Receives the request, which can include source, prompts, tool results and earlier turns. A [fallback profile](./providers.md) can send a quota-refused turn to another account or provider. Review the whole list. |
 | Other local users | Can reach loopback ports and check the session adapter's `/healthz`. They need the session secret to make model requests or spend your quota through that adapter. |
 | Remote viewer | Can read what the agent displays, including private code and earlier output still on the hub. An operator can also act as you through the agent. |
@@ -37,6 +37,7 @@ A runtime's **run directory** is `run/g/<shortid>/`, or `run/` for legacy.
 | `usage.jsonl`, `failover.jsonl` | Launch and request metadata, counts, timing, models, endpoints and possible account/request IDs, or profile switches and status codes | Append with normal file defaults (`0666` minus umask on creation). No forced `0600`. |
 | Run directory used by the hub or background bridge | One runtime's local state | Restricted to `0700` on setup. Parent directories need not be private. |
 | `ctl.sock`, `ctl.token`, `operator.token`, `viewer.token` in that directory | Hub control socket and three separate secrets | Socket `0600`, generated files `0600` |
+| `.rotate-*` directories in the run directory | Temporary copies of old and new hub tokens. After an interruption, the next rotation or hub start cleans up abandoned directories. | Directories `0700`, files `0600` |
 | `confirm/` in the run directory | Pending permission requests, session IDs and one-use grants | Directory `0700`, files `0600` |
 | `bridge.token`, `bridge.observer-key`, `bridge/routes/` and `bridge/forward/` | Background bridge secrets and route files, including login paths or upstream metadata | Secret and route files `0600` |
 | `hub.json`, `bridge.port` | Owner, process and listener information | `0644` subject to umask inside the run directory |
@@ -147,7 +148,7 @@ from `alc claude-credential`. The same host token protects
 
 For Claude API-key `--metrics`, the helper verifies the host's answer to a
 challenge using a separate observer key. The observer registration seals
-the control token and route details. Requests to `/f/{route}/…` carry a
+the background bridge's token and route details. Requests to `/f/{route}/…` carry a
 credential encrypted for that route and host instance. The host checks the
 loopback Host, rejects Origin and restores the key for the registered
 upstream. Request bodies still cross loopback in plaintext.
@@ -175,8 +176,9 @@ Any `Origin` header is refused. `Sec-Fetch-Site` must be absent, `none` or
 `same-origin`. A failed header check returns `403`. A missing or incorrect
 secret returns [`401`](./troubleshooting.md#session-bridge-401).
 
-Processes running as the same user can read the agent's environment on
-some systems. agy may also log the URL path containing the secret.
+agy may log the URL path containing the secret. **If a session bridge secret
+leaks, end that session and launch a new one.** Rotating hub tokens leaves
+the session and its adapter running.
 
 ### Direct API observation
 
@@ -196,8 +198,8 @@ cleartext.
 
 ### Links and access
 
-A generated hub token has 32 random bytes, persists across restarts and has no
-time limit. Its scope is the runtime's hub, including future shared sessions
+A generated hub token has 32 random bytes and remains valid across restarts
+until replaced. It covers one runtime's hub, including future shared sessions
 there. Ordinary printed links and QR codes grant **operator** access. The
 viewer token is separate. For file-backed tokens a view-only link uses the
 same address with the contents of that runtime's `viewer.token` after `#k=`.
@@ -255,9 +257,9 @@ an older hub's level-only ticket. Upgrade and restart that hub.
 `alc remote tunnel tailscale` runs `tailscale serve` for devices with access
 in your tailnet. `alc remote tunnel cloudflare` runs a public quick tunnel
 through `cloudflared`. Both work with loopback and temporarily add the exact
-hostname. The tunnel command gets the local address. alc removes
-`ALC_REMOTE_CTL`, `ALC_REMOTE_OPERATOR` and `ALC_REMOTE_VIEWER` from the
-environment of tunnel programs and shared agents, including `--mux`.
+hostname. The tunnel command gets the local address. Like shared agents
+(including `--mux`), it runs without `ALC_REMOTE_CTL`, `ALC_REMOTE_OPERATOR`
+or `ALC_REMOTE_VIEWER`.
 The remote browser sends its token and receives session data through the tunnel.
 Cloudflare terminates HTTPS and can see authentication traffic,
 terminal contents, input and files sent through it. Closing a tunnel releases
@@ -330,8 +332,7 @@ checksums and metadata together.
       Restrict access to agent homes, caches, logs and backup copies.
 - [ ] Pin reviewed binaries and endpoints, including fallbacks. Inject only
       the keys each launch needs. Keep loopback traffic out of proxies.
-- [ ] Redact the secret path before sharing agy logs. If a session secret
-      leaks, end that session and launch a new one.
+- [ ] Redact the secret path before sharing agy logs.
 - [ ] Keep sharing off where unnecessary. Prefer loopback and tailnet access,
       use viewer links for observation and avoid public tunnels for private work.
 - [ ] Give operator links only to people you trust to use your terminal

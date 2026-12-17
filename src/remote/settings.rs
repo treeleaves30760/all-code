@@ -21,7 +21,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::config::atomic_write;
+use crate::config::{atomic_write, replace_file};
+use crate::file_lock::FileLock;
 use crate::remote::caps::SafetyRung;
 use crate::runtime::{self, RuntimeScope};
 
@@ -320,7 +321,7 @@ impl Secrets {
 
     /// Offline rotation, while the caller holds the runtime's owner lock.
     pub(crate) fn rotate(config_dir: &Path) -> Result<Self> {
-        Self::rotate_with(config_dir, |from, to| fs::rename(from, to), |_, _| {})
+        Self::rotate_with(config_dir, replace_file, |_, _| {})
     }
 
     /// A hub must adopt any new page tokens left on disk if undo also
@@ -343,7 +344,7 @@ impl Secrets {
 
     /// Leave control usable for stopping a hub that cannot rotate live.
     pub(crate) fn rotate_pages(dir: &Path) -> Result<()> {
-        publish_tokens(dir, None, |from, to| fs::rename(from, to), |_, _| {})?;
+        publish_tokens(dir, None, replace_file, |_, _| {})?;
         Ok(())
     }
 
@@ -377,20 +378,78 @@ impl Secrets {
     }
 }
 
-/// Stage all bytes and preserve the old files before the first rename.
-/// Hard links keep rollback independent of available space and never leave
-/// a missing token for a concurrent load_or_create to mint again.
+const ROTATION_PREFIX: &str = ".rotate-";
+const ROTATION_SUFFIX_LEN: usize = 6;
+
+/// The CLI holds the rotation lock across the control request. If the CLI
+/// dies, the hub can still be publishing, so the writer also protects its
+/// staging directory until the files have been published or restored.
+fn lock_stages(dir: &Path) -> Result<FileLock> {
+    FileLock::acquire(&dir.join("hub.rotate.stage.lock"))
+}
+
+/// A killed writer cannot drop its TempDir. Sweep only the immediate
+/// children that match the names we generate, without following links.
+pub(super) fn lock_rotation(dir: &Path) -> Result<FileLock> {
+    let rotation = FileLock::acquire(&dir.join("hub.rotate.lock"))?;
+    let _stages = lock_stages(dir)?;
+    if !is_plain_directory(dir)? {
+        return Ok(rotation);
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(suffix) = name.to_str().and_then(|s| s.strip_prefix(ROTATION_PREFIX)) else {
+            continue;
+        };
+        if suffix.len() != ROTATION_SUFFIX_LEN || !suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            continue;
+        }
+        let path = entry.path();
+        if is_plain_directory(&path)?
+            && let Err(error) = fs::remove_dir_all(&path)
+        {
+            // A busy stale file should not prevent revoking a leaked token.
+            eprintln!(
+                "warning: could not remove stale rotation directory {}: {error}",
+                path.display()
+            );
+        }
+    }
+    Ok(rotation)
+}
+
+fn is_plain_directory(path: &Path) -> std::io::Result<bool> {
+    let metadata = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(metadata.is_dir())
+}
+
+/// Stage all bytes and private copies of the originals before the first
+/// rename. The files are tiny, and a copy also works without hard links.
+/// Rollback needs no new writes and never leaves a missing original.
 fn publish_tokens(
     dir: &Path,
     ctl: Option<&str>,
     mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
     on_partial: impl FnOnce(String, Option<String>),
 ) -> Result<(String, String)> {
+    let _stages = lock_stages(dir)?;
     let operator = generate_token()?;
     let viewer = generate_token()?;
     let stage = tempfile::Builder::new()
-        .prefix(".rotate-")
+        .prefix(ROTATION_PREFIX)
+        .rand_bytes(ROTATION_SUFFIX_LEN)
         .tempdir_in(dir)?;
+    restricted_dir(stage.path())?;
     let mut files = Vec::new();
     for (name, value) in [
         (ROLES[1].1, operator.as_str()),
@@ -406,7 +465,9 @@ fn publish_tokens(
         let backup = match fs::symlink_metadata(&target) {
             Ok(meta) if meta.is_file() => {
                 let backup = staged.with_extension("old");
-                fs::hard_link(&target, &backup)
+                let original = fs::read(&target)
+                    .with_context(|| format!("could not read {name} for backup"))?;
+                atomic_write(&backup, &original, true)
                     .with_context(|| format!("could not back up {name}"))?;
                 Some(backup)
             }
@@ -856,6 +917,125 @@ pub(super) mod tests {
         // And the new ones are what a fresh load reads back.
         let reloaded = Secrets::load_or_create(temp.path()).unwrap();
         assert_eq!(reloaded.ctl, after.ctl);
+    }
+
+    #[test]
+    fn rotation_stages_private_independent_copies_before_publishing() {
+        let _guard = lock();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = ensure_run_dir(temp.path()).unwrap();
+        for (_, name) in ROLES {
+            fs::write(dir.join(name), format!("old {name}\n")).unwrap();
+        }
+        let operator = dir.join("operator.token");
+        let result = Secrets::rotate_with(
+            temp.path(),
+            |from, to| {
+                if to == dir.join("viewer.token") {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                if from.ends_with("operator.token") {
+                    let stage = from.parent().unwrap();
+                    // Even if the requesting CLI has gone away, a sweeper
+                    // must wait for this publisher to finish.
+                    let busy = FileLock::acquire_timeout(
+                        &dir.join("hub.rotate.stage.lock"),
+                        std::time::Duration::ZERO,
+                    )
+                    .unwrap_err();
+                    assert!(busy.is::<crate::file_lock::LockTimeout>());
+                    // A hard link would change along with the original file.
+                    fs::write(&operator, b"changed in place").unwrap();
+                    for (_, name) in ROLES {
+                        let backup = stage.join(name).with_extension("old");
+                        assert_eq!(
+                            fs::read(&backup).unwrap(),
+                            format!("old {name}\n").as_bytes()
+                        );
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+                        assert_eq!(mode(stage), 0o700);
+                        for (_, name) in ROLES {
+                            assert_eq!(mode(&stage.join(name).with_extension("old")), 0o600);
+                            assert_eq!(mode(&stage.join(name)), 0o600);
+                        }
+                    }
+                }
+                replace_file(from, to)
+            },
+            |_, _| panic!("rollback should succeed"),
+        );
+        assert!(result.unwrap_err().to_string().contains("viewer.token"));
+        assert_eq!(fs::read(operator).unwrap(), b"old operator.token\n");
+    }
+
+    #[cfg(windows)]
+    fn hold_briefly(path: &Path) -> std::thread::JoinHandle<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::Duration;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held);
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rotation_waits_for_a_scanner_to_release_the_destination() {
+        let _guard = lock();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = ensure_run_dir(temp.path()).unwrap();
+        let operator = dir.join("operator.token");
+        for mode in ["offline", "live", "pages"] {
+            let old = Secrets::load_or_create(temp.path()).unwrap();
+            let release = hold_briefly(&operator);
+            match mode {
+                "offline" => {
+                    Secrets::rotate(temp.path()).unwrap();
+                }
+                "live" => crate::remote::request::Guard::new(Vec::new(), old.clone())
+                    .rotate(temp.path())
+                    .unwrap(),
+                _ => Secrets::rotate_pages(&dir).unwrap(),
+            }
+            release.join().unwrap();
+            assert_ne!(fs::read_to_string(&operator).unwrap(), old.operator);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rotation_rollback_waits_for_the_new_file_to_be_released() {
+        let _guard = lock();
+        let temp = tempfile::tempdir().unwrap();
+        let old = Secrets::load_or_create(temp.path()).unwrap();
+        let operator = Secrets::run_dir(temp.path()).join("operator.token");
+        let mut release = None;
+        let error = Secrets::rotate_with(
+            temp.path(),
+            |from, to| {
+                if to.ends_with("viewer.token") {
+                    release = Some(hold_briefly(&operator));
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                replace_file(from, to)
+            },
+            |_, _| panic!("a transient hold must not disable the viewer"),
+        )
+        .unwrap_err();
+        release.unwrap().join().unwrap();
+        assert!(error.to_string().contains("No tokens were rotated"));
+        assert_eq!(fs::read_to_string(operator).unwrap(), old.operator);
     }
 
     /// A hand-made token file ends in a newline that is not part of the

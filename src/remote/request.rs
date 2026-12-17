@@ -482,7 +482,7 @@ impl Guard {
     }
 
     pub(crate) fn rotate(&self, config_dir: &std::path::Path) -> Result<()> {
-        self.rotate_with(config_dir, |from, to| std::fs::rename(from, to))
+        self.rotate_with(config_dir, crate::config::replace_file)
     }
 
     fn rotate_with(

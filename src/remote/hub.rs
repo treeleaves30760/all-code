@@ -107,8 +107,11 @@ impl Hub {
         let settings = RemoteSettings::load(config_dir)?;
         // Even a foreground start must own this namespace before looking at
         // orphan records. The lock lives for the whole hub, not just startup.
-        let owner_lock =
-            crate::remote::settings::ensure_run_dir(config_dir)?.join("hub.owner.lock");
+        let dir = crate::remote::settings::ensure_run_dir(config_dir)?;
+        // Take locks in the same order as the CLI. Keep rotation out until
+        // the CLI can discover this hub and ask it to replace live tokens.
+        let rotating = crate::remote::settings::lock_rotation(&dir)?;
+        let owner_lock = dir.join("hub.owner.lock");
         let mut owner = crate::file_lock::FileLock::acquire_timeout(&owner_lock, Duration::ZERO)
             .context("a hub already owns this runtime; use `alc sessions` to find it")?;
         // Named in the lock by pid and start time (`crate::wait::ProcessId`),
@@ -169,6 +172,7 @@ impl Hub {
             serde_json::to_string(&record)?.as_bytes(),
             false,
         )?;
+        drop(rotating);
 
         let hub = Arc::new(Self {
             config_dir: config_dir.to_owned(),
@@ -1355,6 +1359,21 @@ pub(crate) fn relay<R: Read, W: Write>(mut from: R, mut to: W) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hub_start_sweeps_abandoned_rotation_before_reading_credentials() {
+        let _lock = crate::remote::settings::tests::lock();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = crate::remote::settings::ensure_run_dir(temp.path()).unwrap();
+        let stale = dir.join(".rotate-aB12cD");
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::write(stale.join("ctl.old"), "old").unwrap();
+        // Stop startup before binding a socket or creating a session.
+        std::fs::create_dir(dir.join("ctl.token")).unwrap();
+        let error = Hub::run(temp.path(), false).unwrap_err();
+        assert!(error.to_string().contains("ctl.token"), "{error:#}");
+        assert!(!stale.exists());
+    }
 
     mod relay {
         use super::*;

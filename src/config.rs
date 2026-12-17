@@ -1503,6 +1503,15 @@ fn write_and_rename(
     Ok(())
 }
 
+/// Publish a staged file or restore a backup with the same Windows retry
+/// policy as an atomic config write.
+pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return rename_patiently(from, to, RENAME_PATIENCE).map_err(std::io::Error::other);
+    #[cfg(not(windows))]
+    fs::rename(from, to)
+}
+
 /// Moves `temp` over `path`, trying again for up to `patience` while Windows
 /// refuses because another program has one of the two open (see
 /// `RENAME_PATIENCE`). Any other failure is reported at once - including an

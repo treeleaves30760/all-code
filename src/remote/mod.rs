@@ -778,7 +778,7 @@ fn rotate_tokens(
     if !dir.try_exists()? {
         settings::ensure_run_dir(config_dir)?;
     }
-    let _rotating = FileLock::acquire(&dir.join("hub.rotate.lock"))?;
+    let _rotating = settings::lock_rotation(&dir)?;
     let owner =
         match FileLock::acquire_timeout(&dir.join("hub.owner.lock"), std::time::Duration::ZERO) {
             Ok(lock) => Some(lock),
@@ -1757,6 +1757,46 @@ mod tests {
     use super::*;
     use crate::remote::caps::{Confidence, SafetyRung};
     use crate::remote::permission::PermState;
+
+    #[test]
+    fn rotation_sweeps_only_direct_staging_directories() {
+        let _lock = settings::tests::lock();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = settings::ensure_run_dir(temp.path()).unwrap();
+        let stale = tempfile::Builder::new()
+            .prefix(".rotate-")
+            .tempdir_in(&dir)
+            .unwrap()
+            .keep();
+        fs::write(stale.join("operator.old"), "old").unwrap();
+        fs::write(stale.join("viewer.token"), "new").unwrap();
+        let keep = [
+            "other/.rotate-aB1cD2",
+            ".rotate-",
+            ".rotate-archive",
+            ".rotate-aB1cD2.saved",
+            "other.rotate-aB1cD2",
+        ];
+        for name in keep {
+            fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        fs::write(dir.join(".rotate-fIle01"), "ordinary file").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(dir.join("other"), dir.join(".rotate-LiNk01")).unwrap();
+            symlink(dir.join("other"), stale.join("nested")).unwrap();
+        }
+
+        rotate_tokens(temp.path(), ctl::connect, ctl::request_at).unwrap();
+        assert!(!stale.exists());
+        for name in keep {
+            assert!(dir.join(name).is_dir(), "{name}");
+        }
+        assert!(dir.join(".rotate-fIle01").is_file());
+        #[cfg(unix)]
+        assert!(dir.join(".rotate-LiNk01").is_symlink());
+    }
 
     #[test]
     fn a_refused_socket_is_stale_only_with_a_free_owner_lock() {
