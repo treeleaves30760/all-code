@@ -1,6 +1,6 @@
 # Roadmap
 
-The latest release is **3.9.0**. See the [changelog](CHANGELOG.md) for
+The latest release is **3.9.1**. See the [changelog](CHANGELOG.md) for
 user-facing changes since 3.0.0 and [Next](#next) for planned work.
 
 ## Release notes for work packages 16 to 21

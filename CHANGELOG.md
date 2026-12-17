@@ -5,6 +5,13 @@ release commits.
 
 ## [Unreleased]
 
+## [3.9.1] - 2026-12-18
+
+A security update; alc's own code is unchanged. Earlier releases were built
+with dependencies that now have published advisories, one of them in the
+library that verifies TLS certificates, so update. A running hub or session
+keeps the alc that started it: restart them afterwards.
+
 ### Security
 
 - alc is now built with patched releases of dependencies that have published
@@ -199,7 +206,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.9.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.9.1...HEAD
+[3.9.1]: https://github.com/treeleaves30760/all-code/compare/v3.9.0...v3.9.1
 [3.9.0]: https://github.com/treeleaves30760/all-code/compare/v3.8.1...v3.9.0
 [3.8.1]: https://github.com/treeleaves30760/all-code/compare/v3.8.0...v3.8.1
 [3.8.0]: https://github.com/treeleaves30760/all-code/compare/v3.7.0...v3.8.0
