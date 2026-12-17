@@ -5,6 +5,14 @@ release commits.
 
 ## [Unreleased]
 
+## [3.10.1] - 2026-12-18
+
+One fix, for anyone who uses `alc remote tunnel`: a tunnel no longer keeps
+running after the alc that started it has been stopped. If you have ended
+`alc remote tunnel` with `kill`, from a service manager or by closing its
+session on an earlier release, check for a leftover `cloudflared` or
+`tailscale serve` process and stop it.
+
 ### Fixed
 
 - A tunnel outlived the `alc remote tunnel` that started it. Ending alc with
@@ -264,7 +272,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.10.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.10.1...HEAD
+[3.10.1]: https://github.com/treeleaves30760/all-code/compare/v3.10.0...v3.10.1
 [3.10.0]: https://github.com/treeleaves30760/all-code/compare/v3.9.1...v3.10.0
 [3.9.1]: https://github.com/treeleaves30760/all-code/compare/v3.9.0...v3.9.1
 [3.9.0]: https://github.com/treeleaves30760/all-code/compare/v3.8.1...v3.9.0
