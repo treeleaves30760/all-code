@@ -288,8 +288,25 @@ the author.
 
 On a `v*` tag, [GitHub Actions](https://github.com/treeleaves30760/all-code/blob/main/.github/workflows/release.yml)
 builds with stable Rust and the locked dependencies, packages six archives,
-then publishes them and `checksums.txt` to GitHub Releases. The workflow
-produces no release signatures or software bill of materials (SBOM).
+then publishes them and `checksums.txt` to GitHub Releases. From 3.9.1 the
+workflow signs a GitHub build provenance attestation for each archive and
+for `checksums.txt` before it publishes them. It produces no software bill
+of materials (SBOM).
+
+For **3.9.1 and later releases**, use [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify)
+on the archive as downloaded, before extracting it:
+
+```sh
+gh attestation verify alc-linux-x86_64.tar.gz --repo treeleaves30760/all-code
+```
+
+It passes only for a file that this repository's release workflow built.
+`alc update` and the installers check the SHA-256 and the version. They do
+not check the attestation.
+
+Every pull request, and a weekly run, scans the locked dependencies against
+the [RustSec advisory database](https://rustsec.org/). A published
+vulnerability, unsound code or a yanked release fails the run.
 
 `alc update` looks up the latest release for this platform, checks the
 archive's SHA-256 and the extracted program's version, then publishes a
@@ -318,16 +335,20 @@ checksums and metadata together.
   commands or use the agent's own mode picker. A pseudo-terminal satisfies
   the terminal check for `alc confirm`.
 - A checksum from the same source as the archive cannot establish publisher
-  identity if both are replaced. Protect the install directory and independently
-  approve the artifacts you distribute.
+  identity if both are replaced. From 3.9.1, `gh attestation verify` ties an
+  archive to this repository's release workflow; alc does not run that check
+  for you. Protect the install directory and independently approve the
+  artifacts you distribute.
 
 ## Team hardening checklist
 
-- [ ] Run alc 3.9.0 or newer on every machine, and restart hubs and sessions
+- [ ] Run alc 3.9.1 or newer on every machine, and restart hubs and sessions
       started by an older release. Before 3.8.1 any local program could use a
       session's bridge port, and a rotated remote token kept working until its hub
       restarted. Before 3.9.0 an agent in a shell with a proxy configured, and no
       loopback entry in `NO_PROXY`, sent its requests for that bridge to the proxy.
+      Before 3.9.1 alc was built with dependencies that now have published
+      advisories, one of them in the library that verifies TLS certificates.
 - [ ] Give each engineer a separate OS account and private config directory.
       Restrict access to agent homes, caches, logs and backup copies.
 - [ ] Pin reviewed binaries and endpoints, including fallbacks. Inject only

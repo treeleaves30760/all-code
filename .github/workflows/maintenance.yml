@@ -9,6 +9,18 @@ permissions:
   contents: read
 
 jobs:
+  # The weekly run is the one that notices an advisory published against
+  # dependencies that have not changed. ci.yml runs the same scan on every
+  # pull request.
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit --deny unsound --deny yanked
+
   latest-codex-catalog:
     runs-on: ubuntu-latest
     steps:
