@@ -318,11 +318,8 @@ impl App {
             }
             RemoteRow::Ceiling => {
                 let rungs = SafetyRung::ALL;
-                let current = settings
-                    .max_permission
-                    .parse::<SafetyRung>()
-                    .unwrap_or(SafetyRung::AutoEdit);
-                let at = rungs.iter().position(|rung| *rung == current).unwrap_or(2);
+                let current = settings.ceiling();
+                let at = rungs.iter().position(|rung| *rung == current).unwrap_or(0);
                 let next = if backwards {
                     (at + rungs.len() - 1) % rungs.len()
                 } else {
@@ -1156,8 +1153,8 @@ fn draw_remote(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
                     ),
                     RemoteRow::Ceiling => (
                         "permission ceiling",
-                        settings.max_permission.clone(),
-                        "Loosest mode the page can reach without `alc confirm`.",
+                        settings.ceiling_label(),
+                        "Higher requests in the page's mode control need `alc confirm`.",
                     ),
                 };
                 Row::new([Cell::from(name), Cell::from(value), Cell::from(note)])

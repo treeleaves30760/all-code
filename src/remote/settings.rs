@@ -11,8 +11,7 @@
 //! The tokens stay out of `credentials.toml` for a different reason. They are
 //! not user-entered API keys but per-machine session material that
 //! `Secrets::rotate` is expected to throw away, so they live one directory
-//! down in `run/`, where deleting the whole directory is a safe thing for a
-//! user to do when a token has leaked.
+//! down in `run/`. Deleting files cannot revoke credentials in a live hub.
 
 use std::env;
 use std::fs;
@@ -23,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::atomic_write;
+use crate::remote::caps::SafetyRung;
 use crate::runtime::{self, RuntimeScope};
 
 /// 32 bytes is the width every token in this feature is minted at: below a
@@ -32,7 +32,7 @@ const TOKEN_BYTES: usize = 32;
 
 /// Environment name and file name for each credential, in `ctl`, `operator`,
 /// `viewer` order. Kept as one table so the three roles cannot drift apart.
-const ROLES: [(&str, &str); 3] = [
+pub(super) const ROLES: [(&str, &str); 3] = [
     ("ALC_REMOTE_CTL", "ctl.token"),
     ("ALC_REMOTE_OPERATOR", "operator.token"),
     ("ALC_REMOTE_VIEWER", "viewer.token"),
@@ -135,9 +135,8 @@ pub(crate) struct RemoteSettings {
     /// mode. It costs a round trip through the PTY, so an agent that reacts
     /// badly to one can have it turned off without losing the mirror.
     pub mode_probe: bool,
-    /// The loosest permission rung a browser may reach on its own. Anything
-    /// past this needs `alc confirm` typed at a terminal on this machine, so
-    /// a stolen link cannot quietly take a session's brakes off.
+    /// The mode control requires confirmation above this rung. Operator
+    /// keystrokes still go directly to the agent.
     pub max_permission: String,
 }
 
@@ -172,6 +171,21 @@ pub(crate) fn normalize_host_entry(entry: &str) -> Result<String> {
 }
 
 impl RemoteSettings {
+    /// An omitted field gets the documented default during deserialization.
+    /// An explicit value we cannot interpret grants the least authority.
+    pub(crate) fn ceiling(&self) -> SafetyRung {
+        self.max_permission.parse().unwrap_or(SafetyRung::Plan)
+    }
+
+    pub(crate) fn ceiling_label(&self) -> String {
+        let rung = self.ceiling();
+        if self.max_permission.eq_ignore_ascii_case(rung.as_str()) {
+            rung.to_string()
+        } else {
+            format!("{rung} (invalid max_permission {:?})", self.max_permission)
+        }
+    }
+
     /// Reads `<config_dir>/remote.toml`, returning defaults when absent.
     ///
     /// A malformed file is an error naming the path and is never silently
@@ -180,7 +194,7 @@ impl RemoteSettings {
     /// says something other than what the user believes it says.
     pub(crate) fn load(config_dir: &Path) -> Result<Self> {
         let path = Self::path(config_dir);
-        if !path.exists() {
+        if !path.try_exists()? {
             return Ok(Self::default());
         }
         let text = fs::read_to_string(&path)
@@ -221,10 +235,6 @@ impl RemoteSettings {
 /// that handing a colleague the viewer link cannot be escalated by editing it:
 /// a browser only ever learns the token it was given.
 #[derive(Clone)]
-#[allow(
-    dead_code,
-    reason = "`ctl` gates process creation over the hub's control socket, next milestone"
-)]
 pub(crate) struct Secrets {
     /// The local control channel, used by alc's own processes.
     pub ctl: String,
@@ -294,19 +304,47 @@ impl Secrets {
         Ok(secrets)
     }
 
-    /// Mints and stores three fresh tokens, invalidating every link and every
-    /// browser tab already holding an old one.
-    pub(crate) fn rotate(config_dir: &Path) -> Result<Self> {
-        let dir = ensure_run_dir(config_dir)?;
-        for (_, file_name) in ROLES {
-            let token = generate_token()?;
-            atomic_write(&dir.join(file_name), token.as_bytes(), true)?;
+    /// Both the invoking shell and a running hub can have overrides. Neither
+    /// can change the other's environment by replacing a file.
+    pub(crate) fn require_file_tokens() -> Result<()> {
+        for (name, _) in ROLES {
+            if env::var(name).is_ok_and(|value| !value.trim().is_empty()) {
+                bail!(
+                    "{name} pins a remote-control token. No tokens were rotated. Unset the override \
+                     in the CLI and restart any hub using it without the override, then rotate again"
+                );
+            }
         }
-        // Re-read instead of returning what was just written: an environment
-        // override still outranks the file, and a caller who rotated while one
-        // was exported has to be told the token the server will really accept,
-        // not the one that landed in the file it will ignore.
-        Self::load_or_create(config_dir)
+        Ok(())
+    }
+
+    /// Offline rotation, while the caller holds the runtime's owner lock.
+    pub(crate) fn rotate(config_dir: &Path) -> Result<Self> {
+        Self::rotate_with(config_dir, |from, to| fs::rename(from, to), |_, _| {})
+    }
+
+    /// A hub must adopt any new page tokens left on disk if undo also
+    /// fails. Control is published last, so an error never locks out the CLI.
+    pub(super) fn rotate_with(
+        config_dir: &Path,
+        rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+        on_partial: impl FnOnce(String, Option<String>),
+    ) -> Result<Self> {
+        Self::require_file_tokens()?;
+        let dir = ensure_run_dir(config_dir)?;
+        let ctl = generate_token()?;
+        let (operator, viewer) = publish_tokens(&dir, Some(&ctl), rename, on_partial)?;
+        Ok(Self {
+            ctl,
+            operator,
+            viewer,
+        })
+    }
+
+    /// Leave control usable for stopping a hub that cannot rotate live.
+    pub(crate) fn rotate_pages(dir: &Path) -> Result<()> {
+        publish_tokens(dir, None, |from, to| fs::rename(from, to), |_, _| {})?;
+        Ok(())
     }
 
     /// Management authenticates only the local control channel. Browser role
@@ -337,6 +375,75 @@ impl Secrets {
     pub(crate) fn run_dir(config_dir: &Path) -> PathBuf {
         runtime::run_dir(config_dir)
     }
+}
+
+/// Stage all bytes and preserve the old files before the first rename.
+/// Hard links keep rollback independent of available space and never leave
+/// a missing token for a concurrent load_or_create to mint again.
+fn publish_tokens(
+    dir: &Path,
+    ctl: Option<&str>,
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    on_partial: impl FnOnce(String, Option<String>),
+) -> Result<(String, String)> {
+    let operator = generate_token()?;
+    let viewer = generate_token()?;
+    let stage = tempfile::Builder::new()
+        .prefix(".rotate-")
+        .tempdir_in(dir)?;
+    let mut files = Vec::new();
+    for (name, value) in [
+        (ROLES[1].1, operator.as_str()),
+        (ROLES[2].1, viewer.as_str()),
+    ]
+    .into_iter()
+    .chain(ctl.map(|value| (ROLES[0].1, value)))
+    {
+        let target = dir.join(name);
+        let staged = stage.path().join(name);
+        atomic_write(&staged, value.as_bytes(), true)
+            .with_context(|| format!("could not stage {name}"))?;
+        let backup = match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_file() => {
+                let backup = staged.with_extension("old");
+                fs::hard_link(&target, &backup)
+                    .with_context(|| format!("could not back up {name}"))?;
+                Some(backup)
+            }
+            Ok(_) => bail!("cannot rotate {name}: expected a regular file"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error).with_context(|| format!("could not inspect {name}")),
+        };
+        files.push((name, target, staged, backup));
+    }
+    for (index, (name, target, staged, _)) in files.iter().enumerate() {
+        let Err(error) = rename(staged, target) else {
+            continue;
+        };
+        // Stop at the first failed undo. The remaining new files form a
+        // prefix: operator alone, or both page tokens. Never mix an old
+        // operator link with a newly published viewer token.
+        for (i, (prior, path, _, backup)) in files[..index].iter().enumerate().rev() {
+            let restore = match backup {
+                Some(old) => rename(old, path),
+                None => fs::remove_file(path),
+            };
+            if let Err(undo) = restore {
+                let unchanged = match (i, ctl.is_some()) {
+                    (0, true) => "viewer.token and ctl.token",
+                    (0, false) => "viewer.token",
+                    _ => "ctl.token",
+                };
+                on_partial(operator, (i == 1).then_some(viewer));
+                bail!(
+                    "could not publish {name} ({error}). Rollback failed for {prior} ({undo}). \
+                     {unchanged} did not rotate. Fix the file error and rotate again"
+                );
+            }
+        }
+        bail!("could not publish {name} ({error}). No tokens were rotated");
+    }
+    Ok((operator, viewer))
 }
 
 /// An override keeps its historical value in Legacy. A generation derives a
@@ -469,7 +576,7 @@ pub(crate) fn create_token(path: &Path) -> Result<String> {
 }
 
 /// Creates `<config_dir>/run`, owner-only.
-fn ensure_run_dir(config_dir: &Path) -> Result<PathBuf> {
+pub(super) fn ensure_run_dir(config_dir: &Path) -> Result<PathBuf> {
     runtime::claim_namespace(config_dir)?;
     let dir = Secrets::run_dir(config_dir);
     restricted_dir(&dir)?;
@@ -516,7 +623,7 @@ fn base64url(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     use std::sync::{Mutex, PoisonError};
@@ -526,7 +633,7 @@ mod tests {
     /// override — cargo runs them on threads of one process.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    pub(super) fn lock() -> std::sync::MutexGuard<'static, ()> {
+    pub(in crate::remote) fn lock() -> std::sync::MutexGuard<'static, ()> {
         ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -534,6 +641,23 @@ mod tests {
         token
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    }
+
+    #[test]
+    fn only_an_absent_ceiling_gets_the_default() {
+        for (value, expected) in [
+            (None, SafetyRung::AutoEdit),
+            (Some("auto"), SafetyRung::Auto),
+            (Some("ASK"), SafetyRung::Ask),
+            (Some(""), SafetyRung::Plan),
+            (Some("autoedit"), SafetyRung::Plan),
+        ] {
+            let mut settings = RemoteSettings::default();
+            if let Some(value) = value {
+                settings.max_permission = value.to_owned();
+            }
+            assert_eq!(settings.ceiling(), expected);
+        }
     }
 
     #[test]

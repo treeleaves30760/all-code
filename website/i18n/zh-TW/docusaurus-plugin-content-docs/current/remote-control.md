@@ -135,6 +135,12 @@ alc remote web install someone/alc-mod-standup   # arrives off; read it, then:
 alc remote web enable standup
 ```
 
+安裝程式會先把整包檔案放在暫存目錄，儲存停用清單後，才讓頁面看得到新 mod。
+如果安裝失敗，會移除這次新增的檔案，並還原用 `--force` 取代的檔案。
+安裝位置已有符號連結時，即使連結指向的檔案或目錄不存在，也必須加上 `--force`。
+這樣只會取代連結本身，不會更動它指向的檔案或目錄。
+只有在你已經信任這些程式碼時，才加上 `--enable`。
+
 `alc remote web` 會印出這個資料夾。做出一個 mod 最快的方法，是請你正在跑的 agent
 來做 ——「設定」的「Mods」區塊有一段可以複製的提示，開頭是「Read …/AGENTS.md, then
 make me an alc page mod that」。或者複製一個範例：
@@ -202,26 +208,26 @@ alc remote tunnel cloudflare     # 或是公開的 quick tunnel，在哪裡都�
   open  https://quiet-river-blue-lamp.trycloudflare.com/#k=…
   （這個連結的 QR code）
   this link is on the public internet: anyone who has it can type into your sessions,
-  with your permissions on this machine. Keep it to yourself; `alc remote token --rotate` revokes it.
+  with your permissions on this machine. Keep it to yourself.
+  to replace this link, run `alc --runtime 3ab45de67890 remote token --rotate` and check the result.
   ctrl-c closes the tunnel; your sessions keep running.
 ```
 
 - 需要先裝好 `cloudflared` 或 `tailscale`；缺哪一個，alc 會告訴你怎麼裝。
   沒有 hub 在跑就會啟動一個；同時有不只一個 runtime 的 hub 在跑時，用
   `--runtime <id|legacy>` 指定要哪一個。
-- tunnel 在跑的期間，hub 只多回應這條 tunnel 的那一個主機名稱，其他一概不認：
-  不會加萬用字元，不會寫進 `remote.toml`，而且指令一結束 —— 不論是 Ctrl-C、
-  關掉終端機還是被 kill —— 這個名字就跟著消失。執行中的 hub 不用重啟就能認得
-  這個名字；舊版 alc 啟動的 hub 做不到，這時指令會拒絕並說明該怎麼做，而不是
-  給你一條只會回「forbidden」的連結。
+- tunnel 只會把自己的完整主機名稱暫時加進 hub 的允許清單，不加萬用字元，
+  也不寫入 `remote.toml`。關閉後，其他 tunnel 或原有的設定仍可能允許這個名稱。
+  如果 hub 版本太舊，無法暫時加入主機名稱，指令會拒絕執行。
 - **Tailscale** 跑的是 `tailscale serve`：只有你 tailnet 裡的裝置連得到，走
   HTTPS，中間沒有第三方。第一次執行時它可能會要你在 tailnet 上啟用 HTTPS；
   alc 會把它的訊息原樣轉給你看。
 - **Cloudflare** 跑的是 quick tunnel：在哪裡都連得到，行動網路也行，主機名稱
-  每次執行都隨機換新。TLS 由 Cloudflare 終結，quick tunnel 也沒有可用性保證；
+  每次執行都隨機換新。TLS 連線由 Cloudflare 終止，quick tunnel 也沒有可用性保證；
   要長期使用，請自己跑具名 tunnel、在前面加上 Access，再自行允許它的名字。
-- token 只會印在你的終端機上。它不會交給 tunnel 程式、不會寫進任何 log，而帶著
-  它的 fragment 也從不送到伺服器 —— 但你給誰看了連結或 QR code，誰就能打字。
+- alc 會在終端機印出連結，並從 tunnel 程式的環境中移除指定遠端 token 的變數。
+  瀏覽器開啟頁面後會把 token 送給 hub。負責終止 TLS 連線的服務看得到這段流量。
+  任何拿到 operator 連結或 QR code 的人都能打字。
 
 **你自己的 Wi-Fi** —— 什麼都不必裝，但走的是純 HTTP，token 會以明文穿過網路。
 在家沒問題；在咖啡廳的 Wi-Fi 上請改用 tunnel。頁面上的語音輸入也需要 HTTPS，
@@ -231,8 +237,9 @@ alc remote tunnel cloudflare     # 或是公開的 quick tunnel，在哪裡都�
 alc --share --bind-lan claude
 ```
 
-已經在跑的 hub 會維持它啟動時的綁定；如果它綁在 loopback 上，`--bind-lan` 會
-直接說這次沒有套用，而不是印出一條連不上的區網連結。
+啟動新 hub 時，只要加上 `--bind-lan` 或在 `remote.toml` 設定 `bind = "lan"`，
+區域網路上的裝置就能連線。執行中的 hub 會沿用啟動時綁定的位址。
+如果它只綁定 loopback，`--bind-lan` 會說明這次沒有套用。
 
 **QR code** —— 只要 alc 在終端機上印出一條別的裝置開得了的連結（區網位址或
 tunnel 的名字），就會在下面畫出它的 QR code，寬約 43 欄。loopback 連結不會有
@@ -278,7 +285,7 @@ alc remote status                           # what it answers to now
 agent 一畫出自己的介面，那個連結就捲走了。
 
 ```sh
-alc remote url        # 選定 runtime 的連結
+alc remote url        # 列出 alc 找到的各個 hub 的連結
 alc remote qr         # 同上，手機連得到的每條連結都附上 QR code
 alc sessions          # 所有 owner、各自的連結與 session
 ```
@@ -291,8 +298,34 @@ claude-7QK2M9XB4T      claude   running   ask        ~/src/all-code
 codex-68B8XMJ6F5       codex    running   plan       ~/src/api
 ```
 
-每一個允許的名字各有一行。`alc remote token --rotate` 讓選定 runtime 的連結
-失效，不會讓其他 owner 的所有連結一起失效。
+用 `--runtime <id|legacy>` 可以指定單一 owner。沒有指定時，`remote url` 和
+`remote qr` 會列出找得到的 hub。含萬用字元的規則沒有對應的單一連結。
+
+### 更換連結
+
+`alc remote token --rotate` 只會更換目前 runtime 的 token。要指定其他 hub，
+請使用 `alc sessions` 列出的 runtime，例如 `alc --runtime legacy remote token --rotate`。
+請先查看執行結果，確認舊連結是否已經失效。
+
+- 成功時結束代碼為 0。執行中的 hub 會立即拒絕舊的控制、operator 和 viewer token，
+  並中斷已開啟的網頁連線。原本的 session、已連上的終端機和其他 runtime 都會繼續運作。
+  用 `alc remote url` 或 `alc remote qr` 取得新連結。沒有 hub 在跑時，alc 會更換儲存的 token。
+- 更換控制用的 token 後，hub 會拒絕用舊 token 送出的新請求。
+  **已連線的終端機仍可透過原本的連線收發資料。** 要中斷這些連線，請停止該 hub。
+  如果還有 session 在執行，`alc --runtime <id|legacy> hub stop --drain` 也會一併結束這些 session。
+- 如果寫入 token 失敗，alc 會還原原本的檔案，結束代碼為 1。若還原也失敗，
+  錯誤訊息會列出哪些 token 沒有更換。執行中的 hub 會採用已寫入的新網頁 token，
+  中斷網頁連線，並停用未能更換的 viewer token。請先修正檔案問題，再次更換 token 後才重新啟動 hub。
+- 如果 hub 版本太舊或連不上，alc 會顯示警告，結束代碼為 1。
+  **hub 重新啟動前，舊連結仍然有效。** alc 只更換兩個網頁用的 token 檔，
+  保留控制用的 token，讓你仍能停止 hub。等 session 結束後，停止該 runtime 的 hub，
+  再用該 runtime 的執行檔更換一次 token，然後重新啟動。依新檔案產生的連結
+  要等 hub 重新啟動後才能使用。
+- `ALC_REMOTE_CTL`、`ALC_REMOTE_OPERATOR` 和 `ALC_REMOTE_VIEWER` 的優先順序高於
+  token 檔。若有用這些環境變數指定 token，alc 會拒絕更換。請先取消設定，並重新啟動
+  繼承這些變數的 hub，再更換 token。如果無法確認執行中的 hub 已完成更換，
+  請視舊 token 為仍然有效。alc 啟動共享 session 的 agent 或 tunnel 程式時，
+  會從它們的環境中移除這三個變數。
 
 ## 預設就分享
 
@@ -310,10 +343,11 @@ alc --no-share claude        # opt one launch out
 
 一個能對 coding agent 打字的網頁，等於是在你的機器上遠端執行程式碼。
 
-- **fragment 就是憑證。** 拿到 `#k=…` 那一段的人就能打字。fragment 永遠不會
-  送到伺服器，所以它不會留在存取紀錄和 proxy 裡，但它會進到你的剪貼簿。
-  請把它當成密碼看待。
-- **Host 與 Origin 都會檢查**，連 port 都算，而 token 是以固定時間比對的。
+- **fragment 就是憑證。** 拿到 operator 連結裡 `#k=…` 那一段的人就能打字。
+  viewer token 只提供唯讀權限。瀏覽器送出第一個 HTTP 請求時不會帶上 fragment。
+  複製連結時，請把它當成密碼看待。
+- **Host 與 Origin 都會比對同一份允許清單。** 完整名稱有指定 port 時也會比對 port。
+  萬用字元規則允許子網域使用任何 port。
 - **分享出去的 session 就是分享螢幕。** alc 會遮蔽它自己放進環境裡的 API
   key，每一個畫面都遮，包括你自己的終端機（用了 `--mux` 時，除了你自己的終端機
   以外的畫面都遮，見下文）。agent 一次完整印出的金鑰，不管畫面怎麼折行都認得出來；
@@ -368,18 +402,30 @@ Shift+Tab 或打 `/mode` 指令（在 `--mux` 下根本不經過 alc）都會在
 目前的模式。模型也一樣：Claude Code 或 Codex
 在畫面上說 `/model` 已經切換時，頁面標題和工作階段清單不必重新整理就會顯示新模型。
 
-`remote.toml` 裡的 `max_permission`（預設 `auto-edit`）是頁面自己能達到的
-最寬鬆模式。收緊永遠不必問人；比它更寬鬆的，一律換來一張票：
+hub 啟動時會讀取 `remote.toml` 的 `max_permission`。省略這個設定時，
+預設採用 `auto-edit`。填入無效的名稱時，會改用最嚴格的 **`plan`**。
+`alc remote status`、`alc remote --dry-run` 和 `alc doctor` 會顯示無效的設定值
+和實際採用的層級。`alc doctor` 也會列出這項問題，結束代碼為 1。
+設定變更後，需要重新啟動 hub 才會生效。
+
+每次用網頁的權限控制項要求超過上限的層級，或要求 alc 標記為提升權限的模式，
+都會拿到一張確認用的 ticket。
 
 ```text
 $ alc confirm 7QK2M9XB4T
-granted: auto
+granted: auto for qwen-68B8XMJ6F5
 the page can apply it once, within the next minute.
 ```
 
-`alc confirm` 沒有終端機就拒絕執行，所以這個確認來自坐在機器前面的人，
-而不是握有連結的人。超過上限的每一級，每一次都要重新放行，因為 alc 對
-「現在是哪個模式」的認知是一種相信，不是事實。
+請在五分鐘內，於該 session 所屬的 runtime 執行 `alc confirm`。確認後一分鐘內，
+網頁只能針對同一個 session、同一個層級套用一次。即使同時送出多個請求，
+也只有一個能成功。舊版 hub 發出的 ticket 只記錄層級，CLI 確認時會顯示警告。
+請升級並重新啟動 hub，讓授權綁定 session，並確保同時送出的請求只有一個能成功。
+新版 hub 會拒絕未綁定 session 的授權。
+
+**上限只適用於網頁的權限控制項。** operator 仍能直接輸入按鍵、循環切換模式，
+或使用 agent 自己的選單。`alc confirm` 要求從終端機輸入，虛擬終端機也符合條件。
+只需要觀看的人，請給他 viewer 連結。
 
 ## session 與 hub
 
@@ -414,8 +460,9 @@ id 長得像 `claude-7QK2M9XB4T`；任何不會有歧義的前綴，或者只寫
 
 每一次啟動都帶著提出要求的 shell 的工作目錄與環境。Hub 若被直接砍掉，agent
 可能繼續 detached 執行；替代 host 先取得 owner lock，再只清理自己的命名空間，
-不碰另一個世代的 session。它不留 log 檔；hub 起不來的時候，用
-`alc hub start --foreground` 看它說什麼。
+不碰另一個世代的 session。每個 runtime 都有一個僅限本人存取的執行目錄，
+hub 的診斷紀錄 `hub.log` 就存放在這裡。
+hub 無法啟動時，可以用 `alc hub start --foreground` 查看錯誤訊息。
 
 ## 尺寸歸誰管
 
@@ -549,17 +596,18 @@ alc confirm <ticket>
 
 ## 設定
 
-`remote.toml` 就放在 `config.toml` 旁邊；`alc remote status` 會印出它的路徑。
+`remote.toml` 就放在 `config.toml` 旁邊。`alc remote status` 會印出它的路徑。
+明確指定 `--config-dir` 時，即使找不到預設目錄也能使用。
 它之所以是獨立的一個檔案，是因為 `config.toml` 會拒絕它不認得的鍵。
 
 | 鍵 | 預設 | 作用 |
 | --- | --- | --- |
-| `enabled` | `true` | 總開關。`alc remote off` 設的就是這個。 |
+| `enabled` | `true` | `alc remote off` 會停止接受新的分享和 tunnel。現有的 session 和連結仍可使用。 |
 | `auto_share` | `false` | 不寫 `--share` 也分享每一個 session。 |
 | `bind` | `"loopback"` | `loopback` 或 `lan`。 |
 | `port` | `8787` | `0` 表示隨機挑一個 port；被佔用時會自動換一個。 |
 | `allowed_hosts` | `[]` | 除了這台機器自己的名字，還要回應哪些名字。 |
-| `max_permission` | `"auto-edit"` | 頁面自己能達到的最寬鬆模式。 |
+| `max_permission` | `"auto-edit"` | 網頁權限控制項的確認門檻。名稱無效時採用 `plan`。 |
 | `scrollback_bytes` | `1048576` | 重新連上的觀看者能往回補多少內容。 |
 | `max_connections` | `64` | 同時服務的連線數。頁面的工作階段清單連線另外計算，上限相同。 |
 
@@ -582,9 +630,7 @@ session。你還是可以用 `--permission` 指名層級，alc 就會照文件�
 除外，它根本沒有權限模型可設。session 跑著的時候頁面可以改層級，但有一個上限 ——
 預設是 `auto-edit`，在 `alc config` 的 **Sharing & remote** 畫面裡設定。
 
-超過上限時，`alc confirm` 會印出 `granted: <rung>`，接下來一分鐘內頁面可以套用這
-一次變更。沒被兌現的 ticket 五分鐘後過期 —— 而 `alc confirm` 在沒有控制終端機的
-情況下會拒絕執行，所以 agent 沒辦法自己兌現自己的 ticket。
+確認的期限和上限適用的範圍，請見[權限模式](#權限模式)。
 
 alc 為每個 agent 都記下：旗標有沒有拿真正的 `--help` 驗證過、模式到底能不能在
 session 中途改（Kimi 和 agy 只能重啟換；Pi 沒有權限模型，也沒有沙箱），以及目前的

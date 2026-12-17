@@ -20,13 +20,13 @@
 //!
 //! # The escalation gate
 //!
-//! Tightening is always free, from any viewer. Loosening past the configured
-//! ceiling is not something a stolen link should be able to do, so it needs a
+//! Only operators can use the mode control. A target above the configured
+//! ceiling or marked as an escalation by the agent table needs a
 //! confirmation typed at a terminal on the host itself: `alc confirm
 //! <ticket>`. The ticket lives in the 0700 run directory, which only the
 //! machine's owner can write to, and `alc confirm` additionally refuses to
-//! run without a controlling terminal - so a ticket cannot be redeemed by
-//! the agent piping a command into a shell.
+//! run with redirected stdin. This check does not identify a human or
+//! constrain raw keystrokes sent through an operator link.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -177,10 +177,8 @@ pub(crate) fn after_reading(
 
 /// Carries out a mode change on a running session.
 ///
-/// `ceiling` is the loosest rung a browser may reach without a confirmation
-/// at the host terminal. Tightening is never gated - making a session safer
-/// is something an operator should be able to do without ceremony - and
-/// every rung past the ceiling is gated every time, not only the first.
+/// The mode control requires confirmation for every target past `ceiling`
+/// and for modes marked as escalations, regardless of the current mode.
 pub(crate) fn apply(
     session: &Session,
     rung: SafetyRung,
@@ -207,14 +205,13 @@ pub(crate) fn apply(
     // not a loosening, it is already there" is a belief, not a fact. A
     // browser that could get alc to believe a session was already loose
     // would then reach that rung for free. Asking about the destination
-    // instead needs no belief at all, and tightening stays free because
-    // every strict rung sits at or below the ceiling.
+    // instead needs no belief at all.
     if rung > ceiling || mode.escalation {
         match granted {
-            Some(ticket) if gate.redeem(ticket, rung)? => {}
+            Some(ticket) if gate.redeem(ticket, session.id(), rung)? => {}
             _ => {
                 return Ok(Applied::NeedsConfirmation {
-                    ticket: gate.mint(rung)?,
+                    ticket: gate.mint(session.id(), rung)?,
                     rung,
                 });
             }
@@ -414,16 +411,26 @@ impl EscalationGate {
         Ok(Self { dir })
     }
 
-    pub(crate) fn mint(&self, rung: SafetyRung) -> Result<String> {
+    pub(crate) fn mint(&self, session: &str, rung: SafetyRung) -> Result<String> {
         self.sweep();
         let ticket = short_ticket()?;
-        crate::config::atomic_write(&self.request_path(&ticket), rung.as_str().as_bytes(), true)?;
+        // Keep both rung files readable by older alc. The runtime owns this
+        // directory and the full, immutable session id includes the agent.
+        // Publish the binding first so an older confirm can grant safely.
+        let target = self.target_path(&ticket);
+        crate::config::atomic_write(&target, session.as_bytes(), true)?;
+        if let Err(error) =
+            crate::config::atomic_write(&self.request_path(&ticket), rung.as_str().as_bytes(), true)
+        {
+            let _ = fs::remove_file(target);
+            return Err(error);
+        }
         Ok(ticket)
     }
 
     /// What `alc confirm` grants. Refuses a ticket that was never minted or
     /// has expired, so a guessed one does nothing.
-    pub(crate) fn grant(&self, ticket: &str) -> Result<SafetyRung> {
+    pub(crate) fn grant(&self, ticket: &str) -> Result<(SafetyRung, Option<String>)> {
         validate_ticket(ticket)?;
         let request = self.request_path(ticket);
         let rung: SafetyRung = fs::read_to_string(&request)
@@ -432,28 +439,44 @@ impl EscalationGate {
             .parse()?;
         if age(&request)? > TICKET_LIFETIME {
             let _ = fs::remove_file(&request);
+            let _ = fs::remove_file(self.target_path(ticket));
             bail!("that request has expired; ask for the change again");
         }
+        let session = match fs::read_to_string(self.target_path(ticket)) {
+            Ok(id) => Some(id),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        fs::remove_file(request)?;
         crate::config::atomic_write(&self.grant_path(ticket), rung.as_str().as_bytes(), true)?;
-        Ok(rung)
+        Ok((rung, session))
     }
 
-    /// Consumes a grant. Single use: both files go whether or not the rung
-    /// matched, so a grant for one change cannot be replayed for another.
-    pub(crate) fn redeem(&self, ticket: &str, rung: SafetyRung) -> Result<bool> {
+    /// A failed target check consumes the grant too. No binding means no
+    /// authority, including a rung-only grant left over from an older hub.
+    pub(crate) fn redeem(&self, ticket: &str, session: &str, rung: SafetyRung) -> Result<bool> {
         if validate_ticket(ticket).is_err() {
             return Ok(false);
         }
         let grant = self.grant_path(ticket);
-        let Ok(recorded) = fs::read_to_string(&grant) else {
+        if !grant.try_exists()? {
             return Ok(false);
-        };
-        let fresh = age(&grant)
-            .map(|age| age <= GRANT_LIFETIME)
-            .unwrap_or(false);
+        }
+        // Only the winner of the rename may read the target and act. Even
+        // a concurrent old CLI writing the grant again cannot reissue it.
+        let claimed = self.dir.join(format!("{ticket}.claimed"));
+        match fs::rename(self.target_path(ticket), &claimed) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+        let valid = age(&grant).is_ok_and(|age| age <= GRANT_LIFETIME)
+            && fs::read_to_string(&claimed).is_ok_and(|id| id == session)
+            && fs::read_to_string(&grant).is_ok_and(|recorded| recorded.trim() == rung.as_str());
+        let _ = fs::remove_file(claimed);
         let _ = fs::remove_file(&grant);
         let _ = fs::remove_file(self.request_path(ticket));
-        Ok(fresh && recorded.trim() == rung.as_str())
+        Ok(valid)
     }
 
     /// Removes tickets nobody redeemed, so the directory does not accumulate
@@ -463,7 +486,8 @@ impl EscalationGate {
             return;
         };
         for entry in entries.flatten() {
-            if age(&entry.path()).is_ok_and(|age| age > TICKET_LIFETIME) {
+            // A confirmation in the last second still has a full minute.
+            if age(&entry.path()).is_ok_and(|age| age > TICKET_LIFETIME + GRANT_LIFETIME) {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -471,6 +495,10 @@ impl EscalationGate {
 
     fn request_path(&self, ticket: &str) -> PathBuf {
         self.dir.join(format!("{ticket}.request"))
+    }
+
+    fn target_path(&self, ticket: &str) -> PathBuf {
+        self.dir.join(format!("{ticket}.target"))
     }
 
     fn grant_path(&self, ticket: &str) -> PathBuf {
@@ -518,13 +546,101 @@ mod tests {
     }
 
     #[test]
+    fn an_expired_request_removes_its_session_binding_too() {
+        let (_temp, gate) = gate();
+        let ticket = gate.mint("claude-A", SafetyRung::Full).unwrap();
+        let request = gate.request_path(&ticket);
+        fs::File::options()
+            .write(true)
+            .open(&request)
+            .unwrap()
+            .set_modified(SystemTime::now() - TICKET_LIFETIME - Duration::from_secs(5))
+            .unwrap();
+        assert!(
+            gate.grant(&ticket)
+                .unwrap_err()
+                .to_string()
+                .contains("expired")
+        );
+        assert!(!request.exists());
+        assert!(!gate.target_path(&ticket).exists());
+        assert!(!gate.grant_path(&ticket).exists());
+    }
+
+    #[test]
+    fn an_unbound_grant_from_an_old_hub_is_not_authority_for_any_session() {
+        let (_temp, gate) = gate();
+        fs::write(gate.grant_path("ABCDEFGHIJ"), "full").unwrap();
+        assert!(
+            !gate
+                .redeem("ABCDEFGHIJ", "claude-A", SafetyRung::Full)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn concurrent_redemptions_have_one_winner() {
+        let (_temp, gate) = gate();
+        for _ in 0..16 {
+            let ticket = gate.mint("claude-A", SafetyRung::Full).unwrap();
+            gate.grant(&ticket).unwrap();
+            let ready = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                let attempts: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            ready.wait();
+                            gate.redeem(&ticket, "claude-A", SafetyRung::Full).unwrap()
+                        })
+                    })
+                    .collect();
+                let winners = attempts
+                    .into_iter()
+                    .map(|attempt| attempt.join().unwrap())
+                    .filter(|won| *won)
+                    .count();
+                assert_eq!(winners, 1);
+            });
+        }
+    }
+
+    #[test]
+    fn a_grant_cannot_be_spent_on_a_different_session_at_the_same_rung() {
+        let (_temp, gate) = gate();
+        let ticket = gate.mint("claude-A", SafetyRung::Full).unwrap();
+        gate.grant(&ticket).unwrap();
+        assert!(!gate.redeem(&ticket, "claude-B", SafetyRung::Full).unwrap());
+        assert!(!gate.redeem(&ticket, "claude-A", SafetyRung::Full).unwrap());
+    }
+
+    #[test]
+    fn older_confirm_and_older_hub_keep_their_rung_only_files() {
+        let (_temp, gate) = gate();
+        let ticket = gate.mint("claude-A", SafetyRung::Full).unwrap();
+        assert_eq!(
+            fs::read_to_string(gate.request_path(&ticket)).unwrap(),
+            "full"
+        );
+        fs::write(gate.grant_path(&ticket), "full").unwrap();
+        assert!(gate.redeem(&ticket, "claude-A", SafetyRung::Full).unwrap());
+
+        let old = "ABCDEFGHIJ";
+        fs::write(gate.request_path(old), "auto").unwrap();
+        assert_eq!(gate.grant(old).unwrap(), (SafetyRung::Auto, None));
+        assert_eq!(fs::read_to_string(gate.grant_path(old)).unwrap(), "auto");
+    }
+
+    #[test]
     fn a_ticket_is_only_good_once() {
         let (_temp, gate) = gate();
-        let ticket = gate.mint(SafetyRung::Full).unwrap();
-        assert_eq!(gate.grant(&ticket).unwrap(), SafetyRung::Full);
-        assert!(gate.redeem(&ticket, SafetyRung::Full).unwrap());
+        let ticket = gate.mint("claude-A", SafetyRung::Full).unwrap();
+        assert_eq!(
+            gate.grant(&ticket).unwrap(),
+            (SafetyRung::Full, Some("claude-A".to_owned()))
+        );
+        assert!(gate.redeem(&ticket, "claude-A", SafetyRung::Full).unwrap());
         assert!(
-            !gate.redeem(&ticket, SafetyRung::Full).unwrap(),
+            !gate.redeem(&ticket, "claude-A", SafetyRung::Full).unwrap(),
             "a redeemed ticket was accepted a second time"
         );
     }
@@ -532,16 +648,20 @@ mod tests {
     #[test]
     fn a_grant_for_one_rung_cannot_be_spent_on_a_looser_one() {
         let (_temp, gate) = gate();
-        let ticket = gate.mint(SafetyRung::Auto).unwrap();
+        let ticket = gate.mint("claude-A", SafetyRung::Auto).unwrap();
         gate.grant(&ticket).unwrap();
-        assert!(!gate.redeem(&ticket, SafetyRung::Full).unwrap());
+        assert!(!gate.redeem(&ticket, "claude-A", SafetyRung::Full).unwrap());
     }
 
     #[test]
     fn a_ticket_nobody_minted_is_refused() {
         let (_temp, gate) = gate();
         assert!(gate.grant("ABCDEFGHIJ").is_err());
-        assert!(!gate.redeem("ABCDEFGHIJ", SafetyRung::Full).unwrap());
+        assert!(
+            !gate
+                .redeem("ABCDEFGHIJ", "claude-A", SafetyRung::Full)
+                .unwrap()
+        );
     }
 
     #[test]
@@ -549,7 +669,7 @@ mod tests {
         let (_temp, gate) = gate();
         for hostile in ["../../etc/x", "short", "with space", ""] {
             assert!(gate.grant(hostile).is_err(), "{hostile} was accepted");
-            assert!(!gate.redeem(hostile, SafetyRung::Full).unwrap());
+            assert!(!gate.redeem(hostile, "claude-A", SafetyRung::Full).unwrap());
         }
     }
 
@@ -559,7 +679,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let (_temp, gate) = gate();
-            let ticket = gate.mint(SafetyRung::Full).unwrap();
+            let ticket = gate.mint("claude-A", SafetyRung::Full).unwrap();
             let mode = fs::metadata(gate.request_path(&ticket))
                 .unwrap()
                 .permissions()

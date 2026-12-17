@@ -407,7 +407,7 @@ enum RemoteSubcommand {
     On,
     /// Refuse to share sessions.
     Off,
-    /// Replace the tokens, invalidating every link handed out so far.
+    /// Rotate the selected runtime's tokens and report whether its hub revoked old links.
     Token(RemoteTokenArgs),
     /// Answer to another name, for a tunnel's hostname.
     ///

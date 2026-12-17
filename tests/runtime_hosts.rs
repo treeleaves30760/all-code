@@ -853,6 +853,11 @@ fn legacy_occupied_bridge_accepts_old_authenticated_greeting_without_relocation(
 #[cfg(unix)]
 fn ctl(run_dir: &Path, body: Value) -> Value {
     let secret = fs::read_to_string(run_dir.join("ctl.token")).unwrap();
+    ctl_with_secret(run_dir, &secret, body)
+}
+
+#[cfg(unix)]
+fn ctl_with_secret(run_dir: &Path, secret: &str, body: Value) -> Value {
     let mut stream = std::os::unix::net::UnixStream::connect(run_dir.join("ctl.sock")).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
@@ -1072,6 +1077,16 @@ fn session_management_routes_to_the_real_owner_and_cleanup_stays_in_scope() {
     assert_eq!(
         serde_json::from_slice::<Value>(&answer).unwrap()["reply"],
         "ok"
+    );
+    // The old credential cannot open another relay, but the authenticated
+    // terminal still sends input and can resize with the new credential.
+    command(config.path(), Some("legacy"))
+        .args(["remote", "token", "--rotate"])
+        .assert()
+        .success();
+    assert_eq!(
+        ctl_with_secret(&old_run, &secret, json!({"op":"list"}))["reply"],
+        "error"
     );
     attached.write_all(b"owner-specific-input\n").unwrap();
     let mut output = Vec::new();

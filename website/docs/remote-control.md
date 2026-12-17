@@ -146,6 +146,12 @@ alc remote web install someone/alc-mod-standup   # arrives off; read it, then:
 alc remote web enable standup
 ```
 
+The installer stages the whole bundle and saves the disabled list before any
+new mod is visible. If installation fails, it rolls back the bundle, including
+files replaced with `--force`. An existing symlink, even a dangling one,
+requires `--force`. This replaces the link itself and leaves its target alone.
+Use `--enable` only for code you already trust.
+
 `alc remote web` prints the folder. The quickest way to a mod is to ask the
 agent you are already running — the Mods section of Settings has a prompt to
 copy that starts "Read …/AGENTS.md, then make me an alc page mod that". Or copy
@@ -218,19 +224,18 @@ alc remote tunnel cloudflare     # or a public quick tunnel, reachable from anyw
   open  https://quiet-river-blue-lamp.trycloudflare.com/#k=…
   (a QR code of that link)
   this link is on the public internet: anyone who has it can type into your sessions,
-  with your permissions on this machine. Keep it to yourself; `alc remote token --rotate` revokes it.
+  with your permissions on this machine. Keep it to yourself.
+  to replace this link, run `alc --runtime 3ab45de67890 remote token --rotate` and check the result.
   ctrl-c closes the tunnel; your sessions keep running.
 ```
 
 - It needs `cloudflared` or `tailscale` installed, and says how to install
   the one that is missing. With no hub running it starts one; with hubs from
   more than one runtime running, pick one with `--runtime <id|legacy>`.
-- The hub answers to exactly the tunnel's hostname, for as long as the tunnel
-  runs, and to nothing else: no wildcard is added, nothing is written to
-  `remote.toml`, and the name goes away when the command ends — Ctrl-C, a
-  closed terminal or a kill alike. The running hub takes the name without a
-  restart. A hub started by an older alc cannot, so the command refuses with
-  what to do rather than hand you a link that answers "forbidden".
+- The tunnel temporarily adds its exact hostname to the hub's existing list.
+  It adds no wildcard and writes nothing to `remote.toml`. When it closes,
+  another tunnel or a configured rule may still allow that name. The command
+  refuses a hub too old to accept a temporary hostname.
 - **Tailscale** runs `tailscale serve`: only devices in your tailnet reach it,
   with HTTPS and no third party in the middle. Its first run may ask you to
   enable HTTPS on the tailnet; alc passes its messages through.
@@ -238,9 +243,10 @@ alc remote tunnel cloudflare     # or a public quick tunnel, reachable from anyw
   cellular, with a new random hostname each run. Cloudflare terminates the
   TLS and gives quick tunnels no uptime guarantee; for anything lasting, run
   a named tunnel with Access in front of it and allow its name yourself.
-- The token is printed to your terminal only. It is never handed to the
-  tunnel program or written to a log, and the fragment that carries it never
-  reaches a server — but anyone you show the link or the code to can type.
+- alc prints the link in your terminal and removes remote token overrides
+  from the tunnel program's environment. The browser sends the token to the
+  hub after opening the page. A service that terminates TLS can see that
+  traffic. Anyone you show the operator link or QR code to can type.
 
 **Your own Wi-Fi** — nothing to install, but plain HTTP, so the token crosses
 the network in clear. Fine at home; use a tunnel on café Wi-Fi. Dictation on
@@ -250,9 +256,9 @@ the page also needs HTTPS, so it works through a tunnel and not here.
 alc --share --bind-lan claude
 ```
 
-A hub that is already running keeps the bind it started with; when it is on
-loopback, `--bind-lan` says it did not apply rather than print a LAN link that
-cannot connect.
+Either `--bind-lan` or `bind = "lan"` in `remote.toml` opens a new hub to the
+network. A running hub keeps its original bind. If it is on loopback,
+`--bind-lan` reports that the flag did not apply.
 
 **QR codes** — whenever alc prints a link another device can open (a LAN
 address or a tunnel's name) to a terminal, it draws it underneath as a QR
@@ -303,7 +309,7 @@ alc remote status                           # what it answers to now
 The link scrolls away as soon as the agent draws its interface.
 
 ```sh
-alc remote url        # the selected runtime's link
+alc remote url        # links for the hubs alc finds
 alc remote qr         # the same, with a QR code for each link a phone can reach
 alc sessions          # all owners, their links, then their sessions
 ```
@@ -316,8 +322,38 @@ claude-7QK2M9XB4T      claude   running   ask        ~/src/all-code
 codex-68B8XMJ6F5       codex    running   plan       ~/src/api
 ```
 
-Every allowed name gets a line. `alc remote token --rotate` invalidates links
-for the selected runtime, not every other owner's links.
+Use `--runtime <id|legacy>` to select one owner. Without it, `remote url` and
+`remote qr` list discoverable hubs. Wildcard rules have no single link to print.
+
+### Replacing a link
+
+`alc remote token --rotate` targets the current runtime. For another hub,
+use the runtime shown by `alc sessions`, for example
+`alc --runtime legacy remote token --rotate`. Check the result before relying
+on revocation.
+
+- On success (exit 0), a running hub immediately rejects the old control,
+  operator and viewer tokens and disconnects open page sockets. Sessions,
+  attached terminals and other runtimes keep running. Get a fresh link with
+  `alc remote url` or `alc remote qr`. With no hub, alc replaces the stored tokens.
+- Rotating the control token blocks new requests using the old credential.
+  **An already attached terminal relay keeps working.** To cut existing
+  relays, stop the affected hub. If sessions are still running,
+  `alc --runtime <id|legacy> hub stop --drain` also ends those sessions.
+- If writing a token fails, alc restores the previous files and exits 1.
+  If restoration also fails, the error names the tokens that did not rotate.
+  A live hub adopts the new page tokens, disconnects page sockets and disables
+  an unchanged viewer token. Fix the file error and rotate again before restarting.
+- If the hub is too old or unreachable, alc warns and exits 1. **Old links
+  stay valid until the hub restarts.** alc replaces the two page token files
+  and keeps the control token so you can still stop the hub. Once its sessions
+  finish, stop that runtime's hub and rotate again with its executable
+  before restarting it. Links printed from the new files work only after restart.
+- `ALC_REMOTE_CTL`, `ALC_REMOTE_OPERATOR` and `ALC_REMOTE_VIEWER` override token
+  files. Rotation refuses a pinned token. Unset the overrides and restart
+  any hub that inherited them before rotating. If a live rotation cannot be
+  confirmed, treat the old tokens as valid. alc removes these three variables
+  from the environment of shared agents and tunnel programs.
 
 ## Sharing by default
 
@@ -335,11 +371,11 @@ a standing preference cannot make a cron job start failing. An explicit
 
 A page that types into a coding agent is remote code execution on your machine.
 
-- **The fragment is the credential.** Anyone with the `#k=…` part can type. A
-  fragment never reaches a server, so it stays out of access logs and proxies,
-  but it does land in your clipboard. Treat it like a password.
-- **Host and Origin are checked**, down to the port, and tokens are compared in
-  constant time.
+- **The fragment is the credential.** The `#k=…` part of an operator link
+  grants input. A viewer token grants read-only access. The browser omits
+  the fragment from the initial HTTP request. Treat copied links like passwords.
+- **Host and Origin are checked** against the same list. Exact entries include
+  the port when specified. Wildcards match any port on a subdomain.
 - **A shared session is screen sharing.** alc masks the API keys it put into
   the environment, in every view including your own terminal (under `--mux`,
   every view but your own terminal; see below). It recognises a key the agent
@@ -405,20 +441,32 @@ last mode it saw with a `?` rather than go on stating it. The same goes for
 the model: when Claude Code or Codex says on screen that `/model` switched it,
 the page's header and the session list show the new model without a reload.
 
-`max_permission` in `remote.toml` (default `auto-edit`) is the loosest mode the
-page can reach on its own. Tightening is always free; anything looser returns a
-ticket:
+The hub reads `max_permission` from `remote.toml` at startup. Omitting it
+selects `auto-edit`. An invalid name selects **`plan`**, the strictest rung.
+`alc remote status`, `alc remote --dry-run` and `alc doctor` show the invalid
+value and the fallback. Doctor reports an issue and exits 1. Restart a running
+hub to apply a change to this setting.
+
+Each request through the page's mode control for a rung above the ceiling,
+or a mode the agent table marks as an escalation, returns a ticket.
 
 ```text
 $ alc confirm 7QK2M9XB4T
-granted: auto
+granted: auto for qwen-68B8XMJ6F5
 the page can apply it once, within the next minute.
 ```
 
-`alc confirm` refuses to run without a terminal, so the confirmation comes from
-a person at the machine rather than from whoever holds the link. Every rung
-past the ceiling is gated every time, because alc's idea of the current mode is
-a belief rather than a fact.
+Run `alc confirm` in the session's runtime within five minutes. The page then
+has one minute to use the grant once, for that exact session and rung.
+Concurrent attempts cannot both succeed. An old hub can still issue a
+rung-only ticket. The CLI warns when confirming one. Upgrade and restart the
+hub for session binding and atomic redemption. An updated hub refuses grants
+without a session.
+
+**The ceiling covers the mode control.** An operator can still send raw
+keystrokes, cycle modes or use the agent's own picker. `alc confirm` requires
+terminal input, which a pseudo-terminal can also provide. Give a viewer link
+to anyone who should only watch.
 
 ## Sessions and the hub
 
@@ -458,8 +506,8 @@ Neither stop is a zero-downtime operation or an update prerequisite.
 Each launch carries the working directory and environment of the shell that
 asked for it. If a hub is killed outright, agents can remain detached;
 replacement-host cleanup is confined to its own namespace after acquiring the
-owner lock, not another generation's sessions. It keeps no log file; when one
-will not start, run `alc hub start --foreground` and watch.
+owner lock. The runtime's private run directory holds the hub's diagnostic
+log, `hub.log`. For startup errors, run `alc hub start --foreground`.
 
 ## Who owns the size
 
@@ -614,17 +662,18 @@ after and alc says so rather than passing it on.
 
 ## Settings
 
-`remote.toml` lives beside `config.toml`; `alc remote status` prints the path.
+`remote.toml` lives beside `config.toml`. `alc remote status` prints the path.
+An explicit `--config-dir` works even when the default directory cannot be resolved.
 It is a separate file because `config.toml` refuses keys it does not recognise.
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `enabled` | `true` | Master switch. `alc remote off` sets this. |
+| `enabled` | `true` | `alc remote off` blocks new shares and tunnels. Existing sessions and links keep working. |
 | `auto_share` | `false` | Share every session without `--share`. |
 | `bind` | `"loopback"` | `loopback` or `lan`. |
 | `port` | `8787` | `0` picks an ephemeral port; a busy one falls back. |
 | `allowed_hosts` | `[]` | Names to answer to besides this machine's own. |
-| `max_permission` | `"auto-edit"` | The loosest mode the page can reach alone. |
+| `max_permission` | `"auto-edit"` | Confirmation threshold for the mode control. Invalid names use `plan`. |
 | `scrollback_bytes` | `1048576` | How far back a reconnecting viewer is caught up. |
 | `max_connections` | `64` | Connections served at once. The pages' session-list sockets are counted apart, against a limit of the same size. |
 
@@ -649,10 +698,8 @@ pass the documented flag anyway, except on Pi, which has no permission model to
 set. The page can change the rung while the session runs, up to the ceiling —
 `auto-edit` by default, set on the **Sharing & remote** screen of `alc config`.
 
-Past the ceiling, `alc confirm` prints `granted: <rung>`, and the page may apply
-that one change within the next minute. Tickets expire unredeemed after five
-minutes — and since `alc confirm` refuses to run without a controlling
-terminal, the agent cannot redeem its own ticket.
+See [Permission modes](#permission-modes) for confirmation deadlines and the
+limits of the ceiling.
 
 For each agent alc records whether it verified the flags against a real
 `--help`, whether the mode can be changed mid-session at all (Kimi and agy are

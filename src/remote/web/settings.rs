@@ -456,6 +456,7 @@ impl WebDir {
         }
         // A file that does not parse is somebody's hand edit, and the page
         // is holding defaults in its place: saving them would erase it.
+        let _lock = self.settings_lock()?;
         let (current, error) = self.load_settings();
         if let Some(error) = error {
             bail!("{error}; fix it (alc remote web check) before saving from the page");
@@ -476,6 +477,12 @@ impl WebDir {
         // cap can pretty-print past it.
         self.write_settings(&settings)?;
         Ok(settings)
+    }
+
+    /// Serialize read-modify-write across the CLI and every running hub.
+    /// A stale page save must not lose the disabled list from an install.
+    pub(in crate::remote) fn settings_lock(&self) -> Result<crate::file_lock::FileLock> {
+        crate::file_lock::FileLock::acquire(&self.root.join(".settings.lock"))
     }
 
     pub(super) fn write_settings(&self, settings: &WebSettings) -> Result<()> {

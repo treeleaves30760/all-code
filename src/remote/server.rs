@@ -839,19 +839,13 @@ pub(crate) struct Server {
 impl Server {
     /// Binds the session server.
     ///
-    /// Loopback unless the user has asked for a LAN bind twice over - once
-    /// in the settings file and once on the command line. One switch is too
-    /// easy to leave on by accident, and what is on the other side of this
-    /// socket is a shell.
+    /// Loopback unless either --bind-lan or bind = "lan" requests the network.
     pub(crate) fn bind(
         config_dir: &std::path::Path,
         settings: &RemoteSettings,
         secrets: &Secrets,
         lan_requested: bool,
     ) -> Result<Self> {
-        // Either switch is enough. Binding to the network is the shape of
-        // the request when someone wants a session on their phone, and the
-        // token is what guards the socket either way.
         let lan = lan_requested || settings.bind == Bind::Lan;
         let host = if lan {
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
@@ -866,15 +860,11 @@ impl Server {
             .local_addr()
             .context("failed to read the remote-control server's address")?;
 
-        let guard = crate::remote::request::Guard {
-            hosts: std::sync::RwLock::new(allowed_hosts(address, settings, lan, &[])),
-            operator: secrets.operator.clone(),
-            viewer: secrets.viewer.clone(),
-        };
-        let ceiling = settings
-            .max_permission
-            .parse()
-            .unwrap_or(SafetyRung::AutoEdit);
+        let guard = crate::remote::request::Guard::new(
+            allowed_hosts(address, settings, lan),
+            secrets.clone(),
+        );
+        let ceiling = settings.ceiling();
 
         // The folder and its reference are made here, so the first person to
         // open the page - or the agent they ask - finds AGENTS.md waiting. A
@@ -936,10 +926,9 @@ impl Server {
         }
     }
 
-    /// The handle a hub uses to change which names this server answers to
-    /// while it runs.
-    pub(crate) fn host_control(&self, config_dir: &std::path::Path) -> HostControl {
-        HostControl {
+    /// The hub controls both authentication and the names the server answers to.
+    pub(crate) fn control(&self, config_dir: &std::path::Path) -> ServerControl {
+        ServerControl {
             context: Arc::clone(&self.context),
             address: self.address,
             config_dir: config_dir.to_owned(),
@@ -998,42 +987,36 @@ impl Server {
 
 /// Re-reads which names a running server answers to.
 ///
-/// What it can add is bounded by what a restart would have added: the names
-/// in `remote.toml`, which only this account can write, plus exact names a
-/// tunnel holding the hub's control channel is open on (`hub::Hub` keeps
-/// those, and drops each when its connection closes). The loopback names and
-/// the LAN decision are recomputed exactly as at bind time, so a reload can
-/// never put a loopback-bound hub on the network.
-pub(crate) struct HostControl {
+/// Reloading the configured names leaves temporary tunnel holds alone.
+/// The listener's original bind decides whether to include LAN addresses.
+pub(crate) struct ServerControl {
     context: Arc<Serving>,
     address: SocketAddr,
     config_dir: std::path::PathBuf,
 }
 
-impl HostControl {
-    pub(crate) fn apply(&self, held: &[String]) -> Result<()> {
+impl ServerControl {
+    pub(crate) fn guard(&self) -> &crate::remote::request::Guard {
+        &self.context.guard
+    }
+
+    pub(crate) fn apply_hosts(&self) -> Result<()> {
         let settings = RemoteSettings::load(&self.config_dir)?;
         let lan = self.address.ip().is_unspecified();
         self.context
             .guard
-            .replace_hosts(allowed_hosts(self.address, &settings, lan, held));
+            .replace_hosts(allowed_hosts(self.address, &settings, lan));
         Ok(())
     }
 }
 
-/// Every name this server answers to.
+/// The configured names, independent of temporary tunnel holds.
 ///
 /// The loopback entries carry the port, which is what makes the check a
 /// DNS-rebinding defence rather than a formality: an attacker's page at
 /// evil.com can be pointed at 127.0.0.1, and the port is the part it cannot
-/// borrow. A tunnel's hostname is added by the user, and is allowed with or
-/// without a port because a tunnel terminating on 443 sends none.
-fn allowed_hosts(
-    address: SocketAddr,
-    settings: &RemoteSettings,
-    lan: bool,
-    held: &[String],
-) -> Vec<HostPattern> {
+/// borrow. An exact tunnel hostname terminating on 443 normally has no port.
+fn allowed_hosts(address: SocketAddr, settings: &RemoteSettings, lan: bool) -> Vec<HostPattern> {
     let port = address.port();
     let mut hosts = vec![
         HostPattern::Exact(format!("127.0.0.1:{port}")),
@@ -1051,16 +1034,13 @@ fn allowed_hosts(
             .iter()
             .map(|entry| HostPattern::parse(entry)),
     );
-    // Held names are exact by construction (`Hub` refuses a wildcard), so a
-    // tunnel can never widen this past the one hostname it is serving.
-    hosts.extend(held.iter().map(|entry| HostPattern::Exact(entry.clone())));
     hosts
 }
 
 /// The link a viewer opens.
 ///
-/// The token rides in the URL fragment, which no browser sends to a server
-/// and which therefore lands in no proxy and no access log.
+/// The initial HTTP request omits the fragment. Subsequent API requests
+/// and the WebSocket still carry the credential.
 pub(crate) fn page_url(port: u16, token: &str, lan: bool) -> String {
     let host = if lan {
         local_lan_address().unwrap_or_else(|| "127.0.0.1".to_owned())
@@ -1702,8 +1682,12 @@ fn serve_http(
                 Some((id, "mod.css")) => (id, ModFile::Style),
                 _ => return respond(stream, 404, "text/plain; charset=utf-8", None, b"not found"),
             };
+            // The switch and the bytes must belong to the same install.
+            // Release the lock before writing to a potentially slow client.
+            let lock = context.web.settings_lock()?;
             let (settings, error) = context.web.load_settings();
             if error.is_some() || settings.disabled_mods.iter().any(|off| off == id) {
+                drop(lock);
                 return respond(
                     stream,
                     404,
@@ -1712,7 +1696,9 @@ fn serve_http(
                     b"mod is off",
                 );
             }
-            match context.web.mod_file(id, file) {
+            let content = context.web.mod_file(id, file);
+            drop(lock);
+            match content {
                 Ok(text) => respond(
                     stream,
                     200,
@@ -2132,13 +2118,13 @@ fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving, plac
                 since,
                 take,
             }) => guard
-                .grade_token(&token)
-                .map(|grade| (grade, since, cols, rows, take)),
+                .authenticate_page(&token, &socket.get_ref().tcp)
+                .map(|(grade, page)| (grade, page, since, cols, rows, take)),
             _ => None,
         },
         _ => None,
     };
-    let Some((grade, since, cols, rows, take)) = authenticated else {
+    let Some((grade, page, since, cols, rows, take)) = authenticated else {
         place.give_back();
         let _ = socket.close(None);
         let _ = socket.flush();
@@ -2161,7 +2147,7 @@ fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving, plac
     // browser's first geometry arrives on the auth frame, before this reply.
     let subscription = session.subscribe();
     let viewer = subscription.handle.id();
-    if grade >= Grade::Operator && cols > 0 && rows > 0 {
+    if page.active() && grade >= Grade::Operator && cols > 0 && rows > 0 {
         let _ = session.resize_from_viewer(Some(viewer), cols, rows, take);
     }
 
@@ -2195,6 +2181,7 @@ fn serve_websocket(stream: TcpStream, request: &Request, context: &Serving, plac
     let crate::remote::fanout::Subscription { rx, handle } = subscription;
     let attached = SessionViewer {
         session: &session,
+        page,
         viewer,
         grade,
         handle,
@@ -2243,17 +2230,19 @@ fn serve_list(stream: TcpStream, context: &Serving, place: &Place<'_>) {
         .set_read_timeout(Some(Duration::from_secs(20)));
     let authenticated = match socket.read() {
         Ok(Message::Text(text)) => match serde_json::from_str::<ClientFrame>(&text) {
-            Ok(ClientFrame::Auth { token, .. }) => context.guard.grade_token(&token).is_some(),
-            _ => false,
+            Ok(ClientFrame::Auth { token, .. }) => context
+                .guard
+                .authenticate_page(&token, &socket.get_ref().tcp),
+            _ => None,
         },
-        _ => false,
+        _ => None,
     };
-    if !authenticated {
+    let Some((_, _page)) = authenticated else {
         place.give_back();
         let _ = socket.close(None);
         let _ = socket.flush();
         return;
-    }
+    };
     let feed = ListFeed::with_web(Arc::clone(&context.registry), &context.web_watch);
     let listener = ListListener(Arc::clone(&feed));
     drive(socket, Arc::clone(&feed), &listener, PACE, &|| {
@@ -2370,6 +2359,7 @@ trait Attached {
 
 struct SessionViewer<'a> {
     session: &'a Session,
+    page: Arc<crate::remote::request::PageSocket>,
     viewer: u64,
     grade: Grade,
     handle: Arc<crate::remote::fanout::Subscriber>,
@@ -2377,7 +2367,8 @@ struct SessionViewer<'a> {
 
 impl Attached for SessionViewer<'_> {
     fn apply(&self, frame: ClientFrame) -> bool {
-        apply(self.session, self.viewer, frame, self.grade)
+        // Closing the socket stops new reads. Reject input already queued too.
+        self.page.active() && apply(self.session, self.viewer, frame, self.grade)
     }
 
     fn take_lagging(&self) -> bool {
@@ -3964,6 +3955,38 @@ mod tests {
             ))
             .unwrap();
         client
+    }
+
+    #[test]
+    fn rotating_revokes_open_session_and_list_sockets() {
+        let (config, server) = bound(Bind::Loopback, false);
+        let address = server.address();
+        let context = server.serving();
+        let session = test_session("codex-ROTATION");
+        server.registry().insert(Arc::clone(&session.0));
+        server.serve();
+        let mut list = list_socket(address, VIEWER);
+        next_list(&mut list);
+        let mut page = session_socket(address, "codex-ROTATION", OPERATOR);
+        assert!(matches!(page.read(), Ok(Message::Text(_))));
+        let _lock = crate::remote::settings::tests::lock();
+        context.guard.rotate(config.path()).unwrap();
+        for mut client in [list, page] {
+            loop {
+                match client.read() {
+                    Err(tungstenite::Error::Io(error))
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        panic!("socket remained open")
+                    }
+                    Err(_) | Ok(Message::Close(_)) => break,
+                    Ok(_) => {}
+                }
+            }
+        }
     }
 
     /// Reads until the server's closing frame, or the end of the connection:
