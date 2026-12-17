@@ -300,7 +300,15 @@ on the archive as downloaded, before extracting it:
 gh attestation verify alc-linux-x86_64.tar.gz --repo treeleaves30760/all-code
 ```
 
-It passes only for a file that this repository's release workflow built.
+`--repo` checks the source repository. To require the release workflow and
+the tag as well, replace `vX.Y.Z` with the approved tag:
+
+```sh
+gh attestation verify alc-linux-x86_64.tar.gz --repo treeleaves30760/all-code \
+  --signer-workflow treeleaves30760/all-code/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
 `alc update` and the installers check the SHA-256 and the version. They do
 not check the attestation.
 
@@ -336,8 +344,8 @@ checksums and metadata together.
   the terminal check for `alc confirm`.
 - A checksum from the same source as the archive cannot establish publisher
   identity if both are replaced. From 3.9.1, `gh attestation verify` ties an
-  archive to this repository's release workflow; alc does not run that check
-  for you. Protect the install directory and independently approve the
+  archive to this repository and, with `--signer-workflow`, to its release
+  workflow; alc does not run that check for you. Protect the install directory and independently approve the
   artifacts you distribute.
 
 ## Team hardening checklist

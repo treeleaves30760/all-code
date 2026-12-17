@@ -19,7 +19,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
-      - run: cargo audit --deny unsound --deny yanked
+      # Called directly: it reads Cargo.lock and needs no cargo.
+      - run: cargo-audit audit --deny unsound --deny yanked
 
   latest-codex-catalog:
     runs-on: ubuntu-latest

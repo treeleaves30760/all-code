@@ -17,7 +17,7 @@ description: 固定 alc 版本、準備離線更新包、設定代理伺服器�
 | 來源 | 部署方式 |
 | --- | --- |
 | 安裝程式 | macOS 和 Linux（含 WSL）使用 `install.sh`，Windows 使用 `install.ps1`。未指定版本時，腳本會下載 GitHub 上最新的發行版。 |
-| 發行版壓縮檔 | 從[同一個發行版](https://github.com/treeleaves30760/all-code/releases)取得符合平台的 tar.gz 或 zip 和 `checksums.txt`。先用核准的 SHA-256 摘要核對壓縮檔，再取出 `alc` 或 `alc.exe`。從 3.9.1 起，還可以用 `gh attestation verify ARCHIVE --repo treeleaves30760/all-code` 確認檔案出自這個儲存庫的發行工作流程。分發時請保留授權聲明。 |
+| 發行版壓縮檔 | 從[同一個發行版](https://github.com/treeleaves30760/all-code/releases)取得符合平台的 tar.gz 或 zip 和 `checksums.txt`。先用核准的 SHA-256 摘要核對壓縮檔，再取出 `alc` 或 `alc.exe`。從 3.9.1 起，還可以用 `gh attestation verify ARCHIVE --repo treeleaves30760/all-code` 確認檔案出自這個儲存庫的工作流程（[更嚴格的檢查](./security.md#更新與發行檔來源)）。分發時請保留授權聲明。 |
 | 原始碼 | 取出審核過的標籤版本，用 Rust 1.88 以上執行 `cargo build --release --locked`。產出的 `target/release/alc`（Windows 為 `alc.exe`）已內建橋接程式。 |
 
 集中管理時，除了指定要下載的版本，安裝腳本也要取自核准的標籤。執行前請先檢查內容。

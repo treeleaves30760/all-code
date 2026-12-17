@@ -273,8 +273,15 @@ JavaScript，**沒有沙箱隔離**，使用檢視連結的人也一樣。程式
 gh attestation verify alc-linux-x86_64.tar.gz --repo treeleaves30760/all-code
 ```
 
-只有這個儲存庫的發行工作流程建置的檔案才會通過。`alc update` 和安裝腳本會核對
-SHA-256 與版本，不會驗證來源證明。
+`--repo` 會核對來源儲存庫。若也要指定發行工作流程和標籤，請把 `vX.Y.Z` 換成已核准的標籤：
+
+```sh
+gh attestation verify alc-linux-x86_64.tar.gz --repo treeleaves30760/all-code \
+  --signer-workflow treeleaves30760/all-code/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+`alc update` 和安裝腳本會核對 SHA-256 與版本，不會驗證來源證明。
 
 每個 pull request 和每週一次的排程，都會用 [RustSec 弱點資料庫](https://rustsec.org/)
 掃描鎖定版本的相依套件。只要有已公告的弱點、不健全（unsound）的程式碼或被撤回
@@ -300,8 +307,8 @@ SHA-256 與版本，不會驗證來源證明。
 - 上限只適用於網頁的權限控制項。操作者仍能直接輸入指令或用 agent 自己的選單
   切換模式。虛擬終端機也能通過 `alc confirm` 的終端機檢查。
 - 如果壓縮檔和同一來源的檢查碼同時遭到替換，光靠比對無法確認發布者身分。
-  從 3.9.1 起，`gh attestation verify` 可以確認壓縮檔出自這個儲存庫的發行工作流程，
-  但 alc 不會替你執行這項檢查。請保護安裝目錄，並在內部分發前另行審核檔案。
+  從 3.9.1 起，`gh attestation verify` 可以確認壓縮檔出自這個儲存庫，加上 `--signer-workflow`
+  還能確認出自它的發行工作流程，但 alc 不會替你執行這項檢查。請保護安裝目錄，並在內部分發前另行審核檔案。
 
 ## 團隊安全檢查清單
 

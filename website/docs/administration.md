@@ -18,7 +18,7 @@ user a separate configuration directory and agent logins. Review the
 | Channel | How to deploy |
 | --- | --- |
 | Installer | Use `install.sh` on macOS or Linux (including WSL), `install.ps1` on Windows. The scripts fetch the latest GitHub release unless you specify a version. |
-| Release archive | Get the matching tar.gz or zip and `checksums.txt` from the [same release](https://github.com/treeleaves30760/all-code/releases). Verify the archive's SHA-256 against an approved digest before extracting `alc` or `alc.exe`. From 3.9.1, `gh attestation verify ARCHIVE --repo treeleaves30760/all-code` also checks that this repository's release workflow built it. Keep the licence notices with your distribution. |
+| Release archive | Get the matching tar.gz or zip and `checksums.txt` from the [same release](https://github.com/treeleaves30760/all-code/releases). Verify the archive's SHA-256 against an approved digest before extracting `alc` or `alc.exe`. From 3.9.1, `gh attestation verify ARCHIVE --repo treeleaves30760/all-code` also checks that a workflow in this repository built it ([stricter checks](./security.md#updates-and-release-provenance)). Keep the licence notices with your distribution. |
 | Source | Check out the reviewed tag and use `cargo build --release --locked` with Rust 1.88 or newer. The result is `target/release/alc` (`alc.exe` on Windows). The bridge is built in. |
 
 For a managed install, take the script from the approved tag as well as
