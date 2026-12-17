@@ -292,23 +292,15 @@ fn release_api_url() -> String {
 }
 
 fn download(url: &str, limit: u64) -> Result<Vec<u8>> {
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(180)))
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
-    let mut response = agent
-        .get(url)
-        .header("User-Agent", concat!("alc/", env!("CARGO_PKG_VERSION")))
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .call()
-        .with_context(|| format!("GET {url} failed"))?;
-    response
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_vec()
-        .with_context(|| format!("could not read {url}"))
+    crate::network::download(
+        url,
+        Duration::from_secs(180),
+        limit,
+        &[
+            ("Accept", "application/vnd.github+json"),
+            ("X-GitHub-Api-Version", "2022-11-28"),
+        ],
+    )
 }
 
 fn parse_release_version(tag: &str) -> Result<Version> {

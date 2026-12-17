@@ -9,6 +9,22 @@ release commits.
 
 - [Security overview](website/docs/security.md), [deployment guide](website/docs/administration.md)
   and [compatibility reference](website/docs/compatibility.md) in English and Traditional Chinese (Taiwan).
+- alc can trust a company CA bundle set with `ALC_CA_BUNDLE` or `SSL_CERT_FILE`.
+- The Network section of `alc doctor` shows the CA bundle, certificate count,
+  proxy hosts and ports, and loopback exclusions. Proxy credentials stay hidden.
+
+### Fixed
+
+- Updates, model lookups and `--metrics` forwarding now use the same proxy
+  settings as the bridge.
+
+### Security
+
+- Agents could send local bridge requests to the configured proxy over plain
+  HTTP, exposing prompts and the session's bridge credential and causing
+  sessions to fail. alc now always exempts loopback from proxying, including
+  in shared and `--mux` sessions and after Claude Code restarts a background
+  session.
 
 ## [3.8.0] - 2026-12-17
 

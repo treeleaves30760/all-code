@@ -124,9 +124,23 @@ pub(super) fn needs_an_adapter_and_has_one(spec: &LaunchSpec) -> Result<()> {
 /// function and nothing else does, while `--dry-run` returns before reaching
 /// it, so a dry run still takes no snapshot, writes no settings file and
 /// starts no bridge.
-pub(crate) fn prepare(mut spec: LaunchSpec, config_dir: &Path) -> Result<Prepared> {
+pub(crate) fn prepare(
+    mut spec: LaunchSpec,
+    config_dir: &Path,
+    shared_cwd: Option<&Path>,
+) -> Result<Prepared> {
     crate::runtime::require_own_generation()?;
     needs_an_adapter_and_has_one(&spec)?;
+    // The hub may have been started days ago in another directory. Its
+    // environment must never decide which proxy sees this session's traffic.
+    let network = || match shared_cwd {
+        Some(cwd) => crate::network::Network::for_session(&spec.env, cwd),
+        None => crate::network::Network::current(),
+    };
+    let network = (spec.is_bridged() || spec.forward.is_some())
+        .then(network)
+        .transpose()?;
+
     crate::runtime::claim_namespace(config_dir)?;
     if spec
         .settings_plan
@@ -160,7 +174,12 @@ pub(crate) fn prepare(mut spec: LaunchSpec, config_dir: &Path) -> Result<Prepare
         });
 
     let bridge = if let Some(plan) = spec.bridge.clone() {
-        let bridge = Bridge::start(&plan, &spec, config_dir)?;
+        let bridge = Bridge::start(
+            &plan,
+            &spec,
+            config_dir,
+            network.as_ref().expect("bridge network"),
+        )?;
         agents::apply_bridge(&mut spec, &bridge.base_url(), &plan)?;
         Some(bridge)
     } else {
@@ -179,8 +198,13 @@ pub(crate) fn prepare(mut spec: LaunchSpec, config_dir: &Path) -> Result<Prepare
                 spec.provider_kind,
                 None,
             ));
-            let server = crate::usage::forward::ForwardServer::start(&plan.upstream, ledger, plan.key_digests.clone())
-                .context("could not start API observation; retry without --metrics to keep a direct connection")?;
+            let server = crate::usage::forward::ForwardServer::start(
+                &plan.upstream,
+                ledger,
+                plan.key_digests.clone(),
+                network.as_ref().expect("forwarding network"),
+            )
+            .context("could not start API observation; retry without --metrics to keep a direct connection")?;
             crate::agents::metrics::apply(&mut spec, &server.base_url(), &plan)?;
             Some(server)
         }
@@ -232,7 +256,7 @@ pub(crate) fn prepare(mut spec: LaunchSpec, config_dir: &Path) -> Result<Prepare
 }
 
 pub fn execute(spec: LaunchSpec, config_dir: &Path) -> Result<u8> {
-    let prepared = prepare(spec, config_dir)?;
+    let prepared = prepare(spec, config_dir, None)?;
     let Prepared {
         program,
         spec,

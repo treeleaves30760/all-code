@@ -115,7 +115,7 @@ pub(crate) struct BridgeState {
     /// Shared by every route over the same login in the background bridge: a
     /// Codex refresh token is single-use.
     pub upstream: Upstream,
-    pub http: reqwest::Client,
+    pub http: crate::network::Http,
     /// Set once at startup, so recording a turn costs no lookup and no lock.
     pub ledger: Option<Arc<crate::usage::ledger::Ledger>>,
     /// The profiles that answer when this upstream refuses for quota. `None`
@@ -125,32 +125,47 @@ pub(crate) struct BridgeState {
 }
 
 impl BridgeState {
+    #[cfg(test)]
     pub(crate) fn new(config: BridgeConfig) -> Result<Self> {
+        Self::with_network(config, &crate::network::Network::current()?)
+    }
+
+    pub(crate) fn with_network(
+        config: BridgeConfig,
+        network: &crate::network::Network,
+    ) -> Result<Self> {
         let upstream = match &config.upstream {
             UpstreamKind::Codex => {
                 Upstream::Codex(Arc::new(auth::AuthManager::new(config.auth_file.clone())))
             }
-            UpstreamKind::Api(endpoint) => {
-                Upstream::Api(Arc::new(api::ApiUpstream::new(endpoint.clone())?))
-            }
+            UpstreamKind::Api(endpoint) => Upstream::Api(Arc::new(api::ApiUpstream::with_network(
+                endpoint.clone(),
+                network,
+            )?)),
         };
-        Self::with_upstream(config, upstream)
+        Self::with_upstream(config, upstream, network)
     }
 
     /// The same, over a Codex credential manager the caller already holds.
-    pub(crate) fn with_auth(config: BridgeConfig, auth: Arc<auth::AuthManager>) -> Result<Self> {
-        Self::with_upstream(config, Upstream::Codex(auth))
+    pub(crate) fn with_auth(
+        config: BridgeConfig,
+        auth: Arc<auth::AuthManager>,
+        network: &crate::network::Network,
+    ) -> Result<Self> {
+        Self::with_upstream(config, Upstream::Codex(auth), network)
     }
 
     /// Over an upstream the caller already built: the background bridge shares
     /// one per login across its routes.
-    pub(crate) fn with_upstream(config: BridgeConfig, upstream: Upstream) -> Result<Self> {
-        let http = reqwest::Client::builder()
-            .user_agent(upstream::USER_AGENT)
-            // No total-request timeout: a Codex turn legitimately streams for
-            // minutes. Idle detection belongs to the stream reader, which can
-            // tell "thinking" from "hung".
-            .build()
+    fn with_upstream(
+        config: BridgeConfig,
+        upstream: Upstream,
+        network: &crate::network::Network,
+    ) -> Result<Self> {
+        // A Codex turn can stream for minutes. Only the reader can tell
+        // "thinking" from "hung", so there is no total request timeout.
+        let http = network
+            .client(|builder| builder.user_agent(upstream::USER_AGENT))
             .context("failed to build the Codex bridge's HTTP client")?;
         // Read once here rather than per turn: it is the id the requests
         // already carry as a header, and reading the file on every frame

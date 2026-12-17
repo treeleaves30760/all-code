@@ -99,26 +99,15 @@ struct Fetched {
 }
 
 fn get(url: &str, headers: &[(&str, &str)]) -> Result<Fetched, String> {
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(QUOTA_TIMEOUT))
-        // A 401 body says which login was refused; throwing it away would
-        // leave alc guessing at the reason.
-        .http_status_as_error(false)
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
+    let agent = crate::network::blocking(QUOTA_TIMEOUT, None).map_err(|error| error.to_string())?;
     let mut request = agent.get(url);
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
-    let mut response = request
-        .call()
+    let response = crate::network::send(request)
         .map_err(|error| format!("could not reach {}: {error}", host_of(url)))?;
     let status = response.status().as_u16();
-    let body = response
-        .body_mut()
-        .with_config()
-        .limit(QUOTA_BODY_LIMIT)
-        .read_to_string()
+    let body = crate::network::read_text(response, QUOTA_BODY_LIMIT)
         .map_err(|error| format!("could not read {}: {error}", host_of(url)))?;
     Ok(Fetched { status, body })
 }

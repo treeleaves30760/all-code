@@ -26,6 +26,15 @@ views](./usage.md#interactive-views)). A pipe, a redirect, `--plain` or
 `ALC_NO_TUI=1` prints the text report instead, and the exit code is the same
 either way: non-zero when there is an issue.
 
+## TLS certificate has an unknown issuer
+
+If your company inspects HTTPS, get the approved CA bundle from IT. Point
+`ALC_CA_BUNDLE` or `SSL_CERT_FILE` at the PEM file and run `alc doctor --plain`
+to check the path and certificate count. If only the agent fails, check its
+own CA settings, such as `NODE_EXTRA_CA_CERTS` for Claude Code. Restart
+affected background hosts after sessions finish. See
+[Corporate networks](./administration.md#corporate-networks).
+
 ## `'claude' is not installed or not on PATH`
 
 alc launches agents that already exist. Install the agent, or point alc at a

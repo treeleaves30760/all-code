@@ -120,33 +120,117 @@ Repair a damaged generation with the same or a newer release before rolling
 back. An older Unix entry point may require the installer. See
 [update and recovery](./getting-started.md#update) for pending activations.
 
-## Proxies and HTTPS inspection
+## Corporate networks
 
-Use an approved proxy that passes HTTPS through unchanged. Keep loopback
-requests local. Merge these exclusions with any your environment already
-needs, and start the relevant hosts with those settings.
+### Trust a company CA
+
+If a proxy inspects HTTPS and signs new certificates, ask IT for the approved
+issuing CA certificates in PEM format. Keep the file in a location only a
+trusted administrator or the intended user can change. Use an absolute path
+so the same file works from every project.
 
 ```sh
+export ALC_CA_BUNDLE="$HOME/certs/company.pem"
 export HTTPS_PROXY=http://proxy.example.com:8080
 export HTTP_PROXY="$HTTPS_PROXY"
-export NO_PROXY=localhost,127.0.0.1,::1
+alc doctor --plain
+alc update --check
 ```
 
-| Traffic | What to check |
-| --- | --- |
-| Installer | Unix uses curl or wget. PowerShell tries curl and falls back to `Invoke-WebRequest`. These tools, uv and the agent CLIs have their own trust and proxy settings. An installer success doesn't test alc's connections. |
-| Translation bridges | reqwest reads `HTTP_PROXY` and `HTTPS_PROXY`, with `ALL_PROXY` as a fallback. |
-| Update, quota, price list, catalog, local server probes and mod downloads | ureq picks the first usable proxy from `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`. A leftover `ALL_PROXY` can change this path. |
-| Exceptions | Both clients accept lowercase forms and `NO_PROXY`. Local bridge management disables proxy use. Direct API observation with `--metrics` bypasses proxies even to the provider. Omit the flag if your network requires a proxy. |
+In PowerShell, use `$env:ALC_CA_BUNDLE = 'C:\certs\company.pem'` and set the
+proxy variables the same way. Leave either proxy unset if it isn't needed.
 
-Both clients use bundled WebPKI roots. There is no alc switch for a CA
-bundle or for skipping verification. A company root installed only in the
-OS won't fix certificate errors from inspection. Ask the network team to
-allow end-to-end TLS for the [required destinations](./security.md).
-If that isn't possible, distribute offline bundles and use
-`alc usage --offline` for local reporting. For inference, use an approved
-reachable endpoint with a trusted certificate or a local model. An offline
-bundle cannot make blocked account endpoints work.
+alc reads **one** file, first `ALC_CA_BUNDLE`, otherwise `SSL_CERT_FILE`.
+If neither is set, alc uses only its bundled WebPKI roots. It adds the file's
+certificates to those roots and still checks the server name and certificate
+chain. Installing a root in the OS alone doesn't change alc's trust store.
+A configured file must be readable, at most 4 MiB and contain at least one
+valid PEM certificate. An invalid file fails the client setup. Unset an
+unwanted variable instead of assigning an empty path.
+
+The Network section of `alc doctor` shows the selected variable, path and
+certificate count or the error. It lists active proxy variables and their
+`host:port` without credentials, shows the loopback exemption and explains
+when `REQUEST_METHOD` disables proxies. The check reads the file locally.
+`alc update --check` tests the release API connection.
+
+### Proxies and local connections
+
+alc uses `HTTPS_PROXY` for HTTPS and `HTTP_PROXY` for HTTP, then `ALL_PROXY`
+for either missing setting. Lowercase spellings work too. The first non-empty
+value wins, uppercase first. Use an HTTP or HTTPS proxy URL. A proxy can accept
+HTTP connections and tunnel HTTPS. If `REQUEST_METHOD` is set, alc ignores
+proxy variables to guard against a CGI request supplying a proxy header.
+
+alc combines comma-separated `NO_PROXY` and `no_proxy` entries in that order.
+Use hostnames, domain suffixes, IP addresses or CIDR ranges. `*` bypasses all
+proxies. Loopback always goes direct, including local model probes and bridge
+control. The bridge, token refresh, Code Assist relay, `--metrics` upstream,
+catalog, quota, price list, web packages and updates use the same proxy and
+CA settings for external requests.
+
+For an agent connecting to a bridge, local provider or metrics listener,
+alc sets **both** exclusion variables in the child. It keeps the first copy
+of each entry and appends any missing `127.0.0.1`, `localhost` and `::1`.
+This also applies to `--share` and `--mux`, even without a proxy in the shell,
+because agents can configure a proxy independently. The parent shell stays
+unchanged.
+
+For these Claude Code launches, alc also merges any exclusions from your
+`--settings` and saves both spellings in the session's settings file. This
+keeps bridge requests local when Claude Code restarts a background session.
+alc doesn't copy proxy URLs from the shell into that file.
+
+A long-running background bridge and the hub's own requests use the
+environment they started with. After changing settings, let active
+sessions finish and restart affected hosts from the configured shell.
+
+### Agent connections
+
+Agents can contact providers, login services and tools directly. alc passes
+through CA variables such as `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and
+`REQUESTS_CA_BUNDLE`. It leaves `NODE_EXTRA_CA_CERTS` to the runtimes that
+use it, so a Node-specific trust decision doesn't extend to alc updates.
+For example, to give Claude Code the same PEM file, set
+`export NODE_EXTRA_CA_CERTS="$ALC_CA_BUNDLE"` before launching.
+
+| Agent | What to check in the agent's own configuration |
+| --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/network-config) | Supports HTTP(S) proxy variables and `NO_PROXY`. The documented automatic loopback bypass covers WebSockets. Use `NODE_EXTRA_CA_CERTS` when the agent doesn't already trust the root. |
+| [Codex](https://github.com/openai/codex/blob/main/codex-rs/http-client/src/custom_ca.rs) | Its HTTP client checks `CODEX_CA_CERTIFICATE` before `SSL_CERT_FILE`. Confirm proxy and loopback handling for the installed transport. |
+| [OpenCode](https://opencode.ai/docs/network/) | Supports HTTP(S) proxy variables and `NODE_EXTRA_CA_CERTS`. The CLI adds loopback exclusions. Configure and restart a separate background service too. |
+| [Antigravity CLI (agy)](https://antigravity.google/docs/cli/reference/) | Check the CLI's login and direct Google access. The editor's proxy and CA settings aren't a verified CLI configuration. |
+| [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | The agent-directory `httpProxy` setting supplies `HTTP_PROXY` and `HTTPS_PROXY` for Pi-managed clients. Check CA trust and loopback handling for the selected provider. |
+| [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) proxy variables override `proxyUrl`. Check sandbox CA and destination rules separately. A sandbox proxy can still filter local requests. |
+| [Goose](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/environment-variables.md) | Supports `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. Confirm CA trust and local exclusions with the provider in use. |
+| [Qwen Code](https://qwenlm.github.io/qwen-code-docs/en/users/support/troubleshooting/) | Documents `--proxy`, the `proxy` setting and `NODE_EXTRA_CA_CERTS`. Check that any explicit proxy permits local traffic. |
+| [Kimi Code CLI](https://moonshotai.github.io/kimi-code/en/configuration/env-vars.html) | Documents HTTP(S) proxy variables, `ALL_PROXY`, `NO_PROXY` and automatic loopback bypass. Verify CA trust separately. |
+
+These are upstream settings. Check the installed versions and any separately
+started services. Installers, curl, wget, PowerShell and uv each have their
+own proxy and trust settings.
+
+### Updates and internal mirrors
+
+Allow the [release API, downloads and redirect destinations](./security.md)
+through the proxy. `alc update --check` reads the latest release metadata.
+An online update follows the `browser_download_url` for `checksums.txt` and
+the platform archive, compares the archive's SHA-256 with the checksum and
+runs the extracted executable with `--version` to check the release tag.
+
+**Released binaries ignore `ALC_UPDATE_API_URL`.** In debug builds it changes
+only the metadata URL. A test mirror must return GitHub-style release JSON
+with `tag_name`, `html_url` and `assets` containing `name` and
+`browser_download_url`. Point both assets at the mirror to keep downloads
+internal. No asset URL is rewritten.
+
+For a production mirror, publish the [complete offline bundle](#offline-installation-and-updates)
+made with `alc update --download-only DIR`. Copy it to a local directory
+and use `alc update --from DIR --offline`. Even without `--offline`, `--from`
+makes no network requests. It checks the target, manifest, release metadata,
+archive checksum, executable SHA-256 and version. Protect the mirror and
+verify an approved digest independently. Someone who can replace both an
+archive and its checksums can supply an executable of their own.
 
 ## Configuration and state
 
@@ -217,6 +301,10 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 | `ALC_INSTALL_DIR` | Destination directory for the installer. |
 | `ALC_NO_PATH_UPDATE` | Set to `1` to skip installer PATH changes. |
 | `ALC_NO_PAIRMUX_INSTALL`, `ALC_NO_TMUX_INSTALL` | Either set to `1` skips pairmux setup. The second is the legacy spelling. |
+| `ALC_CA_BUNDLE`, `SSL_CERT_FILE` | Extra PEM roots for alc. The first variable set wins. Maximum 4 MiB. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` | HTTP and HTTPS proxy URLs and the fallback. Lowercase forms also work. |
+| `NO_PROXY`, `no_proxy` | Comma-separated exclusions. alc combines both lists and always exempts loopback. |
+| `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CODEX_CA_CERTIFICATE` | Passed to child agents. alc doesn't use these for its own connections. |
 | `ALC_CONFIG_DIR` | Config root when no `--config-dir` is supplied. |
 | `ALC_SHARE` | Boolean input for `--share`. Use `true` to request sharing explicitly. |
 | `ALC_REMOTE_CTL` | Override the local control token (`ctl.token`). |

@@ -538,7 +538,7 @@ impl Hub {
                 .spawning
                 .lock()
                 .map_err(|_| anyhow::anyhow!("the hub's spawn lock was poisoned"))?;
-            launch::prepare(spec, &self.config_dir)?
+            launch::prepare(spec, &self.config_dir, Some(&cwd))?
         };
 
         let record = OrphanRecord {
@@ -1889,6 +1889,41 @@ mod tests {
             back.env.get(&OsString::from("ANTHROPIC_API_KEY")),
             Some(&OsString::from("the-resolved-provider-key"))
         );
+    }
+
+    #[test]
+    fn network_settings_reach_both_the_shared_pty_and_the_mux_agent() {
+        let mut spec = LaunchSpec::for_test();
+        let hosts = "corp,127.0.0.1,localhost,::1";
+        for key in ["NO_PROXY", "no_proxy"] {
+            spec.env.insert(key.into(), hosts.into());
+        }
+        let mut environ = vec![("NO_PROXY".to_owned(), "corp".to_owned())];
+        for key in ["NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE"] {
+            environ.push((key.to_owned(), format!("{key}.pem")));
+        }
+        let back = from_wire(to_wire(&spec).unwrap(), &environ).unwrap();
+        let program = Path::new("agent");
+        let shared = PtyCommand::agent(program, &back).environment();
+        let mux = mux::Launch::agent(program, &back).unwrap();
+        for env in [shared, mux.env] {
+            for (key, value) in &environ[1..] {
+                assert!(env.iter().any(|(k, v)| k == key && v == value), "{key}");
+            }
+            for key in ["NO_PROXY", "no_proxy"] {
+                assert!(
+                    env.iter().any(|(k, v)| {
+                        let matches = if cfg!(windows) {
+                            k.eq_ignore_ascii_case(key)
+                        } else {
+                            k == key
+                        };
+                        matches && v == hosts
+                    }),
+                    "{key}"
+                );
+            }
+        }
     }
 
     /// The upgrade path this bug's fix would otherwise not survive: a hub

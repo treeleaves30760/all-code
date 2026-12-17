@@ -91,7 +91,9 @@ fn redact_secret_env(document: &mut serde_json::Value) {
         let secret = upper != "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"
             && (is_secret_env(OsStr::new(name))
                 || upper.contains("SECRET")
-                || upper.contains("PASSWORD"));
+                || upper.contains("PASSWORD")
+                // Proxy URLs can carry credentials and exclusions can name private hosts.
+                || matches!(upper.as_str(), "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "NO_PROXY"));
         if secret && value.as_str().is_some_and(|text| !text.is_empty()) {
             *value = serde_json::Value::String("<redacted>".to_owned());
         }

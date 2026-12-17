@@ -108,29 +108,103 @@ hub 和橋接程式可以繼續使用舊世代。即使加了 `--force`，更新
 若目前的世代損壞，切回舊版前請先以同版或新版修復。Unix 上較早安裝的啟動程式
 可能得靠安裝腳本修復。若有尚未完成的啟用作業，請見[更新與修復](./getting-started.md#更新)。
 
-## 代理伺服器與 HTTPS 檢查
+## 企業網路
 
-請使用組織核准、能直接轉送 HTTPS 而不解密的代理伺服器。loopback 連線應留在本機。
-將下列排除項目併入環境原有的清單，再用這組設定啟動相關服務。
+### 信任公司的 CA 憑證
+
+如果代理伺服器會檢查 HTTPS 流量並重新簽發憑證，請向網管索取公司核准的
+PEM 格式 CA 憑證。把檔案放在只有受信任的管理員或使用者本人能修改的位置。
+建議使用絕對路徑，從不同專案啟動時才會讀到同一份檔案。
 
 ```sh
+export ALC_CA_BUNDLE="$HOME/certs/company.pem"
 export HTTPS_PROXY=http://proxy.example.com:8080
 export HTTP_PROXY="$HTTPS_PROXY"
-export NO_PROXY=localhost,127.0.0.1,::1
+alc doctor --plain
+alc update --check
 ```
 
-| 連線用途 | 檢查項目 |
-| --- | --- |
-| 安裝程式 | Unix 用 curl 或 wget。PowerShell 先試 curl，失敗時改用 `Invoke-WebRequest`。這些工具、uv 和 agent CLI 各有自己的信任與代理設定，安裝成功不代表 alc 一定連得出去。 |
-| 轉譯橋接 | reqwest 讀取 `HTTP_PROXY` 和 `HTTPS_PROXY`，缺少相應設定時才用 `ALL_PROXY`。 |
-| 更新、額度、價目表、模型清單、本機伺服器探測與 mod 下載 | ureq 依序從 `ALL_PROXY`、`HTTPS_PROXY`、`HTTP_PROXY` 選第一個可用的設定。若環境中留有 `ALL_PROXY`，可能會走到不同的代理伺服器。 |
-| 例外 | 兩個用戶端都接受小寫形式和 `NO_PROXY`。本機橋接管理連線不經代理。直接呼叫 API 時，`--metrics` 連送往供應商的請求也不經代理。若網路要求必須走代理，請省略這個參數。 |
+在 PowerShell 中，請用 `$env:ALC_CA_BUNDLE = 'C:\certs\company.pem'` 指定檔案，
+再用同樣的方式設定代理伺服器。不需要走代理的通訊協定可略過。
 
-兩個用戶端都使用隨附的 WebPKI 根憑證。alc 沒有指定 CA 憑證包或略過驗證的選項。
-若錯誤來自 HTTPS 檢查設備，只在作業系統安裝企業根憑證無法解決。請網管針對
-[必要的連線目的地](./security.md)允許端對端 TLS。若無法放行，請分發離線更新包，
-並用 `alc usage --offline` 查看本機報表。模型推論可改用能連線、憑證受信任且經核准的
-端點，或使用本機模型。離線更新包無法讓遭封鎖的帳號服務恢復連線。
+alc 只讀**一份**憑證包，優先採用 `ALC_CA_BUNDLE`，未設定時才看 `SSL_CERT_FILE`。
+若兩者都未設定，就只使用隨附的 WebPKI 根憑證。指定憑證包後，alc 會把其中的憑證
+加入原有的信任清單，仍會驗證伺服器名稱和憑證鏈。只把根憑證裝進作業系統，
+不會改變 alc 信任的憑證。檔案必須能讀取、大小在 4 MiB 以內，並至少含有一張
+有效的 PEM 憑證。檔案有問題時，alc 會回報錯誤。若不再使用，請取消設定該環境變數，
+不要把路徑設成空字串。
+
+`alc doctor` 的「Network」區塊會列出採用的變數、路徑和載入的憑證張數，或顯示錯誤。
+這裡也會列出生效的代理伺服器變數名稱、主機名稱與連接埠，隱去帳號密碼，並顯示
+loopback 是否排除。若因設定了 `REQUEST_METHOD` 而忽略代理伺服器，這裡也會說明原因。
+憑證包只在本機檢查，可再用 `alc update --check` 測試能否連上發行版 API。
+
+### 代理伺服器與本機連線
+
+alc 對 HTTPS 使用 `HTTPS_PROXY`，對 HTTP 使用 `HTTP_PROXY`，缺少對應設定時
+才用 `ALL_PROXY`。也可以用小寫，每組變數都先看大寫，再取小寫，略過空值。
+請填入 HTTP 或 HTTPS 代理伺服器網址。代理伺服器可以透過 HTTP 接受連線，
+再用通道傳送 HTTPS 流量。若有設定 `REQUEST_METHOD`，alc 會忽略代理伺服器
+變數，以免 CGI 請求透過標頭指定代理伺服器。
+
+alc 會依序合併 `NO_PROXY`、`no_proxy` 的內容。項目用逗號分隔，可填主機名稱、
+網域尾碼、IP 位址或 CIDR 網段。`*` 代表所有連線都不經代理伺服器。loopback
+連線一律留在本機，包含本機模型探測和橋接管理。橋接程式、權杖更新、Code Assist
+轉送、`--metrics` 的上游請求、模型清單、額度、價目表、網頁套件與更新下載，
+對外連線時都使用相同的代理伺服器與 CA 設定。
+
+agent 連到橋接程式、本機供應商或用量測量服務時，alc 會在子行程中**同時設定兩種寫法**。
+重複項目只保留第一次出現的位置，再依序補上缺少的 `127.0.0.1`、`localhost` 和 `::1`。
+`--share` 和 `--mux` 也一樣。即使 shell 未指定代理伺服器，agent 仍可自行設定，
+因此 alc 一律補上這些項目。原本 shell 的環境變數不受影響。
+
+啟動 Claude Code 時，alc 也會合併使用者在 `--settings` 中指定的排除項目，
+把兩種寫法都存進該次 session 的設定檔。Claude Code 在背景重新啟動 session 時，
+仍會略過代理伺服器，直接連到本機橋接程式。alc 不會把 shell 中的代理伺服器網址寫進設定檔。
+
+常駐的背景橋接程式與 hub 本身的請求沿用啟動時的環境。變更設定後，請等進行中的 session 結束，
+再從已設定好的 shell 重新啟動受影響的服務。
+
+### Agent 自己的連線
+
+Agent 也可能直接連到供應商、登入服務和工具。alc 會保留 `SSL_CERT_FILE`、
+`NODE_EXTRA_CA_CERTS`、`REQUESTS_CA_BUNDLE` 等環境變數。
+`NODE_EXTRA_CA_CERTS` 留給支援它的執行環境讀取，以免只打算讓 Node 信任的
+憑證也套用到 alc 更新。若要讓 Claude Code 使用同一份憑證包，可在啟動前執行
+`export NODE_EXTRA_CA_CERTS="$ALC_CA_BUNDLE"`。
+
+| Agent | 需要另外確認的設定 |
+| --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/network-config) | 支援 HTTP(S) 代理伺服器變數和 `NO_PROXY`。文件明確指出 WebSocket 連到 loopback 時會自動略過代理伺服器。若尚未信任公司根憑證，可設定 `NODE_EXTRA_CA_CERTS`。 |
+| [Codex](https://github.com/openai/codex/blob/main/codex-rs/http-client/src/custom_ca.rs) | HTTP 用戶端先看 `CODEX_CA_CERTIFICATE`，再看 `SSL_CERT_FILE`。請依安裝版本和傳輸方式確認代理伺服器與 loopback 行為。 |
+| [OpenCode](https://opencode.ai/docs/network/) | 支援 HTTP(S) 代理伺服器變數和 `NODE_EXTRA_CA_CERTS`。CLI 會自動排除 loopback。若另有背景服務，也要設定並重新啟動。 |
+| [Antigravity CLI（agy）](https://antigravity.google/docs/cli/reference/) | 請確認 CLI 能登入並直接連到 Google。編輯器的代理伺服器和 CA 設定是否適用於 CLI，尚未確認。 |
+| [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | agent 目錄中的 `httpProxy` 設定會替 Pi 管理的用戶端設定 `HTTP_PROXY` 和 `HTTPS_PROXY`。請依供應商確認 CA 信任與 loopback 行為。 |
+| [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) 代理伺服器變數優先於 `proxyUrl`。需另行確認沙箱的 CA 和目的地規則，沙箱代理伺服器仍可能過濾本機請求。 |
+| [Goose](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/environment-variables.md) | 支援 `HTTP_PROXY`、`HTTPS_PROXY` 與 `NO_PROXY`。請依供應商確認 CA 信任與本機排除項目。 |
+| [Qwen Code](https://qwenlm.github.io/qwen-code-docs/en/users/support/troubleshooting/) | 文件列出 `--proxy`、`proxy` 設定與 `NODE_EXTRA_CA_CERTS`。若明確指定代理伺服器，請確認本機連線仍可通行。 |
+| [Kimi Code CLI](https://moonshotai.github.io/kimi-code/en/configuration/env-vars.html) | 文件列出 HTTP(S) 代理伺服器變數、`ALL_PROXY`、`NO_PROXY`，並說明會自動排除 loopback。請另行確認 CA 信任設定。 |
+
+以上依各家文件整理，仍需核對安裝版本和另外啟動的服務。安裝程式、curl、wget、
+PowerShell 與 uv 也各有自己的代理伺服器和信任設定。
+
+### 透過代理伺服器或內部鏡像站更新
+
+請讓代理伺服器放行[發行版 API、下載位址和重新導向的目的地](./security.md)。
+`alc update --check` 會查詢最新發行資訊。線上更新會依 `browser_download_url`
+下載 `checksums.txt` 和對應平台的壓縮檔，比對壓縮檔的 SHA-256，再執行解壓縮後的
+程式，以 `--version` 核對發行標籤。
+
+**正式版會忽略 `ALC_UPDATE_API_URL`。** 除錯版也只會更改查詢發行資訊的網址。
+測試用鏡像站必須回傳 GitHub 格式的 JSON，含 `tag_name`、`html_url` 和 `assets`，
+每筆檔案資料都要有 `name` 和 `browser_download_url`。alc 會照原網址下載，
+若要讓檔案也從內部取得，兩個下載網址都要指向鏡像站。
+
+部署正式版時，可用 `alc update --download-only DIR` 製作[完整的離線更新包](#離線安裝與更新)，
+放到內部鏡像站。將整個目錄複製到本機，再執行 `alc update --from DIR --offline`。
+即使省略 `--offline`，`--from` 也不會連網。alc 會核對目標平台、資訊清單、發行資訊、
+壓縮檔檢查碼、執行檔的 SHA-256 與版本。請保護鏡像站，並透過獨立管道比對核准的摘要。
+能同時替換壓縮檔和檢查碼的人，也能換掉執行檔。
 
 ## 設定與狀態
 
@@ -195,6 +269,10 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 | `ALC_INSTALL_DIR` | 安裝程式放置執行檔的目錄。 |
 | `ALC_NO_PATH_UPDATE` | 設為 `1`，安裝程式就不會修改 PATH。 |
 | `ALC_NO_PAIRMUX_INSTALL`、`ALC_NO_TMUX_INSTALL` | 任一項設為 `1` 就會略過 pairmux 安裝。第二項是舊版保留的名稱。 |
+| `ALC_CA_BUNDLE`、`SSL_CERT_FILE` | alc 額外信任的 PEM 根憑證包。取第一個已設定的變數，檔案上限 4 MiB。 |
+| `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` | HTTP、HTTPS 代理伺服器網址與通用設定。也接受小寫。 |
+| `NO_PROXY`、`no_proxy` | 用逗號分隔的排除清單。alc 會合併兩者並一律排除 loopback。 |
+| `NODE_EXTRA_CA_CERTS`、`REQUESTS_CA_BUNDLE`、`CODEX_CA_CERTIFICATE` | 保留給子行程中的 agent 使用，alc 自己的連線不採用。 |
 | `ALC_CONFIG_DIR` | 未指定 `--config-dir` 時使用的設定目錄。 |
 | `ALC_SHARE` | 對應 `--share` 的布林值。設為 `true` 代表明確要求分享。 |
 | `ALC_REMOTE_CTL` | 指定本機控制權杖，優先於 `ctl.token`。 |

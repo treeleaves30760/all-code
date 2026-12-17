@@ -416,21 +416,7 @@ fn wanted(relative: &str) -> bool {
 }
 
 fn download(url: &str) -> Result<Vec<u8>> {
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(60)))
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
-    let mut response = agent
-        .get(url)
-        .header("User-Agent", concat!("alc/", env!("CARGO_PKG_VERSION")))
-        .call()
-        .with_context(|| format!("could not download {url}"))?;
-    response
-        .body_mut()
-        .with_config()
-        .limit(MAX_ARCHIVE)
-        .read_to_vec()
-        .with_context(|| format!("could not read {url}"))
+    crate::network::download(url, Duration::from_secs(60), MAX_ARCHIVE, &[])
 }
 
 /// The tarball URL for a GitHub source. `HEAD` is the default branch.

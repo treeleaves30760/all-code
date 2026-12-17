@@ -615,6 +615,32 @@ pub(crate) struct SettingsPlan {
     pub offered: Vec<String>,
 }
 
+impl SettingsPlan {
+    /// The supervisor rereads the document on restart but loses the shell's
+    /// environment. Keep only the exclusions here, never the proxy URLs.
+    pub(crate) fn exempt_loopback(&mut self) -> [(&'static str, String); 2] {
+        let env = self.document["env"]
+            .as_object_mut()
+            .expect("Claude settings env");
+        let existing: Vec<_> = env
+            .iter()
+            .filter(|(name, _)| {
+                matches!(name.as_str(), "NO_PROXY" | "no_proxy")
+                    || (cfg!(windows) && name.eq_ignore_ascii_case("NO_PROXY"))
+            })
+            .filter_map(|(_, value)| value.as_str())
+            .collect();
+        let exclusions = crate::network::child_exclusions(&existing);
+        if cfg!(windows) {
+            env.retain(|name, _| !name.eq_ignore_ascii_case("NO_PROXY"));
+        }
+        for (name, value) in &exclusions {
+            put(env, name, value.as_str());
+        }
+        exclusions
+    }
+}
+
 /// Where a finished document lives: named by its contents, so identical
 /// launches share one file and no file a live session reads is rewritten.
 pub(crate) fn settings_path(config_dir: &Path, bytes: &[u8]) -> PathBuf {

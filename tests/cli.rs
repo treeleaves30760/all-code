@@ -1668,6 +1668,8 @@ fn an_openai_only_provider_reaches_claude_code_through_the_bridge() {
         .args(["--openai", "--dry-run", "claude"])
         .assert()
         .success()
+        .stdout(predicate::str::contains(r#""NO_PROXY":"<redacted>""#))
+        .stdout(predicate::str::contains(r#""no_proxy":"<redacted>""#))
         .stdout(predicate::str::contains("test-openai-key").not());
 }
 
@@ -2643,6 +2645,19 @@ fn preset_kind_upsert_prefills_urls_and_supports_claude() {
 }
 
 #[test]
+fn update_check_reports_an_invalid_ca_bundle_before_connecting() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .env("ALC_UPDATE_API_URL", "https://updates.invalid/latest")
+        .env("ALC_CA_BUNDLE", temp.path().join("missing.pem"))
+        .args(["update", "--check"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("ALC_CA_BUNDLE"))
+        .stderr(predicate::str::contains("missing.pem"));
+}
+
+#[test]
 fn update_check_does_not_require_a_valid_provider_config() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -3516,6 +3531,58 @@ fn fake_claude(dir: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn corporate_network_settings_reach_a_local_agent_and_doctor_hides_proxy_credentials() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    ollama_profile(&temp, "http://localhost:9");
+    let env_file = work.path().join("env.txt");
+    alc(&temp)
+        .env("ALC_QWEN_BIN", fake_claude(work.path()))
+        .env("ALC_FAKE_ARGS", work.path().join("args.txt"))
+        .env("ALC_FAKE_ENV", &env_file)
+        .env("NO_PROXY", ".company,localhost")
+        .env("no_proxy", "vpn,.company")
+        .env("HTTP_PROXY", "http://proxy.example:8080")
+        .env("SSL_CERT_FILE", "for-the-agent.pem")
+        .env("NODE_EXTRA_CA_CERTS", "for-node.pem")
+        .env("REQUESTS_CA_BUNDLE", "for-python.pem")
+        .args(["--ollama", "--no-share", "qwen"])
+        .assert()
+        .success();
+    let env = std::fs::read_to_string(env_file).unwrap();
+    for line in [
+        "NO_PROXY=.company,localhost,vpn,127.0.0.1,::1",
+        "no_proxy=.company,localhost,vpn,127.0.0.1,::1",
+        "HTTP_PROXY=http://proxy.example:8080",
+        "SSL_CERT_FILE=for-the-agent.pem",
+        "NODE_EXTRA_CA_CERTS=for-node.pem",
+        "REQUESTS_CA_BUNDLE=for-python.pem",
+    ] {
+        assert!(env.lines().any(|entry| entry == line), "{line}");
+    }
+    alc(&temp)
+        .env("ALC_CA_BUNDLE", work.path().join("missing.pem"))
+        .env(
+            "HTTPS_PROXY",
+            "http://never-show:proxy-secret@proxy.example:8080",
+        )
+        .env_remove("REQUEST_METHOD")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .args(["doctor", "--plain"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("ALC_CA_BUNDLE"))
+        .stdout(predicate::str::contains("missing.pem"))
+        .stdout(predicate::str::contains("HTTPS_PROXY"))
+        .stdout(predicate::str::contains("proxy.example:8080"))
+        .stdout(predicate::str::contains("never-show").not())
+        .stdout(predicate::str::contains("proxy-secret").not())
+        .stdout(predicate::str::contains("exempt"));
+}
+
 /// Reads exactly the model calls the test expects and exits. Accept and body
 /// deadlines make a missing/duplicated dispatched request a failure, not a hang.
 fn serve_metrics_messages(calls: usize) -> (String, thread::JoinHandle<Vec<String>>) {
@@ -3646,6 +3713,8 @@ fn metrics_claude_survives_launcher_exit_and_helper_restarts_without_persisting_
     let fake = fake_claude(work.path());
     let _stop = StopTheBridge(&temp);
     alc(&temp)
+        .env_remove("no_proxy")
+        .env("NO_PROXY", "corp")
         .env("ALC_CLAUDE_BIN", &fake)
         .env("ALC_FAKE_ARGS", work.path().join("args.txt"))
         .env("ALC_FAKE_ENV", work.path().join("env.txt"))
@@ -3659,6 +3728,9 @@ fn metrics_claude_survives_launcher_exit_and_helper_restarts_without_persisting_
         .assert()
         .success();
     let (_, env, settings) = what_claude_got(work.path());
+    for name in ["NO_PROXY", "no_proxy"] {
+        assert_eq!(settings["env"][name], "corp,127.0.0.1,localhost,::1");
+    }
     let base = settings["env"]["ANTHROPIC_BASE_URL"].as_str().unwrap();
     assert!(base.contains("/f/forward-"), "{base}");
     assert!(!env.contains("metrics-fake-key"));
@@ -3947,6 +4019,8 @@ fn metrics_dry_run_is_read_only_and_unsupported_direct_transport_is_refused() {
         ])
         .assert()
         .success()
+        .stdout(predicate::str::contains(r#""NO_PROXY":"<redacted>""#))
+        .stdout(predicate::str::contains(r#""no_proxy":"<redacted>""#))
         .stdout(predicate::str::contains("metrics: would observe"));
     assert!(!temp.path().join("usage.jsonl").exists());
     assert!(!temp.path().join("run").exists());
@@ -4074,6 +4148,55 @@ fn what_claude_got(work: &std::path::Path) -> (Vec<String>, String, serde_json::
 }
 
 #[test]
+fn claude_supervisor_keeps_the_local_exclusions_without_the_proxy_password() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    ollama_profile(&temp, "http://127.0.0.1:9");
+    let launch = |dry_run: bool| {
+        let mut command = alc(&temp);
+        command
+            .env("ALC_CLAUDE_BIN", fake_claude(work.path()))
+            .env("ALC_FAKE_ARGS", work.path().join("args.txt"))
+            .env("ALC_FAKE_ENV", work.path().join("env.txt"))
+            .env("HTTP_PROXY", "http://user:proxy-secret@proxy.example:8080")
+            .env_remove("no_proxy")
+            .env("NO_PROXY", "corp,localhost");
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        command.args([
+            "--ollama",
+            "--no-share",
+            "claude",
+            "--settings",
+            r#"{"env":{"NO_PROXY":"vpn,corp","no_proxy":"test,VPN"}}"#,
+        ]);
+        command.assert().success()
+    };
+    let preview = launch(true)
+        .stdout(predicate::str::contains("corp,localhost").not())
+        .stdout(predicate::str::contains("proxy-secret").not());
+    launch(false);
+    let (args, env, settings) = what_claude_got(work.path());
+    let filename = std::path::Path::new(&args[1])
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    preview.stdout(predicate::str::contains(filename));
+    let hosts = "corp,localhost,vpn,test,127.0.0.1,::1";
+    for name in ["NO_PROXY", "no_proxy"] {
+        assert_eq!(settings["env"][name], hosts);
+        let expected = format!("{name}={hosts}");
+        assert!(env.lines().any(
+            |line| line == expected || (cfg!(windows) && line.eq_ignore_ascii_case(&expected))
+        ));
+    }
+    assert!(!settings.to_string().contains("proxy-secret"));
+    assert!(settings["env"].get("HTTP_PROXY").is_none());
+}
+
+#[test]
 fn a_keyed_claude_launch_hands_claude_a_settings_file_and_no_key() {
     let temp = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -4100,6 +4223,8 @@ fn a_keyed_claude_launch_hands_claude_a_settings_file_and_no_key() {
         "https://openrouter.ai/api"
     );
     assert_eq!(settings["env"]["ANTHROPIC_AUTH_TOKEN"], "");
+    assert!(settings["env"].get("NO_PROXY").is_none());
+    assert!(settings["env"].get("no_proxy").is_none());
     let helper = settings["apiKeyHelper"].as_str().unwrap();
     assert!(
         helper.contains("claude-credential") && helper.contains("profile:openrouter"),
@@ -4137,6 +4262,8 @@ fn a_codex_claude_launch_runs_on_the_background_bridge_and_leaves_it_running() {
     let fake = fake_claude(work.path());
     let _stop = StopTheBridge(&temp);
     alc(&temp)
+        .env_remove("no_proxy")
+        .env("NO_PROXY", "corp")
         .env("ALC_CLAUDE_BIN", &fake)
         .env("ALC_FAKE_ARGS", work.path().join("args.txt"))
         .env("ALC_FAKE_ENV", work.path().join("env.txt"))
@@ -4159,6 +4286,9 @@ fn a_codex_claude_launch_runs_on_the_background_bridge_and_leaves_it_running() {
         args.ends_with(&["--bg".to_owned(), "fix the flaky test".to_owned()]),
         "{args:?}"
     );
+    for name in ["NO_PROXY", "no_proxy"] {
+        assert_eq!(settings["env"][name], "corp,127.0.0.1,localhost,::1");
+    }
     let base = settings["env"]["ANTHROPIC_BASE_URL"].as_str().unwrap();
     assert!(
         base.starts_with("http://127.0.0.1:") && base.contains("/r/codex-"),

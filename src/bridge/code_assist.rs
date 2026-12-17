@@ -234,7 +234,7 @@ async fn forward(
     let url = format!("{}{path}", config.google_base.trim_end_matches('/'));
     let method = reqwest::Method::from_bytes(method.as_str().as_bytes())
         .map_err(|error| BridgeError::invalid(format!("unsupported method: {error}")))?;
-    let mut request = state.http.request(method, &url).body(body);
+    let mut request = state.http.client.request(method, &url).body(body);
     for (name, value) in headers {
         if HOP_HEADERS.contains(&name.as_str()) {
             continue;
@@ -244,7 +244,10 @@ async fn forward(
     request.send().await.map_err(|error| {
         BridgeError::upstream(
             StatusCode::BAD_GATEWAY,
-            format!("could not reach Google's Code Assist for agy: {error}"),
+            format!(
+                "could not reach Google's Code Assist for agy: {}",
+                state.http.describe(error)
+            ),
         )
     })
 }

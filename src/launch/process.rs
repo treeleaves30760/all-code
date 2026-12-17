@@ -39,7 +39,10 @@ pub(crate) fn run_session_command(
     }
     let program = resolve_program(&program, Agent::Claude)?;
     let mut command = Command::new(&program);
-    command.args(args);
+    // Respawning an existing session can bring its loopback bridge back.
+    command
+        .args(args)
+        .envs(crate::network::child_exclusions(&[]));
     if let Some(dir) = &config_dir {
         command.env("CLAUDE_CONFIG_DIR", dir);
     }
