@@ -1251,46 +1251,83 @@ mod tests {
         assert!(startup_cancelled(signals.is_interrupted(), &error));
     }
 
+    /// Stands in for alc: starts a long-lived program the way the tunnel is
+    /// started, says its pid, and waits to be killed.
     #[cfg(target_os = "linux")]
     #[test]
-    fn pdeathsig_test_child() {
-        if std::env::var_os("ALC_TUNNEL_TEST_PDEATHSIG").is_none() {
+    fn stand_in_that_holds_a_program() {
+        if std::env::var_os("ALC_TUNNEL_TEST_HOLDER").is_none() {
             return;
         }
-        let mut sig: libc::c_int = 0;
-        // SAFETY: `PR_GET_PDEATHSIG` writes one `c_int` to `sig`.
-        let rc = unsafe { libc::prctl(libc::PR_GET_PDEATHSIG, &mut sig) };
-        assert_eq!(rc, 0);
-        println!("pdeathsig={sig}");
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        let (child, _lines) = spawn(command).unwrap();
+        println!("held={}", child.child.id());
+        // The parent-death signal is tied to the thread that forked, so this
+        // one has to stay. Bounded, so a test that failed before killing this
+        // process leaves nothing behind for long.
+        thread::sleep(Duration::from_secs(30));
     }
 
+    /// The promise itself rather than the setting: the setting is kept per
+    /// thread, so a test running on a thread of its own cannot read it back,
+    /// and what matters is that the program goes when its parent is killed
+    /// with no chance to run anything.
     #[cfg(target_os = "linux")]
     #[test]
-    fn pdeathsig_is_set_to_sigterm_in_spawned_child() {
-        let exe = std::env::current_exe().unwrap();
-        let mut command = Command::new(&exe);
-        command.env("ALC_TUNNEL_TEST_PDEATHSIG", "1").args([
-            "--exact",
-            "remote::tunnel::tests::pdeathsig_test_child",
-            "--nocapture",
-        ]);
-        let (mut child, lines) = spawn(command).unwrap();
-        let mut tail = VecDeque::new();
-        let signals = StopSignals::new();
-        let sig = wait_for(
-            &mut child,
-            &lines,
-            &mut tail,
-            Duration::from_secs(10),
-            &signals,
-            STOP_GRACE,
-            |line| {
-                line.trim()
-                    .strip_prefix("pdeathsig=")
-                    .and_then(|value| value.parse::<libc::c_int>().ok())
-            },
-        )
-        .unwrap();
-        assert_eq!(sig, libc::SIGTERM);
+    fn a_program_started_here_ends_when_this_process_is_killed_outright() {
+        /// Gone, or a zombie nobody has reaped yet, is not running.
+        fn running(pid: u32) -> bool {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                // The state follows the name, which is in brackets and may
+                // itself hold brackets and spaces.
+                stat.rsplit(')')
+                    .next()
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .is_some_and(|state| state != "Z" && state != "X")
+            })
+        }
+
+        let mut holder = Command::new(std::env::current_exe().unwrap())
+            .env("ALC_TUNNEL_TEST_HOLDER", "1")
+            .args([
+                "--exact",
+                "remote::tunnel::tests::stand_in_that_holds_a_program",
+                "--nocapture",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(holder.stdout.take().unwrap());
+        let pid: u32 = loop {
+            let mut line = String::new();
+            assert_ne!(
+                output.read_line(&mut line).unwrap(),
+                0,
+                "the stand-in ended without naming the program it started"
+            );
+            // The harness may print the test's name on the same line first.
+            if let Some(at) = line.find("held=") {
+                break line[at + "held=".len()..].trim().parse().unwrap();
+            }
+        };
+        assert!(
+            running(pid),
+            "the program should be running before the kill"
+        );
+
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while running(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "the program outlived the process that started it"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 }
