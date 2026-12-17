@@ -15,6 +15,24 @@ release commits.
   background host that is already running keeps the store it first read, so
   restart it after the OS store changes.
 
+### Fixed
+
+- `alc remote tunnel` exited 0 and printed "tunnel closed" when `cloudflared`
+  or `tailscale serve` crashed or was killed, so a script or service manager
+  saw a clean stop while the link was dead. It now exits 0 only when you close
+  it with Ctrl-C (or Ctrl-Break on Windows). When the tunnel ends by itself,
+  alc says so with the program's exit status, releases the hostname and exits 1.
+- `alc remote tunnel cloudflare` printed a link and a QR code when
+  `cloudflared` had already exited before its connection was registered. It
+  now fails without printing a link. When `cloudflared` is still running but
+  has not confirmed the connection in time, alc prints the link and says it
+  may take a moment to work.
+- `alc remote url` and `alc remote qr` printed nothing and exited 0 when the
+  running hub's page token could not be read. They now name the runtime and
+  the command that makes a fresh token, and exit 1 when there is no link to
+  print. `alc hub status` and `alc sessions` show the page as unavailable,
+  with the same command, where they used to show no page line at all.
+
 ## [3.9.1] - 2026-12-18
 
 A security update; alc's own code is unchanged. Earlier releases were built

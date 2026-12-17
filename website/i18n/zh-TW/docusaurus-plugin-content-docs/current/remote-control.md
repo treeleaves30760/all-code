@@ -229,6 +229,10 @@ alc remote tunnel cloudflare     # 或是公開的 quick tunnel，在哪裡都�
   移除指定遠端權杖的變數。之後瀏覽器會透過 tunnel 送出權杖，負責終止 TLS 連線的
   服務看得到這個權杖。拿到操作連結或 QR Code 的人都能輸入指令。
 
+用 Ctrl-C 關閉時，`alc remote tunnel` 會以 0 結束。如果 tunnel 程式自行結束，
+alc 會釋放主機名稱的暫時允許、在 stderr 回報失敗原因，並以非零結束代碼離開，
+方便服務管理程式（例如 systemd）自動重啟。
+
 **你自己的 Wi-Fi** —— 什麼都不必裝，但走的是純 HTTP，token 會以明文穿過網路。
 在家沒問題；在咖啡廳的 Wi-Fi 上請改用 tunnel。頁面上的語音輸入也需要 HTTPS，
 所以透過 tunnel 能用，在這裡不能用。
@@ -300,7 +304,10 @@ codex-68B8XMJ6F5       codex    running   plan       ~/src/api
 
 這裡印出的連結都有操作權限。用 `--runtime <id|legacy>` 可以指定單一 owner。
 沒有指定時，`remote url` 和 `remote qr` 會列出所有找得到的 hub。
-含萬用字元的規則沒有對應的單一連結。
+含萬用字元的規則沒有對應的單一連結。如果某個執行中 hub 的網頁權杖無法讀取，
+`remote url` 和 `remote qr` 會在 stderr 警告並提供該 runtime 的
+`alc --runtime <id|legacy> remote token --rotate` 指令；若完全沒有可印出的連結，
+會以非零結束代碼離開。
 
 ### 更換連結
 
