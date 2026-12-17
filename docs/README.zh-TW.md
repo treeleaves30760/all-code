@@ -12,6 +12,8 @@ agent 也一樣，用同一個登入，或是你指給它們的任何一家 prov
 📖 **[完整文件](https://treeleaves30760.github.io/all-code/zh-TW/)** ·
 🇬🇧 **[English](https://treeleaves30760.github.io/all-code/)**
 
+[安全性總覽](https://treeleaves30760.github.io/all-code/zh-TW/security) · [部署與管理](https://treeleaves30760.github.io/all-code/zh-TW/administration) · [相容性](https://treeleaves30760.github.io/all-code/zh-TW/compatibility)
+
 ## 快速開始
 
 ```sh
@@ -124,6 +126,10 @@ hub 擁有，所以活得比啟動它的終端機久（`ctrl-\` 然後 `d` 卸�
 大顆的確認、取消、中斷按鈕和語音輸入可以回應 agent。它只綁在 loopback 上，直到
 你允許更多：自己的 Wi-Fi 用 `--bind-lan`，或是開一條 tunnel —— hub 只有在
 tunnel 執行期間才認得它的名字。
+
+使用 `--mux` 搭配 pairmux 1.12.0 以上版本時，session 清單會顯示各個 agent 是
+「工作中」、「閒置中」還是「等待核准」。這項功能只採用 agent 的 CLI 回報的狀態，
+不會儲存 agent 說的任何內容。
 
 連結本身就是憑證：拿到的人就能對 session 輸入。被共享的 Claude Code、Codex、
 OpenCode 與 agy session 會以 **ask** 模式啟動，而要把 session 放寬到超過你設定的

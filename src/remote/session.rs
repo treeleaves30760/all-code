@@ -43,8 +43,8 @@ use crate::remote::scrub::SecretScrubber;
 use crate::remote::submit;
 use crate::remote::utf8::Utf8Chunker;
 use crate::remote::wire::{
-    ExitInfo, NoticeLevel, OP_OUTPUT, OP_SNAPSHOT, ServerFrame, SessionCard, SessionState,
-    encode_binary,
+    AgentActivity, ExitInfo, NoticeLevel, OP_OUTPUT, OP_SNAPSHOT, ServerFrame, SessionCard,
+    SessionState, encode_binary,
 };
 
 /// How much scrollback the emulator keeps for a snapshot. Enough that a
@@ -64,13 +64,26 @@ const READ_CHUNK: usize = 8 * 1024;
 /// an idle machine and can be whole seconds on a loaded one.
 const MUX_POLL: Duration = Duration::from_millis(500);
 
-/// How often a `--mux` session that is simply running is asked.
+/// The shortest interval between looks prompted by output. A second
+/// is soon enough to see a prompt without starting a `pairmux peek`
+/// for every key the terminal echoes.
+const MUX_ACTIVE_POLL: Duration = Duration::from_secs(1);
+
+/// While the same turn keeps printing, double the interval up to four
+/// seconds. Each look starts a process, so a long answer or a spinner
+/// should cost less than one per second, but a change of turn should
+/// still be picked up well before the ordinary ten-second check.
+const MUX_ACTIVE_POLL_MAX: Duration = Duration::from_secs(4);
+
+/// How often a quiet `--mux` session is asked, and the steady pace for a
+/// terminal whose agent has no hooks, however much it prints.
 ///
 /// Rarely, because it is not how an exit is noticed: the mirror's stream
 /// ends when the agent does, and the pump reads the exit then
 /// (`settle_mux_exit`), and `kill` wakes the watcher itself. This look only
 /// covers what would otherwise go unseen - a terminal gone with its state
-/// while its mirror stayed open - and refreshes the pid on the card.
+/// while its mirror stayed open - and refreshes the pid and activity on
+/// the card.
 const MUX_IDLE_POLL: Duration = Duration::from_secs(10);
 
 /// How often the watcher looks while a `kill`'s hangup has its grace.
@@ -82,7 +95,7 @@ const EXIT_SETTLE_POLL: Duration = Duration::from_millis(25);
 const EXIT_SETTLE_POLL_MAX: Duration = Duration::from_millis(200);
 
 /// What the watcher goes on to decide when it next looks at the terminal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Watching {
     /// Whether the card has the agent's pid yet.
     pid_known: bool,
@@ -90,16 +103,39 @@ struct Watching {
     unanswered: u32,
     /// How long ago `kill` asked the agent to stop, if it has.
     killing_for: Option<Duration>,
+    /// Only a CLI with active hooks can tell us more when it prints.
+    hooks_active: bool,
+    /// Consecutive looks with output in the same activity. Zero after
+    /// a quiet look, one on the first output or a change of activity.
+    active_looks: u32,
+    /// Output arriving during this wait can shorten a quiet wait. It
+    /// must not undo the backoff the last look earned.
+    output_pending: bool,
 }
 
-/// How long the watcher waits before its next look (it is also woken early
-/// by `kill`, and by the session ending).
+impl Watching {
+    /// Even the last burst earns another look. A CLI may report idle or
+    /// blocked just after it drew its last line, with no more bytes to
+    /// wake us for that report. The first quiet look ends the faster pace.
+    fn after_look(&mut self, output: bool, activity_changed: bool) {
+        self.active_looks = if !self.hooks_active || !output {
+            0
+        } else if activity_changed {
+            1
+        } else {
+            self.active_looks.saturating_add(1)
+        };
+    }
+}
+
+/// How long after the last look the next one is due. `kill` and the
+/// session ending can interrupt any wait.
 ///
-/// Quick only while something is about to change: a hangup is in its grace
-/// - looked at often, and once just after the grace ends, which is when the
-///   terminal is stopped if the agent ignored it - or a look got no answer,
-///   which takes `UNANSWERED_PROBES` in a row to believe, or the pid the card
-///   shows is still missing. Otherwise `MUX_IDLE_POLL`.
+/// A hangup in its grace is looked at often, and once just after the
+/// grace ends, when the terminal is stopped if the agent ignored it.
+/// A missing pid or an unanswered look also needs a quick check. Output
+/// must neither delay those checks nor hurry the count of consecutive
+/// misses that makes us believe the terminal is gone.
 fn next_look(watching: Watching) -> Duration {
     if let Some(since) = watching.killing_for {
         return match HANGUP_GRACE.checked_sub(since) {
@@ -109,6 +145,13 @@ fn next_look(watching: Watching) -> Duration {
     }
     if watching.unanswered > 0 || !watching.pid_known {
         return MUX_POLL;
+    }
+    if watching.hooks_active && (watching.output_pending || watching.active_looks > 0) {
+        return crate::remote::mux::backoff(
+            watching.active_looks.saturating_sub(1),
+            MUX_ACTIVE_POLL,
+            MUX_ACTIVE_POLL_MAX,
+        );
     }
     MUX_IDLE_POLL
 }
@@ -229,6 +272,15 @@ struct Fit {
 struct Details {
     model: Option<String>,
     effort: Option<String>,
+}
+
+/// The pump can record an exit while the watcher still has a `peek` in
+/// flight. Keep both readings under one lock so that a late answer can
+/// never put "working" back on an exited session's card.
+#[derive(Clone, Default)]
+struct AgentStatus {
+    activity: Option<AgentActivity>,
+    exit: Option<ExitInfo>,
 }
 
 /// How the pump tells the screen watcher that the screen changed.
@@ -504,6 +556,12 @@ pub(crate) struct Session {
     /// would put a process spawn per session behind that lock on every page
     /// refresh.
     mux_pid: Mutex<Option<u32>>,
+    /// Whether output is worth waking the watcher for. Learned from the
+    /// same `peek` that confirms the mirror, before the watcher starts.
+    mux_hooks_active: AtomicBool,
+    /// Set once per burst by the pump and taken just before each look,
+    /// so even output during a slow `peek` counts towards the next one.
+    mux_output: AtomicBool,
     /// When `kill` asked the agent to stop, so the watcher escalates from
     /// asking to stopping the terminal it runs in once the agent has had
     /// `HANGUP_GRACE` to go.
@@ -532,11 +590,10 @@ pub(crate) struct Session {
     /// (`confirm_mirror`).
     mirror_closed: AtomicBool,
 
-    /// Filled once, by the pump thread, when the agent is gone.
-    ///
-    /// The pump is the only caller of `PtyHost::wait`, which is only safe
-    /// once the reader has reached EOF - see the note on that method.
-    exit: Mutex<Option<ExitInfo>>,
+    /// The agent's latest report until the pump or watcher records its exit.
+    /// Only the pump calls `PtyHost::wait`, which is safe once the reader
+    /// has reached EOF (see the note on that method).
+    status: Mutex<AgentStatus>,
 
     /// Held for its `Drop`: Claude Code's own default model, the Codex
     /// bridge, and any temporary config written for this launch.
@@ -635,6 +692,8 @@ impl Session {
                         .and_then(|snapshot| snapshot.pid)
                 })
             })),
+            mux_hooks_active: AtomicBool::new(false),
+            mux_output: AtomicBool::new(false),
             input: mux.as_ref().map(|_| {
                 Arc::new(InputQueue::new(
                     input::CAPACITY,
@@ -652,7 +711,7 @@ impl Session {
             seq: AtomicU64::new(0),
             warned_clipboard: AtomicBool::new(false),
             mirror_closed: AtomicBool::new(false),
-            exit: Mutex::new(None),
+            status: Mutex::new(AgentStatus::default()),
             guards: Mutex::new(Some(guards)),
             list: std::sync::OnceLock::new(),
         });
@@ -755,7 +814,15 @@ impl Session {
             // for refused when the terminal was still held after it ended.
             let mirror_ended = self.mirror_closed.load(Ordering::Acquire);
             match host.mux.probe(&host.binary) {
-                Some(snapshot) if snapshot.dead || !snapshot.held => return Ok(()),
+                Some(snapshot) if snapshot.dead || !snapshot.held => {
+                    // Hooks can be active before the first turn, or the
+                    // CLI may already have reported it. Use both readings
+                    // now, while the first card is still being built.
+                    self.mux_hooks_active
+                        .store(snapshot.hooks_active, Ordering::Release);
+                    self.observe_activity(snapshot.activity);
+                    return Ok(());
+                }
                 Some(_) if mirror_ended => {
                     let _ = host.mux.stop(&host.binary);
                     anyhow::bail!(
@@ -808,14 +875,13 @@ impl Session {
     /// terminal returns to its shell here) and lets `pump` finish the
     /// session the same way it always has.
     ///
-    /// It also records the agent's pid, which the card shows.
+    /// The same look carries the agent's pid and any activity it reports.
     ///
-    /// It looks rarely unless something is about to change (`next_look`),
-    /// and is woken early when one does: `kill` wakes it to start the
-    /// hangup's grace, and `pump` once the session has ended. An agent that
-    /// exits is not waited for here - the mirror's stream ends with it, and
-    /// `pump` reads the exit then (`settle_mux_exit`) - so from the moment
-    /// the mirror closes this only waits for `pump` to finish.
+    /// A reporting agent's output wakes it from a quiet wait (`next_look`).
+    /// `kill` wakes it at once to start the hangup's grace, and `pump`
+    /// once the session has ended. The mirror's stream ends with the
+    /// agent, and `pump` reads the exit then (`settle_mux_exit`), so from
+    /// the moment the mirror closes this only waits for `pump` to finish.
     fn watch_mux(self: Arc<Self>) {
         let Some(host) = self.mux.as_ref() else {
             return;
@@ -824,19 +890,19 @@ impl Session {
         // under fd pressure, and a watcher that gave up on the first one
         // would leave the session reported as Running for ever, with nothing
         // left to notice the agent had gone.
-        let mut unanswered = 0;
+        let mut watching = Watching {
+            hooks_active: self.mux_hooks_active.load(Ordering::Acquire),
+            ..Watching::default()
+        };
         loop {
-            let watching = Watching {
-                pid_known: self.mux_pid.lock().is_ok_and(|pid| pid.is_some()),
-                unanswered,
-                killing_for: self
-                    .killing
-                    .lock()
-                    .ok()
-                    .and_then(|killing| *killing)
-                    .map(|since| since.elapsed()),
-            };
-            self.doze(next_look(watching));
+            watching.pid_known = self.mux_pid.lock().is_ok_and(|pid| pid.is_some());
+            watching.killing_for = self
+                .killing
+                .lock()
+                .ok()
+                .and_then(|killing| *killing)
+                .map(|since| since.elapsed());
+            self.doze(watching);
             if self.has_exited() {
                 return;
             }
@@ -844,18 +910,15 @@ impl Session {
                 // `pump` is reading the exit; it wakes this when it has.
                 continue;
             }
+            let output = self.mux_output.swap(false, Ordering::AcqRel);
             match host.mux.probe(&host.binary) {
                 Some(snapshot) => {
-                    unanswered = 0;
+                    watching.unanswered = 0;
                     let moved = self.mux_pid.lock().is_ok_and(|mut pid| {
                         let before = *pid;
                         *pid = snapshot.pid.or(*pid);
                         *pid != before
                     });
-                    if moved {
-                        // The card shows the agent's pid.
-                        self.list_changed();
-                    }
                     if snapshot.dead {
                         // No exit record means `pairmux kill` ended it - by
                         // hand, or by `stop` below - which leaves nothing to
@@ -866,6 +929,15 @@ impl Session {
                         }));
                         let _ = host.mux.stop(&host.binary);
                         return;
+                    }
+                    watching.hooks_active = snapshot.hooks_active;
+                    self.mux_hooks_active
+                        .store(snapshot.hooks_active, Ordering::Release);
+                    let changed = self.observe_activity(snapshot.activity);
+                    watching.after_look(output, changed);
+                    // A card push already tells the list about both changes.
+                    if moved && !changed {
+                        self.list_changed();
                     }
                     // `kill` asked the agent to stop and it is still here
                     // after its grace. Waiting longer would mean `alc kill`,
@@ -887,15 +959,15 @@ impl Session {
                     // must not produce. Not on the first miss, though: a
                     // probe can fail for a moment under load, and stopping
                     // the terminal then would beat the hangup to it.
-                    unanswered += 1;
+                    watching.unanswered += 1;
                     if self.kill_requested_for(HANGUP_GRACE)
-                        || (unanswered >= UNANSWERED_PROBES
+                        || (watching.unanswered >= UNANSWERED_PROBES
                             && self.kill_requested_for(Duration::ZERO))
                     {
                         let _ = host.mux.stop(&host.binary);
                         return;
                     }
-                    if unanswered >= UNANSWERED_PROBES {
+                    if watching.unanswered >= UNANSWERED_PROBES {
                         // The terminal and its state are gone - `alc kill`,
                         // or someone reaching for pairmux directly. `pump`
                         // has its EOF already; there is nothing left to
@@ -907,18 +979,27 @@ impl Session {
         }
     }
 
-    /// Waits up to `wait`, or until `wake` is called.
-    fn doze(&self, wait: Duration) {
-        let Ok(nudge) = self.nudge.lock() else {
-            thread::sleep(wait);
+    /// The first output after quiet can bring the next look forward. Count
+    /// from the start of the wait each time, so a burst just after a look
+    /// still waits out the second and one after a long silence is seen at
+    /// once. Only `wake` sets the flag that cuts any wait short.
+    fn doze(&self, mut watching: Watching) {
+        let since = Instant::now();
+        let Ok(mut nudge) = self.nudge.lock() else {
+            thread::sleep(next_look(watching));
             return;
         };
-        let Ok((mut nudge, _)) = self
-            .nudged
-            .wait_timeout_while(nudge, wait, |nudged| !*nudged)
-        else {
-            return;
-        };
+        while !*nudge {
+            watching.output_pending = self.mux_output.load(Ordering::Acquire);
+            let left = next_look(watching).saturating_sub(since.elapsed());
+            if left.is_zero() {
+                return;
+            }
+            let Ok((held, _)) = self.nudged.wait_timeout(nudge, left) else {
+                return;
+            };
+            nudge = held;
+        }
         *nudge = false;
     }
 
@@ -930,6 +1011,22 @@ impl Session {
         self.nudged.notify_all();
     }
 
+    /// A successful look replaces the previous hint, even when the CLI
+    /// no longer names a state we know. A failed look never gets here.
+    fn observe_activity(&self, activity: Option<AgentActivity>) -> bool {
+        let changed = self.status.lock().is_ok_and(|mut status| {
+            if status.exit.is_some() || status.activity == activity {
+                return false;
+            }
+            status.activity = activity;
+            true
+        });
+        if changed {
+            self.push_card();
+        }
+        changed
+    }
+
     /// Records how the agent ended, unless something already has.
     ///
     /// Two threads can reach this: the pairmux watcher and `pump`, each with
@@ -937,12 +1034,15 @@ impl Session {
     /// ended, and the pty's own status is only the attach client's. First
     /// write wins, and both write the same answer.
     fn record_exit(&self, exit: ExitInfo) {
-        if let Ok(mut slot) = self.exit.lock()
-            && slot.is_none()
-        {
-            *slot = Some(exit);
+        let cleared = self.status.lock().is_ok_and(|mut status| {
+            status.exit.get_or_insert(exit);
+            status.activity.take().is_some()
+        });
+        if cleared {
+            self.push_card();
+        } else {
+            self.list_changed();
         }
-        self.list_changed();
         // The screen watcher reads the last screen once more and returns.
         self.screen.mark();
     }
@@ -962,6 +1062,20 @@ impl Session {
                 Err(_) => break,
             };
             let raw = &buffer[..read];
+
+            // Count even a chunk the scrubber holds back. The pump is the
+            // only writer of true, so a stream costs one load per chunk
+            // after its first. Remember bytes that beat mirror confirmation
+            // too, for the watcher's very first wait.
+            if self.mux.is_some() && !self.mux_output.load(Ordering::Acquire) {
+                self.mux_output.store(true, Ordering::Release);
+                if self.mux_hooks_active.load(Ordering::Acquire) {
+                    // As in ScreenSignal::mark, take the waiter's lock so
+                    // a change between its check and wait cannot be lost.
+                    let _held = self.nudge.lock();
+                    self.nudged.notify_one();
+                }
+            }
 
             let masked = {
                 let mut scrubber = match self.scrubber.lock() {
@@ -1088,10 +1202,10 @@ impl Session {
             self.record_exit(exit);
         }
         let exit = self
-            .exit
+            .status
             .lock()
             .ok()
-            .and_then(|slot| slot.clone())
+            .and_then(|status| status.exit.clone())
             .unwrap_or(ExitInfo {
                 code: None,
                 signal: None,
@@ -1495,7 +1609,11 @@ impl Session {
 
     pub(crate) fn card(&self) -> SessionCard {
         let (cols, rows) = self.size.lock().map(|size| *size).unwrap_or((80, 24));
-        let exit = self.exit.lock().ok().and_then(|slot| slot.clone());
+        let status = self
+            .status
+            .lock()
+            .map(|status| status.clone())
+            .unwrap_or_default();
         let details = self
             .details
             .lock()
@@ -1517,12 +1635,13 @@ impl Session {
             // The agent's pid, which under `--mux` is the program pairmux
             // started rather than the pty child - that is only the mirror.
             pid: self.agent_pid(),
-            state: if exit.is_some() {
+            state: if status.exit.is_some() {
                 SessionState::Exited
             } else {
                 SessionState::Running
             },
-            exit,
+            activity: status.activity,
+            exit: status.exit,
             cols,
             rows,
             viewers: self.fanout.len(),
@@ -2068,7 +2187,7 @@ impl Session {
     }
 
     pub(crate) fn has_exited(&self) -> bool {
-        self.exit.lock().map(|slot| slot.is_some()).unwrap_or(false)
+        self.status.lock().is_ok_and(|status| status.exit.is_some())
     }
 
     pub(crate) fn subscribe(&self) -> Subscription {
@@ -2113,9 +2232,9 @@ impl Drop for Session {
     }
 }
 
-/// The card a viewer is pushed when the agent's model, the session's name
-/// or its permission mode changes. A plain pty session running the platform
-/// shell, so it runs on every CI target.
+/// The card a viewer is pushed when the agent's model or activity, the
+/// session's name or its permission mode changes. A plain pty session
+/// running the platform shell, so it runs on every CI target.
 #[cfg(test)]
 mod card_push {
     use super::*;
@@ -2212,6 +2331,40 @@ mod card_push {
             thread::sleep(Duration::from_millis(20));
         }
         seen
+    }
+
+    #[test]
+    fn activity_changes_reach_both_sockets_and_end_with_the_agent() {
+        let session = running(Agent::Goose, None, PermState::unknown());
+        let session = &session.0;
+        let viewer = session.subscribe();
+        let list = Arc::new(ListSignal::default());
+        session.list_on(Arc::clone(&list));
+
+        assert!(!session.observe_activity(None));
+        assert!(session.observe_activity(Some(AgentActivity::Working)));
+        assert!(!session.observe_activity(Some(AgentActivity::Working)));
+        assert!(session.observe_activity(Some(AgentActivity::Blocked)));
+        assert!(session.observe_activity(None));
+        assert!(session.observe_activity(Some(AgentActivity::Idle)));
+        session.record_exit(ExitInfo {
+            code: Some(0),
+            signal: None,
+        });
+        // A peek that started before the exit, but only now came back.
+        assert!(!session.observe_activity(Some(AgentActivity::Working)));
+
+        let told = cards(&viewer);
+        assert_eq!(told.len(), 5, "{told:?}");
+        assert_eq!(list.current(), 5);
+        assert_eq!(told[0]["session"]["activity"], "working");
+        assert_eq!(told[1]["session"]["activity"], "blocked");
+        assert!(told[2]["session"].get("activity").is_none());
+        assert_eq!(told[3]["session"]["activity"], "idle");
+        assert_eq!(told[4]["gen"], 5);
+        assert_eq!(told[4]["session"]["state"], "exited");
+        assert!(told[4]["session"].get("activity").is_none());
+        assert_eq!(session.card().activity, None);
     }
 
     #[test]
@@ -2569,8 +2722,7 @@ mod cadence {
     fn running() -> Watching {
         Watching {
             pid_known: true,
-            unanswered: 0,
-            killing_for: None,
+            ..Watching::default()
         }
     }
 
@@ -2578,6 +2730,85 @@ mod cadence {
     fn a_session_that_is_simply_running_is_looked_at_rarely() {
         assert_eq!(next_look(running()), MUX_IDLE_POLL);
         assert!(MUX_IDLE_POLL >= Duration::from_secs(5));
+    }
+
+    #[test]
+    fn output_wakes_a_reporting_session_and_one_quiet_look_ends_the_burst() {
+        let mut watching = Watching {
+            hooks_active: true,
+            ..running()
+        };
+        let on_output = |watching| {
+            next_look(Watching {
+                output_pending: true,
+                ..watching
+            })
+        };
+        assert_eq!(next_look(watching), MUX_IDLE_POLL);
+        // Even a burst of keys just after a quiet look leaves a full
+        // second between looks. More output cannot undo the backoff.
+        assert_eq!(on_output(watching), Duration::from_secs(1));
+        for seconds in [1, 2, 4, 4] {
+            watching.after_look(true, false);
+            assert_eq!(next_look(watching), Duration::from_secs(seconds));
+            assert_eq!(on_output(watching), next_look(watching));
+        }
+        // A new activity starts over. Then a last look after the output
+        // stops picks up the CLI's final report and lets the watcher rest.
+        watching.after_look(true, true);
+        assert_eq!(next_look(watching), MUX_ACTIVE_POLL);
+        watching.after_look(false, true);
+        assert_eq!(next_look(watching), MUX_IDLE_POLL);
+        watching.after_look(true, false);
+        assert_eq!(next_look(watching), MUX_ACTIVE_POLL);
+        watching.after_look(false, false);
+        assert_eq!(next_look(watching), MUX_IDLE_POLL);
+    }
+
+    #[test]
+    fn a_terminal_without_hooks_keeps_its_pace_even_while_printing() {
+        let mut watching = running();
+        for changed in [false, true, false, false] {
+            watching.after_look(true, changed);
+            assert_eq!(next_look(watching), MUX_IDLE_POLL);
+            assert_eq!(
+                next_look(Watching {
+                    output_pending: true,
+                    ..watching
+                }),
+                MUX_IDLE_POLL
+            );
+        }
+    }
+
+    #[test]
+    fn output_never_moves_a_pid_check_a_retry_or_a_kill() {
+        let busy = Watching {
+            hooks_active: true,
+            output_pending: true,
+            active_looks: 3,
+            ..running()
+        };
+        assert_eq!(next_look(busy), MUX_ACTIVE_POLL_MAX);
+        assert_eq!(
+            next_look(Watching {
+                pid_known: false,
+                ..busy
+            }),
+            MUX_POLL
+        );
+        assert_eq!(
+            next_look(Watching {
+                unanswered: 1,
+                ..busy
+            }),
+            MUX_POLL
+        );
+        let killing = Watching {
+            killing_for: Some(HANGUP_GRACE - Duration::from_millis(50)),
+            ..busy
+        };
+        assert_eq!(next_look(killing), Duration::from_millis(60));
     }
 
     #[test]

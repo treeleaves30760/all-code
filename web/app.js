@@ -465,7 +465,7 @@
     emit('sessions', lastCards);
   }
 
-  /* The open session's name, model and permission mode, from a fresher copy
+  /* The open session's name, model, activity and permission mode, from a fresher copy
    * of its card: a `card` frame the hub pushed the moment one changed, or
    * the same session in a list poll. The poll is the backstop - a frame
    * missed across a reconnect, or a hub from before the frame existed -
@@ -727,7 +727,8 @@
 
   /* What the filter searches: everything the row shows. */
   function rowText(card) {
-    return [card.name, card.cwd, ...core.describeSession(card)].join(' ');
+    const activity = core.activityChip(card, T);
+    return [card.name, card.cwd, ...core.describeSession(card), activity && activity.text].join(' ');
   }
 
   /* The agent's monogram, in a hue of its own so a list of five Claude Code
@@ -806,6 +807,8 @@
     setText(node.meta, described.slice(1).filter((bit) => bit !== 'pairmux').join(' · ') || card.agent);
     const chips = [];
     if (card.mux) chips.push('pairmux');
+    const activity = core.activityChip(card, T);
+    if (activity) chips.push(activity);
     if (card.viewers > 0) chips.push(`${card.viewers} ${T.viewers}`);
     for (const decorate of chipDecorators) {
       try {
@@ -838,7 +841,7 @@
     wanted.forEach((label, index) => {
       const chip = host.children[index];
       const warn = unsandboxed && index === wanted.length - 1;
-      // A mod's chip is `{text, tone}`; the page's own are plain words.
+      // Activity and mod chips carry a tone alongside their text.
       const tone = typeof label === 'object' && label.tone ? ` ${label.tone}` : '';
       chip.className = warn ? 'chip warn' : `chip${tone}`;
       setText(chip, typeof label === 'object' ? label.text : label);

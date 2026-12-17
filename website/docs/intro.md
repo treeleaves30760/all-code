@@ -125,9 +125,9 @@ On a terminal both open interactive views.
 <p className="alc-section__title">How it works</p>
 
 <ul className="alc-facts">
-  <li><strong>No config step</strong>The starter configuration is compiled in. <code>alc --codex claude</code> reads it in memory and writes no file of its own.</li>
+  <li><strong>No config step</strong>The starter configuration is compiled in. <code>alc --codex claude</code> can use it without creating <code>config.toml</code>. The bridge and agent still write runtime files.</li>
   <li><strong>Checked before launch</strong>Agents and providers disagree on wire protocols. alc refuses a pair that cannot work instead of sending the request.</li>
-  <li><strong>Keys stay put</strong>API keys live in <code>credentials.toml</code> (mode 0600) or in your environment. Nothing is copied between agents.</li>
+  <li><strong>API keys</strong>alc reads keys from your environment or <code>credentials.toml</code> (plaintext, mode 0600 on Unix). A launch can pass keys to an agent or bridge.</li>
 </ul>
 
 </div>

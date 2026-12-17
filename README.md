@@ -13,6 +13,8 @@ phone, and see what every login has left and what every request cost.
 📖 **[Documentation](https://treeleaves30760.github.io/all-code/)** ·
 🇹🇼 **[繁體中文](https://treeleaves30760.github.io/all-code/zh-TW/)**
 
+[Security overview](https://treeleaves30760.github.io/all-code/security) · [Administration](https://treeleaves30760.github.io/all-code/administration) · [Compatibility](https://treeleaves30760.github.io/all-code/compatibility)
+
 ## Quick start
 
 ```sh
@@ -129,6 +131,10 @@ background hub, so they outlive the terminal that started them (`ctrl-\` then
 and dictation answer the agent. It listens on loopback only until you allow
 more: `--bind-lan` for your own Wi-Fi, or a tunnel, which the hub answers to
 only while it runs.
+
+With `--mux` and pairmux 1.12.0 or newer, the session list shows whether each
+agent is working, idle or waiting for approval. The indicator uses only the
+state the agent's CLI reports and stores nothing the agent says.
 
 The link is the credential: anyone who has it can type into the session.
 Shared Claude Code, Codex, OpenCode and agy sessions start in **ask** mode, and
