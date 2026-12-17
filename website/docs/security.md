@@ -19,6 +19,7 @@ vulnerability, follow the [private reporting instructions](https://github.com/tr
 | You and processes running as you | Choose binaries, profiles, endpoints and keys. Processes running as you can read or replace those files and, on some systems, read the session bridge secret from the agent's environment. |
 | Agent CLI and tools it runs | Work with your OS permissions and working directory. The agent controls tool approval and sandboxing. For shared launches, the hub passes on the agent's environment, including any bridge credentials, but removes the three hub token overrides. With `--mux`, pairmux also handles the terminal. |
 | Model provider | Receives the request, which can include source, prompts, tool results and earlier turns. A [fallback profile](./providers.md) can send a quota-refused turn to another account or provider. Review the whole list. |
+| Added CA issuers (`ALC_CA_BUNDLE`, `SSL_CERT_FILE`, `ALC_SYSTEM_CA=1`) | Opt-in only. Anyone who controls a CA you add — or a root installed in the OS certificate store when `ALC_SYSTEM_CA=1` is set — can sign certificates for provider and update hosts and inspect traffic, including API keys, subscription tokens, prompts and responses. |
 | Other local users | Can reach loopback ports and check the session adapter's `/healthz`. They need the session secret to make model requests or spend your quota through that adapter. |
 | Remote viewer | Can read what the agent displays, including private code and earlier output still on the hub. An operator can also act as you through the agent. |
 
@@ -111,10 +112,24 @@ browser dictation and installation tools have their own network behaviour.
 ### TLS and proxies
 
 alc uses rustls with bundled WebPKI roots for every outbound HTTPS request.
-`ALC_CA_BUNDLE` or, if unset, `SSL_CERT_FILE` adds trusted issuers. An OS-only
-certificate installation won't change that list. Anyone who controls an
-added CA can sign certificates for provider and update hosts. An inspecting
-proxy can read credentials and traffic, including prompts and responses.
+Trusting additional issuers is opt-in:
+
+- `ALC_CA_BUNDLE` or, if unset, `SSL_CERT_FILE` adds roots from a PEM file.
+- `ALC_SYSTEM_CA=1` also adds certificates from the operating system's
+  certificate store. It is off by default because alc carries API keys and
+  subscription tokens to model providers, so trusting a store that device
+  management can add to should be an explicit choice. It adds to the built-in
+  roots (and works alongside a bundle), reads from `SSL_CERT_FILE` or
+  `SSL_CERT_DIR` instead of the OS store when either is set, and caches the
+  store once per process (restart a running hub or background bridge host after
+  the OS store changes; new shared sessions pick up `ALC_SYSTEM_CA` from their
+  launching shell, while a running background host keeps the environment it
+  started with). Check what alc trusts with `ALC_SYSTEM_CA=1 alc doctor`.
+
+Without `ALC_SYSTEM_CA=1`, installing a root in the OS alone won't change alc's
+trust store. Anyone who controls an added CA can sign certificates for provider
+and update hosts. An inspecting proxy can read credentials and traffic,
+including prompts and responses.
 
 Local bridge control and loopback connections bypass proxies. Other requests,
 including `--metrics` forwarding to an external provider, use the configured
@@ -360,7 +375,11 @@ checksums and metadata together.
 - [ ] Give each engineer a separate OS account and private config directory.
       Restrict access to agent homes, caches, logs and backup copies.
 - [ ] Pin reviewed binaries and endpoints, including fallbacks. Inject only
-      the keys each launch needs. Keep loopback traffic out of proxies.
+      the keys each launch needs. Keep loopback traffic out of proxies. Only
+      set `ALC_SYSTEM_CA=1` or a CA bundle (`ALC_CA_BUNDLE` / `SSL_CERT_FILE`)
+      when you intend to trust those issuers, check the result with
+      `alc doctor`, and restart running hubs or background hosts after the OS
+      store changes (or background hosts after changing their environment).
 - [ ] Redact the secret path before sharing agy logs.
 - [ ] Keep sharing off where unnecessary. Prefer loopback and tailnet access,
       use viewer links for observation and avoid public tunnels for private work.

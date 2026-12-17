@@ -3770,6 +3770,94 @@ fn corporate_network_settings_reach_a_local_agent_and_doctor_hides_proxy_credent
         .stdout(predicate::str::contains("exempt"));
 }
 
+fn self_signed_test_ca_pem() -> String {
+    use base64::Engine;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn sequence(body: &[u8]) -> Vec<u8> {
+        let len = u8::try_from(body.len()).unwrap();
+        assert!(len >= 128);
+        [&[0x30, 0x81, len][..], body].concat()
+    }
+
+    let rng = SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+    let key = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let algorithm = b"\x30\x05\x06\x03\x2b\x65\x70";
+    let name = b"\x30\x0f\x31\x0d\x30\x0b\x06\x03\x55\x04\x03\x0c\x04";
+    let ca_ext =
+        b"\xa3\x13\x30\x11\x30\x0f\x06\x03\x55\x1d\x13\x01\x01\xff\x04\x05\x30\x03\x01\x01\xff";
+    let fields: &[&[u8]] = &[
+        b"\xa0\x03\x02\x01\x02\x02\x01\x01",
+        algorithm,
+        name,
+        b"root",
+        b"\x30\x1e\x17\x0d200101000000Z\x17\x0d491231235959Z",
+        name,
+        b"root",
+        b"\x30\x2a",
+        algorithm,
+        b"\x03\x21\x00",
+        key.public_key().as_ref(),
+        ca_ext,
+    ];
+    let tbs = sequence(&fields.concat());
+    let signature = key.sign(&tbs);
+    let der = sequence(
+        &[
+            tbs.as_slice(),
+            algorithm,
+            b"\x03\x41\x00",
+            signature.as_ref(),
+        ]
+        .concat(),
+    );
+    let encoded = base64::engine::general_purpose::STANDARD.encode(der);
+    format!("-----BEGIN CERTIFICATE-----\n{encoded}\n-----END CERTIFICATE-----\n")
+}
+
+#[test]
+fn doctor_reports_system_store_from_ssl_cert_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let pem_path = temp.path().join("test-ca.pem");
+    std::fs::write(&pem_path, self_signed_test_ca_pem()).unwrap();
+
+    let output = alc(&temp)
+        .env("ALC_SYSTEM_CA", "1")
+        .env("SSL_CERT_FILE", &pem_path)
+        .env_remove("SSL_CERT_DIR")
+        .env_remove("ALC_CA_BUNDLE")
+        .args(["doctor", "--plain"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let network = doctor_section(&text, "Network");
+    let row = network
+        .lines()
+        .find(|line| line.contains("System store"))
+        .unwrap_or_else(|| panic!("no System store row in:\n{network}"));
+    assert!(
+        row.contains("1 certificate added") && row.contains("SSL_CERT_FILE"),
+        "{row}"
+    );
+}
+
+#[test]
+fn doctor_fails_on_invalid_alc_system_ca_value() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .env("ALC_SYSTEM_CA", "enable")
+        .env_remove("ALC_CA_BUNDLE")
+        .env_remove("SSL_CERT_FILE")
+        .env_remove("SSL_CERT_DIR")
+        .args(["doctor", "--plain"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("System store"))
+        .stdout(predicate::str::contains("ALC_SYSTEM_CA"));
+}
+
 /// Reads exactly the model calls the test expects and exits. Accept and body
 /// deadlines make a missing/duplicated dispatched request a failure, not a hang.
 fn serve_metrics_messages(calls: usize) -> (String, thread::JoinHandle<Vec<String>>) {

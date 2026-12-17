@@ -8,18 +8,21 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use reqwest::{NoProxy, Proxy, Url, blocking};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use rustls::{ClientConfig, RootCertStore};
 
 const MAX_BUNDLE: u64 = 4 * 1024 * 1024;
 const LOOPBACK: [&str; 3] = ["127.0.0.1", "localhost", "::1"];
-const CA_HINT: &str = "TLS certificate has an unknown issuer. Set ALC_CA_BUNDLE or SSL_CERT_FILE to a PEM file containing the issuing CA.";
+const CA_HINT: &str = "TLS certificate has an unknown issuer. Set ALC_SYSTEM_CA=1 to trust this machine's certificate store, or set ALC_CA_BUNDLE or SSL_CERT_FILE to a PEM file containing the issuing CA.";
+const SYSTEM_CA_HINT: &str = "TLS certificate has an unknown issuer, and this machine's certificate store does not hold it either. Set ALC_CA_BUNDLE or SSL_CERT_FILE to a PEM file containing the issuing CA.";
 
 type Lookup<'a> = dyn Fn(&str) -> Option<OsString> + 'a;
+type SystemLoader<'a> = dyn Fn() -> Result<Arc<SystemRoots>> + 'a;
 
 // Environment names lose Windows' case-insensitive lookup when the
 // launching shell sends the hub a map. Prefer exact launch overrides.
@@ -89,6 +92,108 @@ fn read_roots(path: &Path) -> Result<RootCertStore> {
     }
     ensure!(!roots.is_empty(), "CA bundle contains no PEM certificates");
     Ok(roots)
+}
+
+struct SystemRoots {
+    roots: RootCertStore,
+    added: usize,
+    skipped: usize,
+}
+
+/// The store `SSL_CERT_FILE` and `SSL_CERT_DIR` take the place of. On macOS
+/// and Windows the library reads those variables and not the platform's own
+/// store, which is the one a person turning the switch on meant. Elsewhere
+/// they are how a system says where its certificates are, and a runner or a
+/// distribution may set them to the system bundle itself.
+const BYPASSED_STORE: Option<&str> = if cfg!(target_os = "macos") {
+    Some("the Keychain")
+} else if cfg!(windows) {
+    Some("the Windows certificate store")
+} else {
+    None
+};
+
+fn source_note(overrides: &[&str], bypassed: Option<&str>) -> String {
+    match (overrides.is_empty(), bypassed) {
+        (true, _) => String::new(),
+        (false, Some(store)) => format!(" (read from {}, not {store})", overrides.join(" and ")),
+        (false, None) => format!(" (read from {})", overrides.join(" and ")),
+    }
+}
+
+fn system_ca_enabled(get: &Lookup<'_>) -> Result<bool> {
+    let Some(raw) = get("ALC_SYSTEM_CA") else {
+        return Ok(false);
+    };
+    let Some(text) = raw.to_str() else {
+        bail!("invalid ALC_SYSTEM_CA value; use 1, true, on, yes, 0, false, off or no");
+    };
+    let value = text.trim_ascii();
+    if value.is_empty()
+        || value.eq_ignore_ascii_case("0")
+        || value.eq_ignore_ascii_case("false")
+        || value.eq_ignore_ascii_case("off")
+        || value.eq_ignore_ascii_case("no")
+    {
+        return Ok(false);
+    }
+    if value.eq_ignore_ascii_case("1")
+        || value.eq_ignore_ascii_case("true")
+        || value.eq_ignore_ascii_case("on")
+        || value.eq_ignore_ascii_case("yes")
+    {
+        return Ok(true);
+    }
+    bail!("invalid ALC_SYSTEM_CA value {value:?}; use 1, true, on, yes, 0, false, off or no");
+}
+
+fn parse_system_roots(
+    certs: Vec<CertificateDer<'static>>,
+    first_error: Option<String>,
+) -> Result<SystemRoots> {
+    let mut roots = RootCertStore::empty();
+    let (added, skipped) = roots.add_parsable_certificates(certs);
+    if added == 0 {
+        if let Some(error) = first_error {
+            bail!("system certificate store yielded no usable certificates: {error}");
+        }
+        bail!("system certificate store yielded no usable certificates");
+    }
+    Ok(SystemRoots {
+        roots,
+        added,
+        skipped,
+    })
+}
+
+// Reading the platform store (notably the macOS Keychain) is slow, and a
+// running hub builds clients repeatedly; keep the first successful read for
+// the life of the process. Failures are not kept, so a transient error (such
+// as a locked Keychain or a certificate file being replaced) does not wedge
+// a long-lived hub until restart.
+static SYSTEM_ROOTS: OnceLock<Arc<SystemRoots>> = OnceLock::new();
+
+fn cached_or_load(
+    cell: &OnceLock<Arc<SystemRoots>>,
+    load: impl FnOnce() -> Result<Arc<SystemRoots>>,
+) -> Result<Arc<SystemRoots>> {
+    if let Some(roots) = cell.get() {
+        return Ok(roots.clone());
+    }
+    let roots = load()?;
+    let _ = cell.set(roots.clone());
+    Ok(cell.get().cloned().unwrap_or(roots))
+}
+
+fn cached_system_roots() -> Result<Arc<SystemRoots>> {
+    cached_or_load(&SYSTEM_ROOTS, || {
+        let result = rustls_native_certs::load_native_certs();
+        parse_system_roots(
+            result.certs,
+            result.errors.into_iter().next().map(|e| e.to_string()),
+        )
+        .map(Arc::new)
+    })
 }
 
 /// Different tools prefer different spellings. Keep the first spelling
@@ -210,25 +315,52 @@ pub(crate) enum Redirects {
     ReleaseAsset,
 }
 
+#[derive(Clone, Copy)]
+enum RootTrust {
+    BuiltInOnly,
+    SystemStore,
+    Bundle,
+}
+
 pub(crate) struct Network {
     bundle: Option<Bundle>,
+    system_roots: Option<Arc<SystemRoots>>,
     proxies: Proxies,
 }
 
 impl Network {
     pub(crate) fn current() -> Result<Self> {
-        Self::load(&|name| env::var_os(name), Path::new(""))
+        Self::load(
+            &|name| env::var_os(name),
+            Path::new(""),
+            &cached_system_roots,
+        )
     }
 
     pub(crate) fn for_session(vars: &BTreeMap<OsString, OsString>, cwd: &Path) -> Result<Self> {
-        Self::load(&session_vars(vars, cfg!(windows)), cwd)
+        Self::load(
+            &session_vars(vars, cfg!(windows)),
+            cwd,
+            &cached_system_roots,
+        )
     }
 
-    fn load(get: &Lookup<'_>, cwd: &Path) -> Result<Self> {
+    fn load(get: &Lookup<'_>, cwd: &Path, load_system: &SystemLoader<'_>) -> Result<Self> {
         Ok(Self {
             bundle: bundle(get, cwd)?,
+            system_roots: system_ca_enabled(get)?.then(load_system).transpose()?,
             proxies: proxies(get)?,
         })
+    }
+
+    fn root_trust(&self) -> RootTrust {
+        if self.bundle.is_some() {
+            RootTrust::Bundle
+        } else if self.system_roots.is_some() {
+            RootTrust::SystemStore
+        } else {
+            RootTrust::BuiltInOnly
+        }
     }
 
     fn roots(&self) -> RootCertStore {
@@ -237,6 +369,9 @@ impl Network {
         };
         if let Some(bundle) = &self.bundle {
             roots.extend(bundle.roots.roots.iter().cloned());
+        }
+        if let Some(system) = &self.system_roots {
+            roots.extend(system.roots.roots.iter().cloned());
         }
         roots
     }
@@ -288,19 +423,19 @@ impl Network {
     ) -> Result<Http> {
         Ok(Http {
             client: configure(self.builder()).build()?,
-            extra_roots: self.bundle.is_some(),
+            trust: self.root_trust(),
         })
     }
 }
 
 pub(crate) struct Http {
     pub client: reqwest::Client,
-    extra_roots: bool,
+    trust: RootTrust,
 }
 
 impl Http {
     pub(crate) fn hint(&self, error: &reqwest::Error) -> Option<&'static str> {
-        issuer_hint(error, self.extra_roots)
+        issuer_hint(error, self.trust)
     }
 
     pub(crate) fn describe(&self, error: reqwest::Error) -> String {
@@ -316,15 +451,17 @@ impl Http {
     pub(crate) fn local() -> Self {
         Self {
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
-            extra_roots: false,
+            trust: RootTrust::BuiltInOnly,
         }
     }
 }
 
-fn issuer_hint(mut error: &(dyn Error + 'static), extra_roots: bool) -> Option<&'static str> {
-    if extra_roots {
-        return None;
-    }
+fn issuer_hint(mut error: &(dyn Error + 'static), trust: RootTrust) -> Option<&'static str> {
+    let hint = match trust {
+        RootTrust::BuiltInOnly => CA_HINT,
+        RootTrust::SystemStore => SYSTEM_CA_HINT,
+        RootTrust::Bundle => return None,
+    };
     loop {
         if matches!(
             error.downcast_ref::<rustls::Error>(),
@@ -332,7 +469,7 @@ fn issuer_hint(mut error: &(dyn Error + 'static), extra_roots: bool) -> Option<&
                 rustls::CertificateError::UnknownIssuer
             ))
         ) {
-            return Some(CA_HINT);
+            return Some(hint);
         }
         // io::Error::source skips the wrapped error itself. For tokio-rustls
         // that very error holds the certificate failure.
@@ -348,7 +485,15 @@ fn issuer_hint(mut error: &(dyn Error + 'static), extra_roots: bool) -> Option<&
 
 pub(crate) fn send(request: blocking::RequestBuilder) -> Result<blocking::Response> {
     request.send().map_err(|error| {
-        match issuer_hint(&error, bundle_path(&|name| env::var_os(name)).is_some()) {
+        let get = |name: &str| env::var_os(name);
+        let trust = if bundle_path(&get).is_some() {
+            RootTrust::Bundle
+        } else if system_ca_enabled(&get).unwrap_or(false) {
+            RootTrust::SystemStore
+        } else {
+            RootTrust::BuiltInOnly
+        };
+        match issuer_hint(&error, trust) {
             Some(hint) => anyhow::anyhow!(hint),
             None => error.without_url().into(),
         }
@@ -463,12 +608,20 @@ fn probe_with(
 }
 
 pub(crate) fn report() -> Vec<(&'static str, Result<String>)> {
-    report_for(&|name| env::var_os(name), cfg!(windows))
+    report_for(
+        &|name| env::var_os(name),
+        cfg!(windows),
+        &cached_system_roots,
+    )
 }
 
-fn report_for(get: &Lookup<'_>, case_insensitive: bool) -> Vec<(&'static str, Result<String>)> {
+fn report_for(
+    get: &Lookup<'_>,
+    case_insensitive: bool,
+    load_system: &SystemLoader<'_>,
+) -> Vec<(&'static str, Result<String>)> {
     let ca = bundle(get, Path::new("")).map(|bundle| match bundle {
-        None => "built-in roots only".to_owned(),
+        None => "none".to_owned(),
         Some(bundle) => {
             let count = bundle.roots.len();
             let suffix = if count == 1 { "" } else { "s" };
@@ -479,7 +632,24 @@ fn report_for(get: &Lookup<'_>, case_insensitive: bool) -> Vec<(&'static str, Re
             )
         }
     });
-    let mut rows = vec![("CA bundle", ca)];
+    let system = system_ca_enabled(get).and_then(|enabled| {
+        if !enabled {
+            return Ok("not used (set ALC_SYSTEM_CA=1 to trust it)".to_owned());
+        }
+        let roots = load_system()?;
+        let suffix = if roots.added == 1 { "" } else { "s" };
+        let mut line = format!("{} certificate{suffix} added", roots.added);
+        if roots.skipped > 0 {
+            line.push_str(&format!(", {} skipped", roots.skipped));
+        }
+        let overrides: Vec<_> = ["SSL_CERT_FILE", "SSL_CERT_DIR"]
+            .into_iter()
+            .filter(|name| get(name).is_some_and(|value| !value.is_empty()))
+            .collect();
+        line.push_str(&source_note(&overrides, BYPASSED_STORE));
+        Ok(line)
+    });
+    let mut rows = vec![("CA bundle", ca), ("System store", system)];
     match proxies(get) {
         Err(error) => rows.push(("Proxy", Err(error))),
         Ok(proxies) if proxies.cgi => rows.push((

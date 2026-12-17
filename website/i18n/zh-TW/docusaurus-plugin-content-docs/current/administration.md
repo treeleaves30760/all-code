@@ -114,9 +114,35 @@ hub 和橋接程式可以繼續使用舊世代。即使加了 `--force`，更新
 
 ### 信任公司的 CA 憑證
 
-如果代理伺服器會檢查 HTTPS 流量並重新簽發憑證，請向網管索取公司核准的
-PEM 格式 CA 憑證。把檔案放在只有受信任的管理員或使用者本人能修改的位置。
-建議使用絕對路徑，從不同專案啟動時才會讀到同一份檔案。
+如果代理伺服器會檢查 HTTPS 流量並重新簽發憑證，可以讓 alc 信任作業系統的憑證
+存放區，也可以指定網管提供的 PEM 憑證包。
+
+若裝置管理已經把公司根憑證裝進作業系統存放區，請設定 `ALC_SYSTEM_CA=1`（也接受
+`true`、`on`、`yes`；`0`、`false`、`off`、`no` 或空值代表關閉；其他值會直接
+報錯）：
+
+```sh
+export ALC_SYSTEM_CA=1
+ALC_SYSTEM_CA=1 alc doctor --plain
+```
+
+在 PowerShell 中，請用 `$env:ALC_SYSTEM_CA = '1'`。信任作業系統存放區**預設關閉**：
+alc 會將 API 金鑰與訂閱權杖送到模型供應商，信任裝置管理能新增憑證的存放區應由
+使用者或公司明確選擇。`ALC_SYSTEM_CA=1` 會把機器的憑證加入 alc 內建的 WebPKI
+根憑證清單（不會取代內建清單），也能與 PEM 憑證包同時使用。如果行程環境變數中
+設定了 `SSL_CERT_FILE` 或 `SSL_CERT_DIR`，憑證只會從這兩個環境變數指向的位置
+讀取。在 macOS 與 Windows 上，這代表**不會**讀取鑰匙圈或 Windows 憑證存放區，
+`alc doctor` 會註明；想使用平台本身的存放區，請在執行 alc 時取消這個環境變數。
+在 Linux 上，這兩個環境變數本來就是指定系統憑證位置的慣用方式。
+alc 每個行程只讀取一次系統存放區，
+執行中的 hub 或背景橋接程式會沿用最初讀到的存放區內容，因此在作業系統存放區
+異動後須重新啟動它們。共享 session 會套用各自啟動 shell 的 `ALC_SYSTEM_CA`
+設定（從設有 `ALC_SYSTEM_CA=1` 的 shell 啟動新 session 時，不需重啟 hub）；
+但執行中的背景橋接程式與 hub 本身的請求則沿用啟動時的環境變數。
+
+若改用（或同時使用）網管核准的 PEM 格式 CA 憑證包，請把檔案放在只有受信任的
+管理員或使用者本人能修改的位置，並建議使用絕對路徑，從不同專案啟動時才會讀到
+同一份檔案：
 
 ```sh
 export ALC_CA_BUNDLE="$HOME/certs/company.pem"
@@ -129,17 +155,21 @@ alc update --check
 在 PowerShell 中，請用 `$env:ALC_CA_BUNDLE = 'C:\certs\company.pem'` 指定檔案，
 再用同樣的方式設定代理伺服器。不需要走代理的通訊協定可略過。
 
-alc 只讀**一份**憑證包，優先採用 `ALC_CA_BUNDLE`，未設定時才看 `SSL_CERT_FILE`。
-若兩者都未設定，就只使用隨附的 WebPKI 根憑證。指定憑證包後，alc 會把其中的憑證
-加入原有的信任清單，仍會驗證伺服器名稱和憑證鏈。只把根憑證裝進作業系統，
-不會改變 alc 信任的憑證。檔案必須能讀取、大小在 4 MiB 以內，並至少含有一張
-有效的 PEM 憑證。檔案有問題時，alc 會回報錯誤。若不再使用，請取消設定該環境變數，
-不要把路徑設成空字串。
+alc 只讀**一份** PEM 憑證包，優先採用 `ALC_CA_BUNDLE`，未設定時才看 `SSL_CERT_FILE`。
+若未指定憑證包且未啟用 `ALC_SYSTEM_CA=1`，就只使用隨附的 WebPKI 根憑證。指定
+憑證包或啟用系統存放區後，alc 會把憑證加入原有的信任清單，仍會驗證伺服器名稱和
+憑證鏈。憑證包檔案必須能讀取、大小在 4 MiB 以內，並至少含有一張有效的 PEM 憑證。
+檔案有問題或 `ALC_SYSTEM_CA` 的值無法辨識時，alc 會回報錯誤。若不再使用，請取消
+設定該環境變數，不要把路徑設成空字串。
 
-`alc doctor` 的「Network」區塊會列出採用的變數、路徑和載入的憑證張數，或顯示錯誤。
-這裡也會列出生效的代理伺服器變數名稱、主機名稱與連接埠，隱去帳號密碼，並顯示
-loopback 是否排除。若因設定了 `REQUEST_METHOD` 而忽略代理伺服器，這裡也會說明原因。
-憑證包只在本機檢查，可再用 `alc update --check` 測試能否連上發行版 API。
+`alc doctor` 的「Network」區塊會列出 `CA bundle` 列（採用的變數、路徑與載入的
+憑證張數，或 `none`）和 `System store` 列（關閉時顯示
+`not used (set ALC_SYSTEM_CA=1 to trust it)`，開啟時顯示 `N certificates added`、
+略過無法解析憑證時的 `, M skipped`，以及是否改從 `SSL_CERT_FILE` 或 `SSL_CERT_DIR`
+而非作業系統存放區讀取）。這裡也會列出生效的代理伺服器變數名稱、主機名稱與連接埠，
+隱去帳號密碼，並顯示 loopback 是否排除；若因設定了 `REQUEST_METHOD` 而忽略代理
+伺服器，也會說明原因。憑證只在本機檢查，可再用 `alc update --check` 測試能否連上
+發行版 API。
 
 ### 代理伺服器與本機連線
 
@@ -274,6 +304,7 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 | `ALC_INSTALL_DIR` | 安裝程式放置執行檔的目錄。 |
 | `ALC_NO_PATH_UPDATE` | 設為 `1`，安裝程式就不會修改 PATH。 |
 | `ALC_NO_PAIRMUX_INSTALL`、`ALC_NO_TMUX_INSTALL` | 任一項設為 `1` 就會略過 pairmux 安裝。第二項是舊版保留的名稱。 |
+| `ALC_SYSTEM_CA` | 主動啟用的開關（`1`/`true`/`on`/`yes`，預設關閉），用來一併信任作業系統的憑證存放區。若設有 `SSL_CERT_FILE`/`SSL_CERT_DIR` 則改讀該處而非作業系統存放區。存放區內容每個行程只讀一次，存放區異動後須重新啟動執行中的 hub 或背景服務。 |
 | `ALC_CA_BUNDLE`、`SSL_CERT_FILE` | alc 額外信任的 PEM 根憑證包。取第一個已設定的變數，檔案上限 4 MiB。 |
 | `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` | HTTP、HTTPS 代理伺服器網址與通用設定。也接受小寫。 |
 | `NO_PROXY`、`no_proxy` | 用逗號分隔的排除清單。alc 會合併兩者並一律排除 loopback。 |
@@ -331,7 +362,7 @@ alc 會從共享的 agent（包括 `--mux`）和通道程式的環境中移除�
 | `ALC_PUBLISH_CRASH`、`ALC_RELINK_FAIL` | 除錯版用來模擬安裝世代時中斷或更換 Windows 啟動程式時失敗。 |
 | `ALC_RUNTIME_ORIGIN`、`ALC_RUNTIME_SELECTOR`、`ALC_RUNTIME_SCOPE`、`ALC_RUNTIME_GENERATION`、`ALC_RUNTIME_ID`、`ALC_RUNTIME_INSTALL` | 舊版的 runtime 選擇方式，驗證與分派時會清除。請使用 `--runtime`。 |
 | `ALC_BUILD_ID` | 由 `build.rs` 在編譯時產生，用來辨識快取版本。 |
-| `ALC_REQUIRE_PAIRMUX`、`ALC_TEST_OTHER_BINARY` | CI 要求實際啟動 pairmux 進行測試。在 Unix 上還會用相同版本的原始碼另行建置一份執行檔，測試兩個世代能否同時運作。 |
+| `ALC_REQUIRE_PAIRMUX`、`ALC_REQUIRE_SYSTEM_CA`、`ALC_TEST_OTHER_BINARY` | CI 要求實際啟動 pairmux 並執行真實系統憑證存放區測試。在 Unix 上還會用相同版本的原始碼另行建置一份執行檔，測試兩個世代能否同時運作。 |
 | `ALC_TEST_RELEASE_DIR`、`ALC_PAIRMUX_FIXTURE`、`ALC_REAP_PAIRS` | Windows 安裝測試資料與測試行程清理。 |
 | `ALC_TEST_REFRESH_AUTH`、`ALC_TEST_REFRESH_ENDPOINT` | 測試 Codex 更新權杖時使用的檔案與端點。 |
 | `ALC_MUX_TIMING`、`ALC_MUX_PROBE_OUT`、`ALC_MUX_PROBE_VALUE`、`ALC_TEST_CODEX_LIKE_STUB` | 測試 session 耗時、pairmux 環境變數傳遞及模擬 Codex session。 |

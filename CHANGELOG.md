@@ -5,6 +5,16 @@ release commits.
 
 ## [Unreleased]
 
+### Added
+
+- Set `ALC_SYSTEM_CA=1` to let alc also trust the operating system's
+  certificate store (for example, on a company machine whose TLS-inspecting
+  root CA is installed by device management without a separate PEM file). It
+  is off by default, reads from `SSL_CERT_FILE` or `SSL_CERT_DIR` instead of
+  the OS store when either is set (`alc doctor` reports which), and a hub or
+  background host that is already running keeps the store it first read, so
+  restart it after the OS store changes.
+
 ## [3.9.1] - 2026-12-18
 
 A security update; alc's own code is unchanged. Earlier releases were built

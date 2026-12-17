@@ -10,6 +10,21 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{ClientConnection, ServerConfig, ServerConnection};
 
+fn unused_system_loader() -> Result<Arc<SystemRoots>> {
+    panic!("system certificate store must not be read when ALC_SYSTEM_CA is off")
+}
+
+fn fake_system_roots(certs: Vec<CertificateDer<'static>>) -> Result<Arc<SystemRoots>> {
+    parse_system_roots(certs, None).map(Arc::new)
+}
+
+fn pem_to_der(pem: &str) -> CertificateDer<'static> {
+    CertificateDer::pem_slice_iter(pem.as_bytes())
+        .next()
+        .unwrap()
+        .unwrap()
+}
+
 fn vars<'a>(pairs: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
     move |name| {
         pairs
@@ -29,7 +44,10 @@ fn missing_unreadable_or_invalid_bundle_never_falls_back() {
     ]);
     fs::write(dir.path().join("fallback.pem"), authority().0).unwrap();
     let fails = |cause: &str| {
-        let error = Network::load(&get, dir.path()).err().unwrap().to_string();
+        let error = Network::load(&get, dir.path(), &unused_system_loader)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(
             error.contains("ALC_CA_BUNDLE")
                 && error.contains(path.to_str().unwrap())
@@ -102,14 +120,19 @@ fn the_first_bundle_wins_and_doctor_counts_all_its_certificates() {
         vec![("ALC_CA_BUNDLE", path), ("SSL_CERT_FILE", "missing")],
         vec![("SSL_CERT_FILE", path)],
     ] {
-        let rows = report_for(&vars(&pairs), false);
+        let rows = report_for(&vars(&pairs), false, &unused_system_loader);
         let ca = rows[0].1.as_ref().unwrap();
         assert!(
             ca.contains(pairs[0].0) && ca.contains(path) && ca.contains("2 certificates"),
             "{ca}"
         );
     }
-    let network = Network::load(&vars(&[("NODE_EXTRA_CA_CERTS", "missing")]), dir.path()).unwrap();
+    let network = Network::load(
+        &vars(&[("NODE_EXTRA_CA_CERTS", "missing")]),
+        dir.path(),
+        &unused_system_loader,
+    )
+    .unwrap();
     assert!(network.bundle.is_none());
 }
 
@@ -123,7 +146,7 @@ fn shared_sessions_follow_the_launching_platforms_environment_rules() {
         ("No_Proxy".into(), "intranet".into()),
     ]);
     let windows = session_vars(&env, true);
-    let network = Network::load(&windows, dir.path()).unwrap();
+    let network = Network::load(&windows, dir.path(), &unused_system_loader).unwrap();
     assert_eq!(network.bundle.unwrap().roots.len(), 1);
     assert_eq!(
         network.proxies.hosts,
@@ -133,7 +156,12 @@ fn shared_sessions_follow_the_launching_platforms_environment_rules() {
         exclusions(&windows, &[]),
         "intranet,127.0.0.1,localhost,::1"
     );
-    let unix = Network::load(&session_vars(&env, false), dir.path()).unwrap();
+    let unix = Network::load(
+        &session_vars(&env, false),
+        dir.path(),
+        &unused_system_loader,
+    )
+    .unwrap();
     assert!(unix.bundle.is_none() && unix.proxies.rules.is_empty());
     let native = Network::for_session(&env, dir.path()).unwrap();
     assert_eq!(native.bundle.is_some(), cfg!(windows));
@@ -193,7 +221,7 @@ fn doctor_counts_exclusion_variables_by_name_not_value() {
             .map(|name| (OsString::from(name), OsString::from("intranet")))
             .collect();
         let get = session_vars(&env, case_insensitive);
-        let rows = report_for(&get, case_insensitive);
+        let rows = report_for(&get, case_insensitive, &unused_system_loader);
         let (_, loopback) = rows.iter().find(|(name, _)| *name == "Loopback").unwrap();
         assert_eq!(loopback.as_deref().unwrap(), expected);
     };
@@ -224,12 +252,20 @@ fn doctor_shows_only_selected_proxy_names_hosts_and_ports() {
             ("NO_PROXY", "do-not-print@internal"),
         ]),
         false,
+        &unused_system_loader,
     );
     let report = format!("{rows:?}");
-    assert_eq!(rows[1].0, "HTTP_PROXY");
-    assert_eq!(rows[1].1.as_deref().unwrap(), "http.corp:8080");
-    assert_eq!(rows[2].0, "https_proxy");
-    assert_eq!(rows[2].1.as_deref().unwrap(), "[::1]:3128");
+    assert_eq!(rows[0].0, "CA bundle");
+    assert_eq!(rows[0].1.as_deref().unwrap(), "none");
+    assert_eq!(rows[1].0, "System store");
+    assert_eq!(
+        rows[1].1.as_deref().unwrap(),
+        "not used (set ALC_SYSTEM_CA=1 to trust it)"
+    );
+    assert_eq!(rows[2].0, "HTTP_PROXY");
+    assert_eq!(rows[2].1.as_deref().unwrap(), "http.corp:8080");
+    assert_eq!(rows[3].0, "https_proxy");
+    assert_eq!(rows[3].1.as_deref().unwrap(), "[::1]:3128");
     assert!(report.contains("exempt"));
     for secret in [
         "user",
@@ -249,8 +285,8 @@ fn doctor_shows_only_selected_proxy_names_hosts_and_ports() {
         "http://user:secret@proxy/?token=private",
         "http://user:secret@bad host",
     ] {
-        let rows = report_for(&vars(&[("ALL_PROXY", bad)]), false);
-        let error = rows[1].1.as_ref().unwrap_err().to_string();
+        let rows = report_for(&vars(&[("ALL_PROXY", bad)]), false, &unused_system_loader);
+        let error = rows[2].1.as_ref().unwrap_err().to_string();
         assert_eq!(error, "invalid HTTP(S) proxy in ALL_PROXY");
     }
 }
@@ -262,17 +298,17 @@ fn doctor_explains_cgi_suppression_and_includes_default_proxy_ports() {
         ("HTTP_PROXY", "http://untrusted:password@plain.example"),
         ("HTTPS_PROXY", "https://secure.example"),
     ];
-    let rows = report_for(&vars(&settings), false);
+    let rows = report_for(&vars(&settings), false, &unused_system_loader);
     assert_eq!(
-        rows[1].1.as_deref().unwrap(),
+        rows[2].1.as_deref().unwrap(),
         "ignored because REQUEST_METHOD is set"
     );
     assert!(proxies(&vars(&settings)).unwrap().rules.is_empty());
     let report = format!("{rows:?}");
     assert!(!report.contains("password") && !report.contains("example"));
-    let rows = report_for(&vars(&settings[1..]), false);
-    assert_eq!(rows[1].1.as_deref().unwrap(), "plain.example:80");
-    assert_eq!(rows[2].1.as_deref().unwrap(), "secure.example:443");
+    let rows = report_for(&vars(&settings[1..]), false, &unused_system_loader);
+    assert_eq!(rows[2].1.as_deref().unwrap(), "plain.example:80");
+    assert_eq!(rows[3].1.as_deref().unwrap(), "secure.example:443");
 }
 
 // A tiny fixed X.509 template keeps the tests independent of openssl and
@@ -282,6 +318,7 @@ fn certificate(
     issuer: &Ed25519KeyPair,
     subject: &Ed25519KeyPair,
     ca: bool,
+    ca_name: &[u8; 4],
 ) -> CertificateDer<'static> {
     fn sequence(body: &[u8]) -> Vec<u8> {
         let len = u8::try_from(body.len()).unwrap();
@@ -300,10 +337,10 @@ fn certificate(
         &[if ca { 1 } else { 2 }],
         algorithm,
         name,
-        b"root",
+        ca_name,
         b"\x30\x1e\x17\x0d200101000000Z\x17\x0d491231235959Z",
         name,
-        if ca { b"root" } else { b"leaf" },
+        if ca { ca_name.as_slice() } else { b"leaf" },
         b"\x30\x2a",
         algorithm,
         b"\x03\x21\x00",
@@ -325,18 +362,22 @@ fn certificate(
 }
 
 fn authority() -> (String, Arc<ServerConfig>) {
+    authority_named(b"root")
+}
+
+fn authority_named(ca_name: &[u8; 4]) -> (String, Arc<ServerConfig>) {
     let rng = SystemRandom::new();
     let key = || Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
     let ca = Ed25519KeyPair::from_pkcs8(key().as_ref()).unwrap();
     let private = key();
     let leaf = Ed25519KeyPair::from_pkcs8(private.as_ref()).unwrap();
-    let der = certificate(&ca, &ca, true);
+    let der = certificate(&ca, &ca, true, ca_name);
     let base64 = base64::engine::general_purpose::STANDARD.encode(der);
     let pem = format!("-----BEGIN CERTIFICATE-----\n{base64}\n-----END CERTIFICATE-----\n");
     let server = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
-            vec![certificate(&ca, &leaf, false)],
+            vec![certificate(&ca, &leaf, false, ca_name)],
             PrivatePkcs8KeyDer::from(private.as_ref().to_owned()).into(),
         )
         .unwrap();
@@ -387,16 +428,25 @@ fn https_requires_the_issuing_root_and_still_verifies_the_host() {
     let (pem, server) = authority();
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("root.pem"), pem).unwrap();
-    let builtin = Network::load(&vars(&[]), dir.path()).unwrap();
+    let builtin = Network::load(&vars(&[]), dir.path(), &unused_system_loader).unwrap();
     let unknown = request(&builtin, server.clone(), "localhost").unwrap_err();
     let wrapped = io::Error::new(
         io::ErrorKind::InvalidData,
         unknown.downcast::<rustls::Error>().unwrap(),
     );
-    assert_eq!(issuer_hint(&wrapped, false), Some(CA_HINT));
-    assert_eq!(issuer_hint(&wrapped, true), None);
+    assert_eq!(issuer_hint(&wrapped, RootTrust::BuiltInOnly), Some(CA_HINT));
+    assert_eq!(
+        issuer_hint(&wrapped, RootTrust::SystemStore),
+        Some(SYSTEM_CA_HINT)
+    );
+    assert_eq!(issuer_hint(&wrapped, RootTrust::Bundle), None);
 
-    let extended = Network::load(&vars(&[("SSL_CERT_FILE", "root.pem")]), dir.path()).unwrap();
+    let extended = Network::load(
+        &vars(&[("SSL_CERT_FILE", "root.pem")]),
+        dir.path(),
+        &unused_system_loader,
+    )
+    .unwrap();
     assert!(
         request(&extended, server.clone(), "localhost")
             .unwrap()
@@ -407,7 +457,10 @@ fn https_requires_the_issuing_root_and_still_verifies_the_host() {
         webpki_roots::TLS_SERVER_ROOTS.len() + 1
     );
     let wrong_host = request(&extended, server, "other.example").unwrap_err();
-    assert_eq!(issuer_hint(wrong_host.as_ref(), false), None);
+    assert_eq!(
+        issuer_hint(wrong_host.as_ref(), RootTrust::BuiltInOnly),
+        None
+    );
 }
 
 fn request_error(
@@ -485,10 +538,15 @@ fn reqwest_bypasses_the_proxy_for_loopback_and_propagates_the_tls_error() {
         }
     });
     let proxy = ("HTTPS_PROXY", "http://127.0.0.1:1");
-    let network = Network::load(&vars(&[proxy]), dir.path()).unwrap();
+    let network = Network::load(&vars(&[proxy]), dir.path(), &unused_system_loader).unwrap();
     let error = request_error(&network, &url, |builder| builder.timeout(timeout));
     assert_eq!(error, CA_HINT);
-    let network = Network::load(&vars(&[proxy, ("ALC_CA_BUNDLE", "ca.pem")]), dir.path()).unwrap();
+    let network = Network::load(
+        &vars(&[proxy, ("ALC_CA_BUNDLE", "ca.pem")]),
+        dir.path(),
+        &unused_system_loader,
+    )
+    .unwrap();
     let client = network
         .blocking(timeout, None, Redirects::ReleaseAsset)
         .unwrap();
@@ -543,7 +601,12 @@ fn request_routing_obeys_schemes_fallback_and_both_exclusion_lists() {
         (0, "https://[::ffff:127.0.0.1]:0", None),
         (0, "https://[::ffff:192.0.2.1]:0", Some("secure.invalid")),
     ] {
-        let network = Network::load(&vars(&settings[skip..]), Path::new("")).unwrap();
+        let network = Network::load(
+            &vars(&settings[skip..]),
+            Path::new(""),
+            &unused_system_loader,
+        )
+        .unwrap();
         let dest = Arc::new(Destination::default());
         let timeout = Duration::from_secs(1);
         let configure =
@@ -567,4 +630,398 @@ fn request_routing_obeys_schemes_fallback_and_both_exclusion_lists() {
             "blocking {url}"
         );
     }
+}
+
+#[test]
+fn system_ca_switch_parses_accepted_and_rejects_unknown_values() {
+    assert!(!system_ca_enabled(&vars(&[])).unwrap());
+    for off in [
+        "",
+        "   ",
+        "\t\r\n",
+        "0",
+        " 0 ",
+        "false",
+        "FALSE",
+        "False",
+        "off",
+        "OFF",
+        "Off",
+        "no",
+        "NO",
+        " \tNo\r\n ",
+    ] {
+        assert!(
+            !system_ca_enabled(&vars(&[("ALC_SYSTEM_CA", off)])).unwrap(),
+            "{off:?}"
+        );
+    }
+    for on in [
+        "1",
+        " 1 ",
+        "true",
+        "TRUE",
+        "True",
+        "on",
+        "ON",
+        "On",
+        "yes",
+        "YES",
+        " \tYes\r\n ",
+    ] {
+        assert!(
+            system_ca_enabled(&vars(&[("ALC_SYSTEM_CA", on)])).unwrap(),
+            "{on:?}"
+        );
+    }
+    for bad in ["enable", "enabled", "2", "y", "n", "t", "f", "true 1"] {
+        let error = system_ca_enabled(&vars(&[("ALC_SYSTEM_CA", bad)]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("ALC_SYSTEM_CA") && error.contains("true") && error.contains("false"),
+            "{bad:?}: {error}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let non_utf8 = OsString::from_vec(vec![0xff]);
+        let error = system_ca_enabled(&|name| (name == "ALC_SYSTEM_CA").then(|| non_utf8.clone()))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("ALC_SYSTEM_CA"), "{error}");
+    }
+}
+
+#[test]
+fn system_ca_off_never_calls_the_loader() {
+    use std::cell::Cell;
+
+    let called = Cell::new(false);
+    let loader = || {
+        called.set(true);
+        fake_system_roots(vec![pem_to_der(&authority().0)])
+    };
+    for pairs in [
+        vec![],
+        vec![("ALC_SYSTEM_CA", "")],
+        vec![("ALC_SYSTEM_CA", "0")],
+        vec![("ALC_SYSTEM_CA", "false")],
+        vec![("ALC_SYSTEM_CA", "off")],
+        vec![("ALC_SYSTEM_CA", "no")],
+    ] {
+        let get = vars(&pairs);
+        let network = Network::load(&get, Path::new(""), &loader).unwrap();
+        assert!(network.system_roots.is_none());
+        let rows = report_for(&get, false, &loader);
+        assert_eq!(rows[1].0, "System store");
+        assert_eq!(
+            rows[1].1.as_deref().unwrap(),
+            "not used (set ALC_SYSTEM_CA=1 to trust it)"
+        );
+    }
+    assert!(!called.get());
+}
+
+#[test]
+fn system_ca_trusts_injected_store_and_selects_issuer_hints() {
+    // Distinct issuer names ensure rustls reports UnknownIssuer rather than
+    // a signature mismatch against an unrelated CA that happens to share CN=root.
+    let (system_pem, system_server) = authority_named(b"sys1");
+    let (other_pem, other_server) = authority_named(b"oth2");
+    let system_der = pem_to_der(&system_pem);
+    let loader = || fake_system_roots(vec![system_der.clone()]);
+
+    let off = Network::load(&vars(&[]), Path::new(""), &unused_system_loader).unwrap();
+    let err = request(&off, system_server.clone(), "localhost").unwrap_err();
+    assert_eq!(issuer_hint(err.as_ref(), off.root_trust()), Some(CA_HINT));
+
+    let on = Network::load(&vars(&[("ALC_SYSTEM_CA", "1")]), Path::new(""), &loader).unwrap();
+    assert!(
+        request(&on, system_server.clone(), "localhost")
+            .unwrap()
+            .ends_with("\r\n\r\nok")
+    );
+    assert_eq!(on.roots().len(), webpki_roots::TLS_SERVER_ROOTS.len() + 1);
+
+    let err = request(&on, other_server.clone(), "localhost").unwrap_err();
+    assert_eq!(
+        issuer_hint(err.as_ref(), on.root_trust()),
+        Some(SYSTEM_CA_HINT)
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("other.pem"), other_pem).unwrap();
+    let both = Network::load(
+        &vars(&[("ALC_SYSTEM_CA", "1"), ("ALC_CA_BUNDLE", "other.pem")]),
+        dir.path(),
+        &loader,
+    )
+    .unwrap();
+    assert!(
+        request(&both, system_server, "localhost")
+            .unwrap()
+            .ends_with("\r\n\r\nok")
+    );
+    assert!(
+        request(&both, other_server, "localhost")
+            .unwrap()
+            .ends_with("\r\n\r\nok")
+    );
+    assert_eq!(both.roots().len(), webpki_roots::TLS_SERVER_ROOTS.len() + 2);
+    assert_eq!(issuer_hint(err.as_ref(), both.root_trust()), None);
+}
+
+#[test]
+fn system_store_skips_unparsable_certs_and_rejects_empty_result() {
+    let (pem, server) = authority();
+    let valid = pem_to_der(&pem);
+    let bad_a = CertificateDer::from(vec![0xff, 0x00, 0x01]);
+    let bad_b = CertificateDer::from(vec![0x30, 0x00]);
+    let mixed = || fake_system_roots(vec![bad_a.clone(), valid.clone(), bad_b.clone()]);
+    let network = Network::load(&vars(&[("ALC_SYSTEM_CA", "1")]), Path::new(""), &mixed).unwrap();
+    let system = network.system_roots.as_ref().unwrap();
+    assert_eq!(system.added, 1);
+    assert_eq!(system.skipped, 2);
+    assert!(
+        request(&network, server, "localhost")
+            .unwrap()
+            .ends_with("\r\n\r\nok")
+    );
+
+    let empty = || fake_system_roots(Vec::new());
+    let err = Network::load(&vars(&[("ALC_SYSTEM_CA", "1")]), Path::new(""), &empty)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("no usable certificates"), "{err}");
+
+    let all_bad = || fake_system_roots(vec![bad_a.clone()]);
+    let err = Network::load(&vars(&[("ALC_SYSTEM_CA", "1")]), Path::new(""), &all_bad)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("no usable certificates"), "{err}");
+
+    let with_error =
+        || parse_system_roots(Vec::new(), Some("keychain locked".to_owned())).map(Arc::new);
+    let err = Network::load(&vars(&[("ALC_SYSTEM_CA", "1")]), Path::new(""), &with_error)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.contains("no usable certificates") && err.contains("keychain locked"),
+        "{err}"
+    );
+}
+
+#[test]
+fn doctor_reports_system_store_states() {
+    let cert_a = pem_to_der(&authority().0);
+    let cert_b = pem_to_der(&authority().0);
+    let bad = CertificateDer::from(vec![0xff, 0x00]);
+
+    let rows = report_for(&vars(&[]), false, &unused_system_loader);
+    assert_eq!(rows[0].0, "CA bundle");
+    assert_eq!(rows[0].1.as_deref().unwrap(), "none");
+    assert_eq!(rows[1].0, "System store");
+    assert_eq!(
+        rows[1].1.as_deref().unwrap(),
+        "not used (set ALC_SYSTEM_CA=1 to trust it)"
+    );
+
+    let one = || fake_system_roots(vec![cert_a.clone()]);
+    let rows = report_for(&vars(&[("ALC_SYSTEM_CA", "1")]), false, &one);
+    assert_eq!(rows[0].1.as_deref().unwrap(), "none");
+    assert_eq!(rows[1].1.as_deref().unwrap(), "1 certificate added");
+
+    let two = || fake_system_roots(vec![cert_a.clone(), cert_b.clone()]);
+    let rows = report_for(&vars(&[("ALC_SYSTEM_CA", "true")]), false, &two);
+    assert_eq!(rows[1].1.as_deref().unwrap(), "2 certificates added");
+
+    let skipped = || fake_system_roots(vec![cert_a.clone(), bad.clone(), bad.clone()]);
+    let rows = report_for(&vars(&[("ALC_SYSTEM_CA", "yes")]), false, &skipped);
+    assert_eq!(
+        rows[1].1.as_deref().unwrap(),
+        "1 certificate added, 2 skipped"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let pem_path = dir.path().join("ca.pem");
+    fs::write(&pem_path, authority().0).unwrap();
+    let pem_path = pem_path.to_str().unwrap();
+
+    let rows = report_for(
+        &vars(&[("ALC_SYSTEM_CA", "1"), ("SSL_CERT_FILE", pem_path)]),
+        false,
+        &one,
+    );
+    assert_eq!(
+        rows[1].1.as_deref().unwrap(),
+        format!(
+            "1 certificate added{}",
+            source_note(&["SSL_CERT_FILE"], BYPASSED_STORE)
+        )
+    );
+
+    let rows = report_for(
+        &vars(&[("ALC_SYSTEM_CA", "1"), ("SSL_CERT_DIR", "/etc/ssl/certs")]),
+        false,
+        &one,
+    );
+    assert_eq!(
+        rows[1].1.as_deref().unwrap(),
+        format!(
+            "1 certificate added{}",
+            source_note(&["SSL_CERT_DIR"], BYPASSED_STORE)
+        )
+    );
+
+    let rows = report_for(
+        &vars(&[
+            ("ALC_SYSTEM_CA", "1"),
+            ("SSL_CERT_FILE", pem_path),
+            ("SSL_CERT_DIR", "/etc/ssl/certs"),
+        ]),
+        false,
+        &skipped,
+    );
+    assert_eq!(
+        rows[1].1.as_deref().unwrap(),
+        format!(
+            "1 certificate added, 2 skipped{}",
+            source_note(&["SSL_CERT_FILE", "SSL_CERT_DIR"], BYPASSED_STORE)
+        )
+    );
+
+    let failed = || Err(anyhow::anyhow!("keychain unreadable"));
+    let rows = report_for(&vars(&[("ALC_SYSTEM_CA", "1")]), false, &failed);
+    assert!(
+        rows[1]
+            .1
+            .as_ref()
+            .unwrap_err()
+            .to_string()
+            .contains("keychain unreadable")
+    );
+
+    let rows = report_for(
+        &vars(&[("ALC_SYSTEM_CA", "enable")]),
+        false,
+        &unused_system_loader,
+    );
+    let err = rows[1].1.as_ref().unwrap_err().to_string();
+    assert!(err.contains("ALC_SYSTEM_CA"), "{err}");
+}
+
+#[test]
+fn shared_session_system_ca_follows_platform_case_rules() {
+    let (pem, server) = authority();
+    let der = pem_to_der(&pem);
+    let loader = || fake_system_roots(vec![der.clone()]);
+
+    let exact = BTreeMap::from([("ALC_SYSTEM_CA".into(), "1".into())]);
+    let network = Network::load(&session_vars(&exact, false), Path::new(""), &loader).unwrap();
+    assert!(network.system_roots.is_some());
+    assert!(
+        request(&network, server.clone(), "localhost")
+            .unwrap()
+            .ends_with("\r\n\r\nok")
+    );
+
+    let mixed = BTreeMap::from([("Alc_System_Ca".into(), "true".into())]);
+    let windows = Network::load(&session_vars(&mixed, true), Path::new(""), &loader).unwrap();
+    assert!(windows.system_roots.is_some());
+    assert!(
+        request(&windows, server, "localhost")
+            .unwrap()
+            .ends_with("\r\n\r\nok")
+    );
+    let unix = Network::load(
+        &session_vars(&mixed, false),
+        Path::new(""),
+        &unused_system_loader,
+    )
+    .unwrap();
+    assert!(unix.system_roots.is_none());
+
+    // Confirm Network::for_session reads ALC_SYSTEM_CA from the session map
+    // without touching the host's certificate store.
+    let invalid = BTreeMap::from([("ALC_SYSTEM_CA".into(), "enable".into())]);
+    let err = Network::for_session(&invalid, Path::new(""))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("ALC_SYSTEM_CA"), "{err}");
+}
+
+#[test]
+fn system_store_cache_retries_after_failure_and_keeps_first_success() {
+    use std::cell::Cell;
+
+    let cell = OnceLock::new();
+    let calls = Cell::new(0);
+    let err = cached_or_load(&cell, || {
+        calls.set(calls.get() + 1);
+        Err(anyhow::anyhow!("keychain temporarily locked"))
+    })
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(err.contains("keychain temporarily locked"), "{err}");
+    assert_eq!(calls.get(), 1);
+    assert!(cell.get().is_none());
+
+    let cert = pem_to_der(&authority().0);
+    let first = cached_or_load(&cell, || {
+        calls.set(calls.get() + 1);
+        fake_system_roots(vec![cert.clone()])
+    })
+    .unwrap();
+    assert_eq!(calls.get(), 2);
+
+    let second = cached_or_load(&cell, || {
+        calls.set(calls.get() + 1);
+        panic!("cached system store must not be read again after success")
+    })
+    .unwrap();
+    assert_eq!(calls.get(), 2);
+    assert!(Arc::ptr_eq(&first, &second));
+}
+
+#[test]
+fn real_system_certificate_store_loads_at_least_one_certificate() {
+    if env::var_os("ALC_REQUIRE_SYSTEM_CA").as_deref() != Some(OsStr::new("1")) {
+        return;
+    }
+    // Where the platform has a store of its own, either variable would make
+    // the library skip it, and a green run would not mean what CI says it
+    // means. On Linux they are how the system's certificates are located, and
+    // a runner sets them.
+    if let Some(store) = BYPASSED_STORE {
+        for name in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
+            let value = env::var_os(name);
+            assert!(
+                value.is_none(),
+                "{name} is set to {value:?}, so {store} would not be read"
+            );
+        }
+    }
+    let roots = cached_system_roots().expect("real system certificate store");
+    assert!(roots.added >= 1, "expected at least one certificate");
+}
+
+#[test]
+fn the_store_source_note_names_what_was_bypassed_only_where_something_was() {
+    assert_eq!(source_note(&[], Some("the Keychain")), "");
+    assert_eq!(source_note(&[], None), "");
+    assert_eq!(
+        source_note(&["SSL_CERT_FILE"], Some("the Keychain")),
+        " (read from SSL_CERT_FILE, not the Keychain)"
+    );
+    assert_eq!(
+        source_note(&["SSL_CERT_FILE", "SSL_CERT_DIR"], None),
+        " (read from SSL_CERT_FILE and SSL_CERT_DIR)"
+    );
 }

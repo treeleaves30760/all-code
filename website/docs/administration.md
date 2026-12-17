@@ -126,10 +126,38 @@ CA bundles and automatic loopback proxy exclusions require alc 3.9.0 or newer.
 
 ### Trust a company CA
 
-If a proxy inspects HTTPS and signs new certificates, ask IT for the approved
-issuing CA certificates in PEM format. Keep the file in a location only a
-trusted administrator or the intended user can change. Use an absolute path
-so the same file works from every project.
+If a proxy inspects HTTPS and signs new certificates, you can either let alc
+trust the operating system's certificate store or point it at a PEM file from IT.
+
+If device management already installs the company's root CA into the OS store,
+set `ALC_SYSTEM_CA=1` (also accepts `true`, `on`, `yes`; `0`, `false`, `off`,
+`no` or empty turns it off; any other value fails):
+
+```sh
+export ALC_SYSTEM_CA=1
+ALC_SYSTEM_CA=1 alc doctor --plain
+```
+
+In PowerShell, use `$env:ALC_SYSTEM_CA = '1'`. Trusting the OS store is **off
+by default**: alc carries API keys and subscription tokens to model providers,
+so trusting a certificate store that device management can add to should be a
+deliberate choice. `ALC_SYSTEM_CA=1` adds the machine's certificates to alc's
+built-in WebPKI roots — it does not replace them — and works alongside a PEM
+bundle. If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set in the process environment,
+certificates are read from there and nowhere else. On macOS and Windows that
+means the Keychain or the Windows certificate store is **not** read, and
+`alc doctor` says so; unset the variable for alc if you want the platform
+store. On Linux these variables are the usual way to say where the system's
+certificates are. alc reads the store once per process, so a running hub or
+background bridge host keeps the store it first read: restart it after the OS
+store changes. For shared sessions, the hub applies each session's own
+`ALC_SYSTEM_CA` variable (so a new session started from a shell with
+`ALC_SYSTEM_CA=1` gets it without restarting the hub); a running background
+bridge host and the hub's own requests keep the environment they started with.
+
+If you have an approved PEM bundle from IT instead (or in addition), keep the
+file in a location only a trusted administrator or the intended user can change,
+and use an absolute path so the same file works from every project:
 
 ```sh
 export ALC_CA_BUNDLE="$HOME/certs/company.pem"
@@ -142,19 +170,22 @@ alc update --check
 In PowerShell, use `$env:ALC_CA_BUNDLE = 'C:\certs\company.pem'` and set the
 proxy variables the same way. Leave either proxy unset if it isn't needed.
 
-alc reads **one** file, first `ALC_CA_BUNDLE`, otherwise `SSL_CERT_FILE`.
-If neither is set, alc uses only its bundled WebPKI roots. It adds the file's
-certificates to those roots and still checks the server name and certificate
-chain. Installing a root in the OS alone doesn't change alc's trust store.
-A configured file must be readable, at most 4 MiB and contain at least one
-valid PEM certificate. An invalid file fails the client setup. Unset an
-unwanted variable instead of assigning an empty path.
+alc reads **one** PEM bundle file, first `ALC_CA_BUNDLE`, otherwise
+`SSL_CERT_FILE`. With neither a bundle nor `ALC_SYSTEM_CA=1`, alc uses only its
+bundled WebPKI roots. Adding a bundle or enabling the system store extends
+those roots and still checks the server name and certificate chain. A configured
+bundle file must be readable, at most 4 MiB and contain at least one valid PEM
+certificate. An invalid file or an unrecognised `ALC_SYSTEM_CA` value fails the
+client setup. Unset an unwanted variable instead of assigning an empty path.
 
-The Network section of `alc doctor` shows the selected variable, path and
-certificate count or the error. It lists active proxy variables and their
-`host:port` without credentials, shows the loopback exemption and explains
-when `REQUEST_METHOD` disables proxies. The check reads the file locally.
-`alc update --check` tests the release API connection.
+The Network section of `alc doctor` shows the `CA bundle` row (selected
+variable, path and certificate count, or `none`) and the `System store` row
+(`not used (set ALC_SYSTEM_CA=1 to trust it)` when off, or `N certificates added`,
+any `, M skipped` unparsable entries, and whether `SSL_CERT_FILE` or
+`SSL_CERT_DIR` was read instead of the OS store). It also lists active proxy
+variables and their `host:port` without credentials, shows the loopback
+exemption and explains when `REQUEST_METHOD` disables proxies. The check reads
+certificates locally; `alc update --check` tests the release API connection.
 
 ### Proxies and local connections
 
@@ -308,6 +339,7 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 | `ALC_INSTALL_DIR` | Destination directory for the installer. |
 | `ALC_NO_PATH_UPDATE` | Set to `1` to skip installer PATH changes. |
 | `ALC_NO_PAIRMUX_INSTALL`, `ALC_NO_TMUX_INSTALL` | Either set to `1` skips pairmux setup. The second is the legacy spelling. |
+| `ALC_SYSTEM_CA` | Opt-in switch (`1`/`true`/`on`/`yes`; default off) to also trust the OS certificate store. Reads `SSL_CERT_FILE`/`SSL_CERT_DIR` instead of the OS store when set. Store contents are read once per process; restart a running hub or background host after the store changes. |
 | `ALC_CA_BUNDLE`, `SSL_CERT_FILE` | Extra PEM roots for alc. The first variable set wins. Maximum 4 MiB. |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` | HTTP and HTTPS proxy URLs and the fallback. Lowercase forms also work. |
 | `NO_PROXY`, `no_proxy` | Comma-separated exclusions. alc combines both lists and always exempts loopback. |
@@ -369,7 +401,7 @@ programs or comments, and debug endpoint overrides can redirect credentials.
 | `ALC_PUBLISH_CRASH`, `ALC_RELINK_FAIL` | Debug fault injection during publication and Windows entry point replacement. |
 | `ALC_RUNTIME_ORIGIN`, `ALC_RUNTIME_SELECTOR`, `ALC_RUNTIME_SCOPE`, `ALC_RUNTIME_GENERATION`, `ALC_RUNTIME_ID`, `ALC_RUNTIME_INSTALL` | Historical selectors cleared for verification and dispatch. Use `--runtime`. |
 | `ALC_BUILD_ID` | Set by `build.rs` at compile time for cache identity. |
-| `ALC_REQUIRE_PAIRMUX`, `ALC_TEST_OTHER_BINARY` | CI requires live pairmux tests. On Unix it also builds a second binary of the same version to test two generations running together. |
+| `ALC_REQUIRE_PAIRMUX`, `ALC_REQUIRE_SYSTEM_CA`, `ALC_TEST_OTHER_BINARY` | CI requires live pairmux tests and the real system-store test. On Unix it also builds a second binary of the same version to test two generations running together. |
 | `ALC_TEST_RELEASE_DIR`, `ALC_PAIRMUX_FIXTURE`, `ALC_REAP_PAIRS` | Windows installer fixtures and test process cleanup. |
 | `ALC_TEST_REFRESH_AUTH`, `ALC_TEST_REFRESH_ENDPOINT` | Test files and endpoint for Codex token refresh. |
 | `ALC_MUX_TIMING`, `ALC_MUX_PROBE_OUT`, `ALC_MUX_PROBE_VALUE`, `ALC_TEST_CODEX_LIKE_STUB` | Session timing, pairmux environment probes and a simulated Codex session in tests. |

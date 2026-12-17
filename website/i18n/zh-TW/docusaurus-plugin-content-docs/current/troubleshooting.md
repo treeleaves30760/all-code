@@ -27,11 +27,23 @@ Antigravity CLI 的執行檔與 profile。
 
 ## TLS 憑證的簽發者不受信任（unknown issuer）
 
-若公司會檢查 HTTPS 流量，請向網管索取核准的 CA 憑證包。用 `ALC_CA_BUNDLE`
-或 `SSL_CERT_FILE` 指向 PEM 檔，再執行 `alc doctor --plain` 確認路徑與憑證張數。
-若只有 agent 連線失敗，請檢查它自己的 CA 設定，例如 Claude Code 的
-`NODE_EXTRA_CA_CERTS`。等 session 結束後，重新啟動受影響的背景服務。
-詳見[企業網路](./administration.md#企業網路)。
+若公司會檢查 HTTPS 流量，且公司根憑證已經安裝在這台機器上，可設定
+`ALC_SYSTEM_CA=1` 讓 alc 一併信任作業系統的憑證存放區（此功能預設關閉，因為
+alc 會將 API 金鑰與訂閱權杖送往模型供應商，信任裝置管理可以寫入的作業系統憑證
+存放區應由使用者或公司主動決定）。用 `ALC_SYSTEM_CA=1 alc doctor --plain`
+檢查：`System store` 那一列會顯示加入了幾張憑證（以及略過的張數，或改由
+`SSL_CERT_FILE` / `SSL_CERT_DIR` 而非作業系統存放區讀取的說明）。
+
+如果你改用網管提供的 PEM 憑證包，或作業系統存放區裡沒有該簽發者，請用
+`ALC_CA_BUNDLE` 或 `SSL_CERT_FILE` 指向 PEM 檔，再執行 `alc doctor --plain`
+確認路徑與憑證張數。兩種方式都會加進 alc 內建的根憑證清單，也可以同時使用。
+
+alc 每個行程只讀取一次系統憑證存放區，執行中的 hub 或背景橋接程式會保留最初
+讀到的內容；作業系統憑證存放區變更後，請等 session 結束再重新啟動它們。共享
+session 的 `ALC_SYSTEM_CA` 由啟動該 session 的 shell 環境決定（因此新啟動的
+共享 session 不需重啟 hub 就會套用），但已執行中的背景橋接程式會沿用啟動時的
+環境變數。若只有 agent 連線失敗，請檢查它自己的 CA 設定，例如 Claude Code 的
+`NODE_EXTRA_CA_CERTS`。詳見[企業網路](./administration.md#企業網路)。
 
 ## `'claude' is not installed or not on PATH`
 
