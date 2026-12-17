@@ -5,6 +5,28 @@ release commits.
 
 ## [Unreleased]
 
+### Security
+
+- alc is now built with patched releases of dependencies that have published
+  advisories. `rustls-webpki` 0.103.17 fixes certificate verification that
+  could accept a distrusted intermediate
+  ([RUSTSEC-2026-0382](https://rustsec.org/advisories/RUSTSEC-2026-0382)).
+  `serde_json` 1.0.157 fixes a stack overflow when parsing untrusted input and
+  two smaller faults, and `url` 2.5.9 fixes a stack overflow on nested `blob:`
+  URLs. `tokio` 1.54.2 and `rustix` 1.1.6 replace releases with unsound code.
+  Yanked releases of `serde`, `pin-project-lite` and `owned_ttf_parser` are
+  replaced. `quinn-proto` and `quinn-udp` are in the lock file through an
+  HTTP/3 feature alc does not build; they are updated so that a scanner
+  reading the lock file reports nothing.
+- Every pull request, and a weekly run, now scans the locked dependencies
+  against the RustSec advisory database with `cargo audit`. A vulnerability,
+  unsound code or a yanked release fails the run.
+- Release archives and `checksums.txt` now carry signed build provenance.
+  Check a download with
+  `gh attestation verify ARCHIVE --repo treeleaves30760/all-code`. `alc update`
+  and the installers do not check it. The release workflow's build jobs no
+  longer hold a token that can write to the repository.
+
 ## [3.9.0] - 2026-12-18
 
 alc now works behind a company proxy and a private root CA. If your shell

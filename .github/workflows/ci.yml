@@ -52,6 +52,19 @@ jobs:
             echo "$sha  web/vendor/$name" | sha256sum --check --strict
           done
 
+  # Published advisories against the locked dependencies: vulnerabilities,
+  # unsound code and yanked releases. An advisory can appear against a lock
+  # file nobody has touched, so maintenance.yml runs the same scan weekly.
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Called directly: it reads Cargo.lock and needs no cargo.
+      - run: cargo-audit audit --deny unsound --deny yanked
+
   test:
     strategy:
       fail-fast: false

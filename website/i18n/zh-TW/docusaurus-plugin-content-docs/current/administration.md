@@ -17,7 +17,7 @@ description: 固定 alc 版本、準備離線更新包、設定代理伺服器�
 | 來源 | 部署方式 |
 | --- | --- |
 | 安裝程式 | macOS 和 Linux（含 WSL）使用 `install.sh`，Windows 使用 `install.ps1`。未指定版本時，腳本會下載 GitHub 上最新的發行版。 |
-| 發行版壓縮檔 | 從[同一個發行版](https://github.com/treeleaves30760/all-code/releases)取得符合平台的 tar.gz 或 zip 和 `checksums.txt`。先用核准的 SHA-256 摘要核對壓縮檔，再取出 `alc` 或 `alc.exe`。分發時請保留授權聲明。 |
+| 發行版壓縮檔 | 從[同一個發行版](https://github.com/treeleaves30760/all-code/releases)取得符合平台的 tar.gz 或 zip 和 `checksums.txt`。先用核准的 SHA-256 摘要核對壓縮檔，再取出 `alc` 或 `alc.exe`。從 3.9.1 起，還可以用 `gh attestation verify ARCHIVE --repo treeleaves30760/all-code` 確認檔案出自這個儲存庫的工作流程（[更嚴格的檢查](./security.md#更新與發行檔來源)）。分發時請保留授權聲明。 |
 | 原始碼 | 取出審核過的標籤版本，用 Rust 1.88 以上執行 `cargo build --release --locked`。產出的 `target/release/alc`（Windows 為 `alc.exe`）已內建橋接程式。 |
 
 集中管理時，除了指定要下載的版本，安裝腳本也要取自核准的標籤。執行前請先檢查內容。
@@ -206,7 +206,8 @@ PowerShell 與 uv 也各有自己的代理伺服器和信任設定。
 放到內部鏡像站。將整個目錄複製到本機，再執行 `alc update --from DIR --offline`。
 即使省略 `--offline`，`--from` 也不會連網。alc 會核對目標平台、資訊清單、發行資訊、
 壓縮檔檢查碼、執行檔的 SHA-256 與版本。請保護鏡像站，並透過獨立管道比對核准的摘要。
-能同時替換壓縮檔和檢查碼的人，也能換掉執行檔。
+能同時替換壓縮檔和檢查碼的人，也能換掉執行檔。從 3.9.1 起，請在壓縮檔放上鏡像站之前，
+先執行 [`gh attestation verify`](./security.md#更新與發行檔來源)。
 
 ## 設定與狀態
 

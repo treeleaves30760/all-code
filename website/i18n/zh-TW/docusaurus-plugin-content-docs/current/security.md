@@ -262,8 +262,30 @@ JavaScript，**沒有沙箱隔離**，使用檢視連結的人也一樣。程式
 
 推送 `v*` 標籤時，[GitHub Actions](https://github.com/treeleaves30760/all-code/blob/main/.github/workflows/release.yml)
 會用穩定版 Rust 和鎖定版本的相依套件建置程式，打包成六個壓縮檔，
-連同 `checksums.txt` 一起發布到 GitHub Releases。目前流程沒有產生發行檔簽章或
-軟體物料清單（SBOM）。
+連同 `checksums.txt` 一起發布到 GitHub Releases。從 3.9.1 起，流程會在發布前為每個壓縮檔
+和 `checksums.txt` 簽署 GitHub 的建置來源證明（build provenance attestation）。
+流程沒有產生軟體物料清單（SBOM）。
+
+若下載的是 **3.9.1 或更新的版本**，請在解壓縮之前，用 [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify)
+驗證下載的原始壓縮檔：
+
+```sh
+gh attestation verify alc-linux-x86_64.tar.gz --repo treeleaves30760/all-code
+```
+
+`--repo` 會核對來源儲存庫。若也要指定發行工作流程和標籤，請把 `vX.Y.Z` 換成已核准的標籤：
+
+```sh
+gh attestation verify alc-linux-x86_64.tar.gz --repo treeleaves30760/all-code \
+  --signer-workflow treeleaves30760/all-code/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+`alc update` 和安裝腳本會核對 SHA-256 與版本，不會驗證來源證明。
+
+每個 pull request 和每週一次的排程，都會用 [RustSec 弱點資料庫](https://rustsec.org/)
+掃描鎖定版本的相依套件。只要有已公告的弱點、不健全（unsound）的程式碼或被撤回
+（yanked）的版本，檢查就會失敗。
 
 `alc update` 會查詢適用於本機平台的最新發行版，核對壓縮檔的 SHA-256 和解壓縮後的
 程式版本，再將這個世代放到啟動程式旁的 `.alc/generations/<digest>`。
@@ -285,11 +307,12 @@ JavaScript，**沒有沙箱隔離**，使用檢視連結的人也一樣。程式
 - 上限只適用於網頁的權限控制項。操作者仍能直接輸入指令或用 agent 自己的選單
   切換模式。虛擬終端機也能通過 `alc confirm` 的終端機檢查。
 - 如果壓縮檔和同一來源的檢查碼同時遭到替換，光靠比對無法確認發布者身分。
-  請保護安裝目錄，並在內部分發前另行審核檔案。
+  從 3.9.1 起，`gh attestation verify` 可以確認壓縮檔出自這個儲存庫，加上 `--signer-workflow`
+  還能確認出自它的發行工作流程，但 alc 不會替你執行這項檢查。請保護安裝目錄，並在內部分發前另行審核檔案。
 
 ## 團隊安全檢查清單
 
-- [ ] 每台機器都使用 alc 3.9.0 以上版本，並重新啟動由舊版啟動的 hub 和 session。3.8.1 之前，本機上任何程式都能使用 session 的橋接埠，更換過的遠端權杖也要等 hub 重新啟動才會失效。3.9.0 之前，如果 shell 設定了代理伺服器，而 `NO_PROXY` 沒有排除 loopback，agent 會把送往該橋接埠的請求交給代理伺服器。
+- [ ] 每台機器都使用 alc 3.9.1 以上版本，並重新啟動由舊版啟動的 hub 和 session。3.8.1 之前，本機上任何程式都能使用 session 的橋接埠，更換過的遠端權杖也要等 hub 重新啟動才會失效。3.9.0 之前，如果 shell 設定了代理伺服器，而 `NO_PROXY` 沒有排除 loopback，agent 會把送往該橋接埠的請求交給代理伺服器。3.9.1 之前，alc 建置時使用的相依套件後來被公告有弱點，其中一個在驗證 TLS 憑證的函式庫裡。
 - [ ] 每位工程師使用獨立的系統帳號和私人設定目錄，限制他人讀取 agent 目錄、快取、日誌和備份。
 - [ ] 固定使用審核過的執行檔和端點，包含備援設定。每次只提供必要的金鑰，並讓 loopback 連線略過代理伺服器。
 - [ ] 分享 agy 日誌前，先遮掉網址路徑中的金鑰。
