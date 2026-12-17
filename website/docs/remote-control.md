@@ -248,9 +248,19 @@ alc remote tunnel cloudflare     # or a public quick tunnel, reachable from anyw
   sends the token through the tunnel, where the service terminating TLS can
   see it. Anyone with the operator link or QR code can type.
 
-`alc remote tunnel` exits 0 when you close it with Ctrl-C. If the tunnel
-program ends by itself, alc releases the hostname hold, reports the failure on
-stderr, and exits non-zero so a service manager such as systemd can restart it.
+`alc remote tunnel` exits 0 when you close it with Ctrl-C. Stopping alc any
+other way closes the tunnel too: on `kill`, a stop from a service manager or a
+closed session (SIGTERM or SIGHUP), alc asks the tunnel program to stop, kills
+it if it is still running 10 seconds later, releases the hostname hold and
+exits 0. If the tunnel program ends by itself, alc releases the hostname hold,
+reports the failure on stderr and exits 1. A service manager such as systemd
+can therefore tell a stop it asked for (0) from a tunnel that died (1), and
+restart only the second.
+
+If alc is ended in a way it cannot react to, the tunnel ends with it on Linux
+(`kill -9`, a crash) and on Windows (`taskkill /F`, Task Manager). macOS has no
+way to arrange that: after `kill -9` on alc there, stop `cloudflared` or
+`tailscale serve` yourself.
 
 **Your own Wi-Fi** — nothing to install, but plain HTTP, so the token crosses
 the network in clear. Fine at home; use a tunnel on café Wi-Fi. Dictation on
