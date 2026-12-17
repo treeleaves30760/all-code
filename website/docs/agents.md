@@ -119,7 +119,9 @@ login.
 For `alc --codex pi`, each running session has its own `alc-codex-<port>`
 entry. The file holds an environment variable name for the session key.
 Reloading `models.json` keeps each session on its own port. alc removes the
-entry on normal exit if it is still unchanged.
+entry on normal exit if it is still unchanged. If Pi saved that provider
+as the default in `settings.json`, alc restores the previous provider and
+model. Choosing a different provider leaves that choice in place.
 
 ```sh
 alc pi

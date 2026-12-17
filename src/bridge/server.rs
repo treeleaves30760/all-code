@@ -184,35 +184,35 @@ mod tests {
     const COUNT: &str = "/v1/messages/count_tokens";
 
     fn app(agent: Agent) -> (Router, String) {
-        configured(agent, agent == Agent::Agy)
+        configured(agent, (agent == Agent::Agy).then_some("invalid"))
     }
 
-    fn configured(agent: Agent, code_assist: bool) -> (Router, String) {
-        let state = Arc::new(
-            BridgeState::new(BridgeConfig {
-                auth_file: std::path::PathBuf::from("/nonexistent/auth.json"),
-                effort: None,
-                responses_api: agent != Agent::Claude,
-                agent,
-                provider: "codex".to_owned(),
-                ledger: None,
-                code_assist: code_assist.then(|| {
-                    let mut model = crate::model_catalog::ModelCatalog::built_in()
-                        .models
-                        .remove(0);
-                    model.id = "test-model".into();
-                    code_assist::CodeAssistConfig {
-                        models: vec![model],
-                        google_base: "invalid".into(),
-                        served_by: "Codex".into(),
-                    }
-                }),
-                claude_tiers: None,
-                upstream: crate::bridge::UpstreamKind::Codex,
-            })
-            .expect("the state builds without touching the auth file"),
-        );
-        router(state, 12345).unwrap()
+    fn configured(agent: Agent, google_base: Option<&str>) -> (Router, String) {
+        let mut state = BridgeState::new(BridgeConfig {
+            auth_file: std::path::PathBuf::from("/nonexistent/auth.json"),
+            effort: None,
+            responses_api: agent != Agent::Claude,
+            agent,
+            provider: "codex".to_owned(),
+            ledger: None,
+            code_assist: google_base.map(|base| {
+                let mut model = crate::model_catalog::ModelCatalog::built_in()
+                    .models
+                    .remove(0);
+                model.id = "test-model".into();
+                code_assist::CodeAssistConfig {
+                    models: vec![model],
+                    google_base: base.into(),
+                    served_by: "Codex".into(),
+                }
+            }),
+            claude_tiers: None,
+            upstream: crate::bridge::UpstreamKind::Codex,
+        })
+        .expect("the state builds without touching the auth file");
+        // The relay test must reach only its local mock even on a proxy host.
+        state.http = reqwest::Client::builder().no_proxy().build().unwrap();
+        router(Arc::new(state), 12345).unwrap()
     }
 
     async fn post(app: &Router, path: &str, headers: &[(&str, &str)]) -> Response {
@@ -417,7 +417,7 @@ mod tests {
 
     #[tokio::test]
     async fn code_assist_config_alone_does_not_enable_agys_routes_or_credentials() {
-        let (app, token) = configured(Agent::Opencode, true);
+        let (app, token) = configured(Agent::Opencode, Some("invalid"));
         let rpc = "/v1internal:countTokens";
         assert_eq!(
             post(&app, rpc, &[HOST]).await.status(),
@@ -450,10 +450,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agy_needs_the_raw_secret_segment_on_every_surface_even_with_a_bearer() {
+    async fn agy_needs_the_raw_secret_segment_even_with_valid_credential_headers() {
         let (app, token) = app(Agent::Agy);
         let bearer = format!("Bearer {token}");
         let encoded = format!("%{:02X}{}", token.as_bytes()[0], &token[1..]);
+        for key in [
+            ("authorization", bearer.as_str()),
+            ("x-api-key", token.as_str()),
+            ("x-goog-api-key", token.as_str()),
+        ] {
+            for path in [
+                "/v1internal:countTokens",
+                COUNT,
+                &format!("//{token}/v1internal:countTokens"),
+                &format!("/{token}"),
+            ] {
+                let response = post(&app, path, &[HOST, key]).await;
+                google_refusal(
+                    response,
+                    StatusCode::UNAUTHORIZED,
+                    "UNAUTHENTICATED",
+                    &token,
+                )
+                .await;
+            }
+        }
         for path in [
             "/v1internal:countTokens",
             COUNT,
@@ -542,12 +563,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agy_relay_strips_the_session_path_and_referer_before_contacting_google() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/mock", listener.local_addr().unwrap());
+        let mock =
+            Router::new().fallback(|method: Method, uri: Uri, headers: HeaderMap| async move {
+                axum::Json(serde_json::json!({
+                    "method": method.as_str(),
+                    "target": uri.to_string(),
+                    "referer": headers.contains_key(header::REFERER),
+                    "authorization": headers[header::AUTHORIZATION].to_str().unwrap(),
+                }))
+            });
+        let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let (app, token) = configured(Agent::Agy, Some(&base));
+        let referer = format!("http://127.0.0.1:12345/{token}/v1internal:loadCodeAssist");
+        for (method, path) in [
+            (Method::POST, "/v1internal:loadCodeAssist"),
+            (
+                Method::GET,
+                "/v1internal/operations/onboard-1?token=a%2Fb&page_size=1000",
+            ),
+            (Method::POST, "/v1internal/notifications/ab.cd:dismiss"),
+        ] {
+            let response = send(
+                &app,
+                method.clone(),
+                &format!("/{token}{path}"),
+                &[
+                    HOST,
+                    ("authorization", "Bearer google"),
+                    ("referer", &referer),
+                ],
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 2048)
+                .await
+                .unwrap();
+            let seen: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(!seen.to_string().contains(&token));
+            assert_eq!(seen["target"], format!("/mock{path}"));
+            assert_eq!(seen["method"], method.as_str());
+            assert_eq!(seen["authorization"], "Bearer google");
+            assert_eq!(seen["referer"], false);
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn agy_rejects_bad_methods_and_paths_after_authentication() {
         let (app, token) = app(Agent::Agy);
         for (method, path) in [
             (Method::GET, "/v1internal:countTokens"),
             (Method::DELETE, "/v1internal:loadCodeAssist"),
-            (Method::POST, "/v1internal/cascadeNuxes?page_size=1000"),
+            (Method::DELETE, "/v1internal/cascadeNuxes?page_size=1000"),
         ] {
             let response = send(&app, method, &format!("/{token}{path}"), &[HOST]).await;
             google_refusal(
