@@ -465,10 +465,27 @@ impl EscalationGate {
         // Only the winner of the rename may read the target and act. Even
         // a concurrent old CLI writing the grant again cannot reissue it.
         let claimed = self.dir.join(format!("{ticket}.claimed"));
-        match fs::rename(self.target_path(ticket), &claimed) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.into()),
+        let target = self.target_path(ticket);
+        let mut waits = 0;
+        loop {
+            match fs::rename(&target, &claimed) {
+                Ok(()) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                // Windows answers a rename that lost to another one with
+                // "access is denied" while the winner's move is in flight.
+                // The race is lost once the binding is gone; only a binding
+                // that stays where it was is a real failure.
+                Err(error) => {
+                    if !target.try_exists().unwrap_or(true) {
+                        return Ok(false);
+                    }
+                    if !cfg!(windows) || waits == 40 {
+                        return Err(error.into());
+                    }
+                    waits += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
         }
         let valid = age(&grant).is_ok_and(|age| age <= GRANT_LIFETIME)
             && fs::read_to_string(&claimed).is_ok_and(|id| id == session)
