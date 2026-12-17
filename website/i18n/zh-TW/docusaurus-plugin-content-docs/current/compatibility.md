@@ -52,9 +52,13 @@ PATH 上第一個找到的 pairmux。若有設定 `ALC_PAIRMUX`，也要確認�
 | Claude Code（`claude`） | 透過 `--settings` 傳入設定，由 alc 管理憑證時會用 `apiKeyHelper`。[模型選單](./codex-to-claude.md)採用 2.1.243 加入的 `modelPicker`，舊版仍可選取啟動時的預設模型。 |
 | Codex CLI（`codex`） | 支援 0.177.3 以上。透過橋接使用 ChatGPT 帳號需要 `codex login` 寫入的 `auth.json`。原生的 `alc codex` 能處理 `persistent` 推理強度。 |
 | OpenCode（`opencode`） | alc 會檢查主要版本號。一般 session 從第 2 版起會加上 `--standalone`，讓這次啟動的環境獨立運作。第 1 版不接受這個參數。 |
-| Pi（`pi`） | 使用 `models.json`、`--provider`、`--model`，設定推理強度時還會用 `--thinking`。 |
+| Pi（`pi`） | 使用 `models.json`、`--provider`、`--model`，設定推理強度時還會用 `--thinking`。使用 Codex 帳號時，Pi 必須能把 `apiKey` 裡的 `$NAME` 展開為環境變數的值，並在 `authHeader: true` 時送出 Bearer 權杖。 |
 | Copilot CLI（`copilot`） | 透過 `COPILOT_PROVIDER_*` 和 `COPILOT_MODEL` 環境變數傳入 provider 金鑰並選擇模型。 |
 | Goose（`goose`） | 使用 `GOOSE_PROVIDER`、`GOOSE_MODEL` 和對應 provider 的環境變數。 |
 | Qwen Code（`qwen`） | 使用 `--auth-type` 和對應的 OpenAI、Anthropic 或 Gemini 環境變數。 |
 | Kimi Code CLI（`kimi`） | 透過 `--config-file` 讀取 alc 產生的 TOML 檔案。若自行傳入 `--config` 或 `--config-file`，alc 就會略過合併。 |
-| Antigravity CLI（`agy`） | 使用自己的 Google 帳號登入。MCP 轉接器以 1.5.18 的 `stream-json` 輸出為範例，程式沒有要求一定要用這一版。 |
+| Antigravity CLI（`agy`） | 使用自己的 Google 帳號登入。橋接時，RPC 和資源請求都必須保留 `CLOUD_CODE_URL` 的網址路徑，已在 1.5.32 確認。MCP 的 `stream-json` 範例來自 1.5.18。這兩個版本都沒有列為最低版本。 |
+
+測試新版 agent 時，請透過 alc 啟動新的 session。用戶端必須使用啟動時取得的
+[session 金鑰](./security.md#個別-session-的轉接器)。若已儲存的 provider 設定或執行中的
+伺服器覆寫了憑證，請見 [Session 橋接程式回傳 401](./troubleshooting.md#session-橋接程式回傳-401)。

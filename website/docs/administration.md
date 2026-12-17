@@ -183,8 +183,10 @@ path and stop their hosts. Copy only reviewed settings and required data.
 Regenerate runtime state on the destination. Background helpers can retain
 absolute paths. With a different config directory, the usage cache moves
 to its `cache/` subdirectory. Agent homes and the install directory are
-independent. Pi can update `models.json` under `PI_CODING_AGENT_DIR` or
-`~/.pi/agent`. Kimi reads its own config and uses a temporary copy.
+independent. alc updates Pi's `models.json` under `PI_CODING_AGENT_DIR` or
+`~/.pi/agent`. When a bridged session ends, alc restores the previous defaults
+in `settings.json` if the session's provider is still the default. Kimi
+reads its own config and uses a temporary copy.
 
 ```sh
 alc --config-dir "$HOME/private/alc" config path
@@ -199,9 +201,10 @@ or `credentials.toml`.
 On shared machines, pre-create each configuration directory as `0700` and
 use a restrictive umask such as `077`. On Windows restrict the ACL and check
 roaming and backup policies. Keep executable directories writable only by
-the intended maintainer. Separate OS accounts alone do not isolate loopback
-listeners. Use separate machines or isolated network environments for
-mutually untrusted users of session bridges.
+the intended maintainer. Other accounts can reach loopback listeners, but
+the [session adapter](./security.md#per-session-adapter) requires a secret
+for model requests. Give each user a separate OS account. Processes running
+as the same user may read the agent's environment.
 
 Pairmux state goes under the runtime's `mux-state/<id>/`. Its socket
 directory normally starts at `mux/`. If the path is too long, alc uses
@@ -227,16 +230,23 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 | `ALC_PI_BIN`, `ALC_COPILOT_BIN`, `ALC_GOOSE_BIN` | Override `pi`, `copilot` and `goose`. |
 | `ALC_QWEN_BIN`, `ALC_KIMI_BIN`, `ALC_AGY_BIN` | Override `qwen`, `kimi` and `agy`. |
 | `ALC_KIMI_CONFIG` | Source file for Kimi's merge, normally `~/.kimi/config.toml`. |
-| `ALC_CODE_ASSIST_UPSTREAM` | Changes the destination of relayed agy requests, including auth headers, even in release builds. Leave unset unless explicitly approved. |
 | `ALC_NO_TUI` | If present, disables interactive doctor, usage and tps reports. |
 | `ALC_ASCII` | If present, selects ASCII for doctor and suppresses terminal QR drawing. |
-| `ALC_PROVIDER_API_KEY` | Child environment value set by alc for some adapters, including Codex, OpenCode and Pi. Configure the profile's key source instead. |
 
 Use distinct random, URL-safe values for all token overrides (minimum
 16 bytes after trimming). Non-empty overrides win over files. Legacy uses
 the supplied value. Each generation derives a separate token from it and
 the runtime identity. Keep settings consistent between the hub and local
 management commands. File rotation cannot change an override.
+
+### Set by alc for the agent
+
+| Variable | Use |
+| --- | --- |
+| `ALC_PROVIDER_API_KEY` | Provider key for direct Codex, OpenCode and Pi profiles. Configure the profile's key source instead. |
+| `ALC_BRIDGE_API_KEY` | Per-session secret for bridged Codex CLI and OpenCode. Do not set it yourself. |
+| `ALC_BRIDGE_API_KEY_<port>` | Pi's per-session secret. The suffix is the adapter's port, matching `alc-codex-<port>` in `models.json`. Do not set it yourself. |
+| `ALC_CLAUDE_BRIDGE_TOKEN` | Per-session secret read by Claude Code's `apiKeyHelper` for translated API profiles. Do not set it yourself. |
 
 ### Build, debug and test names
 
@@ -247,6 +257,7 @@ programs or comments, and debug endpoint overrides can redirect credentials.
 | --- | --- |
 | `ALC_UPDATE_API_URL`, `ALC_VERSION_TIMEOUT_SECS` | Debug builds can replace the release API and the packaged version probe timeout. |
 | `ALC_CODEX_API_BASE`, `ALC_USAGE_API_BASE` | Debug builds can redirect Codex model discovery and quota calls respectively. |
+| `ALC_CODE_ASSIST_UPSTREAM` | Debug builds only. Redirects agy's Code Assist relay, including the Google authorization header. Release builds ignore it. |
 | `ALC_LITELLM_URL`, `ALC_WEB_ARCHIVE_BASE` | Debug overrides for the price list and web package archives. |
 | `ALC_DISPATCH_TRACE`, `ALC_DISPATCH_PAUSE`, `ALC_DISPATCH_FILE_SYSTEM` | Debug dispatch tracing, pause and Windows filesystem simulation. |
 | `ALC_PUBLISH_CRASH`, `ALC_RELINK_FAIL` | Debug fault injection during publication and Windows entry point replacement. |

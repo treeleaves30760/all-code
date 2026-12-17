@@ -21,8 +21,9 @@ keywords:
 
 # Codex bridge
 
-`alc --codex <agent>` starts a loopback adapter and points one agent's session
-at it. One `codex login` serves every agent alc launches. The Antigravity CLI
+One `codex login` serves every agent alc launches. Codex CLI uses it directly.
+With `alc --codex <agent>`, Claude Code connects to a background host and the
+other seven agents each get a per-session loopback adapter. The Antigravity CLI
 keeps its own Google login for its own models and gains the Codex models next to
 them ([On the Codex login](./agents.md#on-the-codex-login)). That Google login
 stays agy's alone; no other agent runs on it
@@ -155,7 +156,8 @@ alc --codex claude --context max --save
 profile. Without them a session starts on the profile's values, then the
 selected Codex profile, then the model's own default; the context choice comes
 only from `--context` or the profile, and is the standard window otherwise.
-Anything after `--` goes to the agent untouched and wins.
+Arguments after `--` can override the agent's model selection. Overriding
+its provider or credentials can cause a [session bridge 401](./troubleshooting.md#session-bridge-401).
 
 A model chosen with `/model` applies to that session only; the next launch
 starts from the profile again.
@@ -301,14 +303,16 @@ selectable entry. The Default row follows the alc default.
 
 ## How the other agents are wired
 
-OpenCode, Pi, and Kimi Code CLI speak the adapter's OpenAI Responses surface
-directly; Copilot CLI, Goose, and Qwen Code speak its OpenAI Chat Completions
-surface. Each is wired in with its own mechanism — `alc-codex` in
-`OPENCODE_CONFIG_CONTENT`, an `alc-codex` `models.json` entry, an `alc-codex`
-temp config, or the same BYOK environment variables and `--auth-type` each
-already uses for the `openai` kind — pointed at the loopback adapter instead of
-an in-session picker. Codex CLI itself (`alc codex`) runs natively on its own
-login, with no bridge and its own picker.
+OpenCode, Pi and Kimi Code CLI use OpenAI Responses. OpenCode's inline
+`alc-codex` provider reads `ALC_BRIDGE_API_KEY`. Pi's `models.json` has one
+`alc-codex-<port>` provider per session, each referencing its own
+`$ALC_BRIDGE_API_KEY_<port>`. Kimi reads the secret from the temporary
+`alc-codex` provider in its `--config-file`.
+
+Copilot CLI, Goose and Qwen Code use OpenAI Chat Completions. alc supplies
+the session secret in `COPILOT_PROVIDER_API_KEY` for Copilot and
+`OPENAI_API_KEY` for Goose and Qwen. See the [agent guide](./agents.md)
+for the individual settings.
 
 ## Upstream references
 

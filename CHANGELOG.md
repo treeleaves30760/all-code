@@ -10,6 +10,20 @@ release commits.
 - [Security overview](website/docs/security.md), [deployment guide](website/docs/administration.md)
   and [compatibility reference](website/docs/compatibility.md) in English and Traditional Chinese (Taiwan).
 
+### Security
+
+- The session bridge now authenticates every request except `/healthz` with a
+  per-session secret. It checks `Host`, `Origin` and `Sec-Fetch-Site` to block
+  requests from web pages.
+- Release builds ignore `ALC_CODE_ASSIST_UPSTREAM`, so it can no longer
+  redirect agy's Code Assist requests and Google credentials.
+
+### Fixed
+
+- Two `alc --codex pi` sessions can now run side by side without overwriting
+  each other's endpoint. When a session ends, alc restores Pi's previous
+  default provider and model if the session's provider is still the default.
+
 ## [3.8.0] - 2026-12-17
 
 ### Added

@@ -164,8 +164,9 @@ export NO_PROXY=localhost,127.0.0.1,::1
 要搬移設定，請先準備只有本人能存取的絕對路徑，讓使用舊路徑的 session 結束，
 再停止相關服務。只複製審核過的設定和必要資料，讓程式在新位置重新產生執行狀態。
 背景輔助程式可能記住原先的絕對路徑。換用不同的設定目錄後，用量快取會移到該目錄下
-的 `cache/`。各 agent 的目錄和 alc 安裝目錄仍各自獨立。Pi 可能更新
-`PI_CODING_AGENT_DIR` 或 `~/.pi/agent` 下的 `models.json`。
+的 `cache/`。各 agent 的目錄和 alc 安裝目錄仍各自獨立。alc 會更新 Pi 在
+`PI_CODING_AGENT_DIR` 或 `~/.pi/agent` 下的 `models.json`。若 session 結束時
+Pi 的預設供應商仍是這次橋接用的供應商，alc 會還原 `settings.json` 裡的預設供應商和模型。
 Kimi 會讀取自己的設定檔，再使用暫存副本。
 
 ```sh
@@ -179,8 +180,9 @@ alc --config-dir "$HOME/private/alc" config path
 
 多人共用主機時，請先為每位使用者建立權限為 `0700` 的設定目錄，
 並採用較嚴格的 umask，例如 `077`。Windows 請限制 ACL 並檢查漫遊設定檔和備份政策。
-安裝目錄只開放給負責維護的人寫入。不同系統帳號仍能連到同一台機器的 loopback
-服務。若使用者之間互不信任，需要 session 橋接時請分開使用不同主機或隔離網路環境。
+安裝目錄只開放給負責維護的人寫入。其他帳號仍可連到 loopback 服務，但透過
+[個別 session 的轉接器](./security.md#個別-session-的轉接器)呼叫模型需要專屬金鑰。
+請為每位使用者建立獨立的系統帳號，以同一帳號執行的行程可能讀到 agent 的環境變數。
 
 pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常位於 `mux/`。
 若路徑太長，Unix 會改用 `/tmp/alc-<uid>-mux`，Windows 則使用系統暫存目錄下的 `alc-mux`。
@@ -205,15 +207,22 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 | `ALC_PI_BIN`、`ALC_COPILOT_BIN`、`ALC_GOOSE_BIN` | 依序指定 `pi`、`copilot` 和 `goose` 的執行檔。 |
 | `ALC_QWEN_BIN`、`ALC_KIMI_BIN`、`ALC_AGY_BIN` | 依序指定 `qwen`、`kimi` 和 `agy` 的執行檔。 |
 | `ALC_KIMI_CONFIG` | 合併 Kimi 設定時要讀取的檔案，預設為 `~/.kimi/config.toml`。 |
-| `ALC_CODE_ASSIST_UPSTREAM` | 更改 agy 轉送請求的目的地，連驗證標頭都會送過去。正式版也有效，未經核准請勿設定。 |
 | `ALC_NO_TUI` | 只要有設定，doctor、usage 和 tps 就不開啟互動式報表。 |
 | `ALC_ASCII` | 只要有設定，doctor 就會採用 ASCII，終端機也不會繪製 QR Code。 |
-| `ALC_PROVIDER_API_KEY` | alc 啟動 Codex、OpenCode、Pi 等程式時傳給子行程的金鑰。請在設定檔指定金鑰來源。 |
 
 三種權杖請分別使用不同、可放在網址中的隨機值，去掉頭尾空白後至少要有 16 個位元組。
 有值的環境變數優先於檔案。舊版直接使用指定值，各世代會用指定值和 runtime 識別碼
 推導出各自的權杖。啟動 hub 和執行本機管理指令時要使用相同設定。
 輪替檔案中的權杖不會更換環境變數的值。
+
+### 由 alc 為 agent 設定的環境變數
+
+| 環境變數 | 用途 |
+| --- | --- |
+| `ALC_PROVIDER_API_KEY` | Codex、OpenCode 和 Pi 直連供應商時使用的金鑰。請在設定檔指定金鑰來源。 |
+| `ALC_BRIDGE_API_KEY` | Codex CLI 和 OpenCode 使用橋接時的 session 專屬金鑰。請勿自行設定。 |
+| `ALC_BRIDGE_API_KEY_<port>` | Pi 的 session 專屬金鑰。尾端是轉接器的埠號，對應 `models.json` 裡的 `alc-codex-<port>`。請勿自行設定。 |
+| `ALC_CLAUDE_BRIDGE_TOKEN` | Claude Code 使用需要轉譯的 API 設定檔時，由 `apiKeyHelper` 讀取的 session 專屬金鑰。請勿自行設定。 |
 
 ### 建置、除錯與測試用的名稱
 
@@ -224,6 +233,7 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 | --- | --- |
 | `ALC_UPDATE_API_URL`、`ALC_VERSION_TIMEOUT_SECS` | 除錯版可更改發行版 API 網址與檢查執行檔版本的逾時秒數。 |
 | `ALC_CODEX_API_BASE`、`ALC_USAGE_API_BASE` | 除錯版可分別更改 Codex 模型查詢和額度查詢的目的地。 |
+| `ALC_CODE_ASSIST_UPSTREAM` | 僅限除錯版。更改 agy 的 Code Assist 轉送目的地，Google 驗證標頭也會一起送出。正式版會忽略此變數。 |
 | `ALC_LITELLM_URL`、`ALC_WEB_ARCHIVE_BASE` | 除錯版可指定價目表與網頁套件壓縮檔的來源。 |
 | `ALC_DISPATCH_TRACE`、`ALC_DISPATCH_PAUSE`、`ALC_DISPATCH_FILE_SYSTEM` | 除錯版用來追蹤或暫停程式分派，以及模擬 Windows 檔案系統。 |
 | `ALC_PUBLISH_CRASH`、`ALC_RELINK_FAIL` | 除錯版用來模擬安裝世代時中斷或更換 Windows 啟動程式時失敗。 |

@@ -16,10 +16,10 @@ vulnerability, follow the [private reporting instructions](https://github.com/tr
 
 | Party | What they can see or do |
 | --- | --- |
-| You and processes running as you | Choose binaries, profiles, endpoints and keys. A process with your file access can read or replace much of that state. |
+| You and processes running as you | Choose binaries, profiles, endpoints and keys. Processes running as you may read or replace those files and read the session secret from the agent's environment. |
 | Agent CLI and tools it runs | Work with your OS permissions, working directory and inherited environment. The agent controls tool approval and sandboxing. A shared launch passes the directory and environment through the local hub. With `--mux`, pairmux also handles the terminal. |
 | Model provider | Receives the request, which can include source, prompts, tool results and earlier turns. A [fallback profile](./providers.md) can send a quota-refused turn to another account or provider. Review the whole list. |
-| Other local users | File permissions can separate accounts. A loopback TCP port can still be reached by other processes on the same host, including other users. |
+| Other local users | Can reach loopback ports and check the session adapter's `/healthz`. They need the session secret to make model requests or spend your quota through that adapter. |
 | Remote viewer | Can read what the agent displays, including private code and earlier output still on the hub. An operator can also act as you through the agent. |
 
 ## Files and permissions
@@ -40,7 +40,7 @@ A runtime's **run directory** is `run/g/<shortid>/`, or `run/` for legacy.
 | `bridge.token`, `bridge.observer-key`, `bridge/routes/` and `bridge/forward/` | Background bridge secrets and route files, including login paths or upstream metadata | Secret and route files `0600` |
 | `hub.json`, `bridge.port` | Owner, process and listener information | `0644` subject to umask inside the run directory |
 | `hub.log` and `hub.log.1` | Failed session starts, pairmux messages and `--mux` step times. The next write at or above 512 KiB rotates the log. | Normal file defaults inside the restricted run directory |
-| `claude/settings-*.json` in a generation's run directory or under the legacy config root | Retained for background restarts. A merged user `--settings` document can include secrets. | `0600` |
+| `claude/settings-*.json` in a generation's run directory or under the legacy config root | Retained for background restarts. The session secret stays in the agent's environment, but a merged user `--settings` document can include other secrets. | `0600` |
 
 Windows uses the directory's inherited access controls. Check the ACLs and
 roaming or backup policy for the whole tree. The Windows control channel
@@ -59,14 +59,15 @@ alc has no OS keychain for its **own** stored keys. The non-empty variable
 named by `api_key_env` wins over the profile's saved key. Depending on the
 [agent](./agents.md), the key reaches a child environment, Claude's
 `apiKeyHelper`, a temporary file or a bridge. Kimi's merged temporary TOML
-can contain a real key (`0600` on Unix, removed on normal cleanup). Pi's
-persistent `models.json` can refer to a key in the environment.
+can contain a provider key or a session secret (`0600` on Unix, removed on
+normal cleanup). Pi's `models.json` stores an environment variable reference
+for each bridged session.
 
 | Credential | Where it goes |
 | --- | --- |
 | Codex `auth.json` | The bridge uses the access token and account ID at `chatgpt.com/backend-api/codex/responses`. Model lookup uses `/backend-api/codex/models`. The bridge can send a refresh token to `auth.openai.com/oauth/token` and write rotated credentials back. |
 | Claude Code login | For quota on an Anthropic profile without a key, alc reads `.credentials.json`. On macOS the CLI tries Claude's Keychain entry first. The hub uses files only. Quota reads don't refresh logins. |
-| Antigravity login | `agy` owns the Google login. When bridged, requests for its own models and other Code Assist calls can pass through alc with their headers to `daily-cloudcode-pa.googleapis.com`. `ALC_CODE_ASSIST_UPSTREAM` changes that destination. Other agents can delegate work to `agy` over MCP. |
+| Antigravity login | `agy` owns the Google login. When bridged, alc relays agy's own model requests and other Code Assist calls to `daily-cloudcode-pa.googleapis.com` with agy's Google authorization header. Only debug builds honor `ALC_CODE_ASSIST_UPSTREAM`. Other agents can delegate work to `agy` over MCP. |
 | Provider keys | Direct or translated calls go to the selected endpoint. Check `base_url` and `anthropic_base_url` before supplying a key. A local server can receive a configured key too, even when it normally works without one. |
 
 ### Outbound connections
@@ -127,6 +128,12 @@ including **to the upstream**. See [deployment behind a proxy](./administration.
 All these listeners speak HTTP on IPv4 loopback. They can be present even
 when remote sharing is off.
 
+| Listener | What protects model requests |
+| --- | --- |
+| Background host | A host token for Claude Code on Codex, or a sealed credential for Claude API-key observation |
+| Per-session adapter | A new secret for each session, plus browser and host checks |
+| Temporary `--metrics` forwarder | A secret path, browser and host checks, and key checks where required |
+
 ### Background host
 
 [Claude Code on Codex](./background-sessions.md) uses a host that remembers
@@ -147,12 +154,28 @@ upstream. Request bodies still cross loopback in plaintext.
 ### Per-session adapter
 
 {/* <!-- session-bridge-auth --> */}
-A session needing its own translator binds `127.0.0.1:0`, so the OS picks a
-port for the life of the adapter. **There is no local request authentication**
-on its Messages, count, Responses or Chat routes, or the optional Code Assist
-handler. `/healthz` is open too. Any local process that can reach the port
-can make requests using the session's upstream access and spend its quota.
-A placeholder key passed to an agent offers no protection here.
+alc binds `127.0.0.1:0` so the OS picks the port, and generates a random
+256-bit secret for each session. Only `/healthz` is open so the launcher can
+check that the adapter is running. All other routes, including token counting
+and Code Assist, require the secret and pass through the same browser checks.
+
+| Agent using the adapter | How it presents the secret |
+| --- | --- |
+| Claude Code on a translated API profile | `apiKeyHelper` supplies the credential for `Authorization: Bearer …` or `x-api-key`. Claude Code on Codex uses the background host above. |
+| Codex CLI on a translated profile, or OpenCode, Pi, Kimi, Copilot, Goose and Qwen Code on Codex | The OpenAI-compatible client sends `Authorization: Bearer …`. |
+| Antigravity CLI (`agy`) | The first path segment in `CLOUD_CODE_URL` is the secret. Headers cannot replace it. alc strips the prefix and `Referer` before relaying to Google, preserving agy's Google bearer token. |
+
+For all agents except agy, the adapter accepts the secret in
+`Authorization: Bearer …`, `x-api-key` or `x-goog-api-key`.
+
+Before checking any agent's credentials, the adapter requires one `Host` matching
+`127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` on the assigned port.
+Any `Origin` header is refused. `Sec-Fetch-Site` must be absent, `none` or
+`same-origin`. A failed header check returns `403`. A missing or incorrect
+secret returns [`401`](./troubleshooting.md#session-bridge-401).
+
+Processes running as the same user can read the agent's environment on
+some systems. agy may also log the URL path containing the secret.
 
 ### Direct API observation
 
@@ -172,7 +195,7 @@ cleartext.
 
 ### Links and access
 
-A generated token has 32 random bytes, persists across restarts and has no
+A generated hub token has 32 random bytes, persists across restarts and has no
 time limit. Its scope is the runtime's hub, including future shared sessions
 there. Ordinary printed links and QR codes grant **operator** access. The
 viewer token is separate. For file-backed tokens a view-only link uses the
@@ -246,14 +269,17 @@ checksums and metadata together.
 
 ## Limits
 
-- File modes do not isolate processes running under the same account. Existing
+- File permissions cannot isolate processes running under the same account.
+  That includes access to temporary files holding session secrets. Existing
   files may have different permissions. The ledger and hub log are best-effort
   diagnostics and cannot serve as a complete audit trail.
 - The scrubber masks exact, contiguous values of at least eight bytes that
-  alc marked as secrets at launch. It works across read boundaries on the
-  mirrored stream and on file previews. It can miss typed or newly issued
+  alc marked as secrets at launch, including the session secret and agy's
+  `CLOUD_CODE_URL`. It works across read boundaries on the mirrored stream
+  and on file previews. It can miss typed or newly issued
   secrets, transformed values and text interrupted by terminal control codes.
-  The local pairmux client sees its own unfiltered stream.
+  The local pairmux client sees its own unfiltered stream. The scrubber
+  does not change the agent's own logs.
 - `max_permission` does not restrict mod installation or activation. A
   viewer link prevents that viewer from changing the page, but their
   browser still runs JavaScript enabled by an operator.
@@ -274,7 +300,9 @@ checksums and metadata together.
 - [ ] Give each engineer a separate OS account and private config directory.
       Restrict access to agent homes, caches, logs and backup copies.
 - [ ] Pin reviewed binaries and endpoints, including fallbacks. Inject only
-      the keys each launch needs. Isolate bridged workloads on shared machines.
+      the keys each launch needs. Keep loopback traffic out of proxies.
+- [ ] Redact the secret path before sharing agy logs. If a session secret
+      leaks, end that session and launch a new one.
 - [ ] Keep sharing off where unnecessary. Prefer loopback and tailnet access,
       use viewer links for observation and avoid public tunnels for private work.
 - [ ] Give operator links only to people you trust to use your terminal

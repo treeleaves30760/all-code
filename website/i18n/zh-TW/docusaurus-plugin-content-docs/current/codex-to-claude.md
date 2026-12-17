@@ -22,8 +22,9 @@ keywords:
 
 # Codex 橋接
 
-`alc --codex <agent>` 會啟動一個 loopback 轉接器，並把某一個 agent 的 session
-指向它。一次 `codex login` 就夠 alc 啟動的每個 agent 一起用。Antigravity CLI
+一次 `codex login` 就能讓 alc 啟動的所有 agent 共用同一個帳號。Codex CLI 直接使用
+這個登入。執行 `alc --codex <agent>` 時，Claude Code 會連到背景橋接程式，
+其餘七個 agent 的每個 session 都有自己的 loopback 轉接器。Antigravity CLI
 自己的模型仍用它自己的 Google 登入，再在旁邊多出 Codex 的模型（見[在 Codex
 登入上](./agents.md#在-codex-登入上)）。那個 Google 登入仍只屬於 agy，其他
 agent 都不能跑在上面（見 [Antigravity](./providers.md#antigravity)）。
@@ -148,7 +149,8 @@ alc --codex claude --context max --save
 `--save` 會把模型、強度與 context 選擇一起存進 provider profile。沒有這些參數
 時，session 的起始值依序取自 profile 的設定、選定的 Codex profile，最後是模型
 自己的預設值；context 選擇只看 `--context` 與 profile，兩者都沒有時就是標準
-window。放在 `--` 之後的東西會原封不動交給 agent，而且蓋過前面所有來源。
+window。放在 `--` 之後的參數可以覆寫 agent 的模型選擇。若覆寫 provider 或憑證，
+可能導致 [session 橋接程式回傳 401](./troubleshooting.md#session-橋接程式回傳-401)。
 
 用 `/model` 選的模型只對那一次 session 有效；下次啟動又會從 profile 的值開始。
 
@@ -277,13 +279,14 @@ alc 會透過 Claude Code 的
 
 ## 其他 agent 怎麼接上
 
-OpenCode、Pi、Kimi Code CLI 會直接使用轉接器的 OpenAI Responses 介面；Copilot
-CLI、Goose、Qwen Code 則使用它的 OpenAI Chat Completions 介面。每一個都用各自
-的機制接上（`OPENCODE_CONFIG_CONTENT` 裡的 `alc-codex`、一筆 `alc-codex` 的
-`models.json` 項目、一份 `alc-codex` 暫存設定，或是每個 agent 原本用在 `openai`
-這個 kind 上、同一套 BYOK 環境變數與 `--auth-type`），只是改指向 loopback
-轉接器，而不是 session 內的選單。Codex CLI 本身（`alc codex`）則用它自己的登入
-原生執行，不經橋接，用它自己的選單。
+OpenCode、Pi 和 Kimi Code CLI 使用 OpenAI Responses。OpenCode 行內設定的
+`alc-codex` provider 會讀取 `ALC_BRIDGE_API_KEY`。Pi 的 `models.json` 裡，
+每個 session 都有一筆 `alc-codex-<port>`，各自引用 `$ALC_BRIDGE_API_KEY_<port>`。
+Kimi 則從 `--config-file` 指定的暫存設定檔讀取 `alc-codex` 的金鑰。
+
+Copilot CLI、Goose 和 Qwen Code 使用 OpenAI Chat Completions。alc 會透過
+`COPILOT_PROVIDER_API_KEY` 把 session 金鑰傳給 Copilot，透過 `OPENAI_API_KEY`
+傳給 Goose 和 Qwen。各自的設定方式請見 [Agent 指南](./agents.md)。
 
 ## 上游參考
 
