@@ -144,8 +144,11 @@ so trusting a certificate store that device management can add to should be a
 deliberate choice. `ALC_SYSTEM_CA=1` adds the machine's certificates to alc's
 built-in WebPKI roots — it does not replace them — and works alongside a PEM
 bundle. If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set in the process environment,
-the system-store loader reads certificates from those variables instead of the
-OS store itself. alc reads the store once per process, so a running hub or
+certificates are read from there and nowhere else. On macOS and Windows that
+means the Keychain or the Windows certificate store is **not** read, and
+`alc doctor` says so; unset the variable for alc if you want the platform
+store. On Linux these variables are the usual way to say where the system's
+certificates are. alc reads the store once per process, so a running hub or
 background bridge host keeps the store it first read: restart it after the OS
 store changes. For shared sessions, the hub applies each session's own
 `ALC_SYSTEM_CA` variable (so a new session started from a shell with

@@ -100,6 +100,27 @@ struct SystemRoots {
     skipped: usize,
 }
 
+/// The store `SSL_CERT_FILE` and `SSL_CERT_DIR` take the place of. On macOS
+/// and Windows the library reads those variables and not the platform's own
+/// store, which is the one a person turning the switch on meant. Elsewhere
+/// they are how a system says where its certificates are, and a runner or a
+/// distribution may set them to the system bundle itself.
+const BYPASSED_STORE: Option<&str> = if cfg!(target_os = "macos") {
+    Some("the Keychain")
+} else if cfg!(windows) {
+    Some("the Windows certificate store")
+} else {
+    None
+};
+
+fn source_note(overrides: &[&str], bypassed: Option<&str>) -> String {
+    match (overrides.is_empty(), bypassed) {
+        (true, _) => String::new(),
+        (false, Some(store)) => format!(" (read from {}, not {store})", overrides.join(" and ")),
+        (false, None) => format!(" (read from {})", overrides.join(" and ")),
+    }
+}
+
 fn system_ca_enabled(get: &Lookup<'_>) -> Result<bool> {
     let Some(raw) = get("ALC_SYSTEM_CA") else {
         return Ok(false);
@@ -625,12 +646,7 @@ fn report_for(
             .into_iter()
             .filter(|name| get(name).is_some_and(|value| !value.is_empty()))
             .collect();
-        if !overrides.is_empty() {
-            line.push_str(&format!(
-                " (read from {}, not the OS store)",
-                overrides.join(" and ")
-            ));
-        }
+        line.push_str(&source_note(&overrides, BYPASSED_STORE));
         Ok(line)
     });
     let mut rows = vec![("CA bundle", ca), ("System store", system)];

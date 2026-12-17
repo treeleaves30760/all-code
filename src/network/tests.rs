@@ -859,7 +859,10 @@ fn doctor_reports_system_store_states() {
     );
     assert_eq!(
         rows[1].1.as_deref().unwrap(),
-        "1 certificate added (read from SSL_CERT_FILE, not the OS store)"
+        format!(
+            "1 certificate added{}",
+            source_note(&["SSL_CERT_FILE"], BYPASSED_STORE)
+        )
     );
 
     let rows = report_for(
@@ -869,7 +872,10 @@ fn doctor_reports_system_store_states() {
     );
     assert_eq!(
         rows[1].1.as_deref().unwrap(),
-        "1 certificate added (read from SSL_CERT_DIR, not the OS store)"
+        format!(
+            "1 certificate added{}",
+            source_note(&["SSL_CERT_DIR"], BYPASSED_STORE)
+        )
     );
 
     let rows = report_for(
@@ -883,7 +889,10 @@ fn doctor_reports_system_store_states() {
     );
     assert_eq!(
         rows[1].1.as_deref().unwrap(),
-        "1 certificate added, 2 skipped (read from SSL_CERT_FILE and SSL_CERT_DIR, not the OS store)"
+        format!(
+            "1 certificate added, 2 skipped{}",
+            source_note(&["SSL_CERT_FILE", "SSL_CERT_DIR"], BYPASSED_STORE)
+        )
     );
 
     let failed = || Err(anyhow::anyhow!("keychain unreadable"));
@@ -986,12 +995,33 @@ fn real_system_certificate_store_loads_at_least_one_certificate() {
     if env::var_os("ALC_REQUIRE_SYSTEM_CA").as_deref() != Some(OsStr::new("1")) {
         return;
     }
-    for name in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
-        assert!(
-            env::var_os(name).is_none(),
-            "ALC_REQUIRE_SYSTEM_CA=1 requires reading the platform store, but {name} is set so rustls-native-certs would read that instead"
-        );
+    // Where the platform has a store of its own, either variable would make
+    // the library skip it, and a green run would not mean what CI says it
+    // means. On Linux they are how the system's certificates are located, and
+    // a runner sets them.
+    if let Some(store) = BYPASSED_STORE {
+        for name in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
+            let value = env::var_os(name);
+            assert!(
+                value.is_none(),
+                "{name} is set to {value:?}, so {store} would not be read"
+            );
+        }
     }
     let roots = cached_system_roots().expect("real system certificate store");
     assert!(roots.added >= 1, "expected at least one certificate");
+}
+
+#[test]
+fn the_store_source_note_names_what_was_bypassed_only_where_something_was() {
+    assert_eq!(source_note(&[], Some("the Keychain")), "");
+    assert_eq!(source_note(&[], None), "");
+    assert_eq!(
+        source_note(&["SSL_CERT_FILE"], Some("the Keychain")),
+        " (read from SSL_CERT_FILE, not the Keychain)"
+    );
+    assert_eq!(
+        source_note(&["SSL_CERT_FILE", "SSL_CERT_DIR"], None),
+        " (read from SSL_CERT_FILE and SSL_CERT_DIR)"
+    );
 }

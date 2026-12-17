@@ -130,8 +130,11 @@ ALC_SYSTEM_CA=1 alc doctor --plain
 alc 會將 API 金鑰與訂閱權杖送到模型供應商，信任裝置管理能新增憑證的存放區應由
 使用者或公司明確選擇。`ALC_SYSTEM_CA=1` 會把機器的憑證加入 alc 內建的 WebPKI
 根憑證清單（不會取代內建清單），也能與 PEM 憑證包同時使用。如果行程環境變數中
-設定了 `SSL_CERT_FILE` 或 `SSL_CERT_DIR`，系統存放區載入器會改從這兩個環境變數
-讀取憑證，而不會讀取作業系統本身的存放區。alc 每個行程只讀取一次系統存放區，
+設定了 `SSL_CERT_FILE` 或 `SSL_CERT_DIR`，憑證只會從這兩個環境變數指向的位置
+讀取。在 macOS 與 Windows 上，這代表**不會**讀取鑰匙圈或 Windows 憑證存放區，
+`alc doctor` 會註明；想使用平台本身的存放區，請在執行 alc 時取消這個環境變數。
+在 Linux 上，這兩個環境變數本來就是指定系統憑證位置的慣用方式。
+alc 每個行程只讀取一次系統存放區，
 執行中的 hub 或背景橋接程式會沿用最初讀到的存放區內容，因此在作業系統存放區
 異動後須重新啟動它們。共享 session 會套用各自啟動 shell 的 `ALC_SYSTEM_CA`
 設定（從設有 `ALC_SYSTEM_CA=1` 的 shell 啟動新 session 時，不需重啟 hub）；
