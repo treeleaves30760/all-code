@@ -48,6 +48,26 @@ base URL，或已經被關閉。`alc config show` 會告訴你是哪一種；對
 用 `alc config key <profile>` 存一把，或設定那個 profile 的 `api_key_env` 指名的
 環境變數。
 
+## Session 橋接程式回傳 401
+
+若訊息以 `alc's session bridge requires a valid credential.` 開頭，表示請求缺少
+session 金鑰或金鑰錯誤，[本機轉接器](./security.md#個別-session-的轉接器)已拒絕請求，
+尚未連到供應商。先拿掉額外傳給 agent 的參數，用 alc 重新啟動一個 session。
+若能正常使用，再檢查是哪項設定或啟動腳本覆寫了憑證。請勿把金鑰貼進 shell
+啟動檔、設定檔或問題回報。
+
+| Agent | 檢查項目 |
+| --- | --- |
+| Claude Code | 使用需要轉譯的 API 設定檔時，請保留 alc 產生的 `--settings`，讓輔助程式繼承 `ALC_CLAUDE_BRIDGE_TOKEN`。alc 會覆寫使用者和專案設定中的 `apiKeyHelper`、`ANTHROPIC_AUTH_TOKEN` 與 `ANTHROPIC_API_KEY`，不必刪除這些設定。`alc --codex claude` 另走背景橋接程式。 |
+| Codex CLI | 檢查 `-c model_providers.alc_bridge.…`、`--config` 參數和 `config.toml` 的 `[model_providers.alc_bridge]`，確認是否另指定了 `env_key`、Bearer 權杖或驗證標頭。alc 設定的 `env_key` 是 `ALC_BRIDGE_API_KEY`。 |
+| OpenCode | 拿掉 `--attach` 再試一次。已在執行的伺服器可能讀不到這次啟動的 `OPENCODE_CONFIG_CONTENT` 和 `ALC_BRIDGE_API_KEY`。 |
+| Pi | 拿掉自行指定的 `--provider`，讓 alc 選用這個 session 的 `alc-codex-<port>`。`models.json` 裡的項目必須引用相同埠號的 `$ALC_BRIDGE_API_KEY_<port>`。 |
+| Copilot CLI | 檢查啟動腳本是否覆寫了 `COPILOT_PROVIDER_API_KEY`。alc 已移除繼承的 `COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。 |
+| Goose | 保留 alc 設定的 `OPENAI_API_KEY`。檢查 alc 清除 `OPENAI_CUSTOM_HEADERS` 後，啟動腳本是否又加了驗證標頭。 |
+| Qwen Code | 拿掉自行指定的 `--auth-type`，讓 alc 選用 `openai` 並傳入該 session 的 `OPENAI_API_KEY`。 |
+| Kimi Code CLI | 拿掉 `--config-file` 和 `--config`。只要傳入其中一項，alc 就會略過同時提供端點和金鑰的暫存設定檔。 |
+| Antigravity CLI（`agy`） | 保留 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。分享 agy 的日誌前，請先遮蔽這段路徑。 |
+
 ## `Codex credentials were not found`
 
 執行 `codex login`，然後再試一次。[`alc usage`](./usage.md) 會告訴你哪些登入還有效。
@@ -200,9 +220,11 @@ alc hub stop
 
 ## Your apiKeyHelper script is failing
 
-`alc claude-credential` —— 也就是 alc 寫出來的那份設定檔裡指名的那個 helper ——
-沒有印出憑證就結束時，Claude Code 就會這樣說。有四件事會擋住它：
+alc 產生的設定檔指定了 `alc claude-credential` 作為憑證輔助程式。
+如果輔助程式沒有印出憑證就結束，Claude Code 就會顯示這則訊息。
 
+- **缺少 session 金鑰。** 使用需要轉譯的 API 設定檔時，請透過 alc 重新啟動
+  Claude Code，讓輔助程式取得啟動時的環境變數。
 - **沒有登入 Codex。** 執行 `codex login`，然後再試一次。
 - **一把只有某個 shell 知道的 key。** key 放在環境變數裡的 profile，只有從那個
   shell 啟動的 session 讀得到，別的都讀不到，所以之後才開始跑的背景 session
@@ -412,7 +434,8 @@ brew install --cask treeleaves30760/pairmux/pairmux      # macOS (or: brew upgra
 ## 輸出裡的機密資料
 
 `alc --dry-run` 會遮蔽 API key 與 auth token，`alc config show` 只會顯示某個 profile
-有沒有金鑰，而 `alc usage` 不管哪一種憑證都不會印出來。
+有沒有金鑰，而 `alc usage` 不管哪一種憑證都不會印出來。hub 會遮蔽共享畫面中的
+session 金鑰。agy 自己的日誌可能會記下網址路徑中的金鑰，分享前請先遮蔽這段路徑。
 
 ## `alc doctor` 檢查哪些項目
 

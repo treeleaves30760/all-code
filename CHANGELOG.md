@@ -12,6 +12,11 @@ release commits.
 
 ### Security
 
+- The session bridge now authenticates every request except `/healthz` with a
+  per-session secret. It checks `Host`, `Origin` and `Sec-Fetch-Site` to block
+  requests from web pages.
+- Release builds ignore `ALC_CODE_ASSIST_UPSTREAM`, so it can no longer
+  redirect agy's Code Assist requests and Google credentials.
 - A successful `alc remote token --rotate` immediately revokes the selected
   hub's old control, operator and viewer tokens and disconnects open pages.
   Sessions keep running. Stop the hub to cut attached terminal relays.
@@ -26,6 +31,9 @@ release commits.
 
 ### Fixed
 
+- Two `alc --codex pi` sessions can now run side by side without overwriting
+  each other's endpoint. When a session ends, alc restores Pi's previous
+  default provider and model if the session's provider is still the default.
 - Token rotation recovers from a stale control socket and rolls back failed
   writes. It reports hub refusals and any tokens left unchanged. If the hub
   is too old or unreachable, it keeps the control token and warns that old

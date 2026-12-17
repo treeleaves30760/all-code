@@ -22,10 +22,8 @@ pub struct LaunchOverrides {
 /// Which wire protocol the in-process bridge should serve to the launched
 /// agent.
 ///
-/// `Responses` (OpenCode, Pi) and `Chat` (Copilot) are what the builders
-/// construct. `Messages` is what Claude Code used to be given; Claude Code now
-/// reaches the Codex login through the background bridge over a route of its
-/// own (`crate::bridge_host`), so only test fixtures build it today.
+/// Claude Code uses `Messages` for translated API profiles. It reaches the
+/// Codex login through the separate background host (`crate::bridge_host`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BridgeApi {
@@ -38,12 +36,9 @@ pub enum BridgeApi {
     CodeAssist,
 }
 
-/// What the in-process bridge needs to serve a coding-agent session, on the
-/// Codex login or agy's ([`bridge_plan`]). Every agent that uses it picks one
-/// model and effort at launch, which the bridge pins - on Antigravity the
-/// model is already the wire id for that effort. Claude Code, which switches
-/// both per request, does not use it: it runs on the background bridge, over
-/// a route of its own.
+/// What the in-process bridge needs to serve a coding-agent session on the
+/// Codex login or a translated provider API. The port and session token are
+/// assigned together at startup, so neither travels with this plan.
 ///
 /// Serialisable because a shared session's plan is carried to the hub, which
 /// is the process that actually starts the bridge ([`crate::remote::hub`]).
@@ -86,6 +81,9 @@ pub enum FileSetup {
         pointer: String,
         key: String,
         value: serde_json::Value,
+        /// Undo just this entry on exit if it still holds our value.
+        #[serde(default)]
+        cleanup: bool,
     },
     /// Write a fresh file (0600 on unix when secret); removed after the run
     /// when cleanup is true.
@@ -97,7 +95,7 @@ pub enum FileSetup {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct LaunchSpec {
     pub program: OsString,
     pub args: Vec<OsString>,
@@ -156,6 +154,19 @@ pub struct LaunchSpec {
     /// file; it does cross the hub's control socket, because the scrubber
     /// that needs it runs there.
     pub secret_values: Vec<String>,
+}
+
+// A prepared spec contains credentials in the environment, temporary file
+// contents and the mirror's scrub list. Keep all three out of diagnostics.
+impl std::fmt::Debug for LaunchSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaunchSpec")
+            .field("agent", &self.agent)
+            .field("provider_name", &self.provider_name)
+            .field("model", &self.model)
+            .field("effort", &self.effort)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LaunchSpec {
@@ -252,6 +263,7 @@ impl LaunchSpec {
                     pointer: "providers".to_owned(),
                     key: "alc-codex".to_owned(),
                     value: serde_json::json!({ "baseUrl": "http://127.0.0.1:1/v1" }),
+                    cleanup: false,
                 },
                 FileSetup::WriteTemp {
                     path: PathBuf::from("/tmp/alc-kimi.toml"),

@@ -22,8 +22,9 @@ keywords:
 
 # Codex 橋接
 
-`alc --codex <agent>` 會啟動一個 loopback 轉接器，並把某一個 agent 的 session
-指向它。一次 `codex login` 就夠 alc 啟動的每個 agent 一起用。Antigravity CLI
+一次 `codex login` 就能讓 alc 啟動的所有 agent 共用同一個帳號。Codex CLI 直接使用
+這個登入。執行 `alc --codex <agent>` 時，Claude Code 會連到背景橋接程式，
+其餘七個 agent 的每個 session 都有自己的 loopback 轉接器。Antigravity CLI
 自己的模型仍用它自己的 Google 登入，再在旁邊多出 Codex 的模型（見[在 Codex
 登入上](./agents.md#在-codex-登入上)）。那個 Google 登入仍只屬於 agy，其他
 agent 都不能跑在上面（見 [Antigravity](./providers.md#antigravity)）。
@@ -46,9 +47,8 @@ Claude Code 與 Antigravity CLI 能在 session 中途切換，因為它們每次
 模型與推理強度，所以 alc 兩者都不必釘在轉接器上。agy 是透過 `CLOUD_CODE_URL`
 指向轉接器，每個強度列出一筆 Codex 模型；不是 Codex 模型的請求就繼續送往
 Google。讓官方用戶端改連其他端點並不是 Antigravity 認可的做法，所以
-`alc --codex agy` 請自行承擔風險。其他 agent 則是沿用它們各自處理
-`openai` 這個 kind 的那套既有機制接上來，只是改指向轉接器、帶一個佔位用的
-key —— 每個 agent 實際收到什麼，見[支援的 agent](./agents.md)。
+`alc --codex agy` 請自行承擔風險。其他用戶端則沿用各自的
+[OpenAI 供應商設定](./agents.md) 連上轉接器。
 
 ## 模型
 
@@ -149,7 +149,8 @@ alc --codex claude --context max --save
 `--save` 會把模型、強度與 context 選擇一起存進 provider profile。沒有這些參數
 時，session 的起始值依序取自 profile 的設定、選定的 Codex profile，最後是模型
 自己的預設值；context 選擇只看 `--context` 與 profile，兩者都沒有時就是標準
-window。放在 `--` 之後的東西會原封不動交給 agent，而且蓋過前面所有來源。
+window。放在 `--` 之後的參數可以覆寫 agent 的模型選擇。若覆寫 provider 或憑證，
+可能導致 [session 橋接程式回傳 401](./troubleshooting.md#session-橋接程式回傳-401)。
 
 用 `/model` 選的模型只對那一次 session 有效；下次啟動又會從 profile 的值開始。
 
@@ -226,13 +227,21 @@ Codex 額度。除了 `anthropic` 這個 kind，其他每個 provider 也都是�
 
 ## 運作方式
 
-橋接是 alc 自己的程式碼。給 Claude Code 用的時候，它是一個獨立的背景行程，綁在
+Claude Code 使用 Codex 登入時，橋接會以獨立的背景行程執行，綁在
 一個它會一直留著的 loopback port 上（`alc bridge`），因為一個被移到背景的
 session，活得比啟動它的那個 `alc` 還久 —— 見[背景
-session](./background-sessions.md#背景橋接)。其他每一個 agent 則仍然跑在 `alc`
-行程內、綁在隨機的 port 上，只服務它啟動的那個 agent，並在該 session 結束時
-關閉。它會讀取、必要時更新 `~/.codex/auth.json`；憑證絕不會被複製進 alc 自己的
-設定裡。新 helper 與 host 都釘住 runtime 世代；更新保留既有 host／session
+session](./background-sessions.md#背景橋接)。背景橋接會驗證 Claude Code
+透過憑證輔助程式取得的權杖。
+
+每個 session 的轉接器都在 `alc` 行程內執行，只監聽本機回送位址（loopback）
+上的隨機連接埠，並在 session 結束時關閉。轉接器會核對主機名稱與連接埠，
+拒絕帶有 `Origin` 的請求。若有 `Sec-Fetch-Site`，則只接受 `none` 或
+`same-origin`。除了 `/healthz`，所有請求都必須帶有該 session 專屬的隨機金鑰。
+agy 會把金鑰放在網址路徑中。轉接器會在把請求轉送給 Google 前移除金鑰，
+但 agy 自己的記錄檔可能會留下金鑰。分享記錄檔前，請先遮蔽金鑰。
+
+橋接會讀取 `~/.codex/auth.json`，並在必要時更新。alc 不會把 Codex 憑證複製到
+自己的設定裡。新 helper 與 host 都釘住 runtime 世代；更新保留既有 host／session
 route，新啟動使用新世代。新版 alc-managed 更新會跨行程鎖住正規 auth 路徑，
 鎖定後再讀一次。舊 host 與外部 Codex CLI 不配合這把鎖，共用登入輪替仍可能
 影響它們。
@@ -270,13 +279,14 @@ alc 會透過 Claude Code 的
 
 ## 其他 agent 怎麼接上
 
-OpenCode、Pi、Kimi Code CLI 會直接使用轉接器的 OpenAI Responses 介面；Copilot
-CLI、Goose、Qwen Code 則使用它的 OpenAI Chat Completions 介面。每一個都用各自
-的機制接上（`OPENCODE_CONFIG_CONTENT` 裡的 `alc-codex`、一筆 `alc-codex` 的
-`models.json` 項目、一份 `alc-codex` 暫存設定，或是每個 agent 原本用在 `openai`
-這個 kind 上、同一套 BYOK 環境變數與 `--auth-type`），只是改指向 loopback
-轉接器，而不是 session 內的選單。Codex CLI 本身（`alc codex`）則用它自己的登入
-原生執行，不經橋接，用它自己的選單。
+OpenCode、Pi 和 Kimi Code CLI 使用 OpenAI Responses。OpenCode 行內設定的
+`alc-codex` provider 會讀取 `ALC_BRIDGE_API_KEY`。Pi 的 `models.json` 裡，
+每個 session 都有一筆 `alc-codex-<port>`，各自引用 `$ALC_BRIDGE_API_KEY_<port>`。
+Kimi 則從 `--config-file` 指定的暫存設定檔讀取 `alc-codex` 的金鑰。
+
+Copilot CLI、Goose 和 Qwen Code 使用 OpenAI Chat Completions。alc 會透過
+`COPILOT_PROVIDER_API_KEY` 把 session 金鑰傳給 Copilot，透過 `OPENAI_API_KEY`
+傳給 Goose 和 Qwen。各自的設定方式請見 [Agent 指南](./agents.md)。
 
 ## 上游參考
 

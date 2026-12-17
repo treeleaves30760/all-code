@@ -23,12 +23,11 @@ keywords:
 provider 清單，翻譯成你正要啟動的那個 agent 聽得懂的樣子。這一頁就是它逐一
 設定了什麼。
 
-每個 agent 也都能靠一次 `codex login`，透過 [Codex
-橋接](./codex-to-claude.md)運作；`alc --codex <agent>` 從頭到尾都是同一個
-指令，所以下面不再重複。[Antigravity CLI](#antigravity-cli-agy) 在那裡的運作
-方式不太一樣：它保留自己的 Google 登入，再在自己的模型旁多出 Codex 的模型（見
-[在 Codex 登入上](#在-codex-登入上)）。那個 Google 登入只屬於 agy；其他 agent
-改透過 `alc mcp agy` 把工作交給 agy。
+一次 [`codex login`](./codex-to-claude.md) 就能讓九個 agent 共用同一個帳號。Codex CLI 直接使用這個登入。
+執行 `alc --codex <agent>` 時，Claude Code 走[背景橋接](./background-sessions.md)，
+其餘七個 agent 使用[個別 session 的轉接器](./security.md#個別-session-的轉接器)。
+[Antigravity CLI](#antigravity-cli-agy) 保留自己的 Google 登入，除了原有模型，
+也能選用 [Codex 模型](#在-codex-登入上)。其他 agent 可以透過 `alc mcp agy` 把工作交給 agy。
 
 ## Claude Code
 
@@ -42,6 +41,10 @@ Claude Code 拿到的是一份設定檔（`--settings`），裡面放端點、�
 用 Claude Code 自己的登入時，由那個登入來回答，檔案裡只放端點與模型。見[背景
 session](./background-sessions.md)。Ollama profile 拿到的還更多 ——
 見[本機模型](./local-models.md)。
+
+使用需要轉譯的 API profile 時，alc 會先合併你的 `--settings`，再指定本機端點和
+`apiKeyHelper`，並把檔案裡的 `ANTHROPIC_AUTH_TOKEN` 和 `ANTHROPIC_API_KEY` 設為空字串。
+輔助程式會從 Claude Code 的環境變數讀取 `ALC_CLAUDE_BRIDGE_TOKEN`，設定檔裡不會寫入 session 金鑰。
 
 ```sh
 alc claude
@@ -59,14 +62,14 @@ Responses API；只有 Chat Completions 或只有 Anthropic 的 provider 透過 
 設定為 `model_providers.alc_bridge`。
 
 alc 會設定 `--model`，以及有設定時的 `--config
-model_reasoning_effort=<level>`。非 Codex 的 provider 還會拿到一整組
+model_reasoning_effort=<level>`。直接連到 Responses API 的 profile 還會拿到一整組
 `model_providers.<id>.*` 覆寫（`base_url`、`wire_api=responses`、
 `requires_openai_auth=false`），需要金鑰時再加上 `env_key` 與
 `ALC_PROVIDER_API_KEY`。Ollama profile 則改成 `--oss --local-provider
 ollama`。
 
-Codex CLI 是唯一完全不經過橋接的 agent：`codex` kind 的 profile 直接用你原生
-的登入執行它。
+`codex` profile 會直接使用你的原生登入。需要橋接轉譯時，
+`model_providers.alc_bridge.env_key` 會指向該 session 的 `ALC_BRIDGE_API_KEY`。
 
 alc 支援 Codex CLI **0.177.3 以上**的版本，這是第一個自己的模型清單就有 GPT-6.3
 Astra 的版本。alc 隨 Codex 為新模型更新而跟進，不為舊版保留相容；升級只要
@@ -93,6 +96,9 @@ alc 會設定一個行內的 `OPENCODE_CONFIG_CONTENT` JSON 變數，不寫任�
 值以外的地方時才放。`options.apiKey` 只在 profile 需要金鑰時才出現，所以預設
 的 Ollama profile 不會有。
 
+執行 `alc --codex opencode` 時，行內設定的 provider 是 `alc-codex`，
+`options.apiKey` 的值是 `{env:ALC_BRIDGE_API_KEY}`。伺服器必須能讀到這次啟動的環境變數。
+
 ```sh
 alc opencode
 alc --zai opencode
@@ -108,10 +114,16 @@ alc 會把一筆 `alc-<profile>` 項目合併進
 `$PI_CODING_AGENT_DIR/models.json`（預設為 `~/.pi/agent/models.json`），並
 傳入 `--provider`、`--model`，以及有設定 effort 時的 `--thinking`。
 
-合併是新增式的：alc 只會寫入名稱為 `alc-*` 的 key，寫入是原子性的，而一份
-解析失敗的 `models.json` 會讓 alc 拒絕動作，而不是把它換掉。沒有存金鑰的
+alc 只會更新名稱為 `alc-*` 的 provider，並以原子方式寫入 `models.json`。
+若檔案解析失敗，alc 就會停止。沒有存金鑰的
 `anthropic` profile 會完全跳過合併，直接以 `--provider anthropic` 啟動，讓
 Pi 使用它自己的訂閱登入。
+
+執行 `alc --codex pi` 時，每個 session 都有自己的 `alc-codex-<port>` 項目，
+`apiKey` 欄位引用 `$ALC_BRIDGE_API_KEY_<port>`。重新載入 `models.json` 後，各個 session
+仍會連到自己的連接埠。正常結束時，alc 會移除該項目，除非內容已經變更。
+如果 Pi 把這個項目存成 `settings.json` 裡的預設供應商，alc 會還原先前的
+預設供應商和模型。如果你改選了其他供應商，alc 會保留你的選擇。
 
 ```sh
 alc pi
@@ -125,7 +137,9 @@ alc --minimax pi
 
 alc 會設定 `COPILOT_PROVIDER_TYPE`、`COPILOT_PROVIDER_BASE_URL`、
 `COPILOT_PROVIDER_API_KEY`（不需要金鑰的 provider 會略過）與
-`COPILOT_MODEL`。純 BYOK：不寫任何檔案，也不需要 GitHub Copilot 登入。
+`COPILOT_MODEL`。不需要寫入檔案或登入 GitHub Copilot。使用 Codex 橋接時，
+alc 會用 `COPILOT_PROVIDER_API_KEY` 傳入 session 金鑰，並移除繼承的
+`COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。
 
 ```sh
 alc copilot
@@ -140,7 +154,8 @@ alc --deepseek copilot
 alc 會設定 `GOOSE_PROVIDER`、`GOOSE_MODEL`、選用的 `GOOSE_FAST_MODEL`，以及
 該 provider 需要的 BYOK 變數：`OPENROUTER_API_KEY`、`OLLAMA_HOST`、
 `ANTHROPIC_API_KEY`（與 goose 自己的預設值不同時再加上 `ANTHROPIC_HOST`），
-或是整組 `OPENAI_*`。
+或是整組 `OPENAI_*`。使用 Codex 橋接時，alc 會用 `OPENAI_API_KEY` 傳入
+session 金鑰，並移除繼承的 `OPENAI_CUSTOM_HEADERS`。
 
 你自己沒有帶參數時，alc 會補上 goose 互動式的 `session` 子指令；帶了參數就
 原樣轉發。
@@ -157,6 +172,8 @@ Anthropic，或 Gemini 相容端點。
 
 alc 會設定 `--auth-type <anthropic|openai|gemini>` 與 `--model`，加上對應的
 環境變數：`ANTHROPIC_*`、`google` kind 的 `GEMINI_API_KEY`，或 `OPENAI_*`。
+使用 Codex 橋接時，alc 會用 `OPENAI_API_KEY` 傳入 session 金鑰。
+若你沒有自行指定 `--auth-type`，alc 會加上 `--auth-type openai`。
 
 ```sh
 alc qwen
@@ -170,9 +187,10 @@ Anthropic 相容端點。
 
 alc 會讀取你現有的設定（`~/.kimi/config.toml`，或 `ALC_KIMI_CONFIG`），合併進
 `providers.alc-<profile>`、`models.alc-<profile>` 與 `default_model`，再把
-合併後的結果寫進一份新的暫存檔（權限 0600），以 `--config-file` 傳入。你真正
-的設定檔完全不會被寫入，暫存檔則在 Kimi 結束時刪除，所以金鑰只在那個行程活著
-的期間落在磁碟上。自己傳 `--config-file` 就會停用以上全部行為。
+合併後的結果寫進暫存檔（Unix 權限為 `0600`），以 `--config-file` 傳入。
+使用 Codex 橋接時，`providers.alc-codex.api_key` 會存放 session 金鑰。
+alc 會保留原本的設定檔，正常結束時刪除暫存檔。自行傳入 `--config-file` 或
+`--config` 就會略過合併。
 
 ```sh
 alc kimi
@@ -184,9 +202,8 @@ alc --moonshot kimi
 `agy` —— Google 的 Antigravity CLI · 跑在它自己的 Google 登入上；它也能透過
 alc 的橋接跑在 Codex 登入或任何 API provider 上。
 
-agy 自己登入 Google，所以 alc 沒有端點、金鑰或設定檔要交給它，也完全不碰 agy
-的任何憑證。它跑在初始設定內附的 `antigravity` profile 上，alc 只依那個 profile
-設定 `--model`，以及 profile 有指定時的 `--effort`。agy 的強度是 `low`、
+使用初始設定內附的 `antigravity` profile 時，agy 會自行登入 Google。
+alc 只會設定 `--model`，以及 profile 有指定時的 `--effort`。agy 的強度是 `low`、
 `medium`、`high`、`xhigh` 與 `max`；設成 `ultra` 或 `persistent` 的 profile 會以 `max` 啟動，並
 印出一行說明。你在 `alc agy` 後面自己寫的 `--model` 或 `--effort` 會原封不動
 轉送，alc 這時就不再送自己的那一個。agy 只列出 wire id，所以 profile 上的家族
@@ -214,15 +231,15 @@ MCP 伺服器把工作交給 agy，`alc claude --with-agy` 則會替 Claude Code
 
 ### 在 Codex 登入上
 
-`alc --codex agy` 會啟動 alc 的橋接，並把 agy 的 `CLOUD_CODE_URL` 指向它。橋接
+`alc --codex agy` 會啟動 alc 的橋接，並把 agy 的 `CLOUD_CODE_URL` 指向它。
+網址路徑中含有該 session 的金鑰，分享 agy 的記錄檔前請先遮蔽金鑰。橋接
 會把 Codex 的模型加進 agy 自己的模型清單，每個推理強度一筆
 （`gpt-6.2-sol-high`）：agy 的 `/model` 選單會顯示成 `GPT-6.2-Sol · Codex`，
 搭配 agy 自己從 `low` 到 `max` 的強度滑桿，Codex 的 `ultra` 與 `persistent` 則以 `max` 執行。
-Codex 模型上的每一輪都送到你的 `codex login`。agy 問的其他所有東西 —— 它自己的
-Gemini、Claude 與 GPT-OSS 模型、登入檢查、額度，以及標題、checkpoint 這類輔助
-請求 —— 都原封不動轉送給 Google，用的是 agy 自己送出的 token；alc 不讀取、也
-不保留任何 agy 憑證。所以 agy 仍然需要它自己的 Google 登入，而 `/model` 可以在
-session 中途於 Codex 與 Google 的模型之間切換。
+Codex 模型上的每一輪都送到你的 `codex login`。至於 agy 自有模型、登入檢查、
+額度查詢、標題和 checkpoint 等請求，alc 會先移除網址路徑中的 session 金鑰和
+`Referer` 標頭，再連同 agy 的 Google 權杖轉送給 Google。因此 agy 仍須自行登入
+Google，並可在 session 中途用 `/model` 切換 Codex 和 Google 的模型。
 
 :::caution
 

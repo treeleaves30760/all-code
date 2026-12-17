@@ -15,10 +15,10 @@ description: alc 將金鑰和用量紀錄存在哪裡，誰能連到橋接程式
 
 | 對象 | 能看到或操作的範圍 |
 | --- | --- |
-| 你和以你身分執行的程式 | 你可以選擇執行檔、設定檔、端點和金鑰。具備相同檔案權限的程式也能讀取或更換其中許多項目。 |
+| 你和以你身分執行的程式 | 你可以選擇執行檔、設定檔、端點和金鑰。以你身分執行的程式可能讀取或更換這些檔案，也可能從 agent 的環境變數取得 session 金鑰。 |
 | Agent CLI 和它呼叫的工具 | 使用你的作業系統權限、工作目錄與繼承的環境變數。工具是否需要核准、是否在沙盒中執行，由 agent 控制。共享時，工作目錄和環境變數會經過本機 hub。hub 會在啟動 agent 前移除指定遠端權杖的三個環境變數。加上 `--mux` 後，pairmux 也會處理終端機的輸入與輸出。 |
 | 模型供應商 | 收到的請求可能包含原始碼、提示詞、工具執行結果和先前的對話。當額度不足時，[備援設定檔](./providers.md)可能把這一輪送到另一個帳號或供應商，請逐一檢查。 |
-| 同一台機器上的其他使用者 | 檔案權限能區隔帳號，但其他本機程式仍可連到 loopback TCP 連接埠，包括其他使用者執行的程式。 |
+| 同一台機器上的其他使用者 | 能連到 loopback 連接埠，透過 `/healthz` 確認轉接器是否在執行。要透過轉接器呼叫模型、消耗你的額度，必須有該 session 的金鑰。 |
 | 遠端檢視者 | 看得到 agent 顯示的內容，包括未公開的程式碼和 hub 還保留的輸出。持有操作連結的人還能透過 agent 以你的身分執行工作。 |
 
 ## 檔案位置與權限
@@ -40,7 +40,7 @@ description: alc 將金鑰和用量紀錄存在哪裡，誰能連到橋接程式
 | `bridge.token`、`bridge.observer-key`、`bridge/routes/` 和 `bridge/forward/` | 背景橋接的驗證資料和路由檔，包含登入檔路徑或上游端點資訊 | 驗證資料與路由檔為 `0600` |
 | `hub.json`、`bridge.port` | 所屬 runtime、行程與監聽位址資訊 | 位於受限的 run 目錄內，以 `0644` 為基準，受 umask 影響 |
 | `hub.log` 和 `hub.log.1` | session 啟動失敗的原因、pairmux 訊息與 `--mux` 各步驟的耗時。檔案達 512 KiB 後，下次寫入時輪替。 | 位於受限的 run 目錄內，採用一般檔案的預設權限 |
-| 各世代 run 目錄或舊版設定目錄下的 `claude/settings-*.json` | 保留給背景 session 重新啟動時使用。若合併了自備的 `--settings`，內容可能含有機密資料。 | `0600` |
+| 各世代 run 目錄或舊版設定目錄下的 `claude/settings-*.json` | 保留給背景 session 重新啟動時使用。session 金鑰只放在 agent 的環境變數裡，但合併的 `--settings` 可能含有其他機密資料。 | `0600` |
 
 Windows 檔案會繼承目錄的存取權限。請檢查整個目錄的存取控制清單（ACL），
 也要確認漫遊設定檔與備份政策。Windows 上的控制通道使用獨立的 `127.0.0.1` TCP
@@ -56,14 +56,14 @@ Windows 檔案會繼承目錄的存取權限。請檢查整個目錄的存取控
 alc 儲存**自己的金鑰**時沒有使用作業系統的鑰匙圈。若 `api_key_env` 指定的環境變數
 有值，就優先使用，否則才讀取設定檔對應的金鑰。依[各 agent](./agents.md)的接法，
 金鑰可能透過子行程的環境變數、Claude 的 `apiKeyHelper`、暫存檔或橋接程式傳遞。
-Kimi 合併後的暫存 TOML 可能含有真實金鑰（Unix 權限為 `0600`，正常結束時會移除）。
-Pi 長期保留的 `models.json` 則可以引用環境變數中的金鑰。
+Kimi 合併後的暫存 TOML 可能含有供應商金鑰或 session 金鑰（Unix 權限為 `0600`，
+正常結束時會移除）。Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名稱。
 
 | 憑證 | 用途與傳送對象 |
 | --- | --- |
 | Codex 的 `auth.json` | 橋接程式用存取權杖與帳號 ID 呼叫 `chatgpt.com/backend-api/codex/responses`，查詢模型時用 `/backend-api/codex/models`。需要更新時，可能將更新權杖送到 `auth.openai.com/oauth/token`，再將新憑證寫回檔案。 |
 | Claude Code 登入資料 | Anthropic 設定檔沒有金鑰時，alc 會讀取 `.credentials.json` 來查詢額度。macOS 上的 CLI 會先查 Claude 的鑰匙圈項目，hub 只讀檔案。查詢額度不會更新登入憑證。 |
-| Antigravity 登入資料 | Google 登入由 `agy` 管理。使用橋接時，agy 自有模型的請求和其他 Code Assist 呼叫可能連同標頭經 alc 送到 `daily-cloudcode-pa.googleapis.com`。`ALC_CODE_ASSIST_UPSTREAM` 會更改這個目的地。其他 agent 可以透過 MCP 把工作交給 `agy`。 |
+| Antigravity 登入資料 | Google 登入由 `agy` 管理。使用橋接時，alc 會將 agy 自有模型的請求和其他 Code Assist 呼叫連同 Google 驗證標頭送到 `daily-cloudcode-pa.googleapis.com`。只有除錯版會讀取 `ALC_CODE_ASSIST_UPSTREAM`。其他 agent 可以透過 MCP 把工作交給 `agy`。 |
 | 供應商金鑰 | 無論直接呼叫或經過轉譯，請求都會送到選定的端點。提供金鑰前先檢查 `base_url` 和 `anthropic_base_url`。本機伺服器即使平常不要求金鑰，也可能收到已設定的金鑰。 |
 
 ### 對外連線
@@ -121,6 +121,12 @@ reqwest 優先使用各通訊協定的設定，才回頭用通用設定。[ureq 
 以下服務都在 IPv4 loopback 介面上接收 HTTP 請求。即使關閉遠端分享，
 這些服務仍可能在執行。
 
+| 監聽服務 | 如何保護模型請求 |
+| --- | --- |
+| 背景橋接程式 | Claude Code 使用 Codex 帳號時會驗證背景程式的權杖，觀測 Claude API 金鑰用量時則使用加密的憑證 |
+| 個別 session 的轉接器 | 每個 session 都有專屬金鑰，另會檢查主機名稱與瀏覽器送出的標頭 |
+| `--metrics` 暫時啟動的轉送程式 | 使用機密路徑，檢查主機名稱與瀏覽器送出的標頭，並視需要驗證金鑰 |
+
 ### 背景橋接程式
 
 [Claude Code 使用 Codex 帳號](./background-sessions.md)時，背景橋接程式會從
@@ -139,10 +145,27 @@ Claude 使用 API 金鑰並開啟 `--metrics` 時，輔助程式會用獨立的�
 ### 個別 session 的轉接器
 
 {/* <!-- session-bridge-auth --> */}
-需要單獨轉譯的 session 會綁定 `127.0.0.1:0`，由作業系統分配連接埠，使用到轉接器結束為止。
-Messages、計算 token 數、Responses、Chat 和選用的 Code Assist 路由都**沒有驗證本機請求**。
-本機程式也能直接存取 `/healthz`。只要連得到這個連接埠，本機其他行程就能使用該
-session 的上游權限發出請求，消耗帳號額度。傳給 agent 的占位金鑰沒有防護作用。
+alc 綁定 `127.0.0.1:0`，由作業系統分配連接埠，並為每個 session 產生一組
+256 位元的隨機金鑰。只有供啟動程式確認服務是否在執行的 `/healthz` 不需要驗證。
+其餘路由都要驗證金鑰並檢查瀏覽器送出的標頭，包括計算 token 數和 Code Assist。
+
+| 使用轉接器的 agent | 如何傳送 session 金鑰 |
+| --- | --- |
+| Claude Code 使用需要轉譯的 API 設定檔 | `apiKeyHelper` 提供憑證，由 `Authorization: Bearer …` 或 `x-api-key` 傳送。使用 Codex 帳號時則走前述的背景橋接程式。 |
+| Codex CLI 使用需要轉譯的設定檔，或 OpenCode、Pi、Kimi、Copilot、Goose、Qwen Code 使用 Codex 帳號 | 相容於 OpenAI 的用戶端透過 `Authorization: Bearer …` 傳送。 |
+| Antigravity CLI（`agy`） | 金鑰放在 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。alc 轉送到 Google 前會移除這段路徑和 `Referer`，保留 agy 的 Google 存取權杖。 |
+
+除了 agy，轉接器都接受透過 `Authorization: Bearer …`、`x-api-key` 或
+`x-goog-api-key` 傳來的金鑰。
+
+驗證任何 agent 的憑證前，轉接器都會先確認請求只有一個 `Host`，
+值必須是 `127.0.0.1:<port>`、`localhost:<port>` 或 `[::1]:<port>`，
+其中的埠號必須與分配到的連接埠相符。只要帶有 `Origin` 就會拒絕。
+`Sec-Fetch-Site` 可以省略，若有則只能是 `none` 或 `same-origin`。
+標頭檢查未通過會回傳 `403`，缺少金鑰或金鑰錯誤則回傳 [`401`](./troubleshooting.md#session-橋接程式回傳-401)。
+
+在部分系統上，以同一帳號執行的行程能讀取 agent 的環境變數。
+agy 自己的日誌也可能記下網址路徑中的金鑰。
 
 ### 直接呼叫 API 時的用量觀測
 
@@ -161,7 +184,7 @@ HTTP 和 WebSocket 流量都以明文傳輸，**包括權杖**。
 
 ### 連結與存取權限
 
-alc 用 32 個隨機位元組產生每個權杖，重啟後沿用，沒有到期時間。權限涵蓋該 runtime
+alc 用 32 個隨機位元組產生每個 hub 權杖，重啟後沿用，沒有到期時間。權限涵蓋該 runtime
 的整個 hub，也包括日後在同一個 hub 分享的 session。平常印出的連結和 QR Code 都有
 **操作權限**。檢視權杖是另一組。若使用檔案保存權杖，唯讀連結沿用同一個網址，
 把 `#k=` 後面的值換成該 runtime 的 `viewer.token` 內容即可。
@@ -252,12 +275,14 @@ JavaScript，**沒有沙盒隔離**，使用檢視連結的人也一樣。程式
 
 ## 限制
 
-- 檔案權限無法隔離使用同一帳號的程式。既有檔案的權限也可能不同。
+- 檔案權限無法隔離以同一帳號執行的行程，這些行程可能讀到暫存檔裡的 session 金鑰。
+  既有檔案的權限也可能不同。
   用量紀錄和 hub 日誌在寫入失敗時可能缺漏，無法當成完整的稽核紀錄。
-- 遮蔽功能只辨識 alc 在啟動時標記為機密、長度至少八個位元組且連續出現的原始值。
+- 遮蔽功能只辨識 alc 在啟動時標記為機密、長度至少八個位元組且連續出現的原始值，
+  包括 session 金鑰和 agy 的 `CLOUD_CODE_URL`。
   共享畫面和檔案預覽都會遮蔽，分次讀取仍能比對。使用者輸入的密碼、新核發的權杖、
   轉換過的內容或中間插入終端機控制碼的金鑰都可能漏掉。本機的 pairmux 用戶端
-  會直接收到未經遮蔽的輸出。
+  會直接收到未經遮蔽的輸出。遮蔽功能也不會更動 agent 自己的日誌。
 - `max_permission` 無法限制操作者安裝或啟用 mod。檢視者雖然不能更改網頁，
   瀏覽器仍會執行操作者啟用的 JavaScript。
 - 上限只適用於網頁的權限控制項。操作者仍能直接輸入指令或用 agent 自己的選單
@@ -268,7 +293,8 @@ JavaScript，**沒有沙盒隔離**，使用檢視連結的人也一樣。程式
 ## 團隊安全檢查清單
 
 - [ ] 每位工程師使用獨立的系統帳號和私人設定目錄，限制他人讀取 agent 目錄、快取、日誌和備份。
-- [ ] 固定使用審核過的執行檔和端點，包含備援設定。每次只提供必要的金鑰。多人共用主機時隔離需要橋接的工作。
+- [ ] 固定使用審核過的執行檔和端點，包含備援設定。每次只提供必要的金鑰，並讓 loopback 連線略過代理伺服器。
+- [ ] 分享 agy 日誌前，先遮掉網址路徑中的金鑰。若金鑰外洩，請結束該 session，再啟動新的 session。
 - [ ] 不需要分享時就關閉。優先使用 loopback 和 tailnet，旁觀時使用檢視連結，機密工作避免走公開通道。
 - [ ] 只把操作連結交給你信任的人，因為對方既能操作你的終端機，也能決定其他人開啟網頁時會執行哪些 JavaScript。
 - [ ] 用 `alc doctor` 檢查 `max_permission`。升級並重新啟動舊版 hub，確保每份授權都綁定 session 且只能使用一次。

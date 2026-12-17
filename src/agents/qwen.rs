@@ -99,9 +99,13 @@ fn push_auth_type(spec: &mut LaunchSpec, passthrough: &[OsString], value: &str) 
 /// as an OpenAI-shaped provider speaking Chat Completions. `build` already
 /// copied the user's passthrough into `spec.args` verbatim on the codex
 /// branch (the bridge-resolved model is not known until now), so the
-/// injected flags are prepended ahead of it instead of pushed. The loopback
-/// bridge ignores auth entirely, so `OPENAI_API_KEY` is a fixed placeholder.
-pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgePlan) -> Result<()> {
+/// injected flags are prepended ahead of it instead of pushed.
+pub(crate) fn apply_bridge(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+) -> Result<()> {
     if !has_option(&spec.args, "--auth-type", "--auth-type") {
         prepend_args(spec, &["--auth-type", "openai"]);
     }
@@ -112,8 +116,7 @@ pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgeP
         OsString::from("OPENAI_BASE_URL"),
         OsString::from(format!("{base_url}/v1")),
     );
-    spec.env
-        .insert(OsString::from("OPENAI_API_KEY"), OsString::from("alc"));
+    spec.set_secret_env("OPENAI_API_KEY", token);
     Ok(())
 }
 
@@ -361,7 +364,7 @@ mod tests {
         assert_eq!(plan.model, "gpt-5.6-terra");
         assert_eq!(spec.args, vec![OsString::from("some-positional")]);
 
-        super::apply_bridge(&mut spec, "http://127.0.0.1:9", &plan).unwrap();
+        super::apply_bridge(&mut spec, "http://127.0.0.1:9", "test-session", &plan).unwrap();
 
         assert_eq!(
             spec.args,
@@ -377,6 +380,9 @@ mod tests {
             env_value(&spec, "OPENAI_BASE_URL").as_deref(),
             Some("http://127.0.0.1:9/v1")
         );
-        assert_eq!(env_value(&spec, "OPENAI_API_KEY").as_deref(), Some("alc"));
+        assert_eq!(
+            env_value(&spec, "OPENAI_API_KEY").as_deref(),
+            Some("test-session")
+        );
     }
 }

@@ -64,10 +64,8 @@ pub(crate) struct BridgeConfig {
     /// to `max` on the way into [`upstream::Effort`], not forwarded.
     pub effort: Option<ReasoningEffort>,
     /// Whether `/v1/responses` and `/v1/chat/completions` are routed at all.
-    /// Mirrors the vendored bridge's `CCP_CODEX_RESPONSES_API`. Every plan the
-    /// in-process bridge is built from sets it now; the one config that does
-    /// not is the background bridge's, for Claude Code, which serves only the
-    /// Messages routes under a router of its own (`crate::bridge_host`).
+    /// Claude Code uses only Messages, on either the background host or
+    /// a session adapter translating for a provider API.
     pub responses_api: bool,
     /// Who this bridge is serving, so the turns it sees can be attributed to a
     /// provider and an agent in the usage ledger.
@@ -196,10 +194,10 @@ impl BridgeState {
 /// broken client is a message worth reading, not a ten-second timeout.
 pub(crate) async fn serve(
     listener: TcpListener,
-    state: Arc<BridgeState>,
+    router: axum::Router,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
-    axum::serve(listener, server::router(state))
+    axum::serve(listener, router)
         .with_graceful_shutdown(shutdown)
         .await
         .context("the Codex bridge stopped serving")

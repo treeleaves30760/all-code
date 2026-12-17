@@ -224,16 +224,16 @@ fn bridge(dir: &Path, primary: &StandIn, failover: Option<Failover>) -> Arc<Brid
 }
 
 async fn post(state: &Arc<BridgeState>, path: &str, body: &Value) -> (StatusCode, String) {
+    let (router, token) = server::router(Arc::clone(state), 9000).unwrap();
     let request = Request::builder()
         .method("POST")
         .uri(path)
+        .header("host", "127.0.0.1:9000")
+        .header("authorization", format!("Bearer {token}"))
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))
         .unwrap();
-    let response = server::router(Arc::clone(state))
-        .oneshot(request)
-        .await
-        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await

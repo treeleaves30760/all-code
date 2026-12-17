@@ -1,4 +1,4 @@
-//! `POST /v1internal:*` — the Antigravity CLI, on the Codex login.
+//! Code Assist RPCs and resources for the Antigravity CLI.
 //!
 //! agy speaks Google's Code Assist API, and reads its endpoint from
 //! `CLOUD_CODE_URL`. Pointed here, it reaches a Code Assist that answers in
@@ -44,8 +44,7 @@ use super::{BridgeError, BridgeState};
 use crate::config::ReasoningEffort;
 use crate::model_catalog::ModelInfo;
 
-/// Where agy's Code Assist lives when nothing overrides it: the endpoint agy
-/// itself was seen calling.
+/// Where agy sends its Google credential.
 pub(crate) const GOOGLE_CODE_ASSIST: &str = "https://daily-cloudcode-pa.googleapis.com";
 /// The enum values the Codex entries carry. Google's run in the hundreds;
 /// these cannot meet one.
@@ -58,14 +57,16 @@ const AGY_PLANNER_TOKENS: u64 = 88_000;
 /// The least output cap a model with a small window is still offered at.
 const MIN_OUTPUT_CAP: u64 = 8_192;
 const RPC_PREFIX: &str = "/v1internal:";
-/// Headers that describe one hop rather than the request.
-const HOP_HEADERS: [&str; 6] = [
+/// Headers that must stay on this hop.
+const HOP_HEADERS: [&str; 7] = [
     "host",
     "content-length",
     "connection",
     "transfer-encoding",
     "accept-encoding",
     "keep-alive",
+    // A referring URL could contain agy's local session credential.
+    "referer",
 ];
 
 /// What the surface needs beyond the bridge's own config.
@@ -90,10 +91,7 @@ impl CodeAssistConfig {
         Self {
             models,
             served_by: served_by.to_owned(),
-            google_base: std::env::var("ALC_CODE_ASSIST_UPSTREAM")
-                .ok()
-                .filter(|base| !base.trim().is_empty())
-                .unwrap_or_else(|| GOOGLE_CODE_ASSIST.to_owned()),
+            google_base: google_base(),
         }
     }
 
@@ -110,6 +108,18 @@ impl CodeAssistConfig {
                 .map(|effort| (model.id.clone(), Some(effort)))
         })
     }
+}
+
+/// Like the Codex endpoint override, the mock relay is for debug builds.
+/// A shipped binary must never redirect agy's Google bearer via the environment.
+fn google_base() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(base) = std::env::var("ALC_CODE_ASSIST_UPSTREAM")
+        && !base.trim().is_empty()
+    {
+        return base;
+    }
+    GOOGLE_CODE_ASSIST.to_owned()
 }
 
 /// The efforts a model is listed at, lowest first. A model that names none
@@ -156,7 +166,54 @@ fn effort_label(effort: ReasoningEffort) -> &'static str {
 // Handler
 // ---------------------------------------------------------------------------
 
-/// Every `/v1internal:*` request agy makes.
+/// Validate raw segments before a URL parser can interpret encoded separators,
+/// backslashes or dot segments. A custom method can follow the last segment.
+fn resource_path(resource: &str) -> bool {
+    fn segment(value: &str) -> bool {
+        !matches!(value, "" | "." | "..")
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    }
+    let path = match resource.split_once(':') {
+        Some((path, action)) if segment(action) => path,
+        Some(_) => return false,
+        None => resource,
+    };
+    path.split('/').all(segment)
+}
+
+/// Top-level actions are POST only. Resource reads (including onboarding
+/// operation polling) and resource actions relay to Google unchanged.
+fn operation<'a>(method: &Method, path: &'a str) -> Result<Option<&'a str>, BridgeError> {
+    let expected = if let Some(name) = path.strip_prefix(RPC_PREFIX) {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(BridgeError::invalid("invalid Code Assist RPC name"));
+        }
+        if method == Method::POST {
+            return Ok(Some(name));
+        }
+        "POST"
+    } else if path.strip_prefix("/v1internal/").is_some_and(resource_path) {
+        if matches!(*method, Method::GET | Method::POST) {
+            return Ok(None);
+        }
+        "GET or POST"
+    } else {
+        return Err(BridgeError::new(
+            StatusCode::NOT_FOUND,
+            "not_found_error",
+            "unknown Code Assist path",
+        ));
+    };
+    Err(BridgeError::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "invalid_request_error",
+        format!("this Code Assist operation requires {expected}"),
+    ))
+}
+
+/// The session guard has already removed the local credential from `uri`.
 pub(crate) async fn handle(
     State(state): State<Arc<BridgeState>>,
     method: Method,
@@ -167,18 +224,21 @@ pub(crate) async fn handle(
     let Some(config) = state.config.code_assist.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(rpc) = uri.path().strip_prefix(RPC_PREFIX) else {
-        return StatusCode::NOT_FOUND.into_response();
+    let rpc = match operation(&method, uri.path()) {
+        Err(error) => return google_error(&error),
+        Ok(rpc) => rpc,
     };
     let result = match rpc {
-        "streamGenerateContent" | "generateContent" => match codex_target(&config, &body) {
-            Some((model, effort)) => {
-                generate(&state, &body, model, effort, rpc == "streamGenerateContent").await
+        Some(rpc @ ("streamGenerateContent" | "generateContent")) => {
+            match codex_target(&config, &body) {
+                Some((model, effort)) => {
+                    generate(&state, &body, model, effort, rpc == "streamGenerateContent").await
+                }
+                None => relay(&state, &config, &method, &uri, &headers, body).await,
             }
-            None => relay(&state, &config, &method, &uri, &headers, body).await,
-        },
-        "countTokens" if codex_target(&config, &body).is_some() => Ok(count_tokens(&body)),
-        "fetchAvailableModels" => {
+        }
+        Some("countTokens") if codex_target(&config, &body).is_some() => Ok(count_tokens(&body)),
+        Some("fetchAvailableModels") => {
             available_models(&state, &config, &method, &uri, &headers, body).await
         }
         _ => relay(&state, &config, &method, &uri, &headers, body).await,
@@ -196,9 +256,9 @@ fn codex_target(
 }
 
 /// Google's error envelope, which agy parses into its own message.
-fn google_error(error: &BridgeError) -> Response {
+pub(super) fn google_error(error: &BridgeError) -> Response {
     let status = match error.status.as_u16() {
-        400 => "INVALID_ARGUMENT",
+        400 | 405 => "INVALID_ARGUMENT",
         401 => "UNAUTHENTICATED",
         403 => "PERMISSION_DENIED",
         404 => "NOT_FOUND",
@@ -220,6 +280,30 @@ fn google_error(error: &BridgeError) -> Response {
 // Relay
 // ---------------------------------------------------------------------------
 
+fn relay_request(
+    client: &reqwest::Client,
+    google_base: &str,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Result<reqwest::RequestBuilder, BridgeError> {
+    let path = uri
+        .path_and_query()
+        .map_or(uri.path(), |path| path.as_str());
+    let url = format!("{}{path}", google_base.trim_end_matches('/'));
+    let method = reqwest::Method::from_bytes(method.as_str().as_bytes())
+        .map_err(|error| BridgeError::invalid(format!("unsupported method: {error}")))?;
+    let mut request = client.request(method, &url).body(body);
+    for (name, value) in headers {
+        if HOP_HEADERS.contains(&name.as_str()) {
+            continue;
+        }
+        request = request.header(name.as_str(), value.as_bytes());
+    }
+    Ok(request)
+}
+
 async fn forward(
     state: &BridgeState,
     config: &CodeAssistConfig,
@@ -228,19 +312,7 @@ async fn forward(
     headers: &HeaderMap,
     body: Bytes,
 ) -> Result<reqwest::Response, BridgeError> {
-    let path = uri
-        .path_and_query()
-        .map_or(uri.path(), |path| path.as_str());
-    let url = format!("{}{path}", config.google_base.trim_end_matches('/'));
-    let method = reqwest::Method::from_bytes(method.as_str().as_bytes())
-        .map_err(|error| BridgeError::invalid(format!("unsupported method: {error}")))?;
-    let mut request = state.http.request(method, &url).body(body);
-    for (name, value) in headers {
-        if HOP_HEADERS.contains(&name.as_str()) {
-            continue;
-        }
-        request = request.header(name.as_str(), value.as_bytes());
-    }
+    let request = relay_request(&state.http, &config.google_base, method, uri, headers, body)?;
     request.send().await.map_err(|error| {
         BridgeError::upstream(
             StatusCode::BAD_GATEWAY,
@@ -1029,6 +1101,135 @@ async fn aggregate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outgoing_request_keeps_the_google_bearer_and_drops_the_local_referer() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer google"),
+        );
+        headers.insert(
+            header::REFERER,
+            HeaderValue::from_static("http://127.0.0.1:9/session-secret/"),
+        );
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:9"));
+        let request = relay_request(
+            &reqwest::Client::new(),
+            "https://example.invalid/mock/",
+            &Method::GET,
+            &"/v1internal/operations/onboard-1?token=a%2Fb&page_size=1000"
+                .parse()
+                .unwrap(),
+            &headers,
+            Bytes::new(),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        assert_eq!(
+            request.url().as_str(),
+            "https://example.invalid/mock/v1internal/operations/onboard-1?token=a%2Fb&page_size=1000"
+        );
+        assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer google");
+        assert!(!request.headers().contains_key(header::REFERER));
+        assert!(!request.headers().contains_key(header::HOST));
+    }
+
+    #[test]
+    fn upstream_override_is_debug_only() {
+        // A separate test process keeps the override out of concurrent tests.
+        const MOCK: &str = "http://127.0.0.1:12345/mock-code-assist";
+        if std::env::var("ALC_CODE_ASSIST_UPSTREAM").as_deref() == Ok(MOCK) {
+            let config = CodeAssistConfig::new(Vec::new());
+            let expected = if cfg!(debug_assertions) {
+                MOCK
+            } else {
+                GOOGLE_CODE_ASSIST
+            };
+            assert_eq!(config.google_base, expected);
+            return;
+        }
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "bridge::code_assist::tests::upstream_override_is_debug_only",
+            ])
+            .env("ALC_CODE_ASSIST_UPSTREAM", MOCK)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+    }
+
+    #[test]
+    fn code_assist_posts_actions_and_relays_resource_reads_and_writes() {
+        for name in [
+            "generateContent",
+            "streamGenerateContent",
+            "countTokens",
+            "fetchAvailableModels",
+            "loadCodeAssist",
+            "listExperiments",
+        ] {
+            let path = format!("/v1internal:{name}");
+            assert_eq!(operation(&Method::POST, &path).unwrap(), Some(name));
+            for method in [Method::GET, Method::PUT, Method::DELETE, Method::OPTIONS] {
+                assert_eq!(
+                    operation(&method, &path).unwrap_err().status,
+                    StatusCode::METHOD_NOT_ALLOWED
+                );
+            }
+        }
+        for path in [
+            "/v1internal/cascadeNuxes",
+            "/v1internal/operations/onboard-123.4_5",
+            "/v1internal/projects/p_1/notifications/abc:dismiss",
+        ] {
+            for method in [Method::GET, Method::POST] {
+                assert_eq!(operation(&method, path).unwrap(), None);
+            }
+            for method in [Method::PUT, Method::DELETE, Method::OPTIONS, Method::HEAD] {
+                assert_eq!(
+                    operation(&method, path).unwrap_err().status,
+                    StatusCode::METHOD_NOT_ALLOWED
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resource_paths_reject_empty_encoded_and_traversal_segments() {
+        for suffix in [
+            "",
+            "/",
+            "/abc",
+            "x/",
+            "a//b",
+            ".",
+            "..",
+            "a/./b",
+            "a/../b",
+            "a/%2e%2E/b",
+            "a/b%2Fc",
+            "a/%5c",
+            r"a\b",
+            "a/b%",
+            "a/:run",
+            "a:run/b",
+            "a:",
+            "a:b:c",
+            "a/..:run",
+            "a/b:..",
+            "a/b@c",
+            "a/b+c",
+        ] {
+            for method in [Method::GET, Method::POST] {
+                let path = format!("/v1internal/{suffix}");
+                assert!(operation(&method, &path).is_err(), "{path}");
+            }
+        }
+    }
 
     fn sol() -> ModelInfo {
         ModelInfo {
