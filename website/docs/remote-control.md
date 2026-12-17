@@ -218,7 +218,7 @@ alc remote tunnel cloudflare     # or a public quick tunnel, reachable from anyw
   open  https://quiet-river-blue-lamp.trycloudflare.com/#k=…
   (a QR code of that link)
   this link is on the public internet: anyone who has it can type into your sessions,
-  with your permissions on this machine. Keep it to yourself; `alc remote token --rotate` revokes it.
+  with your permissions on this machine. …
   ctrl-c closes the tunnel; your sessions keep running.
 ```
 
@@ -238,9 +238,9 @@ alc remote tunnel cloudflare     # or a public quick tunnel, reachable from anyw
   cellular, with a new random hostname each run. Cloudflare terminates the
   TLS and gives quick tunnels no uptime guarantee; for anything lasting, run
   a named tunnel with Access in front of it and allow its name yourself.
-- The token is printed to your terminal only. It is never handed to the
-  tunnel program or written to a log, and the fragment that carries it never
-  reaches a server — but anyone you show the link or the code to can type.
+- alc prints the link locally. The tunnel command needs only the local address.
+  The browser later sends the token through the tunnel to authenticate. Anyone
+  you show the operator link or QR code to can type.
 
 **Your own Wi-Fi** — nothing to install, but plain HTTP, so the token crosses
 the network in clear. Fine at home; use a tunnel on café Wi-Fi. Dictation on
@@ -316,8 +316,11 @@ claude-7QK2M9XB4T      claude   running   ask        ~/src/all-code
 codex-68B8XMJ6F5       codex    running   plan       ~/src/api
 ```
 
-Every allowed name gets a line. `alc remote token --rotate` invalidates links
-for the selected runtime, not every other owner's links.
+The links printed here grant operator access. If one leaks, close the tunnel
+and stop the affected hub **before** running `alc remote token --rotate` for
+that runtime. A running hub keeps its old tokens in memory, including the
+control token needed to stop it. Replace any environment overrides too.
+See the [security overview](./security.md) for the consequences for live sessions.
 
 ## Sharing by default
 
@@ -335,11 +338,11 @@ a standing preference cannot make a cron job start failing. An explicit
 
 A page that types into a coding agent is remote code execution on your machine.
 
-- **The fragment is the credential.** Anyone with the `#k=…` part can type. A
-  fragment never reaches a server, so it stays out of access logs and proxies,
-  but it does land in your clipboard. Treat it like a password.
-- **Host and Origin are checked**, down to the port, and tokens are compared in
-  constant time.
+- **Treat the link like a password.** The `#k=…` fragment stays out of the
+  initial HTTP request. The page then sends its operator or viewer token in
+  an HTTP header or the first WebSocket message.
+- The hub checks `Host` and any `Origin` against the same allowlist.
+  WebSocket upgrades require `Origin`. Wildcards ignore the port.
 - **A shared session is screen sharing.** alc masks the API keys it put into
   the environment, in every view including your own terminal (under `--mux`,
   every view but your own terminal; see below). It recognises a key the agent
@@ -405,9 +408,9 @@ last mode it saw with a `?` rather than go on stating it. The same goes for
 the model: when Claude Code or Codex says on screen that `/model` switched it,
 the page's header and the session list show the new model without a reload.
 
-`max_permission` in `remote.toml` (default `auto-edit`) is the loosest mode the
-page can reach on its own. Tightening is always free; anything looser returns a
-ticket:
+`max_permission` in `remote.toml` (default `auto-edit`) sets the ceiling for
+the page's permission control. A target above it or marked as an escalation
+requires a ticket.
 
 ```text
 $ alc confirm 7QK2M9XB4T
@@ -415,10 +418,8 @@ granted: auto
 the page can apply it once, within the next minute.
 ```
 
-`alc confirm` refuses to run without a terminal, so the confirmation comes from
-a person at the machine rather than from whoever holds the link. Every rung
-past the ceiling is gated every time, because alc's idea of the current mode is
-a belief rather than a fact.
+`alc confirm` checks that standard input is a terminal. The gate applies to
+the permission control. An operator can still type into the agent directly.
 
 ## Sessions and the hub
 
@@ -458,8 +459,11 @@ Neither stop is a zero-downtime operation or an update prerequisite.
 Each launch carries the working directory and environment of the shell that
 asked for it. If a hub is killed outright, agents can remain detached;
 replacement-host cleanup is confined to its own namespace after acquiring the
-owner lock, not another generation's sessions. It keeps no log file; when one
-will not start, run `alc hub start --foreground` and watch.
+owner lock, not another generation's sessions. The hub records failed session
+starts and the timing of `--mux` startup steps in `hub.log` in its run directory.
+At 512 KiB it rolls the file over to `hub.log.1` on the next write. See
+[troubleshooting](./troubleshooting.md). If the hub won't start, run
+`alc hub start --foreground` to see its errors.
 
 ## Who owns the size
 
@@ -592,7 +596,7 @@ alc --no-share <agent>       # never mirror, whatever the settings say
 
 alc remote status
 alc remote on | off
-alc remote token --rotate
+alc remote token --rotate    # stop this hub first
 alc remote url
 alc remote qr                # the link as a QR code, for a link a phone can reach
 alc remote tunnel tailscale|cloudflare   # tunnel + link + QR code until Ctrl-C
@@ -627,7 +631,7 @@ It is a separate file because `config.toml` refuses keys it does not recognise.
 | `bind` | `"loopback"` | `loopback` or `lan`. |
 | `port` | `8787` | `0` picks an ephemeral port; a busy one falls back. |
 | `allowed_hosts` | `[]` | Names to answer to besides this machine's own. |
-| `max_permission` | `"auto-edit"` | The loosest mode the page can reach alone. |
+| `max_permission` | `"auto-edit"` | Ceiling for the page's permission control. |
 | `scrollback_bytes` | `1048576` | How far back a reconnecting viewer is caught up. |
 | `max_connections` | `64` | Connections served at once. The pages' session-list sockets are counted apart, against a limit of the same size. |
 
