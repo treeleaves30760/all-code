@@ -60,7 +60,7 @@ your launch uses before rolling out a new CLI.
 | Copilot CLI (`copilot`) | Uses the `COPILOT_PROVIDER_*` and `COPILOT_MODEL` environment variables for provider keys and model selection. |
 | Goose (`goose`) | Uses `GOOSE_PROVIDER`, `GOOSE_MODEL` and the chosen provider's variables. |
 | Qwen Code (`qwen`) | Uses `--auth-type` and the matching OpenAI, Anthropic or Gemini variables. |
-| Kimi Code CLI (`kimi`) | Accepts an alc-generated TOML file via `--config-file`. Supplying your own `--config` or `--config-file` skips that merge. |
+| Kimi Code CLI (`kimi`) | Configured for the run through `KIMI_MODEL_*` environment variables (writes nothing; `~/.kimi-code/config.toml` stays untouched). Passing `-m`/`--model` selects an alias from your own config and bypasses the alc profile. The archived `kimi-cli` is unsupported and refused on macOS and Linux. |
 | Antigravity CLI (`agy`) | Uses its own Google login. Bridged sessions require the client to preserve the `CLOUD_CODE_URL` path on both RPC and resource requests, as observed in 1.5.32. The MCP `stream-json` example is from 1.5.18. Neither version is an enforced minimum. |
 
 When testing an agent upgrade, start a fresh session through alc. The client

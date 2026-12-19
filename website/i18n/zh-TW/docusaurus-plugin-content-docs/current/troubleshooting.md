@@ -85,7 +85,7 @@ session 金鑰或金鑰錯誤，[本機轉接器](./security.md#個別-session-�
 | Copilot CLI | 檢查啟動腳本是否覆寫了 `COPILOT_PROVIDER_API_KEY`。alc 已移除繼承的 `COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。 |
 | Goose | 保留 alc 設定的 `OPENAI_API_KEY`。檢查 alc 清除 `OPENAI_CUSTOM_HEADERS` 後，啟動腳本是否又加了驗證標頭。 |
 | Qwen Code | 拿掉自行指定的 `--auth-type`，讓 alc 選用 `openai` 並傳入該 session 的 `OPENAI_API_KEY`。 |
-| Kimi Code CLI | 拿掉 `--config-file` 和 `--config`。只要傳入其中一項，alc 就會略過同時提供端點和金鑰的暫存設定檔。 |
+| Kimi Code CLI | 拿掉 `-m`／`--model`（這會改選 `~/.kimi-code/config.toml` 裡的別名並繞過 alc profile），並確認安裝的是 Kimi Code CLI（`@moonshot-ai/kimi-code`），而非已封存的 `kimi-cli`。 |
 | Antigravity CLI（`agy`） | 保留 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。分享 agy 的日誌前，請先遮蔽這段路徑。 |
 
 ## `Codex credentials were not found`

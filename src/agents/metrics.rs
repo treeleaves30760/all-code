@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 use crate::agents::claude_settings;
 use crate::config::{Agent, AuthStyle, Provider, ProviderKind, Store};
 use crate::launch::{
-    FileSetup, LaunchSpec, anthropic_shaped, openai_style_base_url, split_chat_url, toml_string,
+    LaunchSpec, anthropic_shaped, openai_style_base_url, split_chat_url, toml_string,
 };
 use crate::usage::forward::{key_digest, sanitized_endpoint};
 
@@ -223,6 +223,7 @@ pub fn apply(spec: &mut LaunchSpec, base_url: &str, plan: &ForwardPlan) -> Resul
                 Agent::Copilot => name == "COPILOT_PROVIDER_BASE_URL",
                 Agent::Qwen => matches!(name.as_str(), "ANTHROPIC_BASE_URL" | "OPENAI_BASE_URL"),
                 Agent::Goose => name == "ANTHROPIC_HOST",
+                Agent::Kimi => name == "KIMI_MODEL_BASE_URL",
                 _ => false,
             };
             if !allowed || (original.is_none() && spec.agent != Agent::Goose) {
@@ -272,37 +273,14 @@ pub fn apply(spec: &mut LaunchSpec, base_url: &str, plan: &ForwardPlan) -> Resul
             spec.env
                 .insert(OsString::from("OPENAI_BASE_PATH"), OsString::from(path));
         }
-        EndpointPatch::KimiConfig {
-            file,
-            path,
-            fields,
-            original,
-        } => {
-            if spec.agent != Agent::Kimi || fields != &kimi_fields(&spec.provider_name) {
-                bail!("--metrics: the Kimi endpoint patch does not match this launch");
-            }
-            let Some(FileSetup::WriteTemp {
-                path: actual,
-                contents,
-                secret: true,
-                cleanup: true,
-            }) = spec.file_setup.get_mut(*file)
-            else {
-                bail!("--metrics: Kimi's temporary config plan is no longer available");
-            };
-            if actual != path {
-                bail!("--metrics: Kimi's temporary config path changed after planning");
-            }
-            let mut document = parse_kimi(contents)?;
-            let endpoint = toml_field_mut(&mut document, fields)
-                .context("--metrics: Kimi's endpoint is no longer available")?;
-            if endpoint.as_str() != Some(original) {
-                bail!("--metrics: Kimi's endpoint changed after planning");
-            }
-            *endpoint = toml::Value::String(base_url.to_owned());
-            *contents = toml::to_string_pretty(&document).map_err(|_| {
-                anyhow::anyhow!("--metrics: failed to encode Kimi's endpoint patch")
-            })?;
+        EndpointPatch::KimiConfig { .. } => {
+            // Kept on `EndpointPatch` for wire compatibility with older
+            // clients sending `WireSpec.forward`, but Kimi Code CLI 2.x is
+            // configured through `KIMI_MODEL_*` environment variables rather
+            // than a temporary TOML config file.
+            bail!(
+                "--metrics: Kimi temporary config patches are no longer supported; Kimi Code CLI uses KIMI_MODEL_* environment variables"
+            );
         }
     }
     Ok(())
@@ -785,97 +763,32 @@ fn goose_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
 fn kimi_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
     reject_options(
         spec,
-        &[
-            "--config",
-            "--model",
-            "-m",
-            "--provider",
-            "--base-url",
-            "--api-key",
-        ],
-        "Kimi selects a user config/model outside alc's temporary provider",
+        &["--model", "-m"],
+        "Kimi selects an alias from the user's config.toml outside alc's provider",
     )?;
-    let config_files = option_values(&spec.args, &["--config-file"])?;
-    if config_files.len() != 1 {
-        bail!("--metrics is unavailable: Kimi has no single alc-generated --config-file");
-    }
-    let fields = kimi_fields(&spec.provider_name);
-    let id = format!("alc-{}", spec.provider_name);
     let expected_type = if anthropic_shaped(provider) {
         "anthropic"
     } else if provider.kind == ProviderKind::Openai {
         "openai_responses"
+    } else if provider.kind == ProviderKind::Moonshot {
+        "kimi"
     } else {
-        "openai_legacy"
+        "openai"
     };
+    if env_text(spec, "KIMI_MODEL_PROVIDER_TYPE")? != Some(expected_type) {
+        bail!("--metrics is unavailable: Kimi's provider type changed");
+    }
     let expected = if anthropic_shaped(provider) {
         provider.effective_anthropic_base_url()
     } else {
         provider.effective_base_url()
     }
     .context("--metrics: the Kimi provider has no endpoint")?;
-    let mut result = None;
-    for (file, setup) in spec.file_setup.iter().enumerate() {
-        let FileSetup::WriteTemp {
-            path,
-            contents,
-            secret: true,
-            cleanup: true,
-        } = setup
-        else {
-            continue;
-        };
-        if path.as_os_str() != config_files[0] {
-            continue;
-        }
-        if result.is_some() {
-            bail!("--metrics is unavailable: Kimi has multiple competing temporary config plans");
-        }
-        let document = parse_kimi(contents)?;
-        let entry = document
-            .get("providers")
-            .and_then(|providers| providers.get(&id))
-            .context("--metrics: Kimi's alc provider entry is missing")?;
-        let original = entry
-            .get("base_url")
-            .and_then(toml::Value::as_str)
-            .context("--metrics: Kimi's provider endpoint is missing")?;
-        if original != expected
-            || entry.get("type").and_then(toml::Value::as_str) != Some(expected_type)
-            || document.get("default_model").and_then(toml::Value::as_str) != Some(&id)
-            || document
-                .get("models")
-                .and_then(|models| models.get(&id))
-                .and_then(|model| model.get("provider"))
-                .and_then(toml::Value::as_str)
-                != Some(&id)
-        {
-            bail!(
-                "--metrics is unavailable: Kimi's selected provider, endpoint or type was overridden"
-            );
-        }
-        let key = entry
-            .get("api_key")
-            .and_then(toml::Value::as_str)
-            .filter(|key| !key.is_empty())
-            .context(
-                "--metrics is unavailable: Kimi has no known API key or keyless placeholder",
-            )?;
-        result = Some(ForwardPlan {
-            upstream: original.to_owned(),
-            key_digests: vec![key_digest(key)],
-            patch: EndpointPatch::KimiConfig {
-                file,
-                path: path.clone(),
-                fields: fields.clone(),
-                original: original.to_owned(),
-            },
-            durable: false,
-            coverage_reason: None,
-        });
-    }
-    result.context(
-        "--metrics is unavailable: Kimi uses a user config rather than alc's temporary config plan",
+    environment_plan(
+        spec,
+        "KIMI_MODEL_BASE_URL",
+        expected,
+        env_digests(spec, "KIMI_MODEL_API_KEY", false)?,
     )
 }
 
@@ -1089,30 +1002,6 @@ fn insert_json_endpoint(document: &mut Value, pointer: &str, endpoint: &str) -> 
     bail!("--metrics: the endpoint JSON pointer is empty")
 }
 
-fn kimi_fields(profile: &str) -> Vec<String> {
-    vec![
-        "providers".to_owned(),
-        format!("alc-{profile}"),
-        "base_url".to_owned(),
-    ]
-}
-
-fn parse_kimi(contents: &str) -> Result<toml::Value> {
-    toml::from_str(contents)
-        .map_err(|_| anyhow::anyhow!("--metrics: Kimi's temporary config is not valid TOML"))
-}
-
-fn toml_field_mut<'a>(
-    document: &'a mut toml::Value,
-    fields: &[String],
-) -> Option<&'a mut toml::Value> {
-    let mut current = document;
-    for field in fields {
-        current = current.get_mut(field)?;
-    }
-    Some(current)
-}
-
 /// Returns only real option values (not prompt text after `--`).
 fn option_values<'a>(args: &'a [OsString], names: &[&str]) -> Result<Vec<&'a OsStr>> {
     let mut values = Vec::new();
@@ -1206,7 +1095,7 @@ mod tests {
     const HTTP_ONLY: &str = "model_providers.alc_metrics_fixture.supports_websockets=false";
 
     struct Fixture {
-        root: tempfile::TempDir,
+        _root: tempfile::TempDir,
         store: Store,
     }
 
@@ -1243,7 +1132,7 @@ mod tests {
                 config,
                 credentials,
             };
-            Self { root, store }
+            Self { _root: root, store }
         }
 
         fn build(&self, agent: Agent, args: &[&str]) -> LaunchSpec {
@@ -1787,70 +1676,69 @@ mod tests {
         }
     }
 
-    fn kimi_fixture() -> (Fixture, LaunchSpec) {
-        let fixture = Fixture::new(ProviderKind::Openai, true);
-        let path = fixture.root.path().join("unwritten-kimi.toml");
-        // An explicit config flag skips Kimi's host config read. Queue the
-        // equivalent generated file entirely in memory for endpoint tests.
-        let mut spec = fixture.build(Agent::Kimi, &["--config-file", path.to_str().unwrap()]);
-        let contents = format!(
-            "default_model = 'alc-metrics-fixture'\ncustom = 'keep'\n\n[providers.alc-metrics-fixture]\ntype = 'openai_responses'\nbase_url = 'https://api.openai.com/v1'\napi_key = '{KEY}'\n\n[models.alc-metrics-fixture]\nprovider = 'alc-metrics-fixture'\nmodel = 'fixture-model'\ncontext_window = 1234\n\n[providers.unrelated]\ntype = 'anthropic'\nbase_url = 'https://other.example.com'\napi_key = 'another-fixture-key'\n"
-        );
-        spec.mark_secret_value(KEY);
-        spec.file_setup.push(FileSetup::WriteTemp {
-            path,
-            contents,
-            secret: true,
-            cleanup: true,
-        });
-        (fixture, spec)
+    #[test]
+    fn kimi_env_patch_rewrites_only_base_url_and_supports_keyless_profiles() {
+        for (kind, with_key, expected_key) in [
+            (ProviderKind::Openai, true, KEY),
+            (ProviderKind::Moonshot, true, KEY),
+            (ProviderKind::Anthropic, true, KEY),
+            (ProviderKind::Ollama, false, "alc"),
+        ] {
+            let fixture = Fixture::new(kind, with_key);
+            let mut spec = fixture.build(Agent::Kimi, &[]);
+            let before = spec.clone();
+            let route = plan(&spec, &fixture.store).unwrap();
+            assert_eq!(route.key_digests, vec![key_digest(expected_key)]);
+            assert!(!serde_json::to_string(&route).unwrap().contains(KEY));
+            assert_eq!(spec, before);
+            assert!(matches!(
+                &route.patch,
+                EndpointPatch::Environment { name, .. } if name == "KIMI_MODEL_BASE_URL"
+            ));
+            apply(&mut spec, LOCAL, &route).unwrap();
+            assert_eq!(
+                spec.env.get(OsStr::new("KIMI_MODEL_BASE_URL")),
+                Some(&OsString::from(LOCAL))
+            );
+            assert_eq!(
+                spec.env.get(OsStr::new("KIMI_MODEL_PROVIDER_TYPE")),
+                before.env.get(OsStr::new("KIMI_MODEL_PROVIDER_TYPE"))
+            );
+            assert_eq!(
+                spec.env.get(OsStr::new("KIMI_MODEL_NAME")),
+                before.env.get(OsStr::new("KIMI_MODEL_NAME"))
+            );
+            assert_eq!(
+                spec.env.get(OsStr::new("KIMI_MODEL_API_KEY")),
+                before.env.get(OsStr::new("KIMI_MODEL_API_KEY"))
+            );
+            assert!(spec.file_setup.is_empty());
+            assert_eq!(spec.args, before.args);
+            assert_eq!(spec.secret_values, before.secret_values);
+        }
     }
 
     #[test]
-    fn kimi_toml_patch_preserves_type_model_key_and_unrelated_tables_without_writing() {
-        let (fixture, mut spec) = kimi_fixture();
-        let before = spec.clone();
-        let route = plan(&spec, &fixture.store).unwrap();
-        assert_eq!(route.key_digests, vec![key_digest(KEY)]);
-        assert!(!serde_json::to_string(&route).unwrap().contains(KEY));
-        assert_eq!(spec, before);
-        let FileSetup::WriteTemp { path, contents, .. } = &before.file_setup[0] else {
-            panic!("temp file")
-        };
-        let path = path.clone();
-        let mut expected = parse_kimi(contents).unwrap();
-        expected["providers"]["alc-metrics-fixture"]["base_url"] =
-            toml::Value::String(LOCAL.to_owned());
-        apply(&mut spec, LOCAL, &route).unwrap();
-        let FileSetup::WriteTemp {
-            contents,
-            secret,
-            cleanup,
-            ..
-        } = &spec.file_setup[0]
-        else {
-            panic!("temp file")
-        };
-        assert_eq!(parse_kimi(contents).unwrap(), expected);
-        assert!(*secret && *cleanup);
-        assert_eq!(spec.args, before.args);
-        assert_eq!(spec.secret_values, before.secret_values);
-        assert!(!path.exists());
-        assert!(!fixture.store.dir.exists());
-    }
-
-    #[test]
-    fn kimi_explicit_user_config_has_no_patch_and_pi_shared_config_is_deferred() {
+    fn kimi_model_alias_is_unavailable_and_pi_shared_config_is_deferred() {
         let fixture = Fixture::new(ProviderKind::Openai, true);
-        let path = fixture.root.path().join("user-config.toml");
-        let spec = fixture.build(Agent::Kimi, &["--config-file", path.to_str().unwrap()]);
+        for flag in ["-m", "--model"] {
+            let spec = fixture.build(Agent::Kimi, &[flag, "my-alias"]);
+            let err = plan(&spec, &fixture.store).unwrap_err().to_string();
+            assert!(err.contains("config.toml"), "{flag}: {err}");
+        }
+        // Legacy wire variant still decodes, and applying it fails clearly.
+        let legacy: ForwardPlan = serde_json::from_str(
+            r#"{"upstream":"https://api.openai.com/v1","key_digests":[],"patch":{"KimiConfig":{"file":0,"path":"x.toml","fields":["providers","alc-x","base_url"],"original":"https://api.openai.com/v1"}},"durable":false}"#,
+        )
+        .unwrap();
+        let mut spec = fixture.build(Agent::Kimi, &[]);
         assert!(
-            plan(&spec, &fixture.store)
+            apply(&mut spec, LOCAL, &legacy)
                 .unwrap_err()
                 .to_string()
-                .contains("user config")
+                .contains("no longer supported")
         );
-        assert!(!path.exists());
+
         let spec = fixture.build(Agent::Pi, &[]);
         let before = spec.clone();
         assert!(

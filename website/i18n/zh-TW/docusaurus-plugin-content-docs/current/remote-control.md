@@ -403,7 +403,7 @@ alc --no-share claude        # opt one launch out
 | opencode | inline config 的 `default_agent` plan\|build、`--auto` | Tab 在 build ↔ plan 之間切換 |
 | goose | `GOOSE_MODE=chat\|approve\|smart_approve\|auto` | `/mode <name>` |
 | qwen | `--approval-mode plan\|default\|auto-edit\|auto\|yolo` | `/approval-mode <name>` |
-| kimi | `--plan`、`--yolo` | 只能重新啟動 |
+| kimi | `--plan`、`--yolo`（Ask when needed）、`--auto`（Never ask） | 只能重新啟動 |
 | copilot | `--mode plan\|interactive`、`--allow-all-tools` | `/permissions` 會開啟它的選單 |
 | pi | — | 不支援：Pi 刻意沒有權限模式，也沒有沙箱 |
 | agy | `--mode plan`、`--mode accept-edits`、`--sandbox --dangerously-skip-permissions`、`--dangerously-skip-permissions` | 只能重新啟動 |
@@ -651,10 +651,11 @@ alc 有五個層級，越後面越鬆：`plan`（只讀、只規劃，什麼都�
 自己那個沙箱的範圍內自行動作），以及 `full`（完全不設閘門）。`--permission <rung>`
 決定 session 從哪一級開始。
 
-沒有指定 `--permission` 的共享 session，在那四個 alc 拿真正的 `--help` 驗證過旗標的
-agent 上 —— Claude Code、Codex、OpenCode 和 agy（agy 自己的預設就會先問，所以 alc
-不替它加旗標）—— 會從 **ask** 開始，所以在手機上打開的連結，看到的不會是一個自行
-其是的 agent。Pi、Copilot CLI、Goose、Qwen Code 與 Kimi 則完全照它們自己的預設啟動：
+沒有指定 `--permission` 的共享 session，在那五個 alc 拿真正的 `--help` 驗證過旗標的
+agent 上 —— Claude Code、Codex、OpenCode，以及 agy 和 Kimi Code CLI（這兩個自己的預設
+就會先問，所以 alc 不替它們加旗標）—— 會從 **ask** 開始，所以在手機上打開的連結，看到
+的不會是一個自行其是的 agent。Pi、Copilot CLI、Goose 與 Qwen Code 則完全照它們自己的
+預設啟動：
 把一個沒驗證過的旗標名稱猜進 argv，換來的不是更緊的 session，而是一個根本起不來的
 session。你還是可以用 `--permission` 指名層級，alc 就會照文件把旗標傳過去 —— Pi
 除外，它根本沒有權限模型可設。session 執行時，網頁可以要求變更層級。

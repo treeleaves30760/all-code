@@ -282,7 +282,7 @@ alc 會透過 Claude Code 的
 OpenCode、Pi 和 Kimi Code CLI 使用 OpenAI Responses。OpenCode 行內設定的
 `alc-codex` provider 會讀取 `ALC_BRIDGE_API_KEY`。Pi 的 `models.json` 裡，
 每個 session 都有一筆 `alc-codex-<port>`，各自引用 `$ALC_BRIDGE_API_KEY_<port>`。
-Kimi 則從 `--config-file` 指定的暫存設定檔讀取 `alc-codex` 的金鑰。
+Kimi 則從 `KIMI_MODEL_API_KEY` 環境變數讀取 session 金鑰。
 
 Copilot CLI、Goose 和 Qwen Code 使用 OpenAI Chat Completions。alc 會透過
 `COPILOT_PROVIDER_API_KEY` 把 session 金鑰傳給 Copilot，透過 `OPENAI_API_KEY`

@@ -64,8 +64,8 @@ pub struct BridgePlan {
 ///
 /// Both variants are fully handled by `process_file_setup` today. `UpsertJson`
 /// is constructed by the Pi builder to merge a provider entry into
-/// `models.json`; `WriteTemp` is constructed by the Kimi builder to write a
-/// merged `--config-file` document to a fresh temp path.
+/// `models.json`; `WriteTemp` writes a temporary file cleaned up on exit
+/// (retained for wire compatibility).
 ///
 /// Serialisable for the same reason as [`BridgePlan`]: a shared session is
 /// performed by the hub, so the work has to travel there. `pointer` gives up

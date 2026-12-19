@@ -23,6 +23,32 @@ release commits.
   yet, because the installed alc makes the update; the update after it does,
   and so does running this release's installer. Windows already kept its front
   current and is unchanged.
+### Fixed
+
+- `alc kimi` works with Kimi Code CLI again. Kimi's CLI was replaced by a new
+  one (`@moonshot-ai/kimi-code`; the old `kimi-cli` is archived), which has no
+  `--config-file` option, so `alc kimi` stopped at `unknown option
+  '--config-file'`. alc now gives Kimi the endpoint, model and key for the one
+  run through `KIMI_MODEL_NAME`, `KIMI_MODEL_PROVIDER_TYPE`,
+  `KIMI_MODEL_BASE_URL` and `KIMI_MODEL_API_KEY`. Nothing is written to disk
+  and your own `~/.kimi-code/config.toml` keeps applying for everything else.
+  Three things change with it:
+  - `-m`/`--model` passed to Kimi picks an alias from your own Kimi config and
+    takes the run away from the alc profile; set the model in the alc profile
+    instead.
+  - `ALC_KIMI_CONFIG` is gone. It named the file alc merged from, and there is
+    no merge any more.
+  - The archived `kimi-cli` is not supported. It ignores those variables and
+    would start on whatever provider its own config names, not the one you
+    selected, so on macOS and Linux alc refuses to start it and says how to
+    install Kimi Code CLI. On Windows alc cannot tell the two apart; check
+    `kimi --version` (the archived one prints `kimi, version 1.x`).
+- Remote control offers Kimi's `Never ask` permission mode (`--auto`) beside
+  `plan`, `Always ask` and `Ask when needed`. Kimi's mode flags are now
+  checked against the real CLI, so a shared Kimi session started without
+  `--permission` is shown as starting at ask, which is Kimi's own default,
+  instead of as unknown.
+
 
 ## [3.10.1] - 2026-12-18
 
