@@ -5012,7 +5012,8 @@ fn gemini_dry_run_sets_model_redacts_key_and_pins_preceding_auth_vars_empty() {
     let temp = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
-    let empty = if cfg!(windows) { "\"\"" } else { "''" };
+    // The dry run quotes the same way on every system.
+    let empty = "''";
 
     alc(&temp)
         .args(["config", "upsert", "google", "--kind", "google"])
