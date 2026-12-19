@@ -1154,6 +1154,9 @@ fn start_detached(config_dir: &Path, bind_lan: bool) -> Result<std::process::Chi
         // SIGHUP on exit do not reach it - which is the whole point of a
         // session that outlives the terminal.
         command.process_group(0);
+        // And nothing of its starter's beyond the three streams above: a hub
+        // runs for days, and would hold whatever else it was handed that long.
+        crate::detach::inherit_only_std(&mut command);
     }
     // Not a plain `spawn` on Windows: see `win::spawn_detached` for the two
     // ways one goes wrong there, one of which kept remote control off the

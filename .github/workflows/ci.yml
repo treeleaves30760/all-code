@@ -8,9 +8,15 @@ on:
 permissions:
   contents: read
 
+# Every job has a time limit. Without one a job that hangs runs for GitHub's
+# six hours: a test waiting on a pipe a detached hub still held did exactly
+# that until it was cancelled by hand. The test jobs normally take about ten
+# minutes and the rest under three, so the limits leave room for a cold cache
+# and nothing else.
 jobs:
   format:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
@@ -57,6 +63,7 @@ jobs:
   # file nobody has touched, so maintenance.yml runs the same scan weekly.
   advisories:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
@@ -71,6 +78,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Set up MSVC compiler
@@ -135,6 +143,7 @@ jobs:
 
   msrv:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
@@ -150,6 +159,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Check shell syntax
@@ -159,6 +169,7 @@ jobs:
 
   windows-installer:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: TheMrMilchmann/setup-msvc-dev@v4

@@ -734,7 +734,8 @@ fn lock_is_stale(lock: &Path) -> bool {
 
 /// Starts a bridge that outlives this process - and, when this process is the
 /// `apiKeyHelper`, the Claude Code session that ran it. Its standard streams
-/// are closed and nothing is inherited: Claude Code reads the helper's output
+/// are closed and nothing else is inherited (`detach` on unix,
+/// `win::spawn_detached` on Windows): Claude Code reads the helper's output
 /// until it ends, and a bridge still holding it would hang every session.
 fn start_detached(config_dir: &Path) -> Result<std::process::Child> {
     let alc = crate::runtime::materialize_exe(config_dir)?;
@@ -753,6 +754,7 @@ fn start_detached(config_dir: &Path) -> Result<std::process::Child> {
         // Its own process group, so the Ctrl-C of the terminal that happened
         // to start it, and the shell's SIGHUP on exit, do not reach it.
         command.process_group(0);
+        crate::detach::inherit_only_std(&mut command);
     }
     // Not a plain `spawn` on Windows: `win::spawn_detached` also keeps the
     // child from inheriting this process's handles, which is what the helper's
