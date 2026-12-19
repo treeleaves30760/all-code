@@ -2852,7 +2852,7 @@ fn doctor_lists_every_agent() {
     let output = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
     for agent in [
         "claude", "codex", "opencode", "pi", "copilot", "goose", "qwen", "kimi", "agy", "kilo",
-        "aider",
+        "aider", "gemini",
     ] {
         assert!(output.contains(agent), "{agent} missing from doctor output");
     }
@@ -5005,4 +5005,51 @@ fn a_dry_run_hides_a_credential_the_user_put_in_their_own_settings() {
             "\"CLAUDE_CODE_ATTRIBUTION_HEADER\":\"1\"",
         ))
         .stdout(predicate::str::contains("never-print-this").not());
+}
+
+#[test]
+fn gemini_dry_run_sets_model_redacts_key_and_pins_preceding_auth_vars_empty() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let empty = if cfg!(windows) { "\"\"" } else { "''" };
+
+    alc(&temp)
+        .args(["config", "upsert", "google", "--kind", "google"])
+        .assert()
+        .success();
+    alc(&temp)
+        .args(["config", "key", "google", "--stdin"])
+        .write_stdin("AIza-secret-gemini")
+        .assert()
+        .success();
+
+    alc(&temp)
+        .current_dir(work.path())
+        .env("HOME", home.path())
+        .env("GEMINI_CLI_HOME", home.path())
+        .env(
+            "GEMINI_CLI_SYSTEM_SETTINGS_PATH",
+            home.path().join("no-system-settings.json"),
+        )
+        .env(
+            "GEMINI_CLI_SYSTEM_DEFAULTS_PATH",
+            home.path().join("no-system-defaults.json"),
+        )
+        .args(["--dry-run", "gemini", "--", "-p", "hi"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("GEMINI_API_KEY=<redacted>"))
+        .stdout(predicate::str::contains(format!(
+            "GOOGLE_GEMINI_BASE_URL={empty}"
+        )))
+        .stdout(predicate::str::contains(format!(
+            "GOOGLE_GENAI_USE_GCA={empty}"
+        )))
+        .stdout(predicate::str::contains(format!(
+            "GOOGLE_GENAI_USE_VERTEXAI={empty}"
+        )))
+        .stdout(predicate::str::contains("gemini -m "))
+        .stdout(predicate::str::contains("-p hi"))
+        .stdout(predicate::str::contains("AIza-secret-gemini").not());
 }

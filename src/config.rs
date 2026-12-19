@@ -154,10 +154,12 @@ pub enum Agent {
     Kilo,
     /// Aider (`aider-chat`), a Python pair-programming CLI backed by LiteLLM.
     Aider,
+    /// Google's Gemini CLI (`@google/gemini-cli`), speaking only the Gemini API.
+    Gemini,
 }
 
 impl Agent {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Claude,
         Self::Codex,
         Self::Opencode,
@@ -169,6 +171,7 @@ impl Agent {
         Self::Agy,
         Self::Kilo,
         Self::Aider,
+        Self::Gemini,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -184,6 +187,7 @@ impl Agent {
             Self::Agy => "agy",
             Self::Kilo => "kilo",
             Self::Aider => "aider",
+            Self::Gemini => "gemini",
         }
     }
 
@@ -195,6 +199,7 @@ impl Agent {
             Self::Opencode | Self::Kilo | Self::Copilot | Self::Goose | Self::Aider => "openrouter",
             Self::Qwen | Self::Kimi => "openai",
             Self::Agy => "antigravity",
+            Self::Gemini => "google",
         }
     }
 
@@ -211,6 +216,7 @@ impl Agent {
             Self::Qwen => "Qwen Code needs an OpenAI-, Anthropic-, or Gemini-compatible endpoint",
             Self::Kimi => "Kimi Code CLI needs an OpenAI- or Anthropic-compatible endpoint",
             Self::Aider => "Aider needs an OpenAI- or Anthropic-compatible endpoint",
+            Self::Gemini => "Gemini CLI speaks only the Gemini API, so it needs a google profile",
             Self::Agy => {
                 "the Antigravity CLI needs its own Google login, or a Codex login or compatible \
                  API provider through alc's bridge"
@@ -241,8 +247,9 @@ impl std::str::FromStr for Agent {
             "agy" | "antigravity" | "antigravity-cli" => Ok(Self::Agy),
             "kilo" | "kilocode" | "kilo-code" => Ok(Self::Kilo),
             "aider" => Ok(Self::Aider),
+            "gemini" | "gemini-cli" => Ok(Self::Gemini),
             _ => bail!(
-                "unknown agent '{value}'; expected claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, or aider"
+                "unknown agent '{value}'; expected claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, or gemini"
             ),
         }
     }
@@ -826,6 +833,10 @@ impl Provider {
             // surface (`bridge::code_assist`).
             return self.kind == ProviderKind::Codex;
         }
+        if agent == Agent::Gemini {
+            // Gemini CLI speaks only the Gemini API, never Codex or OpenAI/Anthropic.
+            return self.kind == ProviderKind::Google;
+        }
         if self.protocol == Protocol::AntigravityNative {
             // antigravity-native is only meaningful on the antigravity kind.
             return false;
@@ -849,7 +860,7 @@ impl Provider {
                 self.speaks_chat() || self.speaks_anthropic()
             }
             // Answered above.
-            Agent::Agy => false,
+            Agent::Agy | Agent::Gemini => false,
         }
     }
 
@@ -1898,14 +1909,22 @@ enabled = true
     #[test]
     fn native_compatibility_matrix_matches_the_documented_capabilities() {
         let by_kind = |kind| Provider::for_kind(kind);
-        // The Antigravity CLI runs on its own login and the Codex one.
-        let every_agent_but_agy: Vec<Agent> = Agent::ALL
+        // The Antigravity CLI runs on its own login and the Codex one;
+        // Gemini CLI runs only on Google profiles.
+        let every_agent_but_gemini: Vec<Agent> = Agent::ALL
             .into_iter()
-            .filter(|agent| *agent != Agent::Agy)
+            .filter(|agent| *agent != Agent::Gemini)
+            .collect();
+        let every_agent_but_agy_and_gemini: Vec<Agent> = Agent::ALL
+            .into_iter()
+            .filter(|agent| !matches!(agent, Agent::Agy | Agent::Gemini))
             .collect();
         let cases: &[(Provider, &[Agent])] = &[
-            // codex login reaches every agent, agy included, through the bridge
-            (by_kind(ProviderKind::Codex), &Agent::ALL),
+            // codex login reaches every agent except gemini, agy included, through the bridge
+            (
+                by_kind(ProviderKind::Codex),
+                every_agent_but_gemini.as_slice(),
+            ),
             // anthropic: everything except codex CLI
             (
                 by_kind(ProviderKind::Anthropic),
@@ -1936,13 +1955,28 @@ enabled = true
                     Agent::Aider,
                 ],
             ),
-            // openrouter (dual): every agent but agy
+            // openrouter (dual): every agent but agy and gemini
             (
                 by_kind(ProviderKind::Openrouter),
-                every_agent_but_agy.as_slice(),
+                every_agent_but_agy_and_gemini.as_slice(),
             ),
             // antigravity: agy's own login, for agy alone
             (by_kind(ProviderKind::Antigravity), &[Agent::Agy]),
+            // google: every agent except claude, codex, and agy (gemini included)
+            (
+                by_kind(ProviderKind::Google),
+                &[
+                    Agent::Opencode,
+                    Agent::Pi,
+                    Agent::Copilot,
+                    Agent::Goose,
+                    Agent::Qwen,
+                    Agent::Kimi,
+                    Agent::Kilo,
+                    Agent::Aider,
+                    Agent::Gemini,
+                ],
+            ),
         ];
         for (provider, expected) in cases {
             for agent in Agent::ALL {
@@ -1962,11 +1996,15 @@ enabled = true
             let provider = Provider::for_kind(kind);
             for agent in Agent::ALL {
                 // A custom profile has no URL until the user gives it one,
-                // and agy's login is agy's alone.
-                let expected = match kind {
-                    ProviderKind::Custom => provider.supports_natively(agent),
-                    ProviderKind::Antigravity => agent == Agent::Agy,
-                    _ => true,
+                // agy's login is agy's alone, and Gemini CLI speaks only Google.
+                let expected = if agent == Agent::Gemini {
+                    kind == ProviderKind::Google
+                } else {
+                    match kind {
+                        ProviderKind::Custom => provider.supports_natively(agent),
+                        ProviderKind::Antigravity => agent == Agent::Agy,
+                        _ => true,
+                    }
                 };
                 assert_eq!(provider.supports(agent), expected, "{kind} × {agent}");
             }
@@ -2190,13 +2228,14 @@ enabled = true
         let mut provider = Provider::for_kind(ProviderKind::Llamacpp);
         provider.model = "qwen3.8-27b".into();
         for agent in Agent::ALL {
-            // The Antigravity CLI through the bridge; everything else itself.
+            // The Antigravity CLI through the bridge; Gemini CLI speaks only
+            // Google; everything else itself.
             assert_eq!(
                 provider.supports_natively(agent),
-                agent != Agent::Agy,
+                !matches!(agent, Agent::Agy | Agent::Gemini),
                 "{agent}"
             );
-            assert!(provider.supports(agent), "{agent}");
+            assert_eq!(provider.supports(agent), agent != Agent::Gemini, "{agent}");
         }
         // A chat-only profile reaches Codex, which needs Responses, through
         // the bridge.

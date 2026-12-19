@@ -361,7 +361,7 @@ cargo test --all-targets
 
 | Command | What it does |
 | --- | --- |
-| `alc claude`, `codex`, `opencode`, `pi`, `copilot`, `goose`, `qwen`, `kimi`, `agy`, `kilo`, `aider` | Launch that agent on its configured provider |
+| `alc claude`, `codex`, `opencode`, `pi`, `copilot`, `goose`, `qwen`, `kimi`, `agy`, `kilo`, `aider`, `gemini` | Launch that agent on its configured provider |
 | `alc config` | The configuration TUI; also `init`, `show`, `path`, `upsert`, `key`, `set-default`, `remove` ([Configuration](./configuration.md)) |
 | `alc doctor` | Binaries, credentials, compatibility, defaults, bridge and remote state; interactive on a terminal, `--plain` ([What `alc doctor` checks](./troubleshooting.md#what-alc-doctor-checks)) |
 | `alc models` | The GPT models the Codex bridge offers, or with `--agy` the Antigravity CLI's; `--refresh`, `--json` |

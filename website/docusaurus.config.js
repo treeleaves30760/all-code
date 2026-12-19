@@ -184,6 +184,10 @@ const config = {
                 label: 'Aider',
                 href: 'https://aider.chat',
               },
+              {
+                label: 'Gemini CLI',
+                href: 'https://github.com/google-gemini/gemini-cli',
+              },
             ],
           },
         ],

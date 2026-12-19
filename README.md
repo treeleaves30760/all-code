@@ -101,6 +101,8 @@ Google's Antigravity CLI runs as itself: `alc agy` launches it on its own
 Google login, which alc never reads. Antigravity's terms forbid other tools
 from signing in with that login, so any other agent on it is refused;
 `alc claude --with-agy` lets Claude Code hand tasks to agy over MCP instead.
+Gemini CLI (`alc gemini`) runs on `google` profiles pointing at Google's own
+address.
 
 → [Providers](https://treeleaves30760.github.io/all-code/providers) ·
 [Agents](https://treeleaves30760.github.io/all-code/agents) ·
