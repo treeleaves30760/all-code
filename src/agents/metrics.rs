@@ -509,7 +509,7 @@ fn opencode_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> 
             actual.trim_end_matches('/') == default.trim_end_matches('/')
         });
     let upstream = if let Some(original) = original {
-        let expected = openai_style_base_url(provider)
+        let expected = crate::agents::opencode::inline_base_url(provider)
             .context("--metrics: the OpenCode provider has no endpoint")?;
         if original != expected {
             bail!("--metrics is unavailable: OpenCode's inline provider endpoint was overridden");

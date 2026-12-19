@@ -96,6 +96,10 @@ alc 會設定一個行內的 `OPENCODE_CONFIG_CONTENT` JSON 變數，不寫任�
 值以外的地方時才放。`options.apiKey` 只在 profile 需要金鑰時才出現，所以預設
 的 Ollama profile 不會有。
 
+走 Anthropic 協定的 provider，`options.baseURL` 會是 profile 的 base URL 再加上
+`/v1`（原本就以 `/v1` 結尾則不動）。OpenCode 的 Anthropic 套件只會在後面接
+`/messages`，Claude Code 接的則是 `/v1/messages`，這樣同一個 profile 兩邊都能用。
+
 執行 `alc --codex opencode` 時，行內設定的 provider 是 `alc-codex`，
 `options.apiKey` 的值是 `{env:ALC_BRIDGE_API_KEY}`。伺服器必須能讀到這次啟動的環境變數。
 

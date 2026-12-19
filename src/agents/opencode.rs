@@ -78,7 +78,7 @@ pub(crate) fn build(
     }
 
     if needs_custom_config {
-        let base_url = openai_style_base_url(provider)
+        let base_url = inline_base_url(provider)
             .with_context(|| format!("provider '{profile_name}' needs a base URL"))?;
         let package = match (provider.kind, provider.protocol) {
             // llama-server's streamed Responses events are not the ones the
@@ -181,6 +181,30 @@ fn custom_kind_url(provider: &Provider) -> bool {
         (Some(_), None) => true,
         _ => false,
     }
+}
+
+/// The base URL the injected provider entry carries.
+///
+/// `@ai-sdk/anthropic` appends only `/messages` to its base URL. alc stores
+/// the root that Claude Code and the other agents append `/v1/messages` to,
+/// so the Anthropic package gets that root with `/v1` added; without it the
+/// request goes to `<root>/messages`, which no Anthropic-shaped server has.
+/// A root already ending in `/v1` is left alone. Every other package takes
+/// the OpenAI-style base URL as stored.
+pub(crate) fn inline_base_url(provider: &Provider) -> Option<String> {
+    let anthropic_package = provider.protocol == Protocol::AnthropicMessages
+        && !matches!(provider.kind, ProviderKind::Ollama | ProviderKind::Llamacpp);
+    if !anthropic_package {
+        return openai_style_base_url(provider);
+    }
+    let root = provider
+        .effective_anthropic_base_url()?
+        .trim_end_matches('/');
+    Some(if root.ends_with("/v1") {
+        root.to_owned()
+    } else {
+        format!("{root}/v1")
+    })
 }
 
 const INLINE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
@@ -299,6 +323,75 @@ mod tests {
         assert_eq!(parse_major("1.14.3"), Some(1));
         assert_eq!(parse_major("not a version"), None);
         assert_eq!(parse_major(""), None);
+    }
+
+    /// The Anthropic package appends `/messages`; everything else in alc
+    /// treats an Anthropic base URL as the root `/v1/messages` hangs off.
+    #[test]
+    fn the_anthropic_package_gets_the_root_plus_v1_and_nothing_else_changes() {
+        let with = |kind, protocol, base: &str| {
+            let mut provider = Provider::for_kind(kind);
+            provider.protocol = protocol;
+            provider.base_url = Some(base.to_owned());
+            provider
+        };
+        let anthropic = |base| with(ProviderKind::Anthropic, Protocol::AnthropicMessages, base);
+        for (base, expected) in [
+            ("https://gateway.example", "https://gateway.example/v1"),
+            ("https://gateway.example/", "https://gateway.example/v1"),
+            ("https://gateway.example/v1", "https://gateway.example/v1"),
+            (
+                "https://gateway.example/anthropic",
+                "https://gateway.example/anthropic/v1",
+            ),
+        ] {
+            assert_eq!(inline_base_url(&anthropic(base)).as_deref(), Some(expected));
+        }
+
+        // A separate Anthropic base URL wins over the OpenAI-style one.
+        let mut split = with(
+            ProviderKind::Custom,
+            Protocol::AnthropicMessages,
+            "https://gateway.example/openai/v1",
+        );
+        split.anthropic_base_url = Some("https://gateway.example/anthropic".to_owned());
+        assert_eq!(
+            inline_base_url(&split).as_deref(),
+            Some("https://gateway.example/anthropic/v1")
+        );
+
+        // A local server's stored `/v1` is not doubled.
+        let vllm = with(
+            ProviderKind::Vllm,
+            Protocol::AnthropicMessages,
+            "http://127.0.0.1:8000/v1",
+        );
+        assert_eq!(
+            inline_base_url(&vllm).as_deref(),
+            Some("http://127.0.0.1:8000/v1")
+        );
+
+        // The other packages keep the base URL exactly as stored.
+        let chat = with(
+            ProviderKind::Custom,
+            Protocol::OpenaiChat,
+            "https://gateway.example/api/paas/v4",
+        );
+        assert_eq!(
+            inline_base_url(&chat).as_deref(),
+            Some("https://gateway.example/api/paas/v4")
+        );
+        // Ollama is always the OpenAI-compatible package, whatever protocol
+        // the profile names.
+        let ollama = with(
+            ProviderKind::Ollama,
+            Protocol::AnthropicMessages,
+            "http://127.0.0.1:11434",
+        );
+        assert_eq!(
+            inline_base_url(&ollama).as_deref(),
+            Some("http://127.0.0.1:11434/v1")
+        );
     }
 
     #[test]
