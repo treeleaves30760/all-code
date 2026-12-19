@@ -432,15 +432,20 @@ mod tests {
         assert_eq!(read_holder(&file), Some(crate::wait::ProcessId::current()));
         assert_eq!(holder_of(&path), Some(crate::wait::ProcessId::current()));
         let releaser = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(200));
+            thread::sleep(Duration::from_millis(900));
             drop(first);
         });
         let noted = std::cell::Cell::new(None);
         let started = Instant::now();
-        // `unproven` is 50 ms: a fixed timeout that short would have failed.
+        // `unproven` is 300 ms and the lock is held for 900: a fixed timeout
+        // that short would have failed. It is not shorter because a release
+        // clears the holder's record and then unlocks, and a waiter looking
+        // between the two sees a held lock that nobody claims. `unproven` is
+        // how long that may last; with 50 ms this test failed on a busy
+        // machine, where the release was held up for longer than that.
         let second =
-            FileLock::acquire_with(&path, quick(50, 10_000), |holder| noted.set(holder)).unwrap();
-        assert!(started.elapsed() >= Duration::from_millis(150));
+            FileLock::acquire_with(&path, quick(300, 10_000), |holder| noted.set(holder)).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(800));
         assert_eq!(noted.get(), Some(std::process::id()));
         releaser.join().unwrap();
         drop(second);
