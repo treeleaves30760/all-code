@@ -50,13 +50,13 @@ and if a session is killed before it can, the next `alc` command does it.
 ```sh
 alc --codex claude --model gpt-6-luna --effort low   # this run only
 alc --codex claude --context max                     # up to 872K; spends plan limits faster
-alc --codex opencode                                 # or pi, copilot, goose, qwen, kimi, kilo
+alc --codex opencode                                 # or pi, copilot, goose, qwen, kimi, kilo, aider
 alc codex                                            # Codex CLI itself, on its own login
 ```
 
 The same `codex login` drives every agent alc launches, with no second key.
 Claude Code switches models mid-session; OpenCode, Pi, Copilot CLI, Goose, Qwen
-Code, Kimi Code CLI and Kilo CLI pick one at launch.
+Code, Kimi Code CLI, Kilo CLI and Aider pick one at launch.
 
 alc supports Codex CLI **0.177.3 or newer** and follows Codex forward as it adds
 models, rather than keeping older releases working: `codex update` upgrades it.

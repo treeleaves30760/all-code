@@ -408,6 +408,7 @@ alc --no-share claude        # opt one launch out
 | pi | — | 不支援：Pi 刻意沒有權限模式，也沒有沙箱 |
 | agy | `--mode plan`、`--mode accept-edits`、`--sandbox --dangerously-skip-permissions`、`--dangerously-skip-permissions` | 只能重新啟動 |
 | kilo | inline config 的 `default_agent` plan\|code、`--auto` | 只能重新啟動 |
+| aider | — | 不支援：Aider 沒有可供 alc 明確對應的權限模式 |
 
 alc 只對已經拿真實的 `--help` 核對過的 agent 注入權限旗標；其餘的，除非你用
 `--permission` 開口，否則它什麼都不動。agy 核對過了，但它自己的預設本來就會先
@@ -655,18 +656,18 @@ alc 有五個層級，越後面越鬆：`plan`（只讀、只規劃，什麼都�
 沒有指定 `--permission` 的共享 session，在那六個 alc 拿真正的程式驗證過旗標的
 agent 上 —— Claude Code、Codex、OpenCode、Kilo CLI，以及 agy 和 Kimi Code CLI（這兩個
 自己的預設就會先問，所以 alc 不替它們加旗標）—— 會從 **ask** 開始，所以在手機上打開的
-連結，看到的不會是一個自行其是的 agent。Pi、Copilot CLI、Goose 與 Qwen Code 則完全照
+連結，看到的不會是一個自行其是的 agent。Pi、Copilot CLI、Goose、Qwen Code 與 Aider 則完全照
 它們自己的預設啟動：
 把一個沒驗證過的旗標名稱猜進 argv，換來的不是更緊的 session，而是一個根本起不來的
-session。你還是可以用 `--permission` 指名層級，alc 就會照文件把旗標傳過去 —— Pi
-除外，它根本沒有權限模型可設。session 執行時，網頁可以要求變更層級。
+session。你還是可以用 `--permission` 指名層級，alc 就會照文件把旗標傳過去 —— Pi 與 Aider
+除外，它們沒有可設定的權限模型。session 執行時，網頁可以要求變更層級。
 免確認的層級上限預設為 `auto-edit`，可在 `alc config` 的 **Sharing & remote**
 畫面裡設定。
 
 確認的期限和上限適用的範圍，請見[權限模式](#權限模式)。
 
 alc 為每個 agent 都記下：旗標有沒有拿真正的 `--help` 驗證過、模式到底能不能在
-session 中途改（Kimi、agy 和 Kilo 只能重啟換；Pi 沒有權限模型，也沒有沙箱），以及目前的
+session 中途改（Kimi、agy 和 Kilo 只能重啟換；Pi 與 Aider 沒有對應的權限模式，也沒有沙箱），以及目前的
 模式是啟動時設定的、從畫面上讀回來的，還是只是假設的。頁面會把 agent 自己的說法
 擺在 alc 的層級旁邊（`auto-edit · Accept edits`）。一個被共享的 `alc --codex claude`，
 跑的是和沒被共享的那一個同一個背景橋接。

@@ -221,6 +221,54 @@ alc kilo
 alc --codex kilo
 ```
 
+## Aider
+
+`aider`（[安裝](https://aider.chat)：`python -m pip install aider-install && aider-install`，
+或 `uv tool install aider-chat`）。透過 LiteLLM 支援 OpenAI Chat Completions 與
+Anthropic Messages。以 Aider 0.86.2 實測。
+
+alc 會把模型以 `--model openai/<model>` 或 `--model anthropic/<model>` 傳入，
+金鑰則放在 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY` 環境變數，不會出現在命令列上。
+
+Aider 會讀取執行目錄裡的設定檔，而且這些檔案的優先順序高於環境變數。為了不讓專案裡的
+檔案把設定檔的金鑰送到別的位址，alc 用兩種方式把端點交給 Aider：
+
+- 命令列參數：`--openai-api-base <url>` 和 `--set-env OPENAI_BASE_URL=<url>`，或
+  `--set-env ANTHROPIC_API_BASE=<url>` 和 `--set-env ANTHROPIC_BASE_URL=<url>`。
+  這些參數的優先順序高於 `.env` 裡的這四個變數，也高於 `.aider.conf.yml` 裡的
+  `openai-api-base` 和 `set-env`。
+- alc 自己的模型設定檔：放在 alc 設定目錄下的 `aider/endpoint-<hash>.yml`，以
+  `--model-settings-file` 傳入。檔案裡只有位址，沒有金鑰。Aider 會在讀完其他模型
+  設定檔之後才套用它，所以 `.aider.model.settings.yml` 裡的 `api_base` 或 `base_url`
+  也無法改變請求的去向。只靠命令列參數擋不住這個檔案。
+
+兩者並用時，以 Aider 0.86.2 實測 16 種情境（上述檔案單獨或同時出現在專案目錄），
+請求都送到設定檔的端點。
+
+代價如下：
+
+- 在 `alc aider` 下，專案 `.aider.conf.yml` 裡的 `set-env` 清單不會套用，
+  因為 Aider 會改用命令列上的清單。
+- `.aider.conf.yml` 裡的 `model-settings-file` 不會生效，alc 也會拒絕接在
+  `alc aider` 後面的 `--model-settings-file`。專案或家目錄的
+  `.aider.model.settings.yml` 仍然有效，只有一個例外：其中的 `aider/extra_params`
+  項目會被 alc 檔案裡的同名項目取代。
+- alc 會拒絕接在 `alc aider` 後面的 `--openai-api-base`，以及指定上述四個變數的
+  `--set-env`：端點一律來自設定檔。
+
+專案的 `.env` 仍然可以換掉金鑰，這時送到設定檔端點的是專案自己的金鑰。
+Aider 信任它執行時所在的目錄，這點和不透過 alc 直接執行時相同：依 Aider 的文件
+（這裡沒有實測），專案設定也可以指定 Aider 會執行的 lint 和測試指令。
+
+遇到 LiteLLM 不認識的自訂模型時，Aider 會印出未知 context window 與費用的警告，
+搭配自訂端點時屬正常現象。`--metrics` 與 `alc usage` 原生歷史紀錄目前尚未支援
+Aider。
+
+```sh
+alc aider
+alc --codex aider
+```
+
 ## Antigravity CLI (agy)
 
 `agy` —— Google 的 Antigravity CLI · 跑在它自己的 Google 登入上；它也能透過
@@ -301,6 +349,7 @@ helper 憑證，不是原始服務商金鑰。不加旗標的一般直接啟動�
 | Pi | 不支援直接啟動觀測：端點存在持續共用的 `models.json`，alc 不會讓它指向短命的觀測器。 |
 | Antigravity CLI | 不支援：agy 跑在它自己的登入上。`alc --codex agy` 下 agy 在 Codex 模型上的請求，會由 alc 的橋接自動觀測；透過 `alc mcp agy` 的執行不會記錄。 |
 | Kilo CLI | 目前尚未支援直連觀測。`alc --codex kilo` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
+| Aider | 目前尚未支援直連觀測。`alc --codex aider` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
 
 原生 OAuth／登入，以及超出這些設定位置的明確端點／helper／config／provider
 覆寫，不會被偷偷攔截；明確要求 `--metrics` 卻不安全或不支援時，會說明原因並
@@ -331,3 +380,4 @@ session，不需要停止再重啟那些 session。
 | Kimi Code CLI | `ALC_KIMI_BIN` |
 | Antigravity CLI | `ALC_AGY_BIN` |
 | Kilo CLI | `ALC_KILO_BIN` |
+| Aider | `ALC_AIDER_BIN` |

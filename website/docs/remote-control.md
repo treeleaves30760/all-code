@@ -444,6 +444,7 @@ the most permissive setting Goose has and a mid-tier one for Claude Code.
 | pi | — | not supported: Pi has no permission modes or sandbox, by design |
 | agy | `--mode plan`, `--mode accept-edits`, `--sandbox --dangerously-skip-permissions`, `--dangerously-skip-permissions` | relaunch only |
 | kilo | `default_agent` plan\|code (inline config), `--auto` | relaunch only |
+| aider | — | not supported: Aider has no permission modes alc can map with confidence |
 
 alc injects a permission flag only for agents it has confirmed against a real
 `--help`; for the rest it changes nothing unless you ask with `--permission`.
@@ -725,11 +726,11 @@ A shared session with no `--permission` starts at **ask** on the six agents
 whose flags alc verified against the real program — Claude Code, Codex,
 OpenCode, Kilo CLI, and agy and Kimi Code CLI, whose own default already asks,
 so alc adds no flag to them — so a link opened on a phone is not looking at an
-autonomous agent there. Pi, Copilot CLI, Goose, and Qwen Code launch exactly
+autonomous agent there. Pi, Copilot CLI, Goose, Qwen Code, and Aider launch exactly
 as they would on their own, because
 guessing an unverified flag name into argv produces a session that will not
 start rather than a tightened one; name the rung with `--permission` to have alc
-pass the documented flag anyway, except on Pi, which has no permission model to
+pass the documented flag anyway, except on Pi and Aider, which have no permission model to
 set. The page can request a change while the session runs. Set the ceiling
 for changes without confirmation (default `auto-edit`) on the
 **Sharing & remote** screen of `alc config`.
@@ -739,7 +740,7 @@ limits of the ceiling.
 
 For each agent alc records whether it verified the flags against a real
 `--help`, whether the mode can be changed mid-session at all (Kimi, agy and Kilo are
-relaunch-only; Pi has no permission model and is not sandboxed), and whether the
+relaunch-only; Pi and Aider have no mapped permission modes and no sandbox), and whether the
 current mode was set at launch, read back off the screen, or merely assumed. The
 page shows the agent's own word beside alc's rung — `auto-edit · Accept edits`.
 A shared `alc --codex claude` runs on the same background bridge as an unshared

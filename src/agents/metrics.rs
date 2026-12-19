@@ -167,6 +167,12 @@ pub fn plan(spec: &LaunchSpec, store: &Store) -> Result<ForwardPlan> {
             // schema is deferred.
             bail!("--metrics is unavailable for Kilo yet")
         }
+        Agent::Aider => {
+            // Aider's endpoint is in its arguments and in a settings file,
+            // and `EndpointPatch` (serialized on the wire) has no variant
+            // for either.
+            bail!("--metrics is unavailable for Aider yet")
+        }
     };
     validate_endpoint(&result.upstream, result.durable)?;
     Ok(result)
@@ -1761,6 +1767,14 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("unavailable for Kilo yet")
+        );
+
+        let spec = fixture.build(Agent::Aider, &[]);
+        assert!(
+            plan(&spec, &fixture.store)
+                .unwrap_err()
+                .to_string()
+                .contains("unavailable for Aider yet")
         );
     }
 

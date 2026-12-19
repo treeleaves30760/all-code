@@ -233,6 +233,61 @@ alc kilo
 alc --codex kilo
 ```
 
+## Aider
+
+`aider` ([install](https://aider.chat): `python -m pip install aider-install && aider-install`,
+or `uv tool install aider-chat`). Speaks OpenAI Chat Completions and Anthropic
+Messages through LiteLLM. Measured with Aider 0.86.2.
+
+alc passes the model as `--model openai/<model>` or `--model anthropic/<model>`
+and keeps the API key in `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, never on the
+command line.
+
+Aider reads configuration from the directory it runs in, and those files take
+precedence over the environment. So that a file in a project cannot send the
+profile's key to another address, alc gives Aider the endpoint in two ways:
+
+- On the command line: `--openai-api-base <url>` and
+  `--set-env OPENAI_BASE_URL=<url>`, or `--set-env ANTHROPIC_API_BASE=<url>` and
+  `--set-env ANTHROPIC_BASE_URL=<url>`. These beat a `.env` that sets any of
+  those four variables, and `openai-api-base` or `set-env` in
+  `.aider.conf.yml`.
+- In a model settings file of its own, `aider/endpoint-<hash>.yml` in alc's
+  config directory, passed with `--model-settings-file`. It holds the address
+  and no key, and Aider applies it after every other model settings file, so an
+  `api_base` or `base_url` in a `.aider.model.settings.yml` does not move the
+  request either. The command-line flags alone do not beat that file.
+
+With both, the request reached the profile's endpoint in each of 16 cases
+measured against Aider 0.86.2, with those files in the project directory alone
+and combined.
+
+What that costs:
+
+- A `set-env` list in a project's `.aider.conf.yml` is not applied under
+  `alc aider`: Aider takes the command line's list in its place.
+- `model-settings-file` in `.aider.conf.yml` is not used, and alc refuses
+  `--model-settings-file` after `alc aider`. Model settings in
+  `.aider.model.settings.yml`, in the project or your home directory, still
+  apply, with one exception: an `aider/extra_params` entry there gives way to
+  the one in alc's file.
+- alc refuses `--openai-api-base`, and a `--set-env` that names one of the four
+  variables, after `alc aider`: the endpoint comes from the profile.
+
+A project `.env` can still replace the key. Then the project's key goes to the
+profile's endpoint. Aider trusts the directory it runs in, as it does without
+alc: by Aider's documentation (not measured here), a project's configuration can
+also name lint and test commands that Aider runs.
+
+For a model LiteLLM does not know, Aider prints a warning about unknown context
+window and costs, which is expected with a custom endpoint. `--metrics` and
+native `alc usage` history are not available for Aider yet.
+
+```sh
+alc aider
+alc --codex aider
+```
+
 ## Antigravity CLI (agy)
 
 `agy` — Google's Antigravity CLI · runs on its own Google login, and on the
@@ -321,6 +376,7 @@ automatically. Native Codex CLI login traffic is not bridge traffic.
 | Pi | Unavailable for direct launches: its endpoint is in a persistent shared `models.json`, which alc will not point at an ephemeral observer. |
 | Antigravity CLI | Unavailable: agy runs on its own login. agy's Codex turns under `alc --codex agy` are observed by alc's bridge automatically; runs through `alc mcp agy` are not recorded. |
 | Kilo CLI | Unavailable for direct launches yet. Codex turns under `alc --codex kilo` are observed by alc's bridge automatically. |
+| Aider | Unavailable for direct launches yet. Codex turns under `alc --codex aider` are observed by alc's bridge automatically. |
 
 Native OAuth/login and explicit endpoint/helper/config/provider overrides
 outside these seams are not silently intercepted; explicit `--metrics` fails
@@ -354,3 +410,4 @@ Point any agent at a specific binary instead of resolving it from `PATH`:
 | Kimi Code CLI | `ALC_KIMI_BIN` |
 | Antigravity CLI | `ALC_AGY_BIN` |
 | Kilo CLI | `ALC_KILO_BIN` |
+| Aider | `ALC_AIDER_BIN` |

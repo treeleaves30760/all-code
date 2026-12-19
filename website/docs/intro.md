@@ -114,6 +114,7 @@ On a terminal both open interactive views.
 [Kimi Code CLI](./agents.md#kimi-code-cli)
 [Antigravity CLI](./agents.md#antigravity-cli-agy)
 [Kilo CLI](./agents.md#kilo-cli)
+[Aider](./agents.md#aider)
 
 </div>
 
