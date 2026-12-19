@@ -173,6 +173,12 @@ pub fn plan(spec: &LaunchSpec, store: &Store) -> Result<ForwardPlan> {
             // for either.
             bail!("--metrics is unavailable for Aider yet")
         }
+        Agent::Gemini => {
+            // Gemini CLI with a custom `GOOGLE_GEMINI_BASE_URL` derives the
+            // `gateway` auth type unless the user's own settings select
+            // API-key auth, so alc cannot redirect it to a loopback observer.
+            bail!("--metrics is unavailable for Gemini CLI yet")
+        }
     };
     validate_endpoint(&result.upstream, result.durable)?;
     Ok(result)
@@ -1775,6 +1781,15 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("unavailable for Aider yet")
+        );
+
+        let google = Fixture::new(ProviderKind::Google, true);
+        let spec = google.build(Agent::Gemini, &[]);
+        assert!(
+            plan(&spec, &google.store)
+                .unwrap_err()
+                .to_string()
+                .contains("unavailable for Gemini CLI yet")
         );
     }
 

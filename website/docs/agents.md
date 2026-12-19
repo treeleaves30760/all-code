@@ -288,6 +288,32 @@ alc aider
 alc --codex aider
 ```
 
+## Gemini CLI
+
+Install [Gemini CLI](https://github.com/google-gemini/gemini-cli) (`npm i -g @google/gemini-cli`; binary `gemini`). Checked against Gemini CLI 0.74.1.
+
+```sh
+alc gemini
+alc gemini -- -p "summarise this repo"
+```
+
+Gemini CLI speaks only the Gemini API, so `alc gemini` needs a `google` profile, and for now one on Google's own address (`generativelanguage.googleapis.com`). alc passes the model with `-m <model>` unless you passed `-m` or `--model` yourself, and puts the profile's key in `GEMINI_API_KEY`.
+
+**The first interactive run asks once.** With no sign-in chosen yet, Gemini shows its "How would you like to authenticate" list with "Use Gemini API Key" already selected and the note that it found `GEMINI_API_KEY`. Press Enter; Gemini saves that choice in its own settings and does not ask again. A run with a prompt (`-p`) does not ask. Gemini also asks whether it trusts a folder it has not seen before; that is Gemini's question and alc leaves it to you.
+
+**alc refuses to start when Gemini would not use the profile's key.** Gemini takes its sign-in from its settings first and from the environment second, so if the settings choose Google login or Vertex AI, it runs on that and ignores the key without saying so. Before launching, alc reads (and never writes) Gemini's four settings files: the system defaults, yours (`~/.gemini/settings.json`, or under `$GEMINI_CLI_HOME`), the folder's (`.gemini/settings.json`) and the system file. If `security.auth.selectedType` or `security.auth.enforcedType` ends up as anything other than `gemini-api-key`, alc stops and names the file and the sign-in. Gemini applies the folder's file only when it trusts the folder, which alc cannot know, so alc checks both outcomes and stops if either one is another sign-in. `security.auth.useExternal` does not change this: with it set, Gemini 0.74.1 still started the Google login.
+
+**A project's `.env` cannot move the session.** Gemini loads a `.env` from the folder, a parent folder or your home, and in a folder it trusts it takes any variable from it that the process does not already have. Measured with Gemini 0.74.1 and a project `.env` naming another address in `GOOGLE_GEMINI_BASE_URL`: with the variable absent from the environment, Gemini connected to that address; with it present and empty, Gemini connected to Google. So alc sets `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_GENAI_USE_GCA` to empty values for the session, which also overrides the same variables exported in your shell. Five cases run through alc (a `.env` with another address, a `.env` switching to Vertex AI, the three variables exported in the shell, each with and without a sign-in chosen in the settings) all connected to Google's address and to nothing else but Gemini's usage statistics. The connections were recorded at a local proxy and stopped there, so no request reached Google in these checks.
+
+What this costs and what is left:
+
+- Commands Gemini runs in the session see those three variables as empty.
+- A custom `base_url` is refused. With `GOOGLE_GEMINI_BASE_URL` set, Gemini 0.74.1 picks a `gateway` sign-in that a run with a prompt rejects (`Invalid auth method selected.`) unless its own settings choose the API key, and alc does not write those settings.
+- If `GOOGLE_API_KEY` is also set, Gemini prints "Both GOOGLE_API_KEY and GEMINI_API_KEY are set. Using GOOGLE_API_KEY." The message is wrong for this sign-in: the request carried the `GEMINI_API_KEY` value (measured).
+- In a folder Gemini trusts, the folder's own settings, hooks, commands and MCP servers apply as they do without alc. Trusting a folder is trusting its files.
+- Gemini sends usage statistics to Google on its own (`play.googleapis.com` was contacted in every run) unless you turn that off in Gemini.
+- `--metrics` and native `alc usage` history are not available for Gemini CLI yet, and the remote page can only set the approval mode by restarting the session.
+
 ## Antigravity CLI (agy)
 
 `agy` — Google's Antigravity CLI · runs on its own Google login, and on the
@@ -377,6 +403,7 @@ automatically. Native Codex CLI login traffic is not bridge traffic.
 | Antigravity CLI | Unavailable: agy runs on its own login. agy's Codex turns under `alc --codex agy` are observed by alc's bridge automatically; runs through `alc mcp agy` are not recorded. |
 | Kilo CLI | Unavailable for direct launches yet. Codex turns under `alc --codex kilo` are observed by alc's bridge automatically. |
 | Aider | Unavailable for direct launches yet. Codex turns under `alc --codex aider` are observed by alc's bridge automatically. |
+| Gemini CLI | Unavailable for Gemini CLI yet. |
 
 Native OAuth/login and explicit endpoint/helper/config/provider overrides
 outside these seams are not silently intercepted; explicit `--metrics` fails
@@ -411,3 +438,4 @@ Point any agent at a specific binary instead of resolving it from `PATH`:
 | Antigravity CLI | `ALC_AGY_BIN` |
 | Kilo CLI | `ALC_KILO_BIN` |
 | Aider | `ALC_AIDER_BIN` |
+| Gemini CLI | `ALC_GEMINI_BIN` |

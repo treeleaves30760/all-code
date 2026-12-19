@@ -269,6 +269,32 @@ alc aider
 alc --codex aider
 ```
 
+## Gemini CLI
+
+安裝 [Gemini CLI](https://github.com/google-gemini/gemini-cli)（`npm i -g @google/gemini-cli`；執行檔為 `gemini`）。已以 Gemini CLI 0.74.1 核對。
+
+```sh
+alc gemini
+alc gemini -- -p "摘要這個專案"
+```
+
+Gemini CLI 只使用 Gemini API，所以 `alc gemini` 需要 `google` 設定檔，而且目前只支援 Google 自己的位址（`generativelanguage.googleapis.com`）。alc 會以 `-m <model>` 傳入模型（除非你自己傳了 `-m` 或 `--model`），並把設定檔的金鑰放進 `GEMINI_API_KEY`。
+
+**第一次互動式執行會問一次。** 還沒選過登入方式時，Gemini 會顯示「How would you like to authenticate」清單，已經選在「Use Gemini API Key」，並註明它找到了 `GEMINI_API_KEY`。按 Enter 即可；Gemini 會把這個選擇存進它自己的設定，之後不再詢問。帶提示詞的執行（`-p`）不會問。Gemini 也會詢問是否信任它沒看過的資料夾；那是 Gemini 的問題，alc 交給你決定。
+
+**Gemini 不會用設定檔金鑰時，alc 拒絕啟動。** Gemini 先看自己的設定決定登入方式，其次才看環境變數，所以設定若選了 Google 登入或 Vertex AI，它就用那個方式執行，並且不聲不響地忽略金鑰。啟動前，alc 會讀取（絕不寫入）Gemini 的四個設定檔：系統預設值、你的設定（`~/.gemini/settings.json`，或 `$GEMINI_CLI_HOME` 底下）、資料夾的設定（`.gemini/settings.json`）與系統設定檔。只要 `security.auth.selectedType` 或 `security.auth.enforcedType` 最後不是 `gemini-api-key`，alc 就會停下來，並指出是哪個檔案、哪種登入方式。Gemini 只有在信任該資料夾時才套用資料夾的設定檔，而 alc 無從得知，所以 alc 兩種結果都檢查，任一種是其他登入方式就停止。`security.auth.useExternal` 不影響這條規則：設了它，Gemini 0.74.1 仍然啟動 Google 登入。
+
+**專案的 `.env` 無法把工作階段導走。** Gemini 會從資料夾、上層資料夾或家目錄載入一個 `.env`；在它信任的資料夾裡，行程還沒有的變數都會從 `.env` 取得。以 Gemini 0.74.1 實測，專案的 `.env` 在 `GOOGLE_GEMINI_BASE_URL` 寫了另一個位址：環境中沒有這個變數時，Gemini 連到那個位址；變數存在但為空值時，Gemini 連到 Google。因此 alc 在工作階段中把 `GOOGLE_GEMINI_BASE_URL`、`GOOGLE_GENAI_USE_VERTEXAI` 與 `GOOGLE_GENAI_USE_GCA` 設為空值，這也會蓋掉你在 shell 匯出的同名變數。經由 alc 執行的五種情境（`.env` 寫了另一個位址、`.env` 切換到 Vertex AI、shell 匯出這三個變數，並分別搭配設定中已選與未選登入方式）全部只連到 Google 的位址，此外只有 Gemini 自己的使用統計。這些連線都由本機的 proxy 記錄並擋下，所以這些檢查中沒有任何請求送達 Google。
+
+代價與尚未涵蓋的部分：
+
+- Gemini 在工作階段中執行的指令，會看到這三個變數是空值。
+- 自訂的 `base_url` 會被拒絕。設了 `GOOGLE_GEMINI_BASE_URL`，Gemini 0.74.1 會選用 `gateway` 登入方式，而帶提示詞的執行會拒絕它（`Invalid auth method selected.`），除非 Gemini 自己的設定選了 API 金鑰；alc 不寫入那些設定。
+- 如果同時設了 `GOOGLE_API_KEY`，Gemini 會印出「Both GOOGLE_API_KEY and GEMINI_API_KEY are set. Using GOOGLE_API_KEY.」。對這種登入方式而言，這則訊息並不正確：請求帶的是 `GEMINI_API_KEY` 的值（已實測）。
+- 在 Gemini 信任的資料夾裡，資料夾自己的設定、hooks、指令與 MCP 伺服器照常套用，和不透過 alc 時一樣。信任資料夾就是信任裡面的檔案。
+- 除非你在 Gemini 裡關閉，Gemini 本身會傳送使用統計到 Google（每次執行都連線到 `play.googleapis.com`）。
+- Gemini CLI 目前還沒有 `--metrics` 與 `alc usage` 的原生歷史紀錄，遠端頁面也只能透過重新啟動工作階段來設定核准模式。
+
 ## Antigravity CLI (agy)
 
 `agy` —— Google 的 Antigravity CLI · 跑在它自己的 Google 登入上；它也能透過
@@ -350,6 +376,7 @@ helper 憑證，不是原始服務商金鑰。不加旗標的一般直接啟動�
 | Antigravity CLI | 不支援：agy 跑在它自己的登入上。`alc --codex agy` 下 agy 在 Codex 模型上的請求，會由 alc 的橋接自動觀測；透過 `alc mcp agy` 的執行不會記錄。 |
 | Kilo CLI | 目前尚未支援直連觀測。`alc --codex kilo` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
 | Aider | 目前尚未支援直連觀測。`alc --codex aider` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
+| Gemini CLI | 目前尚未支援。 |
 
 原生 OAuth／登入，以及超出這些設定位置的明確端點／helper／config／provider
 覆寫，不會被偷偷攔截；明確要求 `--metrics` 卻不安全或不支援時，會說明原因並
@@ -381,3 +408,4 @@ session，不需要停止再重啟那些 session。
 | Antigravity CLI | `ALC_AGY_BIN` |
 | Kilo CLI | `ALC_KILO_BIN` |
 | Aider | `ALC_AIDER_BIN` |
+| Gemini CLI | `ALC_GEMINI_BIN` |

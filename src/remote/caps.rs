@@ -573,8 +573,45 @@ const KILO_MODES: &[NativeMode] = &[
     },
 ];
 
-/// The eleven rows. Ordered as `Agent::ALL`, and a test asserts that.
-pub(crate) const CAPS: [AgentCaps; 11] = [
+// From `gemini --help` (Gemini CLI 0.74.1): choices are `default`,
+// `auto_edit` (underscore, unlike Qwen's `auto-edit`), `yolo`, and `plan`.
+const GEMINI_MODES: &[NativeMode] = &[
+    NativeMode {
+        label: "plan",
+        cli: &["--approval-mode", "plan"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Plan,
+        escalation: false,
+    },
+    NativeMode {
+        label: "default",
+        cli: &["--approval-mode", "default"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Ask,
+        escalation: false,
+    },
+    NativeMode {
+        label: "auto_edit",
+        cli: &["--approval-mode", "auto_edit"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::AutoEdit,
+        escalation: false,
+    },
+    NativeMode {
+        label: "yolo",
+        cli: &["--approval-mode", "yolo"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Full,
+        escalation: true,
+    },
+];
+
+/// The twelve rows. Ordered as `Agent::ALL`, and a test asserts that.
+pub(crate) const CAPS: [AgentCaps; 12] = [
     AgentCaps {
         agent: Agent::Claude,
         sandboxed: true,
@@ -758,6 +795,19 @@ pub(crate) const CAPS: [AgentCaps; 11] = [
         probe: &[],
         mobile_hint: None,
     },
+    AgentCaps {
+        agent: Agent::Gemini,
+        sandboxed: true,
+        // Read from `gemini --help` (0.74.1); not yet exercised live in a
+        // remote session.
+        flags_verified: false,
+        set_verified: false,
+        axes: &["approval-mode"],
+        modes: GEMINI_MODES,
+        set: SetMethod::RelaunchOnly,
+        probe: &[],
+        mobile_hint: None,
+    },
 ];
 
 pub(crate) fn caps(agent: Agent) -> &'static AgentCaps {
@@ -867,6 +917,7 @@ mod tests {
             Agent::Goose,
             Agent::Qwen,
             Agent::Aider,
+            Agent::Gemini,
         ] {
             assert!(!caps(agent).flags_verified, "{agent} claims verification");
         }
@@ -965,6 +1016,49 @@ mod tests {
                     SafetyRung::Ask,
                 ),
                 ("auto-approve", &["--auto"][..], None, SafetyRung::Auto),
+            ]
+        );
+    }
+
+    #[test]
+    fn gemini_modes_cover_plan_ask_auto_edit_and_yolo_and_relaunch_only() {
+        let row = caps(Agent::Gemini);
+        assert!(!row.flags_verified);
+        assert!(!row.set_verified);
+        assert!(row.probe.is_empty());
+        assert!(matches!(row.set, SetMethod::RelaunchOnly));
+        let summary: Vec<_> = row
+            .modes
+            .iter()
+            .map(|mode| (mode.label, mode.cli, mode.rung, mode.escalation))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (
+                    "plan",
+                    &["--approval-mode", "plan"][..],
+                    SafetyRung::Plan,
+                    false,
+                ),
+                (
+                    "default",
+                    &["--approval-mode", "default"][..],
+                    SafetyRung::Ask,
+                    false,
+                ),
+                (
+                    "auto_edit",
+                    &["--approval-mode", "auto_edit"][..],
+                    SafetyRung::AutoEdit,
+                    false,
+                ),
+                (
+                    "yolo",
+                    &["--approval-mode", "yolo"][..],
+                    SafetyRung::Full,
+                    true,
+                ),
             ]
         );
     }

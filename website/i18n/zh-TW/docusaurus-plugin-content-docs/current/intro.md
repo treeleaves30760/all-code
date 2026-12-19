@@ -112,6 +112,7 @@ MiniMax、Groq、xAI、Google，或你自己的端點。加一個旗標就能只
 [Antigravity CLI](./agents.md#antigravity-cli-agy)
 [Kilo CLI](./agents.md#kilo-cli)
 [Aider](./agents.md#aider)
+[Gemini CLI](./agents.md#gemini-cli)
 
 </div>
 
