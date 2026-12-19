@@ -55,10 +55,12 @@ as described below, never the raw vendor key over loopback HTTP. A key available
 only in the original shell may be missing on a later background restart; save it
 with `alc config key <profile>`. The helper never falls back to your Claude login.
 
-A background session keeps the settings alc merged at launch. If you pass your
-own `--settings`, alc merges it into the document it writes, yours winning,
-because Claude Code reads only one - so later edits to your file reach the
-sessions you launch afterwards, not the ones already running. New alc
+A background session keeps the settings alc merged at launch. Claude Code
+reads one `--settings` file, so alc merges your settings into that file.
+Your settings take precedence except for the endpoint and credentials of a
+per-session adapter. For those launches, `claude-credential session` reads
+the secret from Claude Code's environment. The adapter stops when the
+launcher exits. Later edits to your settings apply to new sessions. New alc
 compatibility defaults apply only to sessions started after the upgrade.
 The helper executable and explicit runtime identity stay with the session's
 generation even when the stable entry point activates a newer version. Older
@@ -153,7 +155,7 @@ Under `alc --codex claude` no request reaches a Claude model:
 | Where Claude Code picks a model | Under alc --codex claude |
 | --- | --- |
 | the model a session starts on, `/model`, the Default row | Codex models only |
-| `opus`, `fable`, `best` | the first model in alc's catalog (currently GPT-6.2 Sol, the default workhorse) |
+| `opus`, `fable`, `best` | the first model in alc's catalog (currently GPT-6.3 Astra, the model a session starts on) |
 | `sonnet`, `opusplan` outside plan mode | the model the session started on |
 | `haiku`, and Claude Code's background work (titles, summaries, agent view's rows) | the cheapest Codex model |
 | a Claude model named in full: `/model claude-opus-5`, a subagent's `model:`, a fallback chain | the Codex model of the same tier |

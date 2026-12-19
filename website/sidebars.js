@@ -15,6 +15,12 @@ const sidebars = {
     },
     {
       type: 'category',
+      label: 'Deployment',
+      collapsible: false,
+      items: ['security', 'administration', 'compatibility'],
+    },
+    {
+      type: 'category',
       label: 'Reference',
       collapsible: false,
       items: ['providers', 'agents', 'configuration', 'troubleshooting'],

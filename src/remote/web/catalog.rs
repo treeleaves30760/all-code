@@ -124,6 +124,19 @@ impl WebDir {
     /// arrives on - it is alc's own code, the same trust as the page - and
     /// replaces an installed copy only with `force`.
     pub(crate) fn install_official(&self, kind: CatalogKind, id: &str, force: bool) -> Result<()> {
+        let _lock = self.settings_lock()?;
+        self.copy_official(kind, id, force)?;
+        if matches!(kind, CatalogKind::Mod) {
+            let (settings, error) = self.load_settings();
+            if error.is_none() && settings.disabled_mods.iter().any(|off| off == id) {
+                self.save_switches(&[id.to_owned()], true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A layout already holds the settings lock and writes its own switches.
+    pub(super) fn copy_official(&self, kind: CatalogKind, id: &str, force: bool) -> Result<()> {
         if !is_slug(id) {
             bail!("`{id}` is not an id");
         }
@@ -162,10 +175,6 @@ impl WebDir {
                     atomic_write(&target.join(name), text.as_bytes(), false)?;
                 }
                 fs::write(target.join("SOURCE"), format!("{OFFICIAL_SOURCE}\n"))?;
-                let (settings, error) = self.load_settings();
-                if error.is_none() && settings.disabled_mods.iter().any(|off| off == id) {
-                    self.set_enabled(id, true)?;
-                }
             }
             CatalogKind::Layout | CatalogKind::Theme => {
                 if let Some(parent) = target.parent() {
@@ -180,6 +189,7 @@ impl WebDir {
     /// Starts a mod from one of the templates, with its id and name filled
     /// in. The mod arrives on: a person made it on purpose.
     pub(crate) fn create_mod(&self, id: &str, template: &str, name: Option<&str>) -> Result<()> {
+        let _lock = self.settings_lock()?;
         if !is_slug(id) {
             bail!("`{id}` is not a mod id ([a-z0-9_-], up to 48)");
         }

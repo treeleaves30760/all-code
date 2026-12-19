@@ -8,6 +8,7 @@ keywords:
   - claude code with gpt
   - codex subscription
   - chatgpt plan coding agent
+  - gpt-6.3-astra
   - gpt-6.2-sol
   - gpt-6.2-astra
   - gpt-6.1-terra
@@ -21,8 +22,9 @@ keywords:
 
 # Codex 橋接
 
-`alc --codex <agent>` 會啟動一個 loopback 轉接器，並把某一個 agent 的 session
-指向它。一次 `codex login` 就夠 alc 啟動的每個 agent 一起用。Antigravity CLI
+一次 `codex login` 就能讓 alc 啟動的所有 agent 共用同一個帳號。Codex CLI 直接使用
+這個登入。執行 `alc --codex <agent>` 時，Claude Code 會連到背景橋接程式，
+其餘七個 agent 的每個 session 都有自己的 loopback 轉接器。Antigravity CLI
 自己的模型仍用它自己的 Google 登入，再在旁邊多出 Codex 的模型（見[在 Codex
 登入上](./agents.md#在-codex-登入上)）。那個 Google 登入仍只屬於 agy，其他
 agent 都不能跑在上面（見 [Antigravity](./providers.md#antigravity)）。
@@ -45,9 +47,8 @@ Claude Code 與 Antigravity CLI 能在 session 中途切換，因為它們每次
 模型與推理強度，所以 alc 兩者都不必釘在轉接器上。agy 是透過 `CLOUD_CODE_URL`
 指向轉接器，每個強度列出一筆 Codex 模型；不是 Codex 模型的請求就繼續送往
 Google。讓官方用戶端改連其他端點並不是 Antigravity 認可的做法，所以
-`alc --codex agy` 請自行承擔風險。其他 agent 則是沿用它們各自處理
-`openai` 這個 kind 的那套既有機制接上來，只是改指向轉接器、帶一個佔位用的
-key —— 每個 agent 實際收到什麼，見[支援的 agent](./agents.md)。
+`alc --codex agy` 請自行承擔風險。其他用戶端則沿用各自的
+[OpenAI 供應商設定](./agents.md) 連上轉接器。
 
 ## 模型
 
@@ -55,8 +56,9 @@ Claude Code 會把這幾個列進它自己的 `/model` 選單：
 
 | 模型 | 適合的情境 | Codex 預設強度 |
 | --- | --- | --- |
-| `gpt-6.2-sol` | GPT-6.2 Sol。快速、適合寫程式與日常工作的首選，建議從這個開始 | `low` |
-| `gpt-6.2-astra` | GPT-6.2 Astra。能力最強，適合複雜的程式與專業工作 | `low` |
+| `gpt-6.3-astra` | GPT-6.3 Astra。能力最強、也最懂你的意思，建議從這個開始 | `medium` |
+| `gpt-6.2-sol` | GPT-6.2 Sol。快速、適合寫程式與日常工作，有 500K 視窗 | `low` |
+| `gpt-6.2-astra` | 上一代，複雜的程式與專業工作 | `low` |
 | `gpt-6.1-terra` | GPT-6.1 Terra。有效率，擅長視覺理解與 computer use，同樣有 500K 視窗 | `low` |
 | `gpt-6.1-sol` | 上一代，寫程式與日常工作，有 500K 視窗 | `low` |
 | `gpt-6-astra` | 上一代，複雜的程式與專業工作 | `medium` |
@@ -65,7 +67,7 @@ Claude Code 會把這幾個列進它自己的 `/model` 選單：
 | `gpt-6-luna` | GPT-6。快、最便宜，適合快速修正與大量的例行工作 | `medium` |
 
 上游的最新細節可參考 OpenAI 的
-[GPT-6.2 Sol 說明](https://developers.openai.com/api/docs/models/gpt-6.2-sol)與
+[GPT-6.3 Astra 說明](https://developers.openai.com/api/docs/models/gpt-6.3-astra)與
 [GPT-6 Luna 說明](https://developers.openai.com/api/docs/models/gpt-6-luna)。
 
 橋接本身不保留任何允許清單：收到什麼 slug 就往上游送，由 chatgpt.com 決定，
@@ -78,7 +80,7 @@ Claude Code 會把這幾個列進它自己的 `/model` 選單：
 選單列出上面這些，以及同步時新增的模型。Claude Code 所有的別名 —— `opus`、
 `sonnet`、`haiku`、`fable`、`best`、`opusplan` —— 都會落在 Codex 模型上，而
 指名完整名稱的 Claude 模型，則由同一級的 Codex 模型來回答。`opus` 與 `fable`
-使用 GPT-6.2 Sol；`haiku` 與 small-fast 工作維持 GPT-6 Luna；`sonnet` 跟著
+使用 GPT-6.3 Astra；`haiku` 與 small-fast 工作維持 GPT-6 Luna；`sonnet` 跟著
 session 的起始模型。Claude Code 自己的背景工作也走同一條路，所以一個標題或
 一份摘要花掉的是 Codex 的額度，而不是一個送去 Anthropic
 的請求。[背景
@@ -95,10 +97,26 @@ session](./background-sessions.md#每一個-claude-模型都變成-codex-模型)
 則不行。alc 會在啟動時把它降到 `max` 並明說，而不是讓請求在 session 進行到一半
 才被拒絕。
 
+GPT-6.3 Astra 另外提供 `persistent`，用於長時間執行的工作。它是 Codex 用戶端的
+一種模式，而不是更深的推理強度：Codex 會加上要模型持續工作的指示，以及每 12 小時
+更新一次的期限，讓一個回合可以連續工作好幾個小時。從 3.7.0 起，原生的 `alc codex`
+會把它原樣交給 Codex：
+
+```sh
+alc config upsert codex --effort persistent             # Codex profile 的預設值
+alc codex -c model_reasoning_effort='"persistent"'     # 只有這一次
+```
+
+[設定用的 TUI](./configuration.md#設定用的-tui) 裡引導式的模型與強度選單也提供它：
+強度清單只列出所選模型接受的等級。
+
+橋接的 session 沒有 Codex 的 agent 迴圈可以讓它持續下去，所以 `persistent` 在那裡
+以 `max` 開始，並印出和 `ultra` 相同的說明。
+
 ## Context window
 
 每個模型一開始用的是 Codex 自己給它的 window：GPT-6.2 Sol、GPT-6.1 Sol 與
-GPT-6.1 Terra 是 500K token，其他模型（包括 GPT-6.2 Astra）是 272K。它們每一個都能用到 872K，`--context max` 就是要這個：
+GPT-6.1 Terra 是 500K token，其他模型（包括 GPT-6.3 Astra）是 272K。它們每一個都能用到 872K，`--context max` 就是要這個：
 
 ```sh
 alc --codex claude --context max         # 只有這一次
@@ -119,19 +137,20 @@ profile 的選擇會套用到橋接上的每一個 agent，不只 Claude Code。
 
 ## 換一個起點
 
-沒有設定過的 session 會以 GPT-6.2 Sol、`low` 強度啟動。你已在 alc profile 或
+沒有設定過的 session 會以 GPT-6.3 Astra、`medium` 強度啟動。你已在 alc profile 或
 Codex 設定裡選好的模型與強度仍然優先。
 
 ```sh
 alc --codex claude --model gpt-6-luna --effort low
-alc --codex claude --model gpt-6.2-astra --effort low --save
+alc --codex claude --model gpt-6.2-sol --effort low --save
 alc --codex claude --context max --save
 ```
 
 `--save` 會把模型、強度與 context 選擇一起存進 provider profile。沒有這些參數
 時，session 的起始值依序取自 profile 的設定、選定的 Codex profile，最後是模型
 自己的預設值；context 選擇只看 `--context` 與 profile，兩者都沒有時就是標準
-window。放在 `--` 之後的東西會原封不動交給 agent，而且蓋過前面所有來源。
+window。放在 `--` 之後的參數可以覆寫 agent 的模型選擇。若覆寫 provider 或憑證，
+可能導致 [session 橋接程式回傳 401](./troubleshooting.md#session-橋接程式回傳-401)。
 
 用 `/model` 選的模型只對那一次 session 有效；下次啟動又會從 profile 的值開始。
 
@@ -165,9 +184,10 @@ session 執行期間，還會在自己的設定目錄底下留一份小紀錄，
 `codex debug models`，而執行檔內建的那份清單是兩者都不能低於的底線：同步回來的
 清單只能新增模型，不能拿掉。同步每天一次，Codex 一升級就會立刻再同步一次。
 
-alc 宣告的 Codex client 版本至少是 `0.173.0`，也就是擷取內建模型目錄時所用的
+alc 宣告的 Codex client 版本至少是 `0.177.3`，也就是擷取內建模型目錄時所用的
 client 版本；已安裝的版本更新時，則使用那個版本。這是 alc 告訴 chatgpt.com 的
-版本，不是 alc 支援的最舊 Codex CLI；後者是 `0.171.0`
+版本；從 3.6.0 起，它也是 alc 支援的最舊 Codex CLI（`0.177.3`，第一個自己的
+模型清單就有 GPT-6.3 Astra 的版本）
 （[Agents](./agents.md#codex-cli)）。這個運作上的版本底線，與上游
 模型那一列實際填的 `minimal_client_version` 值 `0.153.0` 是兩件事；不必只為了
 看見內建的模型就升級 Codex。
@@ -207,13 +227,21 @@ Codex 額度。除了 `anthropic` 這個 kind，其他每個 provider 也都是�
 
 ## 運作方式
 
-橋接是 alc 自己的程式碼。給 Claude Code 用的時候，它是一個獨立的背景行程，綁在
+Claude Code 使用 Codex 登入時，橋接會以獨立的背景行程執行，綁在
 一個它會一直留著的 loopback port 上（`alc bridge`），因為一個被移到背景的
 session，活得比啟動它的那個 `alc` 還久 —— 見[背景
-session](./background-sessions.md#背景橋接)。其他每一個 agent 則仍然跑在 `alc`
-行程內、綁在隨機的 port 上，只服務它啟動的那個 agent，並在該 session 結束時
-關閉。它會讀取、必要時更新 `~/.codex/auth.json`；憑證絕不會被複製進 alc 自己的
-設定裡。新 helper 與 host 都釘住 runtime 世代；更新保留既有 host／session
+session](./background-sessions.md#背景橋接)。背景橋接會驗證 Claude Code
+透過憑證輔助程式取得的權杖。
+
+每個 session 的轉接器都在 `alc` 行程內執行，只監聽本機回送位址（loopback）
+上的隨機連接埠，並在 session 結束時關閉。轉接器會核對主機名稱與連接埠，
+拒絕帶有 `Origin` 的請求。若有 `Sec-Fetch-Site`，則只接受 `none` 或
+`same-origin`。除了 `/healthz`，所有請求都必須帶有該 session 專屬的隨機金鑰。
+agy 會把金鑰放在網址路徑中。轉接器會在把請求轉送給 Google 前移除金鑰，
+但 agy 自己的記錄檔可能會留下金鑰。分享記錄檔前，請先遮蔽金鑰。
+
+橋接會讀取 `~/.codex/auth.json`，並在必要時更新。alc 不會把 Codex 憑證複製到
+自己的設定裡。新 helper 與 host 都釘住 runtime 世代；更新保留既有 host／session
 route，新啟動使用新世代。新版 alc-managed 更新會跨行程鎖住正規 auth 路徑，
 鎖定後再讀一次。舊 host 與外部 Codex CLI 不配合這把鎖，共用登入輪替仍可能
 影響它們。
@@ -237,8 +265,8 @@ route，新啟動使用新世代。新版 alc-managed 更新會跨行程鎖住�
 在記憶體裡讀取。它會留下的是模型清單快取、純中繼資料用量紀錄，以及讓[背景
 session](./background-sessions.md) 持續運作的 runtime 與設定檔。
 
-alc 啟動時什麼都不印 —— 只有一種例外：你的 Codex 設定要的 `ultra` 強度被降到
-`max` 時會說一句 —— 所以你看到的就是 Claude Code。
+alc 啟動時什麼都不印 —— 只有一種例外：你的 Codex 設定要的 `ultra` 或
+`persistent` 強度被降到 `max` 時會說一句 —— 所以你看到的就是 Claude Code。
 
 ## 選單
 
@@ -251,13 +279,14 @@ alc 會透過 Claude Code 的
 
 ## 其他 agent 怎麼接上
 
-OpenCode、Pi、Kimi Code CLI 會直接使用轉接器的 OpenAI Responses 介面；Copilot
-CLI、Goose、Qwen Code 則使用它的 OpenAI Chat Completions 介面。每一個都用各自
-的機制接上（`OPENCODE_CONFIG_CONTENT` 裡的 `alc-codex`、一筆 `alc-codex` 的
-`models.json` 項目、一份 `alc-codex` 暫存設定，或是每個 agent 原本用在 `openai`
-這個 kind 上、同一套 BYOK 環境變數與 `--auth-type`），只是改指向 loopback
-轉接器，而不是 session 內的選單。Codex CLI 本身（`alc codex`）則用它自己的登入
-原生執行，不經橋接，用它自己的選單。
+OpenCode、Pi 和 Kimi Code CLI 使用 OpenAI Responses。OpenCode 行內設定的
+`alc-codex` provider 會讀取 `ALC_BRIDGE_API_KEY`。Pi 的 `models.json` 裡，
+每個 session 都有一筆 `alc-codex-<port>`，各自引用 `$ALC_BRIDGE_API_KEY_<port>`。
+Kimi 則從 `--config-file` 指定的暫存設定檔讀取 `alc-codex` 的金鑰。
+
+Copilot CLI、Goose 和 Qwen Code 使用 OpenAI Chat Completions。alc 會透過
+`COPILOT_PROVIDER_API_KEY` 把 session 金鑰傳給 Copilot，透過 `OPENAI_API_KEY`
+傳給 Goose 和 Qwen。各自的設定方式請見 [Agent 指南](./agents.md)。
 
 ## 上游參考
 

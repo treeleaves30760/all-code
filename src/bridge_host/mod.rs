@@ -862,8 +862,8 @@ pub(crate) fn status_rows(config_dir: &Path) -> Vec<(&'static str, String)> {
     rows
 }
 
-/// What `alc claude-credential <route>` prints: a bridge token for a Codex
-/// route, a sealed route/instance credential for an observer, or a direct
+/// What `alc claude-credential <route>` prints: a session or background
+/// bridge token, a sealed route/instance credential for an observer, or a direct
 /// profile's API key.
 ///
 /// One line, however it was resolved. Claude Code reads the helper's whole
@@ -896,6 +896,20 @@ struct Resolved {
 }
 
 fn resolve_credential(store: &Store, route: &str) -> Result<Resolved> {
+    use crate::agents::claude_settings::{SESSION_ROUTE, SESSION_TOKEN_ENV};
+
+    if route == SESSION_ROUTE {
+        let value = std::env::var(SESSION_TOKEN_ENV)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .context(
+                "the session bridge credential is missing. Relaunch Claude Code through alc",
+            )?;
+        return Ok(Resolved {
+            from: SESSION_TOKEN_ENV.to_owned(),
+            value,
+        });
+    }
     if let Some(profile) = route.strip_prefix("profile:") {
         let provider = store.config.providers.get(profile).with_context(|| {
             format!(

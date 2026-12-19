@@ -12,6 +12,70 @@ const assert = require('node:assert/strict');
 
 const core = require('./core.js');
 
+function savesWithClock(write) {
+  const timers = new Map();
+  let id = 0;
+  const saves = core.createWebSaves(write, (callback, ms) => {
+    timers.set(++id, {callback, ms});
+    return id;
+  }, (key) => timers.delete(key));
+  function fire(ms) {
+    assert.equal(timers.size, 1);
+    const [key, timer] = timers.entries().next().value;
+    assert.equal(timer.ms, ms);
+    timers.delete(key);
+    timer.callback();
+  }
+  return { saves, timers, fire };
+}
+
+test('draining before a layout cancels the timer of an edit queued mid-write', async () => {
+  const writes = [];
+  const { saves, timers, fire } = savesWithClock(() => new Promise(resolve => writes.push(resolve)));
+  const first = saves.enqueue(true);
+  fire(0);
+  await Promise.resolve();
+  assert.equal(writes.length, 1);
+  const drained = Promise.all([saves.settle(), saves.settle()]);
+  const second = saves.enqueue(false);
+  const third = saves.enqueue(false);
+  assert.equal(saves.queued, true);
+  assert.equal(saves.busy, true);
+  writes[0](true);
+  await first;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 2);
+  assert.equal(timers.size, 0);
+  assert.equal(saves.queued, false);
+  writes[1](false);
+  await drained;
+  assert.deepEqual(await Promise.all([first, second, third]), [true, false, false]);
+  assert.equal(saves.busy, false);
+  await saves.settle();
+  assert.equal(writes.length, 2);
+});
+
+test('normal edits retain their debounce and a failed write does not strand the next batch', async () => {
+  let rejectFirst;
+  let count = 0;
+  const { saves, fire, timers } = savesWithClock(() => {
+    if (++count > 1) return true;
+    return new Promise((_, reject) => { rejectFirst = reject; });
+  });
+  const a = saves.enqueue(false);
+  fire(450);
+  await Promise.resolve();
+  const b = saves.enqueue(false);
+  fire(450);
+  rejectFirst(new Error('write failed'));
+  assert.equal(await a, false);
+  assert.equal(count, 1);
+  fire(200);
+  assert.equal(await b, true);
+  assert.equal(count, 2);
+  assert.equal(timers.size, 0);
+});
+
 /* ----------------------------------------------------------- reactive */
 
 test('a signal notifies on change and not on a repeat', () => {
@@ -292,6 +356,18 @@ test('a session is described by what it is, without repeating itself', () => {
     ),
     ['claude', 'openrouter', 'sonnet', 'high'],
   );
+});
+
+test('the activity chip names only known turns and calls out approval', () => {
+  const chip = (activity, locale = 'en', state = 'running') =>
+    core.activityChip({ state, activity }, core.strings(locale));
+  assert.deepEqual(chip('working'), { text: 'working', tone: '' });
+  assert.deepEqual(chip('idle'), { text: 'idle', tone: '' });
+  assert.deepEqual(chip('blocked'), { text: 'needs approval', tone: 'warn' });
+  assert.deepEqual(chip('blocked', 'zh-TW'), { text: '等待核准', tone: 'warn' });
+  assert.equal(chip(undefined), null);
+  assert.equal(chip('new-state'), null);
+  assert.equal(chip('working', 'en', 'exited'), null);
 });
 
 test('age reads coarsely at every scale', () => {
@@ -1563,6 +1639,21 @@ test('a new model redraws the header and nothing else', () => {
   assert.equal(merged.header, true);
   assert.equal(merged.permission, false);
   assert.equal(held.model, 'Opus 4.1', 'the held card is not edited in place');
+});
+
+test('a newer activity push wins over an older list even when it clears the chip', () => {
+  const held = liveCard({ activity: 'working' });
+  const blocked = liveCard({ activity: 'blocked' });
+  const merged = core.mergeSessionCard(held, blocked);
+  assert.equal(merged.card.activity, 'blocked');
+  assert.equal(merged.header, false);
+  assert.equal(merged.permission, false);
+  const older = { gen: 1, sessions: [held] };
+  const pushed = [{ gen: 2, card: blocked }];
+  assert.equal(core.cardsFromListFrame(older, pushed).cards[0].activity, 'blocked');
+  pushed.push({ gen: 3, card: liveCard() });
+  assert.equal('activity' in core.cardsFromListFrame(older, pushed).cards[0], false);
+  assert.equal(held.activity, 'working');
 });
 
 test('a rename redraws the header', () => {

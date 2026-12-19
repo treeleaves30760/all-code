@@ -109,7 +109,7 @@ error: Codex credentials were not found at ~/.codex/auth.json; run `codex login`
 error: 'claude' is not installed or not on PATH; install it first, then retry `alc claude`: cannot find binary path
 ```
 
-Claude Code 會以 `gpt-6.2-sol` 搭配 `low` 推理強度啟動 —— 或是你自己
+Claude Code 會以 `gpt-6.3-astra` 搭配 `medium` 推理強度啟動 —— 或是你自己
 `~/.codex/config.toml` 裡指定的那一組 —— 用的是該模型在 Codex 上真正的
 context window，而 `/model` 選單裡會列出每一個 GPT 模型。模型、推理強度
 分級，以及同一個登入上的其他 agent，都在 [Codex 橋接](./codex-to-claude.md)。
@@ -202,15 +202,16 @@ Windows 上啟動行程的成本高，因此入口會保持為目前啟用世代
 改，會在一天內的下一次完整雜湊被發現，而不是下一個指令。
 
 :::note
-以下行為已在 `main` 上，會隨 3.5.0 之後的下一個版本發布。3.5.0 及更早的版本遇到損毀
-的安裝時，會停在 `generation executable checksum mismatch`（重新執行安裝程式即可修復）；
-在 macOS 與 Linux 上，入口也一直是第一次安裝時放上的那個執行檔。
+以下關於損毀安裝的行為從 3.6.0 開始提供。3.5.0 及更早的版本遇到損毀的安裝時，會停在
+`generation executable checksum mismatch`；重新執行安裝程式即可修復。macOS 與 Linux
+上替換入口的行為從 3.11.0 開始提供；3.10.1 及更早的版本，入口一直是第一次安裝時放上的
+那個執行檔。
 :::
 
-在 macOS 與 Linux 上，由該版本或更新版本執行的更新（`alc update`、`--from`，或它的
+在 macOS 與 Linux 上，由 3.11.0 或更新版本執行的更新（`alc update`、`--from`，或它的
 安裝程式）會把入口換成所啟用世代的副本。更新是由已安裝的 alc 執行的，所以用
-`alc update` 更新**到**該版本時還不會替換入口；下一次更新才會，執行該版本的安裝程式
-也會。副本先在入口所在的資料夾準備好，再改名蓋過入口，所以正從舊入口執行的指令不受
+`alc update` 更新**到** 3.11.0 時還不會替換入口；下一次更新才會，執行 3.11.0 的安裝
+程式也會。副本先在入口所在的資料夾準備好，再改名蓋過入口，所以正從舊入口執行的指令不受
 影響，接著才更新 `.alc/front.json`。只有仍是 `front.json` 所記錄副本的入口才會被替換；
 不相符的入口和以前一樣被拒絕（`stable front checksum mismatch`）。`PATH` 上的 `alc`
 若是符號連結，它指向的檔案才是入口（`.alc` 資料夾就在它旁邊），被替換的是那個檔案，
@@ -221,15 +222,16 @@ Windows 上啟動行程的成本高，因此入口會保持為目前啟用世代
 檔不符），在任何平台上重新執行安裝程式都能修復。`alc` 指令本身怎麼反應，取決於它的
 入口，也就是 `PATH` 上那個 `alc` 檔案：
 
-- **Windows：** 入口會保持為啟用世代的副本，所以只要更新到包含這項行為的版本就生效。
+- **Windows：** 入口會保持為啟用世代的副本，所以只要更新到 3.6.0 或更新的版本就生效。
   其他指令會拒絕啟動並提示執行 `alc update`（或安裝程式）；`alc update` 與
   `alc doctor` 仍可從入口執行。`alc update --check` 也會回報損毀，並說明
   `alc update` 接著會怎麼做。
-- **macOS 與 Linux：** 由包含這項行為的版本執行的每次更新都會替換入口（見上文）。
-  入口已這樣替換過一次，或是用這種版本首次安裝的，反應和 Windows 相同。在任何這樣的
-  更新之前就已損毀的安裝，入口仍是第一次安裝時放上的執行檔，可能是較舊的程式碼：它只
-  會停在原始錯誤（`generation executable checksum mismatch`），也無法替你執行
-  `alc update`；請重新執行安裝程式，它會修復安裝並替換入口。
+- **macOS 與 Linux：** 由 3.11.0 或更新版本執行的每次更新都會替換入口（見上文）。
+  入口已這樣替換過一次，或是用 3.6.0 或更新版本首次安裝的，反應和 Windows 相同。用
+  3.5.0 或更早版本首次安裝、又在任何由 3.11.0 或更新版本執行的更新之前就已損毀的安裝，
+  入口仍是第一次安裝時放上的執行檔：它只會停在原始錯誤
+  （`generation executable checksum mismatch`），也無法替你執行 `alc update`；請重新
+  執行安裝程式，它會修復安裝並替換入口。
 
 安裝同一版本（或更新的版本）時，核對失敗的世代會被換成完整驗證過的新副本：新副本先在
 旁邊完整準備好，再把損毀的資料夾改名移開、新副本改名就位。若安裝的是更新的版本，損毀

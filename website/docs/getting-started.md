@@ -113,7 +113,7 @@ error: Codex credentials were not found at ~/.codex/auth.json; run `codex login`
 error: 'claude' is not installed or not on PATH; install it first, then retry `alc claude`: cannot find binary path
 ```
 
-Claude Code starts on `gpt-6.2-sol` at `low` effort — or on whatever your
+Claude Code starts on `gpt-6.3-astra` at `medium` effort — or on whatever your
 own `~/.codex/config.toml` names — on the model's real Codex context window,
 with every GPT model in its `/model` picker.
 [Codex bridge](./codex-to-claude.md) has the models, the effort tiers, and the
@@ -220,17 +220,18 @@ directory: one that also restores every time stamp is caught by the next full
 hash, within a day, rather than by the next command.
 
 :::note
-What follows is on `main` and ships in the release after 3.5.0. In 3.5.0 and
-earlier, a damaged install stops with `generation executable checksum mismatch`
-(run the installer again to repair it), and on macOS and Linux the front stays
-the binary the first installation put there.
+What follows about a damaged install ships in 3.6.0. In 3.5.0 and earlier, a
+damaged install stops with `generation executable checksum mismatch`; run the
+installer again to repair it. Replacing the front on macOS and Linux ships in
+3.11.0; in 3.10.1 and earlier the front there stays the binary the first
+installation put there.
 :::
 
-On macOS and Linux, an update made by that release or a later one (`alc update`,
+On macOS and Linux, an update made by 3.11.0 or a later release (`alc update`,
 `--from`, or its installer) replaces the front with a copy of the generation it
-activates. The update is made by the installed alc, so updating *to* that
-release with `alc update` does not replace the front yet; the next update does,
-and so does running that release's installer. The copy is staged in the front's
+activates. The update is made by the installed alc, so updating *to* 3.11.0
+with `alc update` does not replace the front yet; the next update does, and so
+does running the 3.11.0 installer. The copy is staged in the front's
 own folder and renamed over it, so a command already running from the old front
 is not disturbed, and then `.alc/front.json` is updated. Only a front that is
 still the copy `front.json` records is replaced; a front that does not match is
@@ -247,15 +248,15 @@ installer again repairs it on every platform. What the `alc` command itself does
 depends on its front, the `alc` file on your `PATH`:
 
 - **Windows:** the front is kept a copy of the active generation, so it has this
-  behaviour as soon as you have updated to a release that includes it. Other
+  behaviour as soon as you have updated to 3.6.0 or later. Other
   commands refuse to start and say to run `alc update` (or the installer); `alc
   update` and `alc doctor` still run, from the front. `alc update --check` reports
   the damage too, and says what `alc update` would then do.
-- **macOS and Linux:** the front is replaced by each update made by a release
-  that includes this behaviour (see above). An install whose front has been
-  replaced that way once, or that was first installed with such a release, acts
-  as on Windows. An install that is damaged before any such update still has
-  the front its first installation put there, which may be older code: it stops
+- **macOS and Linux:** the front is replaced by each update made by 3.11.0 or
+  later (see above). An install whose front has been replaced that way once, or
+  that was first installed with 3.6.0 or later, acts as on Windows. An install
+  first made with 3.5.0 or earlier, and damaged before any update made by
+  3.11.0 or later, still has the front its first installation put there: it stops
   with the bare error (`generation executable checksum mismatch`) and cannot run
   `alc update` for you; run the installer again, which repairs the install and
   replaces the front.

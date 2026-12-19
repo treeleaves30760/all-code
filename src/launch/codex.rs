@@ -28,7 +28,7 @@ pub(crate) fn resolve_codex_model(provider: &Provider) -> Result<String> {
             }
         }
     }
-    Ok("gpt-6.2-sol".to_owned())
+    Ok("gpt-6.3-astra".to_owned())
 }
 
 pub(crate) fn normalize_codex_model(model: &str) -> String {
@@ -66,12 +66,13 @@ pub(crate) fn resolve_codex_effort(provider: &Provider) -> Result<Option<Reasoni
                 let effort = match value.as_str() {
                     // alc intentionally presents low as its simplest choice.
                     "none" => ReasoningEffort::Low,
-                    // `ultra` parses on its own now; whether it can actually
-                    // be used depends on the transport, and that decision
-                    // belongs at the bridge boundary rather than here.
+                    // `ultra` and `persistent` parse on their own now;
+                    // whether either can actually be used depends on the
+                    // transport, and that decision belongs at the bridge
+                    // boundary rather than here.
                     _ => value.parse().with_context(|| {
                         format!(
-                            "invalid model_reasoning_effort in {}; expected low, medium, high, xhigh, max, or ultra",
+                            "invalid model_reasoning_effort in {}; expected low, medium, high, xhigh, max, ultra, or persistent",
                             path.display()
                         )
                     })?,
@@ -226,14 +227,14 @@ mod tests {
     }
 
     /// Nothing names a model - not the profile, not the Codex config it
-    /// reads - so a new session starts on GPT-6.2 Sol.
+    /// reads - so a new session starts on GPT-6.3 Astra.
     #[test]
-    fn a_codex_profile_that_names_no_model_starts_on_gpt_6_2_sol() {
+    fn a_codex_profile_that_names_no_model_starts_on_gpt_6_3_astra() {
         let home = tempfile::tempdir().unwrap();
         let mut provider = Provider::for_kind(ProviderKind::Codex);
         provider.codex_home = Some(home.path().display().to_string());
 
-        assert_eq!(resolve_codex_model(&provider).unwrap(), "gpt-6.2-sol");
+        assert_eq!(resolve_codex_model(&provider).unwrap(), "gpt-6.3-astra");
     }
 
     #[test]

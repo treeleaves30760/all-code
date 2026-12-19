@@ -47,7 +47,8 @@ provider, and agy on any provider with an API all launch this way.
 | `openai-chat` or `dual` | Chat Completions (`…/chat/completions`) |
 | `anthropic-messages` only | Anthropic Messages (`…/v1/messages`) |
 
-The bridge signs with the profile's key, which never reaches the agent, and
+The agent uses a [session secret](./security.md#per-session-adapter) to reach
+the bridge. The bridge signs upstream requests with the profile's key and
 retries once without a field the provider refuses by name (`max_tokens` on a
 reasoning model, say). Tool calls and their results travel as tool calls;
 reasoning a provider streams is shown, never replayed. Claude Code on this path
@@ -178,7 +179,7 @@ claude mcp add agy -- alc mcp agy
 | `prompt` | Required. The task, complete on its own: agy sees nothing of the calling conversation. |
 | `mode` | `plan`, `accept-edits` or `auto`. `plan` reads and plans without editing. Omitted, agy uses its own default, which edits files. |
 | `model` | An agy model id, as `agy models` lists them, such as `gemini-3.8-flash-low`. Omitted, the antigravity profile's model; a bare family id becomes its wire id for the effort. |
-| `effort` | `low`, `medium`, `high`, `xhigh` or `max`. Omitted, the antigravity profile's; `ultra` runs as `max`. |
+| `effort` | `low`, `medium`, `high`, `xhigh` or `max`. Omitted, the antigravity profile's; `ultra` and `persistent` run as `max`. |
 | `conversation_id` | Continue an earlier agy conversation (passed as `agy --conversation`). |
 
 Calls run concurrently. Progress notifications report agy's steps
@@ -196,9 +197,9 @@ settings.json". alc never passes `--dangerously-skip-permissions`.
 ### agy on the Codex login
 
 `alc --codex agy` points agy's `CLOUD_CODE_URL` at alc's bridge, which adds the
-Codex models to agy's picker and relays agy's own traffic to Google untouched,
-with the token agy itself sent ([On the Codex
-login](./agents.md#on-the-codex-login)).
+Codex models to agy's picker. Before relaying agy's own traffic to Google,
+alc strips the session secret from the path and drops `Referer`. It keeps
+agy's Google authorization header ([On the Codex login](./agents.md#on-the-codex-login)).
 
 :::caution
 

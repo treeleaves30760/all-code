@@ -85,6 +85,18 @@ impl PtyCommand {
     }
 }
 
+#[test]
+fn shared_agents_do_not_inherit_hub_tokens() {
+    let mut spec = LaunchSpec::for_test();
+    for (name, _) in crate::remote::settings::ROLES {
+        spec.env.insert(name.into(), "test-only".into());
+    }
+    let env = PtyCommand::agent(Path::new("agent"), &spec).environment();
+    for (name, _) in crate::remote::settings::ROLES {
+        assert!(!env.iter().any(|(key, _)| key == name), "{name}");
+    }
+}
+
 /// The portable-pty command for `command`, environment and all.
 ///
 /// One function for both `PtyHost::spawn` and `PtyCommand::environment`, so
@@ -120,6 +132,11 @@ fn builder(command: &PtyCommand, cwd: &Path) -> CommandBuilder {
     // that renders 24-bit colour perfectly well.
     builder.env_remove("TMUX");
     builder.env_remove("TMUX_PANE");
+    // Both the launching shell and the hub may have pinned tokens. Keep
+    // them out of the agent's environment, including pairmux launches.
+    for (name, _) in crate::remote::settings::ROLES {
+        builder.env_remove(name);
+    }
     builder
 }
 

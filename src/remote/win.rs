@@ -5,14 +5,15 @@
 //! machine rather than read in documentation, and says so.
 
 use std::io;
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
 use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
-    SetHandleInformation,
+    CloseHandle, ERROR_ACCESS_DENIED, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+    INVALID_HANDLE_VALUE, SetHandleInformation,
 };
 use windows_sys::Win32::System::Console::{
     CONSOLE_MODE, CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
@@ -20,6 +21,11 @@ use windows_sys::Win32::System::Console::{
     ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, ReadConsoleW,
     STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
     SetConsoleMode,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
@@ -307,7 +313,8 @@ fn set_mode(id: STD_HANDLE, mode: CONSOLE_MODE) {
     }
 }
 
-/// Keeps Ctrl+C and Ctrl+Break from ending this process.
+/// Keeps Ctrl+C and Ctrl+Break from ending this process, and records that
+/// one arrived.
 ///
 /// Every process attached to a console receives its control events - this
 /// one and every child sharing its console alike. A child decides what
@@ -319,12 +326,76 @@ fn set_mode(id: STD_HANDLE, mode: CONSOLE_MODE) {
 /// for them too; a routine is this process's alone.
 pub(crate) fn ignore_console_interrupts() {
     unsafe extern "system" fn handler(event: u32) -> windows_sys::core::BOOL {
-        windows_sys::core::BOOL::from(event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT)
+        if event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT {
+            crate::remote::tunnel::record_interrupt();
+            return 1;
+        }
+        0
     }
     // SAFETY: registers a handler with the signature the API requires; the
-    // function is a plain `extern "system" fn` that touches no state.
+    // function is a plain `extern "system" fn` that only stores to a
+    // process-wide AtomicBool.
     unsafe {
         SetConsoleCtrlHandler(Some(handler), 1);
+    }
+}
+
+/// A Windows job object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+///
+/// Keeping this handle open for the life of a child process ensures that if
+/// alc is ended abruptly (for example by `TerminateProcess`, `taskkill /F`,
+/// or Task Manager), the kernel closes the handle and terminates every
+/// process in the job.
+///
+/// The process is assigned after it has started, so anything it started
+/// before that is outside the job. The tunnel programs start nothing of
+/// their own that early.
+pub(crate) struct KillOnCloseJob(HANDLE);
+
+// SAFETY: A Win32 job object handle has no thread affinity and can be closed
+// from any thread.
+unsafe impl Send for KillOnCloseJob {}
+
+impl KillOnCloseJob {
+    pub(crate) fn assign(child: &Child) -> io::Result<Self> {
+        // SAFETY: creates an unnamed job object with default security.
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = Self(handle);
+        // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` is a plain C struct
+        // where zero-initialisation is valid; we only set the kill-on-close
+        // limit flag and pass its exact size.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `child.as_raw_handle()` is a valid process handle owned by
+        // `child` for the duration of this call.
+        let ok = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
+impl Drop for KillOnCloseJob {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is a valid job handle owned solely by this struct.
+        unsafe {
+            CloseHandle(self.0);
+        }
     }
 }
 
@@ -359,5 +430,33 @@ mod tests {
         assert_eq!(decoded(&[&[0x61, 0xd83d], &[0xde00, 0x62]]), "a\u{1f600}b");
         // A lone low surrogate can never be completed.
         assert_eq!(decoded(&[&[0xde00]]), "\u{fffd}");
+    }
+
+    #[test]
+    fn kill_on_close_job_terminates_child_when_handle_drops() {
+        // One process and no shell around it: a child `cmd` started before
+        // the job was assigned would not be in the job, and would outlive
+        // the test holding its output.
+        let mut child = Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let job = KillOnCloseJob::assign(&child).unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        drop(job);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child did not exit after job handle was dropped"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }

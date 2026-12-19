@@ -1,6 +1,6 @@
 [package]
 name = "all-code"
-version = "3.5.0"
+version = "3.10.1"
 edition = "2024"
 rust-version = "1.88"
 description = "One CLI to configure and launch Claude Code, Codex, OpenCode, Pi, Copilot CLI, Goose, Qwen Code, Kimi Code CLI, and Antigravity CLI with multiple LLM providers"
@@ -51,6 +51,7 @@ plotters = { version = "0.3.7", default-features = false, features = ["bitmap_ba
 qrcodegen = "1.8"
 ratatui = "0.30"
 reqwest = { version = "0.12", default-features = false, features = [
+    "blocking",
     "json",
     "stream",
     "rustls-tls",
@@ -59,6 +60,13 @@ rpassword = "7.4"
 # Authenticate the durable observer locally and seal its route credentials;
 # already present through reqwest's rustls dependency.
 ring = "0.17"
+# The same verifier and trust anchors reqwest uses. Parse the bundle with
+# that verifier so doctor rejects a broken certificate before the first call.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+# The operating system's certificate store, read only when ALC_SYSTEM_CA asks
+# for it. Roots only: verification stays with the same rustls verifier.
+rustls-native-certs = "0.8"
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -99,6 +107,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_IO",
+    "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
 # An unconnected socket to set an option on before connecting (`local_net`).

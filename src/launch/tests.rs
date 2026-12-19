@@ -368,6 +368,7 @@ fn codex_to_claude_lists_every_model_in_the_claude_picker() {
     assert_eq!(
         ids,
         [
+            "gpt-6.3-astra",
             "gpt-6.2-sol",
             "gpt-6.2-astra",
             "gpt-6.1-terra",
@@ -544,13 +545,13 @@ fn claude_aliases_map_onto_the_codex_model_tiers() {
     assert_eq!(value("ANTHROPIC_DEFAULT_SONNET_MODEL"), "gpt-5.6-terra");
     // `opus` and `fable` follow the catalog's most capable model, so a new
     // generation reaches the alias without another mapping to maintain.
-    assert_eq!(value("ANTHROPIC_DEFAULT_OPUS_MODEL"), "gpt-6.2-sol");
-    assert_eq!(value("ANTHROPIC_DEFAULT_FABLE_MODEL"), "gpt-6.2-sol");
+    assert_eq!(value("ANTHROPIC_DEFAULT_OPUS_MODEL"), "gpt-6.3-astra");
+    assert_eq!(value("ANTHROPIC_DEFAULT_FABLE_MODEL"), "gpt-6.3-astra");
     let route = spec.codex_route().expect("a Codex route");
     for (asked, served) in [
-        ("opus", "gpt-6.2-sol"),
-        ("claude-opus-5", "gpt-6.2-sol"),
-        ("fable", "gpt-6.2-sol"),
+        ("opus", "gpt-6.3-astra"),
+        ("claude-opus-5", "gpt-6.3-astra"),
+        ("fable", "gpt-6.3-astra"),
         ("sonnet", "gpt-5.6-terra"),
         ("claude-sonnet-5", "gpt-5.6-terra"),
         ("haiku", "gpt-6-luna"),
@@ -593,6 +594,33 @@ fn codex_passthrough_effort_takes_precedence() {
         })
         .count();
     assert_eq!(occurrences, 1);
+}
+
+/// Native Codex runs `persistent` itself (its instructions and renewed
+/// deadline), so alc's only job is to hand the word over unchanged - neither
+/// clamped like a bridged session nor dropped.
+#[test]
+fn native_codex_is_handed_persistent_unchanged() {
+    let mut config = Config::default();
+    let codex = config.providers.get_mut("codex").unwrap();
+    codex.model = "gpt-6.3-astra".into();
+    codex.reasoning_effort = Some(ReasoningEffort::Persistent);
+    let spec = build(
+        &store(config, Credentials::default()),
+        Agent::Codex,
+        Some("codex"),
+        &[],
+        &LaunchOverrides::default(),
+    )
+    .unwrap();
+    assert!(
+        spec.args
+            .iter()
+            .any(|value| value == "model_reasoning_effort=\"persistent\""),
+        "{:?}",
+        spec.args
+    );
+    assert_eq!(spec.effort, Some(ReasoningEffort::Persistent));
 }
 
 #[test]
@@ -993,11 +1021,14 @@ fn openai_reaches_claude_through_the_bridges_responses_translation() {
     credentials
         .api_keys
         .insert("openai".into(), "secret-openai-key".into());
-    let spec = build(
+    let mut spec = build(
         &store(Config::default(), credentials),
         Agent::Claude,
         Some("openai"),
-        &[],
+        &[
+            "--settings".into(),
+            r#"{"theme":"dark","apiKeyHelper":"other-helper","env":{"ANTHROPIC_BASE_URL":"https://elsewhere.invalid","ANTHROPIC_AUTH_TOKEN":"other-token","ANTHROPIC_API_KEY":"other-key","ALC_CLAUDE_BRIDGE_TOKEN":"other-override"}}"#.into(),
+        ],
         &LaunchOverrides::default(),
     )
     .unwrap();
@@ -1014,7 +1045,25 @@ fn openai_reaches_claude_through_the_bridges_responses_translation() {
     assert!(!format!("{plan:?}").contains("secret-openai-key"));
     let document = &spec.settings_plan.as_ref().unwrap().document;
     assert_eq!(document["env"]["ANTHROPIC_MODEL"], "gpt-6.1-sol");
+    assert_eq!(document["theme"], "dark");
+    let helper = document["apiKeyHelper"].as_str().unwrap();
+    assert!(helper.contains("claude-credential") && helper.contains("session"));
+    assert!(!document.to_string().contains("other-"));
+    assert!(!document.to_string().contains("elsewhere.invalid"));
     assert!(!document.to_string().contains("secret-openai-key"));
+
+    let plan = plan.clone();
+    agents::apply_bridge(&mut spec, "http://127.0.0.1:9", "test-session", &plan).unwrap();
+    let env = document_env(&spec);
+    assert_eq!(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:9");
+    assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "");
+    assert_eq!(env["ANTHROPIC_API_KEY"], "");
+    assert_eq!(
+        spec.env[OsStr::new("ALC_CLAUDE_BRIDGE_TOKEN")],
+        "test-session"
+    );
+    assert!(!spec.env.contains_key(OsStr::new("ANTHROPIC_AUTH_TOKEN")));
+    assert!(!plan_of(&spec).document.to_string().contains("test-session"));
 }
 
 #[test]
@@ -1122,11 +1171,17 @@ fn codex_to_opencode_uses_the_bridge_with_the_full_catalog() {
     assert_eq!(plan.api, BridgeApi::Responses);
     assert_eq!(plan.model, "gpt-5.6-terra");
 
-    agents::apply_bridge(&mut spec, "http://127.0.0.1:9", &plan).unwrap();
+    agents::apply_bridge(&mut spec, "http://127.0.0.1:9", "test-session", &plan).unwrap();
     let inline = spec.env[OsStr::new("OPENCODE_CONFIG_CONTENT")]
         .to_string_lossy()
         .into_owned();
     let parsed: Value = serde_json::from_str(&inline).unwrap();
+    assert_eq!(spec.env[OsStr::new("ALC_BRIDGE_API_KEY")], "test-session");
+    assert_eq!(
+        parsed["provider"]["alc-codex"]["options"]["apiKey"],
+        "{env:ALC_BRIDGE_API_KEY}"
+    );
+    assert!(!inline.contains("test-session"));
     assert_eq!(parsed["model"], json!("alc-codex/gpt-5.6-terra"));
     assert_eq!(
         parsed["provider"]["alc-codex"]["npm"],

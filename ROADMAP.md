@@ -1,16 +1,16 @@
 # Roadmap
 
-What should be built next, in order. Finished work leaves this file; its record is the
-development changelog.
+The latest release is **3.10.1**. See the [changelog](CHANGELOG.md) for
+user-facing changes since 3.0.0 and [Next](#next) for planned work.
 
-## Now: the macOS and Linux front follows updates (work package 22, open)
+## Now: the macOS and Linux front follows updates (work package 22)
 
-Being built on `wp/unix-front-refresh`, not merged. On macOS and Linux the front (the `alc` on
-`PATH`) used to stay the binary the first installation put there, so a fix to what the front
-does itself never reached an existing install. Now every activation on Unix - online `update`,
-`update --from`, the installer's `__install`, and finishing a pending activation - also
-replaces the front with a copy of the generation it activates, under `publish.lock`: only a
-front that hashes to what `front.json` records and is not a symbolic link, never with a
+Merged in pull request #93, for the release after 3.10.1. On macOS and Linux the front (the
+`alc` on `PATH`) used to stay the binary the first installation put there, so a fix to what
+the front does itself never reached an existing install. Now every activation on Unix - online
+`update`, `update --from`, the installer's `__install`, and finishing a pending activation -
+also replaces the front with a copy of the generation it activates, under `publish.lock`: only
+a front that hashes to what `front.json` records and is not a symbolic link, never with a
 generation older (by version) than the front; staged in the front's own directory (mode 0755,
 flushed, hashed), one rename over it, the directory flushed, then `front.json`. A refresh
 killed after staging leaves a stray `.alc-front-*` directory that the next refresh removes;
@@ -18,19 +18,20 @@ killed after the rename, `read_front`'s existing rule (the front is the active g
 copy under the old record) writes the record. A front that cannot be replaced leaves the
 activation standing, with one line saying so; the next activation tries again. Rollback
 leaves the front (the newest copy it has been). Ordinary commands are unchanged: they never
-read `front.json` or hash the front. Windows is unchanged. The Unix tests run only in CI.
+read `front.json` or hash the front. Windows is unchanged.
 
 What it leaves: the refresh is done by the code that makes the update, so `alc update` from
-3.5.0 or earlier *to* the release with this does not refresh the front; the update after it
+3.10.1 or earlier *to* the release with this does not refresh the front; the update after it
 does, and so does that release's installer. Asking the newly activated generation to refresh
 the front itself would close that gap. A front that is the resolved target of a symbolic link
 (a package manager's store) is the install's own front by the same rule the first install
-uses, and is replaced like any other; a read-only store fails softly. Nothing here has been
-run by hand on Linux or macOS.
+uses, and is replaced like any other; a read-only store fails softly.
 
-On `main` since 2026-12-08 (work package 21), not yet in a release: **a damaged active
-generation is repaired by `alc update`**, or by running the installer again, with no folder
-deleted by hand. Before, every command, `alc update`, `alc doctor` and the installer itself
+## Release notes for work packages 16 to 21
+
+Since 3.6.0 (work package 21, pull request #92), **`alc update` can repair a damaged
+active generation**. Running the installer again also repairs it. Neither requires deleting
+a folder by hand. Before, every command, `alc update`, `alc doctor` and the installer itself
 stopped at the damaged generation ("generation executable checksum mismatch", or "existing
 generation metadata does not match the payload" when its manifest named another version), and
 `doctor` said to delete the generation folder. Now a front whose active generation fails its
@@ -57,8 +58,8 @@ holds for development and standalone binaries pinned under the config's `runtime
 refused. Also: `agents::pi`'s tests read `PI_CODING_AGENT_DIR` through a pure `config_path` and
 a per-thread path, as `agents::kimi` does.
 
-**3.5.0** was released on 2026-12-08. It ships work packages 16 to 20 (pull requests #86, #87,
-#88, #90 and #91), described below until the next pass moves them out of this file.
+Work packages 16 to 20 shipped in **3.5.0** on 2026-12-08 (pull requests #86, #87,
+#88, #90 and #91).
 
 Released in 3.5.0 (work package 20): **two more tests that
 failed once each are steady**, neither for alc's sake. The screen watcher's idle test counted a
@@ -120,7 +121,7 @@ Operated in a headed Chrome as well as measured headless: an idle seen page made
 
 Released in 3.5.0 (work package 16):
 
-- **alc supports Codex CLI 0.171.0 or newer** (the owner's rule, 2026-12-07: follow Codex
+- **3.5.0 supported Codex CLI 0.171.0 or newer** (the owner's rule, 2026-12-07: follow Codex
   forward as it gains models, do not carry old releases; upgrading is `codex update`). The
   minimum is `agents::codex::MINIMUM_VERSION`; `alc doctor` marks an older Codex's row with a
   warning naming both versions and `codex update`, and changes nothing else. Launching is not
@@ -129,10 +130,9 @@ Released in 3.5.0 (work package 16):
 - **`zip` 8.6 → 9.7.3**, one source line (`ZipFile::name` now returns a `Result`). It superseded
   Dependabot's pull request #85.
 
-Raise the minimum, in the same pass, whenever alc starts to depend on something a newer Codex
-brings: a model in the shipped catalog that an older Codex cannot run, a screen layout the page
-reads, a flag alc passes. The declared client version alc tells chatgpt.com
-(`CODEX_CLIENT_VERSION_FLOOR`, 0.173.0) is a different number and need not move with it.
+The supported minimum rose to **0.177.3** in 3.6.0. Review it whenever alc depends on a new
+model, screen layout or flag. The client version alc reports to chatgpt.com has a separate
+floor (`CODEX_CLIENT_VERSION_FLOOR`), currently also 0.177.3.
 
 ## Before that: the 20x work
 

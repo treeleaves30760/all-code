@@ -12,6 +12,7 @@ mod launch;
 mod local_net;
 mod model_catalog;
 mod model_picker;
+mod network;
 mod ollama;
 mod openai_server;
 mod remote;

@@ -1,0 +1,309 @@
+# Changelog
+
+User-visible changes since 3.0.0, grouped by release. Dates follow the
+release commits.
+
+## [Unreleased]
+
+### Changed
+
+- On macOS and Linux, an update now also replaces the `alc` on your `PATH`
+  (the front). It used to stay the binary the first installation put there,
+  so a fix to what the front does itself (refusing commands for a damaged
+  install, and running `alc update` and `alc doctor` for it) never reached an
+  existing install. Every update made by this release or a later one (`alc
+  update`, `update --from`, or its installer) now puts a copy of the
+  generation it activates in the front's place: staged beside it, renamed over
+  it so a command already running is not disturbed, then recorded in
+  `.alc/front.json`. Only a front that is still the copy alc recorded is
+  replaced, never by an older version, and a symbolic link is left alone. If
+  the front cannot be replaced (a read-only folder, for example) the update
+  still completes and says so in one line; the next update tries again.
+  Updating *to* this release with `alc update` does not replace the front
+  yet, because the installed alc makes the update; the update after it does,
+  and so does running this release's installer. Windows already kept its front
+  current and is unchanged.
+
+## [3.10.1] - 2026-12-18
+
+One fix, for anyone who uses `alc remote tunnel`: a tunnel no longer keeps
+running after the alc that started it has been stopped. If you have ended
+`alc remote tunnel` with `kill`, from a service manager or by closing its
+session on an earlier release, check for a leftover `cloudflared` or
+`tailscale serve` process and stop it.
+
+### Fixed
+
+- A tunnel outlived the `alc remote tunnel` that started it. Ending alc with
+  `kill`, from a service manager, or by closing its session (SIGTERM or
+  SIGHUP) stopped alc at once and left `cloudflared` or `tailscale serve`
+  running with no parent: the hub stopped answering to the tunnel's hostname,
+  but the tunnel itself stayed up, pointed at the hub's port, with nothing
+  left to close it. alc now takes those signals as a request to close, the
+  way it takes Ctrl-C: it asks the tunnel program to stop, kills it if it is
+  still running 10 seconds later (and says so), releases the hostname and
+  exits 0.
+- When alc is ended in a way it cannot react to, the tunnel now ends with it
+  on Linux (alc killed with SIGKILL, or crashed) and on Windows (`taskkill
+  /F`, Task Manager). macOS has no way to arrange that: after `kill -9` on
+  alc there, stop the tunnel program yourself.
+
+## [3.10.0] - 2026-12-18
+
+For machines on a company network. alc can now trust the certificates your
+company installed on the machine, so it works behind a TLS-inspecting proxy
+without a certificate file to find and point at. And `alc remote tunnel` no
+longer reports a clean stop when the tunnel behind your link has died.
+
+### Added
+
+- `ALC_SYSTEM_CA=1` makes alc also trust the operating system's certificate
+  store: the Keychain on macOS, the Windows certificate store, the system
+  bundle on Linux. On a company machine the root certificate of a
+  TLS-inspecting proxy is usually installed there by device management, with
+  no PEM file to point `ALC_CA_BUNDLE` at. The store is added to alc's
+  built-in roots and to any bundle, it does not replace them. It is off by
+  default, because alc sends API keys and subscription tokens to model
+  providers, and trusting a store that device management can add to should be
+  a decision. `alc doctor` shows how many certificates were read. Two things
+  to know: if `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, certificates are read
+  from there, which on macOS and Windows means the platform store is not read
+  (`alc doctor` says so); and a hub or background host that is already
+  running keeps the store it first read, so restart it after the store
+  changes. An unknown-issuer error now names this setting.
+
+### Fixed
+
+- `alc remote tunnel` exited 0 and printed "tunnel closed" when `cloudflared`
+  or `tailscale serve` crashed or was killed, so a script or service manager
+  saw a clean stop while the link was dead. It now exits 0 only when you close
+  it with Ctrl-C (or Ctrl-Break on Windows). When the tunnel ends by itself,
+  alc says so with the program's exit status, releases the hostname and exits 1.
+- `alc remote tunnel cloudflare` printed a link and a QR code when
+  `cloudflared` had already exited before its connection was registered. It
+  now fails without printing a link. When `cloudflared` is still running but
+  has not confirmed the connection in time, alc prints the link and says it
+  may take a moment to work.
+- `alc remote url` and `alc remote qr` printed nothing and exited 0 when the
+  running hub's page token could not be read. They now name the runtime and
+  the command that makes a fresh token, and exit 1 when there is no link to
+  print. `alc hub status` and `alc sessions` show the page as unavailable,
+  with the same command, where they used to show no page line at all.
+
+## [3.9.1] - 2026-12-18
+
+A security update; alc's own code is unchanged. Earlier releases were built
+with dependencies that now have published advisories, one of them in the
+library that verifies TLS certificates, so update. A running hub or session
+keeps the alc that started it: restart them afterwards.
+
+### Security
+
+- alc is now built with patched releases of dependencies that have published
+  advisories. `rustls-webpki` 0.103.17 fixes certificate verification that
+  could accept a distrusted intermediate
+  ([RUSTSEC-2026-0382](https://rustsec.org/advisories/RUSTSEC-2026-0382)).
+  `serde_json` 1.0.157 fixes a stack overflow when parsing untrusted input and
+  two smaller faults, and `url` 2.5.9 fixes a stack overflow on nested `blob:`
+  URLs. `tokio` 1.54.2 and `rustix` 1.1.6 replace releases with unsound code.
+  Yanked releases of `serde`, `pin-project-lite` and `owned_ttf_parser` are
+  replaced. `quinn-proto` and `quinn-udp` are in the lock file through an
+  HTTP/3 feature alc does not build; they are updated so that a scanner
+  reading the lock file reports nothing.
+- Every pull request, and a weekly run, now scans the locked dependencies
+  against the RustSec advisory database with `cargo audit`. A vulnerability,
+  unsound code or a yanked release fails the run.
+- Release archives and `checksums.txt` now carry signed build provenance.
+  Check a download with
+  `gh attestation verify ARCHIVE --repo treeleaves30760/all-code`. `alc update`
+  and the installers do not check it. The release workflow's build jobs no
+  longer hold a token that can write to the repository.
+
+## [3.9.0] - 2026-12-18
+
+alc now works behind a company proxy and a private root CA. If your shell
+configures a proxy and `NO_PROXY` does not exempt loopback, update: earlier
+releases let an agent send its requests for the session's local bridge to
+that proxy.
+
+### Added
+
+- alc can trust a company CA bundle set with `ALC_CA_BUNDLE` or `SSL_CERT_FILE`.
+- The Network section of `alc doctor` shows the CA bundle, certificate count,
+  proxy hosts and ports, and loopback exclusions. Proxy credentials stay hidden.
+
+### Fixed
+
+- Updates, model lookups and `--metrics` forwarding now use the same proxy
+  settings as the bridge.
+
+### Security
+
+- Agents could send local bridge requests to the configured proxy over plain
+  HTTP, exposing prompts and the session's bridge credential and causing
+  sessions to fail. alc now always exempts loopback from proxying, including
+  in shared and `--mux` sessions and after Claude Code restarts a background
+  session.
+- Model lookups, quota checks and server probes no longer follow redirects
+  that could send account details or local requests to another server.
+
+## [3.8.1] - 2026-12-17
+
+A running hub or session keeps the behaviour of the alc that started it.
+After updating, restart hubs and sessions started by an older release.
+
+### Added
+
+- [Security overview](website/docs/security.md), [deployment guide](website/docs/administration.md)
+  and [compatibility reference](website/docs/compatibility.md) in English and Traditional Chinese (Taiwan).
+
+### Security
+
+- The session bridge now authenticates every request except `/healthz` with a
+  per-session secret. It checks `Host`, `Origin` and `Sec-Fetch-Site` to block
+  requests from web pages.
+- Release builds ignore `ALC_CODE_ASSIST_UPSTREAM`, so it can no longer
+  redirect agy's Code Assist requests and Google credentials.
+- A successful `alc remote token --rotate` immediately revokes the selected
+  hub's old control, operator and viewer tokens and disconnects open pages.
+  Sessions keep running. Stop the hub to cut attached terminal relays.
+- An invalid `max_permission` now selects `plan`, the strictest level.
+  Status, config and doctor show the invalid value and the fallback.
+- Each `alc confirm` grant works once for the specified session and level,
+  even if two requests arrive together. Upgrade and restart older hubs.
+- Mod installs save the disabled state before publishing files and roll back
+  on failure. Replacing a symlink requires `--force` and leaves its target alone.
+- Shared agents and tunnel programs no longer inherit remote token overrides.
+  Closing a tunnel releases only its own temporary hostname entry.
+
+### Fixed
+
+- Two `alc --codex pi` sessions can now run side by side without overwriting
+  each other's endpoint. When a session ends, alc restores Pi's previous
+  default provider and model if the session's provider is still the default.
+- Token rotation recovers from a stale control socket and rolls back failed
+  writes. It reports hub refusals and any tokens left unchanged. If the hub
+  is too old or unreachable, it keeps the control token and warns that old
+  links still work until restart.
+- `--config-dir` works even when alc cannot find the default directory.
+- `alc confirm` removes the session ID when it discards an expired request.
+- `alc remote off` explains that existing links still work. The agy provider
+  error now includes compatible APIs available through the bridge.
+
+## [3.8.0] - 2026-12-17
+
+### Added
+
+- With pairmux 1.12.0 or newer, the remote session list shows when a `--mux`
+  agent reports that it's working, waiting for approval at a prompt or idle.
+  Pairmux 1.10.x and 1.11.x still work without the indicator.
+
+### Fixed
+
+- The remote page finishes saving pending settings before applying a layout,
+  including edits made while a save is in progress.
+
+## [3.7.0] - 2026-12-12
+
+### Added
+
+- Native `alc codex` can use GPT-6.3 Astra's `persistent` effort. The picker
+  offers the efforts the selected model supports. Bridged turns use `max`
+  for `persistent`.
+
+## [3.6.0] - 2026-12-12
+
+### Changed
+
+- GPT-6.3 Astra became the starting Codex model. The supported Codex CLI
+  minimum moved to 0.177.3.
+
+### Fixed
+
+- Installing the same release or a newer one repairs a damaged active
+  generation. A pre-3.6 Unix entry point may still need the installer.
+
+## [3.5.0] - 2026-12-08
+
+### Changed
+
+- The hub pushes changes to the remote page's folder, so an idle page can
+  stop polling. Connections give back their slots before clients see them end.
+- `alc doctor` started warning about Codex CLI versions below the supported
+  minimum, then 0.171.0.
+
+## [3.4.0] - 2026-12-06
+
+### Changed
+
+- Added GPT-6.2 Sol and Astra to the Codex catalog, with Sol as the starting
+  model. GPT-5.6 Sol and Terra left the picker but remained available by name.
+
+## [3.3.0] - 2026-12-05
+
+### Changed
+
+- Faster Windows startup, cached usage calculations and parallel doctor checks.
+- The remote page receives session and model changes as they happen. The
+  Usage tab stops requesting data while hidden.
+
+### Fixed
+
+- Send on the remote page waits for the agent to receive pasted text before
+  pressing Enter.
+
+## [3.2.0] - 2026-12-02
+
+### Changed
+
+- Removed tmux support. `--mux` now runs each shared session on a private
+  pairmux server. `--tmux` is now only an alias for `--mux`. The installers
+  set up pairmux, and `--mux` requires pairmux 1.10.0 or newer.
+- Shared sessions with `--mux` mask known keys in the same output stream as
+  plain sessions.
+
+## [3.1.1] - 2026-12-02
+
+### Changed
+
+- Updated dependencies including clap, ureq, toml, flate2 and base64.
+  No intended change to launch behaviour.
+
+## [3.1.0] - 2026-12-01
+
+### Added
+
+- A bridged turn refused for quota can move to a configured fallback profile.
+- `alc remote tunnel` and QR codes make the remote page reachable from a phone.
+- The remote page adds **Confirm**, **Cancel** and **Interrupt** buttons on
+  small or touch screens, plus dictation in browsers that support it.
+
+### Fixed
+
+- The next alc command can restore Claude Code's default model after a
+  bridged session is killed.
+
+## [3.0.0] - 2026-11-28
+
+### Changed (breaking)
+
+- Removed the Antigravity bridge for agents other than `agy`. Only `agy` can
+  use its Google login. Other agents can delegate tasks to the CLI over
+  MCP with `alc mcp agy`.
+
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.10.1...HEAD
+[3.10.1]: https://github.com/treeleaves30760/all-code/compare/v3.10.0...v3.10.1
+[3.10.0]: https://github.com/treeleaves30760/all-code/compare/v3.9.1...v3.10.0
+[3.9.1]: https://github.com/treeleaves30760/all-code/compare/v3.9.0...v3.9.1
+[3.9.0]: https://github.com/treeleaves30760/all-code/compare/v3.8.1...v3.9.0
+[3.8.1]: https://github.com/treeleaves30760/all-code/compare/v3.8.0...v3.8.1
+[3.8.0]: https://github.com/treeleaves30760/all-code/compare/v3.7.0...v3.8.0
+[3.7.0]: https://github.com/treeleaves30760/all-code/compare/v3.6.0...v3.7.0
+[3.6.0]: https://github.com/treeleaves30760/all-code/compare/v3.5.0...v3.6.0
+[3.5.0]: https://github.com/treeleaves30760/all-code/compare/v3.4.0...v3.5.0
+[3.4.0]: https://github.com/treeleaves30760/all-code/compare/v3.3.0...v3.4.0
+[3.3.0]: https://github.com/treeleaves30760/all-code/compare/v3.2.0...v3.3.0
+[3.2.0]: https://github.com/treeleaves30760/all-code/compare/v3.1.1...v3.2.0
+[3.1.1]: https://github.com/treeleaves30760/all-code/compare/v3.1.0...v3.1.1
+[3.1.0]: https://github.com/treeleaves30760/all-code/compare/v3.0.0...v3.1.0
+[3.0.0]: https://github.com/treeleaves30760/all-code/compare/v2.10.0...v3.0.0

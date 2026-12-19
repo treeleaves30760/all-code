@@ -214,7 +214,7 @@ impl AuthManager {
     /// would send a value the issuer has already retired.
     pub(crate) async fn credentials(
         &self,
-        http: &reqwest::Client,
+        http: &crate::network::Http,
     ) -> Result<Credentials, BridgeError> {
         let mut cached = self.state.lock().await;
         let stored = match self.stored() {
@@ -276,7 +276,7 @@ impl AuthManager {
     /// one 401 into two.
     pub(crate) async fn force_refresh(
         &self,
-        http: &reqwest::Client,
+        http: &crate::network::Http,
         rejected: Option<&str>,
     ) -> Result<Credentials, BridgeError> {
         let mut cached = self.state.lock().await;
@@ -374,7 +374,7 @@ impl AuthManager {
     /// disk right now.
     async fn rotate(
         &self,
-        http: &reqwest::Client,
+        http: &crate::network::Http,
         current: &Credentials,
         cached: &mut Option<Credentials>,
     ) -> Result<Credentials, BridgeError> {
@@ -392,6 +392,7 @@ impl AuthManager {
             ("refresh_token", current.refresh_token.as_str()),
         ];
         let response = http
+            .client
             .post(&self.endpoint)
             .timeout(REFRESH_TIMEOUT)
             .form(&form)
@@ -402,8 +403,9 @@ impl AuthManager {
                     StatusCode::BAD_GATEWAY,
                     "api_error",
                     format!(
-                        "could not reach {} to refresh the Codex token: {error}",
-                        self.endpoint
+                        "could not reach {} to refresh the Codex token: {}",
+                        self.endpoint,
+                        http.describe(error)
                     ),
                 )
             })?;
@@ -985,7 +987,10 @@ mod tests {
         // Any request at all would fail against a port nothing is listening on.
         let manager = AuthManager::with_endpoint(path, "http://127.0.0.1:1/oauth/token".to_owned());
 
-        let credentials = manager.credentials(&reqwest::Client::new()).await.unwrap();
+        let credentials = manager
+            .credentials(&crate::network::Http::local())
+            .await
+            .unwrap();
         assert_eq!(credentials.access_token, token);
         assert_eq!(credentials.refresh_token, "stored-refresh");
         assert_eq!(credentials.account_id.as_deref(), Some("acct_file"));
@@ -1052,7 +1057,7 @@ mod tests {
         let manager = AuthManager::new(path.clone());
 
         let error = manager
-            .credentials(&reqwest::Client::new())
+            .credentials(&crate::network::Http::local())
             .await
             .expect_err("no file, no credentials");
         assert_eq!(error.status, StatusCode::UNAUTHORIZED);
@@ -1066,7 +1071,7 @@ mod tests {
         let path = write_auth_json(directory.path(), json!({ "refresh_token": "r" }));
 
         let error = AuthManager::new(path)
-            .credentials(&reqwest::Client::new())
+            .credentials(&crate::network::Http::local())
             .await
             .expect_err("tokens without an access token are no credentials");
         assert!(
@@ -1086,7 +1091,7 @@ mod tests {
         );
 
         let error = AuthManager::new(path)
-            .credentials(&reqwest::Client::new())
+            .credentials(&crate::network::Http::local())
             .await
             .expect_err("an expired token cannot be rotated without a refresh token");
         assert!(
@@ -1122,7 +1127,10 @@ mod tests {
         );
         let manager = AuthManager::with_endpoint(path.clone(), issuer.endpoint.clone());
 
-        let credentials = manager.credentials(&reqwest::Client::new()).await.unwrap();
+        let credentials = manager
+            .credentials(&crate::network::Http::local())
+            .await
+            .unwrap();
         assert_eq!(credentials.access_token, rotated);
         assert_eq!(credentials.refresh_token, "rotated-refresh");
         assert_eq!(credentials.account_id.as_deref(), Some("acct_rotated"));
@@ -1167,7 +1175,7 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         AuthManager::with_endpoint(path.clone(), issuer.endpoint.clone())
-            .credentials(&reqwest::Client::new())
+            .credentials(&crate::network::Http::local())
             .await
             .unwrap();
 
@@ -1191,7 +1199,7 @@ mod tests {
             json!({ "access_token": access_token(-60), "refresh_token": "stored-refresh" }),
         );
         let manager = AuthManager::with_endpoint(path, issuer.endpoint.clone());
-        let http = reqwest::Client::new();
+        let http = crate::network::Http::local();
 
         let (first, second) = tokio::join!(manager.credentials(&http), manager.credentials(&http));
 
@@ -1220,7 +1228,7 @@ mod tests {
             .build()
             .unwrap();
         runtime
-            .block_on(auth.credentials(&reqwest::Client::new()))
+            .block_on(auth.credentials(&crate::network::Http::local()))
             .unwrap();
     }
 
@@ -1311,7 +1319,7 @@ mod tests {
         let alias = path.clone();
         let first = AuthManager::with_endpoint(path.clone(), issuer.endpoint.clone());
         let second = AuthManager::with_endpoint(alias.clone(), issuer.endpoint.clone());
-        let http = reqwest::Client::new();
+        let http = crate::network::Http::local();
         // With a blocking lock on this current-thread runtime, the second
         // future would prevent the first issuer exchange from ever finishing.
         let (one, two) = tokio::time::timeout(Duration::from_secs(5), async {
@@ -1344,7 +1352,7 @@ mod tests {
         );
 
         let error = AuthManager::with_endpoint(path.clone(), issuer.endpoint.clone())
-            .credentials(&reqwest::Client::new())
+            .credentials(&crate::network::Http::local())
             .await
             .expect_err("a refused refresh is not a credential");
         assert_eq!(error.status, StatusCode::UNAUTHORIZED);
@@ -1365,7 +1373,10 @@ mod tests {
         let manager = AuthManager::with_endpoint(path, issuer.endpoint.clone());
 
         let credentials = manager
-            .force_refresh(&reqwest::Client::new(), Some("the-token-upstream-refused"))
+            .force_refresh(
+                &crate::network::Http::local(),
+                Some("the-token-upstream-refused"),
+            )
             .await
             .unwrap();
 
@@ -1388,7 +1399,7 @@ mod tests {
             json!({ "access_token": access_token(-60), "refresh_token": "stored-refresh" }),
         );
         let manager = AuthManager::with_endpoint(path, issuer.endpoint.clone());
-        let http = reqwest::Client::new();
+        let http = crate::network::Http::local();
 
         assert_eq!(
             manager.credentials(&http).await.unwrap().access_token,

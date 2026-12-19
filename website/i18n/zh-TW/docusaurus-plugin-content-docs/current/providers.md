@@ -47,7 +47,8 @@ Chat Completions 或只有 Anthropic 的 provider，以及 agy 接任何有 API 
 | `openai-chat` 或 `dual` | Chat Completions（`…/chat/completions`） |
 | 只有 `anthropic-messages` | Anthropic Messages（`…/v1/messages`） |
 
-橋接用 profile 的金鑰簽署請求，金鑰不會交給 agent；provider 若點名拒絕某個欄位
+agent 使用 [session 專屬金鑰](./security.md#個別-session-的轉接器)連到橋接程式，
+橋接程式再用 profile 的金鑰簽署送往上游的請求。provider 若點名拒絕某個欄位
 （例如推理模型上的 `max_tokens`），橋接會拿掉它再試一次。工具呼叫與結果以工具
 呼叫的形式往返；provider 串流回來的推理會顯示出來，但不會重送。走這條路的
 Claude Code，每個模型別名都對應到 profile 的模型，它的[背景
@@ -171,7 +172,7 @@ claude mcp add agy -- alc mcp agy
 | `prompt` | 必填。完整、能獨立成立的任務：agy 看不到呼叫端的對話內容。 |
 | `mode` | `plan`、`accept-edits` 或 `auto`。`plan` 只讀取與規劃、不改檔案。省略時用 agy 自己的預設，會修改檔案。 |
 | `model` | `agy models` 列出的 agy 模型 id，例如 `gemini-3.8-flash-low`。省略時用 antigravity profile 的模型；只寫家族 id 時，會依強度換成對應的 wire id。 |
-| `effort` | `low`、`medium`、`high`、`xhigh` 或 `max`。省略時用 antigravity profile 的；`ultra` 以 `max` 執行。 |
+| `effort` | `low`、`medium`、`high`、`xhigh` 或 `max`。省略時用 antigravity profile 的；`ultra` 與 `persistent` 以 `max` 執行。 |
 | `conversation_id` | 接續先前的 agy 對話（以 `agy --conversation` 傳入）。 |
 
 多個呼叫可以同時執行。進度通知會回報 agy 的每一步（`agy: write_file`），
@@ -187,8 +188,8 @@ settings.json」。alc 從不傳入 `--dangerously-skip-permissions`。
 ### agy 用 Codex 登入
 
 `alc --codex agy` 會把 agy 的 `CLOUD_CODE_URL` 指向 alc 的橋接，橋接會把 Codex
-模型加進 agy 的選單，並把 agy 自己的流量原封不動轉給 Google，帶的是 agy 自己送出
-的 token（見[在 Codex 登入上](./agents.md#在-codex-登入上)）。
+模型加進 agy 的選單。alc 將 agy 自己的請求轉送給 Google 前，會移除網址路徑中的
+session 金鑰和 `Referer` 標頭，保留 agy 的 Google 驗證標頭（見[在 Codex 登入上](./agents.md#在-codex-登入上)）。
 
 :::caution
 

@@ -20,9 +20,8 @@
 //! exact `Host` match including the port - the DNS-rebinding defence a
 //! localhost server needs - and a required `Origin` on the WebSocket
 //! upgrade. Reaching a session from a phone is a step the user takes on
-//! purpose. A LAN bind needs the setting turned on *and* the flag passed;
-//! anything beyond the LAN is a tunnel the user runs themselves, so alc
-//! never has to be the thing exposed to the internet.
+//! purpose. Either the LAN setting or --bind-lan opens a new hub to the
+//! network. A running hub keeps its original bind.
 //!
 //! alc also reads no configuration from the working repository. That gives
 //! "a checked-in file can never enable sharing" as a property of the code
@@ -74,9 +73,11 @@ use crate::config::Store;
 use crate::launch::LaunchSpec;
 use crate::remote::permission::EscalationGate;
 use crate::remote::settings::RemoteSettings;
+use crate::runtime::RuntimeScope;
 
 // Re-exported for the configuration TUI, which edits these directly.
 pub(crate) use crate::remote::caps::SafetyRung;
+pub(crate) use crate::remote::request::constant_time_eq;
 pub(crate) use crate::remote::settings::{Bind as RemoteBind, RemoteSettings as Settings};
 // The background bridge keeps its token and port in the same 0700 run
 // directory, minted the same way. `Secrets` is also this module's own.
@@ -245,7 +246,9 @@ pub fn share(
     // that was already running keeps its own bind, and printing a LAN link
     // (and a QR code for it) to a loopback-only hub would hand the phone a
     // link that cannot connect.
-    let url = server::page_url(hub.port, &secrets.operator, hub.lan);
+    let operator =
+        Secrets::read_operator_at(&Secrets::run_dir(&store.dir), crate::runtime::scope())?;
+    let url = server::page_url(hub.port, &operator, hub.lan);
     println!("alc session {session_id} ({name})");
     println!("  open  {url}");
     println!(
@@ -279,10 +282,7 @@ pub fn share(
         // pairmux's prefix, and its server reads no configuration of the
         // user's that could change it.
         Some(found) => {
-            println!(
-                "  keys  ctrl-b then d detaches ({}); the session keeps running",
-                found.label()
-            );
+            println!("{}", mux_keys(found));
             // The one thing about `--mux` a user has to be told, because it
             // is not what a terminal usually promises: an open page sets the
             // size until this terminal acts on it again. A terminal showing
@@ -299,11 +299,25 @@ pub fn share(
 
     attach(
         &Secrets::run_dir(&store.dir),
-        &secrets.ctl,
+        crate::runtime::scope(),
         &session_id,
         cols,
         rows,
         Arrival::Launch,
+    )
+}
+
+/// The local client runs with `--quiet`. Whether `Ctrl-b` then `?` brings up
+/// help depends on that client's version, which can differ from the hub's.
+fn mux_keys(found: &mux::Found) -> String {
+    let help = if found.version >= mux::AGENT_STATE_VERSION {
+        ", ctrl-b then ? lists the keys"
+    } else {
+        ""
+    };
+    format!(
+        "  keys  ctrl-b then d detaches{help} ({}); the session keeps running",
+        found.label()
     )
 }
 
@@ -333,7 +347,7 @@ pub(crate) enum Arrival {
 /// without somebody having just acted.
 pub(crate) fn attach(
     run_dir: &Path,
-    ctl_secret: &str,
+    scope: &RuntimeScope,
     session_id: &str,
     cols: u16,
     rows: u16,
@@ -343,13 +357,14 @@ pub(crate) fn attach(
     // this terminal becomes a second, independent pairmux client, so it runs
     // one rather than reading the mirror's bytes - which also keeps it off
     // the scrubbed stream it would otherwise be one more reader of.
-    if let Some(card) = card_for(run_dir, ctl_secret, session_id)
+    if let Some(card) = card_for(run_dir, scope, session_id)
         && let Some(host) = card.mux
     {
-        return attach_mux(run_dir, ctl_secret, session_id, &host, arrival);
+        return attach_mux(run_dir, scope, session_id, &host, arrival);
     }
 
-    let stream = hub::attach_stream_at(run_dir, ctl_secret, session_id, cols, rows)?;
+    let secret = Secrets::read_ctl_at(run_dir, scope)?;
+    let stream = hub::attach_stream_at(run_dir, &secret, session_id, cols, rows)?;
     let terminal = local::TerminalGuard::acquire()?;
 
     let detached = Arc::new(AtomicBool::new(false));
@@ -374,22 +389,10 @@ pub(crate) fn attach(
         },
     );
 
-    let owner_run_dir = run_dir.to_owned();
-    let resize_secret = ctl_secret.to_owned();
-    let id = session_id.to_owned();
-    local::watch_resize(Arc::clone(&finished), move |cols, rows| {
-        // The relay's owner is captured explicitly; this thread must not look
-        // up whichever runtime the managing executable happens to belong to.
-        let _ = ctl::request_at(
-            &owner_run_dir,
-            &resize_secret,
-            &ctl::CtlRequest::Resize {
-                id: id.clone(),
-                cols,
-                rows,
-            },
-        );
-    });
+    local::watch_resize(
+        Arc::clone(&finished),
+        resize_for(run_dir, scope, session_id),
+    );
 
     // This thread owns the terminal until the session ends or the user
     // detaches, which is what keeps the process alive.
@@ -407,16 +410,32 @@ pub(crate) fn attach(
     }
 
     // The relay ended because the agent did. Ask what it exited with.
-    let code = match ctl::request_at(run_dir, ctl_secret, &ctl::CtlRequest::List) {
-        Ok(ctl::CtlReply::Sessions { sessions }) => sessions
-            .iter()
-            .find(|card| card.id == session_id)
-            .and_then(|card| card.exit.as_ref())
-            .map(exit_code)
-            .unwrap_or(0),
-        _ => 0,
-    };
-    Ok(code)
+    Ok(card_for(run_dir, scope, session_id)
+        .and_then(|card| card.exit)
+        .as_ref()
+        .map(exit_code)
+        .unwrap_or(0))
+}
+
+/// A terminal may outlive a rotation. Keep its owner, not a copy of the
+/// credential that happened to work at attach time.
+fn resize_for(run_dir: &Path, scope: &RuntimeScope, session_id: &str) -> impl Fn(u16, u16) + use<> {
+    let run_dir = run_dir.to_owned();
+    let scope = scope.clone();
+    let id = session_id.to_owned();
+    move |cols, rows| {
+        if let Ok(secret) = Secrets::read_ctl_at(&run_dir, &scope) {
+            let _ = ctl::request_at(
+                &run_dir,
+                &secret,
+                &ctl::CtlRequest::Resize {
+                    id: id.clone(),
+                    cols,
+                    rows,
+                },
+            );
+        }
+    }
 }
 
 /// Puts this terminal on a `--mux` session the hub owns, as a pairmux client
@@ -446,7 +465,7 @@ pub(crate) fn attach(
 /// exits 0 for a detach and for the agent ending alike.
 fn attach_mux(
     run_dir: &Path,
-    ctl_secret: &str,
+    scope: &RuntimeScope,
     session_id: &str,
     host: &mux::Mux,
     arrival: Arrival,
@@ -473,22 +492,7 @@ fn attach_mux(
     );
     // The resize lands on the mirror over the control socket, so it is a
     // request like the relay's, captured with this session's own runtime.
-    let state_size = {
-        let run_dir = run_dir.to_owned();
-        let ctl_secret = ctl_secret.to_owned();
-        let id = session_id.to_owned();
-        move |cols: u16, rows: u16| {
-            let _ = ctl::request_at(
-                &run_dir,
-                &ctl_secret,
-                &ctl::CtlRequest::Resize {
-                    id: id.clone(),
-                    cols,
-                    rows,
-                },
-            );
-        }
-    };
+    let state_size = resize_for(run_dir, scope, session_id);
     if arrival == Arrival::Reattach {
         let (cols, rows) = local::size();
         state_size(cols, rows);
@@ -528,7 +532,7 @@ fn attach_mux(
     // hub has caught up.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
-        match card_for(run_dir, ctl_secret, session_id) {
+        match card_for(run_dir, scope, session_id) {
             Some(card) if card.exit.is_some() => {
                 return Ok(card.exit.as_ref().map(exit_code).unwrap_or(0));
             }
@@ -546,8 +550,9 @@ fn attach_mux(
 /// question they have a sensible answer for either way - "is this a `--mux`
 /// session" and "did the agent exit" - and a hub that has gone away between
 /// the attach and this call should not turn a clean detach into a failure.
-fn card_for(run_dir: &Path, ctl_secret: &str, session_id: &str) -> Option<wire::SessionCard> {
-    list_at(run_dir, ctl_secret)
+fn card_for(run_dir: &Path, scope: &RuntimeScope, session_id: &str) -> Option<wire::SessionCard> {
+    let secret = Secrets::read_ctl_at(run_dir, scope).ok()?;
+    list_at(run_dir, &secret)
         .ok()?
         .into_iter()
         .find(|card| card.id == session_id)
@@ -630,7 +635,7 @@ pub fn run_command(store: &Store, command: RemoteCommand) -> Result<u8> {
             println!();
             println!("bind:           {}", settings.bind);
             let hosts = if settings.allowed_hosts.is_empty() {
-                "(loopback only)".to_owned()
+                "(no additional names)".to_owned()
             } else {
                 settings.allowed_hosts.join(", ")
             };
@@ -644,8 +649,8 @@ pub fn run_command(store: &Store, command: RemoteCommand) -> Result<u8> {
                 }
             );
             println!(
-                "ceiling:        {} (looser needs `alc confirm` at this terminal)",
-                settings.max_permission
+                "ceiling:        {} (higher mode requests need `alc confirm`)",
+                settings.ceiling_label()
             );
             println!(
                 "settings:       {}",
@@ -665,11 +670,16 @@ pub fn run_command(store: &Store, command: RemoteCommand) -> Result<u8> {
             settings.enabled = matches!(command, RemoteCommand::Enable);
             settings.save(&store.dir)?;
             println!("remote control: {}", on_off(settings.enabled));
+            if !settings.enabled {
+                println!(
+                    "new shares and tunnels are off. Running hubs and existing links still work."
+                );
+            }
             Ok(0)
         }
         RemoteCommand::AllowHost { host } => {
             let settings = RemoteSettings::allow_host(&store.dir, &host)?;
-            println!("now answering to: {}", settings.allowed_hosts.join(", "));
+            println!("saved allowed hosts: {}", settings.allowed_hosts.join(", "));
             // No hub, or none that can be found, is the common case here:
             // the name is saved and the next hub starts with it.
             for owner in owners(store).unwrap_or_default() {
@@ -695,13 +705,20 @@ pub fn run_command(store: &Store, command: RemoteCommand) -> Result<u8> {
             Ok(0)
         }
         RemoteCommand::Url => {
-            for url in page_urls(store)? {
+            let urls = page_urls(store)?;
+            if urls.is_empty() {
+                return Ok(1);
+            }
+            for url in urls {
                 println!("{url}");
             }
             Ok(0)
         }
         RemoteCommand::Qr => {
             let urls = page_urls(store)?;
+            if urls.is_empty() {
+                return Ok(1);
+            }
             let terminal = qr::Terminal::detect();
             // One explanation for all the loopback links, not one per link.
             let mut loopback = false;
@@ -748,28 +765,119 @@ pub fn run_command(store: &Store, command: RemoteCommand) -> Result<u8> {
             Ok(0)
         }
         RemoteCommand::Web(command) => run_web(store, command),
-        RemoteCommand::RotateTokens => {
-            Secrets::rotate(&store.dir)?;
-            println!("rotated the remote-control tokens; existing links no longer work");
-            Ok(0)
-        }
+        RemoteCommand::RotateTokens => rotate_tokens(&store.dir, ctl::connect, ctl::request_at),
     }
+}
+
+/// Rotation targets only the selected runtime. Discovery for listings skips
+/// unresponsive hubs, which would be unsafe to interpret as "no hub" here.
+fn rotate_tokens(
+    config_dir: &Path,
+    connect: impl FnOnce(&Path) -> Result<ctl::CtlStream>,
+    request: impl Fn(&Path, &str, &ctl::CtlRequest) -> Result<ctl::CtlReply>,
+) -> Result<u8> {
+    use crate::file_lock::{FileLock, LockTimeout};
+    use ctl::{CtlReply, CtlRequest};
+
+    Secrets::require_file_tokens()?;
+    let scope = crate::runtime::scope();
+    let dir = Secrets::run_dir(config_dir);
+    if !dir.try_exists()? {
+        settings::ensure_run_dir(config_dir)?;
+    }
+    let _rotating = settings::lock_rotation(&dir)?;
+    let owner =
+        match FileLock::acquire_timeout(&dir.join("hub.owner.lock"), std::time::Duration::ZERO) {
+            Ok(lock) => Some(lock),
+            Err(error) if error.is::<LockTimeout>() => None,
+            Err(error) => return Err(error),
+        };
+    let record = ctl::read_hub_record(config_dir)
+        .context("could not check the hub. Treat the old tokens as valid until the hub restarts")?;
+    // Older hubs may not take the owner lock. Treat even an unreadable
+    // record as a possible owner unless we can prove it has exited.
+    let absent = owner.is_some()
+        && match &record {
+            Some(record) => matches!(ctl::hub_worker(record.process()), crate::wait::Worker::Gone),
+            None if ctl::hub_record_path(config_dir).try_exists()? => false,
+            None if !ctl::socket_path(config_dir).try_exists()? => true,
+            // Unix socket files can survive a crash. Connection refusal proves
+            // the listener is gone. A permissions error proves nothing.
+            None => connect(config_dir).is_err_and(|error| {
+                error.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                    matches!(
+                        io.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                    )
+                })
+            }),
+        };
+    if absent {
+        Secrets::rotate(config_dir)?;
+        println!("rotated the stored control, operator and viewer tokens for runtime {scope}");
+        return Ok(0);
+    }
+
+    let secret = Secrets::read_ctl_at(&dir, scope);
+    if let (Ok(secret), Some(record)) = (&secret, &record)
+        && let Ok(CtlReply::Hello {
+            instance,
+            generation,
+            protocol,
+            capabilities,
+            ..
+        }) = request(&dir, secret, &CtlRequest::Hello)
+        && instance == record.instance
+        && hub::hello_matches_scope(scope, generation.as_deref(), protocol, &capabilities)
+        && capabilities
+            .iter()
+            .any(|cap| cap == ctl::ROTATE_TOKENS_CAPABILITY)
+    {
+        // A lost acknowledgement could mean the hub already rotated. Never
+        // overwrite its new credentials with a second set in that case.
+        let reason = match request(&dir, secret, &CtlRequest::RotateTokens) {
+            Ok(CtlReply::Ok) => {
+                println!(
+                    "rotated the control, operator and viewer tokens for runtime {scope}. The running hub now refuses the old tokens and links"
+                );
+                return Ok(0);
+            }
+            Ok(CtlReply::Error { message }) => message,
+            // request_at also returns hub refusals as ordinary errors.
+            Err(error) => format!("{error:#}"),
+            Ok(_) => "unexpected rotation reply".to_owned(),
+        };
+        bail!("{reason}. Treat the old tokens as valid until the hub restarts");
+    }
+
+    settings::restricted_dir(&dir)?;
+    Secrets::rotate_pages(&dir).context(
+        "failed to replace the page tokens. Treat the old tokens as valid until the hub restarts",
+    )?;
+    bail!(
+        "could not update the running hub in runtime {scope}. Only the operator and viewer token files \
+         were rotated. Old page tokens and links stay valid until the hub restarts. The control token \
+         was kept so you can stop the hub. After its sessions finish, run `alc --runtime {scope} hub stop`, \
+         then rotate again with that runtime's executable"
+    )
 }
 
 /// The local half of the escalation gate.
 ///
-/// Requires a controlling terminal, so a ticket cannot be redeemed by the
-/// agent itself piping a command into a shell - which is the whole point:
-/// the confirmation has to come from a person at this machine, not from
-/// whoever holds the link, and not from the model.
+/// Requires terminal input. As with any terminal check, a PTY qualifies.
 pub fn confirm(store: &Store, ticket: &str) -> Result<u8> {
     if !std::io::stdin().is_terminal() {
         bail!("`alc confirm` has to be run at a terminal on this machine; that is what it is for");
     }
     let gate = EscalationGate::new(&store.dir)?;
-    let rung = gate.grant(ticket)?;
-    println!("granted: {rung}");
-    println!("the page can apply it once, within the next minute.");
+    let (rung, session) = gate.grant(ticket)?;
+    if let Some(id) = session {
+        println!("granted: {rung} for {id}");
+        println!("the page can apply it once, within the next minute.");
+    } else {
+        eprintln!("warning: this older hub cannot enforce session binding or atomic single use");
+        println!("granted: {rung}");
+    }
     Ok(0)
 }
 
@@ -815,7 +923,8 @@ pub fn run_hub(store: &Store, command: HubCommand) -> Result<u8> {
             let secrets = Secrets::load_or_create(&store.dir)?;
             let record = hub::spawn_or_join(&store.dir, &secrets, bind_lan)?;
             println!(
-                "hub running on 127.0.0.1:{} (pid {}, runtime {})",
+                "hub running on {}:{} (pid {}, runtime {})",
+                if record.lan { "0.0.0.0" } else { "127.0.0.1" },
                 record.port,
                 record.pid,
                 crate::runtime::scope()
@@ -847,14 +956,23 @@ pub fn run_hub(store: &Store, command: HubCommand) -> Result<u8> {
                 }
                 return Ok(1);
             }
-            for owner in owners {
+            let settings = RemoteSettings::load(&store.dir)?;
+            for owner in &owners {
                 println!("runtime:  {}", owner.scope);
                 println!(
                     "hub:      running (pid {}, alc {})",
                     owner.record.pid, owner.record.alc
                 );
-                for url in owner.page_urls(&RemoteSettings::load(&store.dir)?) {
-                    println!("page:     {url}");
+                let urls = owner.page_urls(&settings);
+                if urls.is_empty() {
+                    println!(
+                        "page:     unavailable ({})",
+                        unreadable_token_message(&owner.scope)
+                    );
+                } else {
+                    for url in urls {
+                        println!("page:     {url}");
+                    }
                 }
                 println!("sessions: {}", list_at(&owner.run_dir, &owner.ctl)?.len());
             }
@@ -875,8 +993,17 @@ pub fn run_hub(store: &Store, command: HubCommand) -> Result<u8> {
             }
             let settings = RemoteSettings::load(&store.dir)?;
             for owner in &owners {
-                for url in owner.page_urls(&settings) {
-                    println!("page [{}] {url}", owner.scope);
+                let urls = owner.page_urls(&settings);
+                if urls.is_empty() {
+                    println!(
+                        "page [{}] unavailable ({})",
+                        owner.scope,
+                        unreadable_token_message(&owner.scope)
+                    );
+                } else {
+                    for url in urls {
+                        println!("page [{}] {url}", owner.scope);
+                    }
                 }
             }
             println!();
@@ -896,7 +1023,7 @@ pub fn run_hub(store: &Store, command: HubCommand) -> Result<u8> {
             let (cols, rows) = local::size();
             attach(
                 &owner.run_dir,
-                &owner.ctl,
+                &owner.scope,
                 &id,
                 cols,
                 rows,
@@ -1103,9 +1230,10 @@ fn owned_sessions(owners: &[Owner]) -> Result<Vec<OwnedSession>> {
 }
 
 /// One row of `alc hub sessions`. The format is a script-facing contract kept
-/// exactly as it always was: whitespace-separated columns with the bare rung
-/// (or `-`). How much is known about the mode is in `--json`
-/// (`permission.confidence`), not in this table.
+/// exactly as it always was: whitespace-separated columns with the process
+/// state (`running` or `exited`) and the bare rung (or `-`). The agent's
+/// activity and how much is known about the mode (`permission.confidence`)
+/// are in `--json` only.
 fn session_row(session: &OwnedSession) -> String {
     let card = &session.card;
     let state = match card.state {
@@ -1134,6 +1262,36 @@ fn list_at(run_dir: &Path, ctl_secret: &str) -> Result<Vec<wire::SessionCard>> {
     }
 }
 
+struct CollectedPages {
+    urls: Vec<String>,
+    unreadable: Vec<RuntimeScope>,
+}
+
+/// Splits running hubs into the links that can be shown and the runtimes whose
+/// operator token could not be read, so callers never mistake an unreadable
+/// token for "no links".
+fn collect_page_urls(owners: &[Owner], settings: &RemoteSettings) -> CollectedPages {
+    let mut urls = Vec::new();
+    let mut unreadable = Vec::new();
+    for owner in owners {
+        if owner.operator.is_none() {
+            unreadable.push(owner.scope.clone());
+        } else {
+            urls.extend(owner.page_urls(settings));
+        }
+    }
+    CollectedPages { urls, unreadable }
+}
+
+/// One wording for a running hub whose page token cannot be read, shared by
+/// `remote url`, `remote qr`, `remote tunnel`, `hub status` and `sessions` so
+/// they cannot drift.
+fn unreadable_token_message(scope: &RuntimeScope) -> String {
+    format!(
+        "could not read the page token for runtime {scope}; `alc --runtime {scope} remote token --rotate` makes a fresh one"
+    )
+}
+
 /// Each page is paired with the token of its real owner.
 pub(crate) fn page_urls(store: &Store) -> Result<Vec<String>> {
     let owners = owners(store)?;
@@ -1141,10 +1299,11 @@ pub(crate) fn page_urls(store: &Store) -> Result<Vec<String>> {
         bail!("no hub is running; start one with `alc <agent> --share`");
     }
     let settings = RemoteSettings::load(&store.dir)?;
-    Ok(owners
-        .iter()
-        .flat_map(|owner| owner.page_urls(&settings))
-        .collect())
+    let collected = collect_page_urls(&owners, &settings);
+    for scope in &collected.unreadable {
+        eprintln!("{}", unreadable_token_message(scope));
+    }
+    Ok(collected.urls)
 }
 
 /// `alc remote tunnel`: finds the hub, makes sure it can take a new name
@@ -1161,8 +1320,8 @@ fn open_tunnel(store: &Store, provider: TunnelProvider) -> Result<u8> {
     let mut found = owners(store)?;
     if found.is_empty() {
         // A tunnel to nothing is useless, and starting the hub here is what
-        // `alc <agent> --share` would do anyway. Loopback, whatever the
-        // settings say: the tunnel is how this one is reached.
+        // `alc <agent> --share` would do anyway. No extra LAN request:
+        // a configured LAN bind still applies.
         let secrets = Secrets::load_or_create(&store.dir)?;
         hub::spawn_or_join(&store.dir, &secrets, false)?;
         found = owners(store)?;
@@ -1192,10 +1351,7 @@ fn open_tunnel(store: &Store, provider: TunnelProvider) -> Result<u8> {
         );
     }
     let Some(operator) = owner.operator.clone() else {
-        bail!(
-            "could not read the page token for runtime {}; `alc remote token --rotate` makes a fresh one",
-            owner.scope
-        );
+        bail!("{}", unreadable_token_message(&owner.scope));
     };
     tunnel::run(
         provider,
@@ -1492,12 +1648,12 @@ fn ensure_mod(folder: &web::WebDir, id: &str) -> Result<()> {
 
 /// What `alc doctor` should say about remote control.
 ///
-/// Rows, not verdicts, for everything except two genuine problems: a user
+/// Rows, not verdicts, except for genuine problems: a user
 /// who never turns this on must not start seeing a failing doctor because
 /// the feature exists.
 pub struct RemoteReport {
     pub rows: Vec<(&'static str, String)>,
-    /// `(subject, problem, fix)` for the two conditions that are actually
+    /// `(subject, problem, fix)` for conditions that are actually
     /// wrong rather than merely worth knowing.
     pub issues: Vec<(&'static str, String, String)>,
 }
@@ -1534,7 +1690,15 @@ pub fn report(store: &Store) -> RemoteReport {
     if !settings.allowed_hosts.is_empty() {
         rows.push(("also answers to", settings.allowed_hosts.join(", ")));
     }
-    rows.push(("ceiling", settings.max_permission.clone()));
+    rows.push(("ceiling", settings.ceiling_label()));
+    if settings.max_permission.parse::<SafetyRung>().is_err() {
+        issues.push((
+            "remote.toml",
+            format!("permission ceiling: {}", settings.ceiling_label()),
+            "set max_permission to plan, ask, auto-edit, auto or full and restart the hub"
+                .to_owned(),
+        ));
+    }
     // A row, never an issue. `--mux` is opt-in, so a user who never types it
     // must not start seeing a failing `alc doctor` because the feature exists
     // - the same rule the agent binaries and the local models follow.
@@ -1647,6 +1811,185 @@ mod tests {
     use crate::remote::caps::{Confidence, SafetyRung};
     use crate::remote::permission::PermState;
 
+    #[test]
+    fn rotation_sweeps_only_direct_staging_directories() {
+        let _lock = settings::tests::lock();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = settings::ensure_run_dir(temp.path()).unwrap();
+        let stale = tempfile::Builder::new()
+            .prefix(".rotate-")
+            .tempdir_in(&dir)
+            .unwrap()
+            .keep();
+        fs::write(stale.join("operator.old"), "old").unwrap();
+        fs::write(stale.join("viewer.token"), "new").unwrap();
+        let keep = [
+            "other/.rotate-aB1cD2",
+            ".rotate-",
+            ".rotate-archive",
+            ".rotate-aB1cD2.saved",
+            "other.rotate-aB1cD2",
+        ];
+        for name in keep {
+            fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        fs::write(dir.join(".rotate-fIle01"), "ordinary file").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(dir.join("other"), dir.join(".rotate-LiNk01")).unwrap();
+            symlink(dir.join("other"), stale.join("nested")).unwrap();
+        }
+
+        rotate_tokens(temp.path(), ctl::connect, ctl::request_at).unwrap();
+        assert!(!stale.exists());
+        for name in keep {
+            assert!(dir.join(name).is_dir(), "{name}");
+        }
+        assert!(dir.join(".rotate-fIle01").is_file());
+        #[cfg(unix)]
+        assert!(dir.join(".rotate-LiNk01").is_symlink());
+    }
+
+    #[test]
+    fn a_refused_socket_is_stale_only_with_a_free_owner_lock() {
+        use std::io::{Error, ErrorKind};
+        let _lock = settings::tests::lock();
+        for (busy, kind) in [
+            (false, ErrorKind::ConnectionRefused),
+            (false, ErrorKind::PermissionDenied),
+            (true, ErrorKind::ConnectionRefused),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let old = Secrets::load_or_create(temp.path()).unwrap();
+            let dir = Secrets::run_dir(temp.path());
+            fs::write(ctl::socket_path(temp.path()), []).unwrap();
+            let _owner = busy
+                .then(|| crate::file_lock::FileLock::acquire(&dir.join("hub.owner.lock")).unwrap());
+            let rotate = rotate_tokens(
+                temp.path(),
+                |_| {
+                    assert!(!busy);
+                    Err(Error::from(kind)).context("could not connect")
+                },
+                |_, _, _| panic!("no record to authenticate"),
+            );
+            let new = Secrets::load_or_create(temp.path()).unwrap();
+            if busy || kind == ErrorKind::PermissionDenied {
+                assert!(
+                    rotate
+                        .unwrap_err()
+                        .to_string()
+                        .contains("until the hub restarts")
+                );
+                assert_eq!(old.ctl, new.ctl);
+            } else {
+                assert_eq!(rotate.unwrap(), 0);
+                assert_ne!(old.ctl, new.ctl);
+                assert_ne!(old.operator, new.operator);
+                assert_ne!(old.viewer, new.viewer);
+            }
+        }
+    }
+
+    #[test]
+    fn rotation_reports_the_hubs_refusal_before_the_warning() {
+        use ctl::{CtlReply, CtlRequest};
+        let _lock = settings::tests::lock();
+        let temp = tempfile::tempdir().unwrap();
+        let old = Secrets::load_or_create(temp.path()).unwrap();
+        let record = serde_json::json!({
+            "pid": std::process::id(), "port": 9876, "instance": "mine", "alc": "test"
+        });
+        fs::write(ctl::hub_record_path(temp.path()), record.to_string()).unwrap();
+        let message = "ALC_REMOTE_OPERATOR pins a remote-control token";
+        for raw in [true, false] {
+            let result = rotate_tokens(temp.path(), ctl::connect, |_, secret, op| {
+                assert_eq!(secret, old.ctl);
+                match op {
+                    CtlRequest::Hello => Ok(CtlReply::Hello {
+                        alc: "test".into(),
+                        instance: "mine".into(),
+                        port: 9876,
+                        pid: std::process::id(),
+                        generation: None,
+                        protocol: ctl::PROTOCOL,
+                        capabilities: vec![ctl::ROTATE_TOKENS_CAPABILITY.to_owned()],
+                    }),
+                    CtlRequest::RotateTokens if raw => Ok(CtlReply::Error {
+                        message: message.into(),
+                    }),
+                    CtlRequest::RotateTokens => bail!("{message}"),
+                    _ => panic!("unexpected request"),
+                }
+            });
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(error.starts_with(message), "{error}");
+            assert!(error.ends_with("until the hub restarts"), "{error}");
+            assert!(!error.contains(&old.operator));
+            assert_eq!(
+                Secrets::load_or_create(temp.path()).unwrap().operator,
+                old.operator
+            );
+        }
+    }
+
+    #[test]
+    fn rotation_negotiates_with_the_selected_owner_using_the_old_control_token() {
+        use ctl::{CtlReply, CtlRequest};
+        let _lock = settings::tests::lock();
+        for capable in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = Secrets::run_dir(temp.path());
+            let old = Secrets::load_or_create(temp.path()).unwrap();
+            let guard = request::Guard::new(Vec::new(), old.clone());
+            let record = serde_json::json!({
+                "pid": std::process::id(), "port": 9876, "instance": "mine", "alc": "test"
+            });
+            fs::write(ctl::hub_record_path(temp.path()), record.to_string()).unwrap();
+            let result = rotate_tokens(temp.path(), ctl::connect, |run_dir, secret, op| {
+                assert_eq!(run_dir, dir);
+                assert!(guard.accepts_ctl(secret));
+                match op {
+                    CtlRequest::Hello => Ok(CtlReply::Hello {
+                        alc: "test".into(),
+                        instance: "mine".into(),
+                        port: 9876,
+                        pid: std::process::id(),
+                        generation: None,
+                        protocol: ctl::PROTOCOL,
+                        capabilities: if capable {
+                            vec![ctl::ROTATE_TOKENS_CAPABILITY.to_owned()]
+                        } else {
+                            vec![]
+                        },
+                    }),
+                    CtlRequest::RotateTokens if capable => {
+                        guard.rotate(temp.path())?;
+                        Ok(CtlReply::Ok)
+                    }
+                    _ => panic!("unexpected request"),
+                }
+            });
+            let new = Secrets::load_or_create(temp.path()).unwrap();
+            assert_ne!(old.operator, new.operator);
+            assert_ne!(old.viewer, new.viewer);
+            assert!(guard.accepts_ctl(&new.ctl));
+            if capable {
+                assert_eq!(result.unwrap(), 0);
+                assert!(!guard.accepts_ctl(&old.ctl));
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("until the hub restarts")
+                );
+                assert_eq!(old.ctl, new.ctl);
+            }
+        }
+    }
+
     fn owned(permission: PermState) -> OwnedSession {
         OwnedSession {
             card: wire::SessionCard {
@@ -1660,6 +2003,7 @@ mod tests {
                 cwd: "/work".to_owned(),
                 pid: Some(42),
                 state: wire::SessionState::Running,
+                activity: None,
                 exit: None,
                 cols: 80,
                 rows: 24,
@@ -1671,6 +2015,44 @@ mod tests {
                 fitted: false,
             },
             runtime: "default".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_keys_line_only_offers_help_when_the_quiet_client_has_it() {
+        let keys = |version| {
+            mux_keys(&mux::Found {
+                binary: PathBuf::from("pairmux"),
+                version,
+            })
+        };
+        assert_eq!(
+            keys((1, 11, 3)),
+            "  keys  ctrl-b then d detaches (pairmux 1.11.3); the session keeps running"
+        );
+        assert_eq!(
+            keys((1, 12, 0)),
+            "  keys  ctrl-b then d detaches, ctrl-b then ? lists the keys (pairmux 1.12.0); the session keeps running"
+        );
+    }
+
+    #[test]
+    fn activity_is_in_json_and_the_table_still_says_running() {
+        let mut session = owned(PermState::unknown());
+        session.card.mux = Some(mux::Mux::for_session(&session.card.id, Path::new("/r")).unwrap());
+        for (activity, word) in [
+            (wire::AgentActivity::Working, "working"),
+            (wire::AgentActivity::Idle, "idle"),
+            (wire::AgentActivity::Blocked, "blocked"),
+        ] {
+            session.card.activity = Some(activity);
+            assert_eq!(
+                session_row(&session),
+                "claude-ABCDEFGHJK      claude   running   -          mux    default      /work"
+            );
+            let json = serde_json::to_value(&session).unwrap();
+            assert_eq!(json["state"], "running");
+            assert_eq!(json["activity"], word);
         }
     }
 
@@ -1706,5 +2088,90 @@ mod tests {
         let json = serde_json::to_value(owned(state(Confidence::Launched))).unwrap();
         assert_eq!(json["permission"]["confidence"], "launched");
         assert_eq!(json["permission"]["rung"], "auto-edit");
+    }
+
+    fn owner(scope: RuntimeScope, port: u16, operator: Option<&str>) -> Owner {
+        Owner {
+            scope,
+            run_dir: PathBuf::from("/run"),
+            record: ctl::HubRecord {
+                pid: 42,
+                started: None,
+                port,
+                instance: "inst".to_owned(),
+                alc: "test".to_owned(),
+                generation: None,
+                protocol: ctl::PROTOCOL,
+                lan: false,
+                #[cfg(not(unix))]
+                ctl_port: 0,
+            },
+            ctl: "ctl-secret".to_owned(),
+            operator: operator.map(str::to_owned),
+            capabilities: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn collect_page_urls_separates_readable_links_from_unreadable_runtimes() {
+        let settings = RemoteSettings::default();
+        let gen_scope = RuntimeScope::parse("0123456789ab").unwrap();
+
+        let empty = collect_page_urls(&[], &settings);
+        assert!(empty.urls.is_empty());
+        assert!(empty.unreadable.is_empty());
+
+        let all_readable = collect_page_urls(
+            &[
+                owner(RuntimeScope::Legacy, 8787, Some("tok-a")),
+                owner(gen_scope.clone(), 8788, Some("tok-b")),
+            ],
+            &settings,
+        );
+        assert_eq!(
+            all_readable.urls,
+            vec![
+                "http://127.0.0.1:8787/#k=tok-a",
+                "http://127.0.0.1:8788/#k=tok-b",
+            ]
+        );
+        assert!(all_readable.unreadable.is_empty());
+
+        let mixed = collect_page_urls(
+            &[
+                owner(RuntimeScope::Legacy, 8787, Some("tok-a")),
+                owner(gen_scope.clone(), 8788, None),
+            ],
+            &settings,
+        );
+        assert_eq!(mixed.urls, vec!["http://127.0.0.1:8787/#k=tok-a"]);
+        assert_eq!(mixed.unreadable, vec![gen_scope.clone()]);
+
+        let all_unreadable = collect_page_urls(
+            &[
+                owner(RuntimeScope::Legacy, 8787, None),
+                owner(gen_scope.clone(), 8788, None),
+            ],
+            &settings,
+        );
+        assert!(all_unreadable.urls.is_empty());
+        assert_eq!(
+            all_unreadable.unreadable,
+            vec![RuntimeScope::Legacy, gen_scope]
+        );
+    }
+
+    #[test]
+    fn unreadable_token_message_always_qualifies_the_runtime() {
+        let gen_scope = RuntimeScope::parse("0123456789ab").unwrap();
+
+        assert_eq!(
+            unreadable_token_message(&RuntimeScope::Legacy),
+            "could not read the page token for runtime legacy; `alc --runtime legacy remote token --rotate` makes a fresh one"
+        );
+        assert_eq!(
+            unreadable_token_message(&gen_scope),
+            "could not read the page token for runtime 0123456789ab; `alc --runtime 0123456789ab remote token --rotate` makes a fresh one"
+        );
     }
 }

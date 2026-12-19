@@ -1,19 +1,14 @@
 //! Best-effort questions for a local Ollama server.
 //!
-//! Every query here degrades to `None`: alc launches an agent (and prints a
+//! Model lookups degrade to `None`: alc launches an agent (and prints a
 //! dry run) the same way whether or not the server is up, so these answers
 //! only ever add information — a context window for Claude Code, a line in
 //! `alc doctor` — and never block or fail a launch.
 
-use std::time::Duration;
-
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use crate::config::Provider;
-
-/// Long enough for a busy local server to answer a metadata call, short
-/// enough that a stopped server does not make `alc claude` feel slow.
-const TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// The Ollama HTTP API root: the profile's base URL without the `/v1` suffix
 /// an OpenAI-style client would add.
@@ -41,21 +36,28 @@ impl ModelFacts {
     }
 }
 
-/// The server version from `/api/version`; `None` when it is unreachable.
-pub fn server_version(root: &str) -> Option<String> {
-    get_json(&format!("{root}/api/version"))?
-        .get("version")?
-        .as_str()
+/// Keep connection errors for doctor. Launches only need the model facts.
+pub fn server_version(root: &str) -> Result<String> {
+    let version = query(&format!("{root}/api/version"), None)?;
+    version
+        .get("version")
+        .and_then(Value::as_str)
         .map(str::to_owned)
+        .context("missing Ollama version")
 }
 
 /// Facts about a pulled model; `None` when the server is unreachable or the
 /// model has not been pulled.
 pub fn model_facts(root: &str, model: &str) -> Option<ModelFacts> {
-    let show = post_json(&format!("{root}/api/show"), &json!({ "model": model }))?;
+    let show = query(
+        &format!("{root}/api/show"),
+        Some(&json!({ "model": model })),
+    )
+    .ok()?;
     let mut facts = facts_from_show(&show);
-    if let Some(loaded) =
-        get_json(&format!("{root}/api/ps")).and_then(|ps| context_length_from_ps(&ps, model))
+    if let Some(loaded) = query(&format!("{root}/api/ps"), None)
+        .ok()
+        .and_then(|ps| context_length_from_ps(&ps, model))
     {
         facts.context_length = Some(loaded);
     }
@@ -128,31 +130,10 @@ fn same_model(a: &str, b: &str) -> bool {
         || b.strip_suffix(":latest").is_some_and(|base| base == a)
 }
 
-/// A stopped server on this machine is refused at once rather than after
-/// `TIMEOUT`, and `localhost` reaches whichever loopback address the server
-/// listens on without first spending the budget on the other
-/// (`local_net::LoopbackFirst`).
-fn agent() -> ureq::Agent {
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
-        .build();
-    crate::local_net::http_agent(config)
-}
-
-fn get_json(url: &str) -> Option<Value> {
-    let mut response = agent().get(url).call().ok()?;
-    let text = response.body_mut().read_to_string().ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-fn post_json(url: &str, body: &Value) -> Option<Value> {
-    let mut response = agent()
-        .post(url)
-        .header("Content-Type", "application/json")
-        .send(body.to_string().as_bytes())
-        .ok()?;
-    let text = response.body_mut().read_to_string().ok()?;
-    serde_json::from_str(&text).ok()
+fn query(url: &str, body: Option<&Value>) -> Result<Value> {
+    let (status, bytes) = crate::network::probe(url, None, body)?;
+    ensure!((200..300).contains(&status), "Ollama answered {status}");
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 #[cfg(test)]
@@ -235,7 +216,7 @@ mod tests {
     #[test]
     fn the_server_is_found_on_either_loopback_and_its_absence_is_quick() {
         use crate::local_net::tests::{closed_port, serve};
-        use std::time::Instant;
+        use std::time::{Duration, Instant};
 
         let version = r#"{"version":"0.12.3"}"#;
         let zero = Duration::ZERO;
@@ -247,7 +228,9 @@ mod tests {
         for (family, port) in families {
             let started = Instant::now();
             assert_eq!(
-                server_version(&format!("http://localhost:{port}")).as_deref(),
+                server_version(&format!("http://localhost:{port}"))
+                    .ok()
+                    .as_deref(),
                 Some("0.12.3"),
                 "{family}"
             );
@@ -257,14 +240,16 @@ mod tests {
 
         let slow = serve("127.0.0.1:0", Duration::from_millis(800), version).unwrap();
         assert_eq!(
-            server_version(&format!("http://localhost:{slow}")).as_deref(),
+            server_version(&format!("http://localhost:{slow}"))
+                .ok()
+                .as_deref(),
             Some("0.12.3"),
             "slow to answer is not absent"
         );
 
         let started = Instant::now();
         assert_eq!(
-            server_version(&format!("http://localhost:{}", closed_port())),
+            server_version(&format!("http://localhost:{}", closed_port())).ok(),
             None
         );
         let took = started.elapsed();

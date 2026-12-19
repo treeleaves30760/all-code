@@ -64,17 +64,27 @@ const REFUSAL_RETRIES: usize = 3;
 /// The live half of [`super::UpstreamKind::Api`].
 pub(crate) struct ApiUpstream {
     pub endpoint: ApiEndpoint,
-    http: reqwest::Client,
+    http: crate::network::Http,
 }
 
 impl ApiUpstream {
+    #[cfg(test)]
     pub(crate) fn new(endpoint: ApiEndpoint) -> anyhow::Result<Self> {
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("alc/", env!("CARGO_PKG_VERSION")))
-            // A redirect would carry the key somewhere the profile never named.
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(30))
-            .build()
+        Self::with_network(endpoint, &crate::network::Network::current()?)
+    }
+
+    pub(crate) fn with_network(
+        endpoint: ApiEndpoint,
+        network: &crate::network::Network,
+    ) -> anyhow::Result<Self> {
+        let http = network
+            .client(|builder| {
+                builder
+                    .user_agent(concat!("alc/", env!("CARGO_PKG_VERSION")))
+                    // A redirect would carry the key somewhere the profile never named.
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(Duration::from_secs(30))
+            })
             .map_err(|error| anyhow::anyhow!("failed to build the API bridge's client: {error}"))?;
         Ok(Self { endpoint, http })
     }
@@ -151,6 +161,7 @@ async fn post(api: &ApiUpstream, body: &Value) -> Result<reqwest::Response, Brid
     let endpoint = &api.endpoint;
     let mut builder = api
         .http
+        .client
         .post(&endpoint.url)
         .header("content-type", "application/json")
         .header("accept", "text/event-stream")
@@ -170,7 +181,11 @@ async fn post(api: &ApiUpstream, body: &Value) -> Result<reqwest::Response, Brid
         Ok(Err(error)) => Err(BridgeError::new(
             StatusCode::BAD_GATEWAY,
             "api_error",
-            format!("could not reach {}: {error}", api.host()),
+            format!(
+                "could not reach {}: {}",
+                api.host(),
+                api.http.describe(error)
+            ),
         )),
         Err(_) => Err(BridgeError::new(
             StatusCode::GATEWAY_TIMEOUT,

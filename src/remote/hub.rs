@@ -53,7 +53,7 @@ use crate::remote::ctl::{
     self, CreateRequest, CtlReply, CtlRequest, CtlStream, HubRecord, WireSpec,
 };
 use crate::remote::pty::PtyCommand;
-use crate::remote::server::{HostControl, Registry, Server};
+use crate::remote::server::{Registry, Server, ServerControl};
 use crate::remote::session::{MuxHost, Session, SessionSpec};
 use crate::remote::settings::{RemoteSettings, Secrets};
 use crate::remote::{id, mux};
@@ -79,7 +79,6 @@ const DRAIN_GRACE: Duration = Duration::from_secs(3);
 pub(crate) struct Hub {
     config_dir: PathBuf,
     registry: Arc<Registry>,
-    secrets: Secrets,
     instance: String,
     port: u16,
     /// Serialises the part of a launch that touches shared state outside the
@@ -97,11 +96,8 @@ pub(crate) struct Hub {
     /// the reason the comment said `set_var`.)
     spawning: Mutex<()>,
     stop: AtomicBool,
-    /// Changes the names the page answers to while the hub runs.
-    hosts: HostControl,
-    /// Exact hostnames live tunnels are holding, one entry per hold, so two
-    /// tunnels on the same name do not release each other's.
-    held: Mutex<Vec<String>>,
+    /// Shares credentials with the page and controls its host list.
+    server: ServerControl,
 }
 
 impl Hub {
@@ -109,10 +105,13 @@ impl Hub {
     pub(crate) fn run(config_dir: &Path, bind_lan: bool) -> Result<u8> {
         require_spawn_scope()?;
         let settings = RemoteSettings::load(config_dir)?;
-        let secrets = Secrets::load_or_create(config_dir)?;
         // Even a foreground start must own this namespace before looking at
         // orphan records. The lock lives for the whole hub, not just startup.
-        let owner_lock = Secrets::run_dir(config_dir).join("hub.owner.lock");
+        let dir = crate::remote::settings::ensure_run_dir(config_dir)?;
+        // Take locks in the same order as the CLI. Keep rotation out until
+        // the CLI can discover this hub and ask it to replace live tokens.
+        let rotating = crate::remote::settings::lock_rotation(&dir)?;
+        let owner_lock = dir.join("hub.owner.lock");
         let mut owner = crate::file_lock::FileLock::acquire_timeout(&owner_lock, Duration::ZERO)
             .context("a hub already owns this runtime; use `alc sessions` to find it")?;
         // Named in the lock by pid and start time (`crate::wait::ProcessId`),
@@ -120,6 +119,9 @@ impl Hub {
         // hub from a later process given the same pid. Cleared when the lock
         // is dropped, at the end of this function.
         owner.record_holder();
+        // A rotation with no running hub takes this lock too. Only read
+        // the credentials after it has finished publishing them.
+        let secrets = Secrets::load_or_create(config_dir)?;
         if probe(config_dir, &secrets).is_some() || ctl::connect(config_dir).is_ok() {
             bail!("a hub is already listening in this runtime; its sessions were left untouched");
         }
@@ -145,7 +147,7 @@ impl Hub {
         let server_address = server.address();
         let port = server_address.port();
         let registry = server.registry();
-        let hosts = server.host_control(config_dir);
+        let control = server.control(config_dir);
         server.serve();
 
         let listener = ctl::listen(config_dir)?;
@@ -170,17 +172,16 @@ impl Hub {
             serde_json::to_string(&record)?.as_bytes(),
             false,
         )?;
+        drop(rotating);
 
         let hub = Arc::new(Self {
             config_dir: config_dir.to_owned(),
             registry,
-            secrets,
             instance,
             port,
             spawning: Mutex::new(()),
             stop: AtomicBool::new(false),
-            hosts,
-            held: Mutex::new(Vec::new()),
+            server: control,
         });
 
         let reaper = Arc::clone(&hub);
@@ -224,7 +225,9 @@ impl Hub {
         // person stays attached.
         let _ = peer.set_read_timeout(Some(ENVELOPE_TIMEOUT));
         let mut reader = BufReader::new(stream);
-        let inbound = ctl::read_request(&mut reader, &self.secrets.ctl);
+        let inbound = ctl::read_request(&mut reader, |secret| {
+            self.server.guard().accepts_ctl(secret)
+        });
         let _ = peer.set_read_timeout(None);
         let request = match inbound {
             Ok(request) => request,
@@ -254,6 +257,7 @@ impl Hub {
                             crate::bridge_host::FORWARD_CAPABILITY.to_owned(),
                             ctl::REQUEST_METRICS_CAPABILITY.to_owned(),
                             ctl::LIVE_HOSTS_CAPABILITY.to_owned(),
+                            ctl::ROTATE_TOKENS_CAPABILITY.to_owned(),
                         ],
                     },
                 );
@@ -329,8 +333,17 @@ impl Hub {
                 }
                 relay_terminal(&session, peer, reader);
             }
+            CtlRequest::RotateTokens => {
+                let answer = match self.server.guard().rotate(&self.config_dir) {
+                    Ok(()) => CtlReply::Ok,
+                    Err(error) => CtlReply::Error {
+                        message: format!("{error:#}"),
+                    },
+                };
+                let _ = reply(&peer, &answer);
+            }
             CtlRequest::ReloadHosts => {
-                let _ = match self.apply_hosts() {
+                let _ = match self.server.apply_hosts() {
                     Ok(()) => reply(&peer, &CtlReply::Ok),
                     Err(error) => reply(
                         &peer,
@@ -392,16 +405,6 @@ impl Hub {
         }
     }
 
-    /// Recomputes the page's host list from `remote.toml` and the holds.
-    fn apply_hosts(&self) -> Result<()> {
-        let held = self
-            .held
-            .lock()
-            .map_err(|_| anyhow::anyhow!("the hub's host list is unavailable"))?
-            .clone();
-        self.hosts.apply(&held)
-    }
-
     /// Answers to `host` until this control connection closes.
     ///
     /// Exact names only: a tunnel knows the one hostname it is serving, and
@@ -409,8 +412,9 @@ impl Hub {
     /// as the tunnel ran - wider than anything the user asked for by opening
     /// it. A wildcard stays a deliberate `alc remote allow-host`.
     fn hold_host(&self, host: &str, peer: &CtlStream, mut reader: BufReader<CtlStream>) {
-        let host = match held_host_entry(host) {
-            Ok(host) => host,
+        let _hold = match held_host_entry(host).and_then(|host| self.server.guard().hold_host(host))
+        {
+            Ok(hold) => hold,
             Err(error) => {
                 let _ = reply(
                     peer,
@@ -421,19 +425,6 @@ impl Hub {
                 return;
             }
         };
-        if let Ok(mut held) = self.held.lock() {
-            held.push(host.clone());
-        }
-        if let Err(error) = self.apply_hosts() {
-            self.release_host(&host);
-            let _ = reply(
-                peer,
-                &CtlReply::Error {
-                    message: format!("{error:#}"),
-                },
-            );
-            return;
-        }
         if reply(peer, &CtlReply::Ok).is_ok() {
             // Nothing is expected on this connection; it is read only to
             // learn when it closes, however its owner ended.
@@ -447,16 +438,6 @@ impl Hub {
                 }
             }
         }
-        self.release_host(&host);
-    }
-
-    fn release_host(&self, host: &str) {
-        if let Ok(mut held) = self.held.lock()
-            && let Some(at) = held.iter().position(|entry| entry == host)
-        {
-            held.remove(at);
-        }
-        let _ = self.apply_hosts();
     }
 
     /// Spawns an agent on a client's behalf.
@@ -538,7 +519,7 @@ impl Hub {
                 .spawning
                 .lock()
                 .map_err(|_| anyhow::anyhow!("the hub's spawn lock was poisoned"))?;
-            launch::prepare(spec, &self.config_dir)?
+            launch::prepare(spec, &self.config_dir, Some(&cwd))?
         };
 
         let record = OrphanRecord {
@@ -551,13 +532,15 @@ impl Hub {
         // in pairmux: the pty then hosts a `pairmux attach` client, and the
         // agent lives in a terminal on the other side of the server.
         //
-        // `prepared.spec` is what reaches the agent, untouched - the same
-        // argv, the same environment, the permission flag
-        // `permission::arm_at_launch` put at the front of it. Only the socket
-        // and terminal names reach the attach client. Getting that backwards
-        // would arm the gate on pairmux and leave the agent running in
-        // whatever mode it defaults to, while the card reported the rung the
-        // user asked for at the highest confidence alc has.
+        // `prepared.spec` is passed to `new` for the agent, including the
+        // permission flag `permission::arm_at_launch` put at the front of
+        // its argv. With `--bare --agent-hooks`, pairmux adds flags and
+        // preserves the permission flag and Claude Code's `--settings` path.
+        // Only the socket and terminal names reach the attach client.
+        // Getting that backwards would arm the gate on pairmux and leave
+        // the agent running in whatever mode it defaults to, while the card
+        // reported the rung the user asked for at the highest confidence
+        // alc has.
         //
         // Kept alongside `mux` because `Session::start` takes ownership of
         // it, and the failure path below still has to reach the server.
@@ -581,7 +564,7 @@ impl Hub {
                 // running, so the session is stopped either way.
                 let creating = Instant::now();
                 let created = session
-                    .create(&found.binary, &launch, &cwd, cols, rows)
+                    .create(&found, &launch, &cwd, cols, rows)
                     .inspect_err(|_| {
                         step_note(&id, "pairmux new", creating);
                         let _ = session.stop(&found.binary);
@@ -1377,6 +1360,21 @@ pub(crate) fn relay<R: Read, W: Write>(mut from: R, mut to: W) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn hub_start_sweeps_abandoned_rotation_before_reading_credentials() {
+        let _lock = crate::remote::settings::tests::lock();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = crate::remote::settings::ensure_run_dir(temp.path()).unwrap();
+        let stale = dir.join(".rotate-aB12cD");
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::write(stale.join("ctl.old"), "old").unwrap();
+        // Stop startup before binding a socket or creating a session.
+        std::fs::create_dir(dir.join("ctl.token")).unwrap();
+        let error = Hub::run(temp.path(), false).unwrap_err();
+        assert!(error.to_string().contains("ctl.token"), "{error:#}");
+        assert!(!stale.exists());
+    }
+
     mod relay {
         use super::*;
         use crate::remote::fanout::{Fanout, Frame, QUEUE_DEPTH};
@@ -1887,6 +1885,41 @@ mod tests {
             back.env.get(&OsString::from("ANTHROPIC_API_KEY")),
             Some(&OsString::from("the-resolved-provider-key"))
         );
+    }
+
+    #[test]
+    fn network_settings_reach_both_the_shared_pty_and_the_mux_agent() {
+        let mut spec = LaunchSpec::for_test();
+        let hosts = "corp,127.0.0.1,localhost,::1";
+        for key in ["NO_PROXY", "no_proxy"] {
+            spec.env.insert(key.into(), hosts.into());
+        }
+        let mut environ = vec![("NO_PROXY".to_owned(), "corp".to_owned())];
+        for key in ["NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE"] {
+            environ.push((key.to_owned(), format!("{key}.pem")));
+        }
+        let back = from_wire(to_wire(&spec).unwrap(), &environ).unwrap();
+        let program = Path::new("agent");
+        let shared = PtyCommand::agent(program, &back).environment();
+        let mux = mux::Launch::agent(program, &back).unwrap();
+        for env in [shared, mux.env] {
+            for (key, value) in &environ[1..] {
+                assert!(env.iter().any(|(k, v)| k == key && v == value), "{key}");
+            }
+            for key in ["NO_PROXY", "no_proxy"] {
+                assert!(
+                    env.iter().any(|(k, v)| {
+                        let matches = if cfg!(windows) {
+                            k.eq_ignore_ascii_case(key)
+                        } else {
+                            k == key
+                        };
+                        matches && v == hosts
+                    }),
+                    "{key}"
+                );
+            }
+        }
     }
 
     /// The upgrade path this bug's fix would otherwise not survive: a hub

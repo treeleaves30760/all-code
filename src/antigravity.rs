@@ -116,7 +116,8 @@ pub fn effort_word(effort: Option<ReasoningEffort>) -> &'static str {
             ReasoningEffort::High
             | ReasoningEffort::Xhigh
             | ReasoningEffort::Max
-            | ReasoningEffort::Ultra,
+            | ReasoningEffort::Ultra
+            | ReasoningEffort::Persistent,
         ) => "high",
     }
 }

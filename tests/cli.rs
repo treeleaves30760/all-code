@@ -912,20 +912,20 @@ fn doctor_codex_row(temp: &tempfile::TempDir, stub: &std::path::Path) -> (String
 #[test]
 fn doctor_warns_about_a_codex_older_than_the_minimum_and_launching_it_still_works() {
     let temp = tempfile::tempdir().unwrap();
-    let minimum = "0.171.0";
+    let minimum = "0.177.3";
 
-    let older = stub_codex(&temp.path().join("older"), Some("0.170.0"));
+    let older = stub_codex(&temp.path().join("older"), Some("0.177.2"));
     let (row, older_exit) = doctor_codex_row(&temp, &older);
     assert!(
         row.ends_with(&format!(
-            "{}  (0.170.0) · alc supports Codex {minimum} or newer · run `codex update`",
+            "{}  (0.177.2) · alc supports Codex {minimum} or newer · run `codex update`",
             older.display()
         )),
         "{row}"
     );
     assert!(row.trim_start().starts_with('!'), "{row}");
 
-    for version in [minimum, "0.174.0", "0.171.0-alpha.1"] {
+    for version in [minimum, "0.178.0", "0.177.3-alpha.1"] {
         let stub = stub_codex(&temp.path().join(version), Some(version));
         let (row, exit) = doctor_codex_row(&temp, &stub);
         let expected = if version.contains('-') {
@@ -985,7 +985,11 @@ fn remote_status_reports_the_posture_without_binding_anything() {
 #[test]
 fn remote_can_be_turned_off_and_back_on() {
     let temp = tempfile::tempdir().unwrap();
-    alc(&temp).args(["remote", "off"]).assert().success();
+    alc(&temp)
+        .args(["remote", "off"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("existing links still work"));
     alc(&temp)
         .args(["remote", "status"])
         .assert()
@@ -1000,8 +1004,109 @@ fn remote_can_be_turned_off_and_back_on() {
     alc(&temp).args(["remote", "on"]).assert().success();
 }
 
-/// alc has no command that prints a token: a link is minted at launch and
-/// handed over once. `--rotate` is the only thing this subcommand does.
+#[test]
+fn explicit_config_dir_needs_no_home() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .env_remove("ALC_CONFIG_DIR")
+        .env_remove("HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("APPDATA")
+        .env_remove("USERPROFILE")
+        .arg("--config-dir")
+        .arg(temp.path())
+        .args(["remote", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(temp.path().display().to_string()));
+}
+
+#[test]
+#[cfg(unix)]
+fn rotation_ignores_a_stale_control_socket_without_a_hub_record() {
+    // Use short relative paths even in a worktree too deep for sockaddr_un.
+    let temp = tempfile::tempdir_in(".").unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    let run = temp
+        .path()
+        .strip_prefix(&cwd)
+        .unwrap_or(temp.path())
+        .join("run");
+    std::fs::create_dir(&run).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(run.join("ctl.sock")).unwrap();
+    let roles = ["operator.token", "viewer.token", "ctl.token"];
+    for name in roles {
+        std::fs::write(run.join(name), format!("old-{name}")).unwrap();
+    }
+    // An answering listener without a record could belong to an older hub.
+    alc(&temp)
+        .current_dir(temp.path())
+        .env("ALC_CONFIG_DIR", ".")
+        .args(["remote", "token", "--rotate"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("until the hub restarts"));
+    assert_eq!(
+        std::fs::read_to_string(run.join("ctl.token")).unwrap(),
+        "old-ctl.token"
+    );
+    drop(listener);
+    let before = roles.map(|name| std::fs::read(run.join(name)).unwrap());
+    alc(&temp)
+        .current_dir(temp.path())
+        .env("ALC_CONFIG_DIR", ".")
+        .args(["remote", "token", "--rotate"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("rotated the stored"))
+        .stderr(predicate::str::contains("hub stop").not());
+    for (name, old) in roles.into_iter().zip(before) {
+        assert_ne!(std::fs::read(run.join(name)).unwrap(), old);
+    }
+}
+
+#[test]
+fn rotation_warns_if_the_recorded_hub_is_unreachable() {
+    let temp = tempfile::tempdir().unwrap();
+    let run = temp.path().join("run");
+    std::fs::create_dir(&run).unwrap();
+    let record = serde_json::json!({
+        "pid": std::process::id(), "port": 8787, "instance": "old", "alc": "1.2.0"
+    });
+    std::fs::write(run.join("hub.json"), record.to_string()).unwrap();
+    std::fs::write(run.join("ctl.token"), "old-control-token").unwrap();
+    std::fs::write(run.join("operator.token"), "old-operator-token").unwrap();
+    alc(&temp)
+        .args(["remote", "token", "--rotate"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("until the hub restarts"))
+        .stderr(predicate::str::contains("Old page tokens"))
+        .stdout(predicate::str::contains("existing links no longer work").not());
+    assert_eq!(
+        std::fs::read_to_string(run.join("ctl.token")).unwrap(),
+        "old-control-token"
+    );
+    assert_ne!(
+        std::fs::read_to_string(run.join("operator.token")).unwrap(),
+        "old-operator-token"
+    );
+}
+
+#[test]
+fn rotation_does_not_claim_to_replace_an_environment_override() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .env("ALC_REMOTE_OPERATOR", "a-pinned-operator-token")
+        .args(["remote", "token", "--rotate"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("ALC_REMOTE_OPERATOR"))
+        .stderr(predicate::str::contains("a-pinned-operator-token").not());
+    assert!(!temp.path().join("run/ctl.token").exists());
+}
+
+/// Only the page commands print a credential. Rotation never does.
 #[test]
 fn remote_token_never_prints_a_token() {
     let temp = tempfile::tempdir().unwrap();
@@ -1155,6 +1260,35 @@ fn a_shared_agy_session_gets_a_permission_flag_only_when_asked() {
         .stdout(predicate::str::contains(
             "--sandbox --dangerously-skip-permissions",
         ));
+}
+
+#[test]
+fn invalid_permission_ceiling_is_reported_as_plan() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("remote.toml"),
+        "max_permission = \"typo\"\n",
+    )
+    .unwrap();
+    for command in [
+        ["remote", "status"],
+        ["remote", "--dry-run"],
+        ["doctor", "--plain"],
+    ] {
+        let output = alc(&temp).args(command).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.lines().any(|line| line.contains("ceiling")
+                && line.contains("typo")
+                && line.contains("invalid")
+                && line.contains("plan")),
+            "{text}"
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(command[0] == "doctor"))
+        );
+    }
 }
 
 #[test]
@@ -1404,6 +1538,35 @@ fn a_hub_starts_answers_and_stops() {
         .assert()
         .success()
         .stdout(predicate::str::contains("hub running"));
+
+    let port = page_port(&temp);
+    let token = |name: &str| std::fs::read_to_string(temp.path().join("run").join(name)).unwrap();
+    let status = |bearer: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(stream, "GET /api/sessions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {bearer}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        reply.split_whitespace().nth(1).unwrap().to_owned()
+    };
+    let old = [token("operator.token"), token("viewer.token")];
+    for bearer in &old {
+        assert_eq!(status(bearer), "200");
+    }
+    alc(&temp)
+        .args(["remote", "token", "--rotate"])
+        .assert()
+        .success();
+    for bearer in old {
+        assert_eq!(status(&bearer), "401");
+    }
+    let operator = token("operator.token");
+    assert_eq!(status(&operator), "200");
+    assert_eq!(status(&token("viewer.token")), "200");
+    alc(&temp)
+        .args(["remote", "url"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!("/#k={operator}")));
 
     alc(&temp)
         .args(["hub", "status"])
@@ -1668,6 +1831,8 @@ fn an_openai_only_provider_reaches_claude_code_through_the_bridge() {
         .args(["--openai", "--dry-run", "claude"])
         .assert()
         .success()
+        .stdout(predicate::str::contains(r#""NO_PROXY":"<redacted>""#))
+        .stdout(predicate::str::contains(r#""no_proxy":"<redacted>""#))
         .stdout(predicate::str::contains("test-openai-key").not());
 }
 
@@ -1690,7 +1855,7 @@ fn agy_runs_on_the_codex_login_through_the_bridge() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "command: agy --model gpt-6.2-sol-",
+            "command: agy --model gpt-6.3-astra-",
         ))
         .stdout(predicate::str::contains("adapter:"));
 }
@@ -1969,11 +2134,11 @@ fn context_can_be_chosen_for_one_run_and_saved() {
 }
 
 /// Nothing chosen anywhere - no model on the alc profile, none in the Codex
-/// config - starts Claude Code on GPT-6.1 Sol at its own default effort. The
+/// config - starts Claude Code on GPT-6.3 Astra at its own default effort. The
 /// Codex home is a fresh directory, so the developer's own
 /// `~/.codex/config.toml` cannot decide the answer.
 #[test]
-fn codex_to_claude_starts_on_gpt_6_2_sol_when_nothing_names_a_model() {
+fn codex_to_claude_starts_on_gpt_6_3_astra_when_nothing_names_a_model() {
     let temp = tempfile::tempdir().unwrap();
     let codex_home = tempfile::tempdir().unwrap();
     alc(&temp)
@@ -1981,8 +2146,8 @@ fn codex_to_claude_starts_on_gpt_6_2_sol_when_nothing_names_a_model() {
         .args(["--codex", "--dry-run", "claude"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("--model gpt-6.2-sol"))
-        .stdout(predicate::str::contains("--effort low"));
+        .stdout(predicate::str::contains("--model gpt-6.3-astra"))
+        .stdout(predicate::str::contains("--effort medium"));
 }
 
 /// A new `openai` profile starts on GPT-6.1 Sol at low effort; existing
@@ -2178,12 +2343,13 @@ fn a_cache_written_by_an_older_alc_cannot_hide_a_model_alc_ships() {
         .args(["--codex", "--dry-run", "claude"])
         .assert()
         .success()
+        .stdout(predicate::str::contains("\"model\":\"gpt-6.3-astra\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6.2-sol\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6.2-astra\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6-sol\""))
         .stdout(predicate::str::contains("\"model\":\"gpt-6-luna\""))
         .stdout(predicate::str::contains(
-            "catalog: gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra, gpt-6-sol, gpt-6-luna restored from the catalog alc ships",
+            "catalog: gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra, gpt-6-sol, gpt-6-luna restored from the catalog alc ships",
         ));
 }
 
@@ -2639,6 +2805,19 @@ fn preset_kind_upsert_prefills_urls_and_supports_claude() {
         .stdout(predicate::str::contains(
             "\"ANTHROPIC_BASE_URL\":\"https://api.deepseek.com/anthropic\"",
         ));
+}
+
+#[test]
+fn update_check_reports_an_invalid_ca_bundle_before_connecting() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .env("ALC_UPDATE_API_URL", "https://updates.invalid/latest")
+        .env("ALC_CA_BUNDLE", temp.path().join("missing.pem"))
+        .args(["update", "--check"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("ALC_CA_BUNDLE"))
+        .stderr(predicate::str::contains("missing.pem"));
 }
 
 #[test]
@@ -3393,6 +3572,30 @@ fn the_routes_row_says_a_stopped_bridge_is_serving_nothing() {
 }
 
 #[test]
+fn claude_credential_session_reads_only_the_launch_token() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .env("ANTHROPIC_AUTH_TOKEN", "ambient-bearer")
+        .env("ANTHROPIC_API_KEY", "ambient-key")
+        .env("ALC_CLAUDE_BRIDGE_TOKEN", "test-session-token")
+        .args(["claude-credential", "session"])
+        .assert()
+        .success()
+        .stdout("test-session-token\n")
+        .stderr("");
+    alc(&temp)
+        .env("ANTHROPIC_AUTH_TOKEN", "ambient-bearer")
+        .env_remove("ALC_CLAUDE_BRIDGE_TOKEN")
+        .args(["claude-credential", "session"])
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "session bridge credential is missing",
+        ));
+}
+
+#[test]
 fn claude_credential_prints_a_saved_key_and_nothing_else() {
     let temp = tempfile::tempdir().unwrap();
     alc(&temp)
@@ -3513,6 +3716,146 @@ fn fake_claude(dir: &std::path::Path) -> std::path::PathBuf {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn corporate_network_settings_reach_a_local_agent_and_doctor_hides_proxy_credentials() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    ollama_profile(&temp, "http://localhost:9");
+    let env_file = work.path().join("env.txt");
+    alc(&temp)
+        .env("ALC_QWEN_BIN", fake_claude(work.path()))
+        .env("ALC_FAKE_ARGS", work.path().join("args.txt"))
+        .env("ALC_FAKE_ENV", &env_file)
+        .env("NO_PROXY", ".company,localhost")
+        .env("no_proxy", "vpn,.company")
+        .env("HTTP_PROXY", "http://proxy.example:8080")
+        .env("SSL_CERT_FILE", "for-the-agent.pem")
+        .env("NODE_EXTRA_CA_CERTS", "for-node.pem")
+        .env("REQUESTS_CA_BUNDLE", "for-python.pem")
+        .args(["--ollama", "--no-share", "qwen"])
+        .assert()
+        .success();
+    let env = std::fs::read_to_string(env_file).unwrap();
+    for line in [
+        "NO_PROXY=.company,localhost,vpn,127.0.0.1,::1",
+        "no_proxy=.company,localhost,vpn,127.0.0.1,::1",
+        "HTTP_PROXY=http://proxy.example:8080",
+        "SSL_CERT_FILE=for-the-agent.pem",
+        "NODE_EXTRA_CA_CERTS=for-node.pem",
+        "REQUESTS_CA_BUNDLE=for-python.pem",
+    ] {
+        assert!(env.lines().any(|entry| entry == line), "{line}");
+    }
+    alc(&temp)
+        .env("ALC_CA_BUNDLE", work.path().join("missing.pem"))
+        .env(
+            "HTTPS_PROXY",
+            "http://never-show:proxy-secret@proxy.example:8080",
+        )
+        .env_remove("REQUEST_METHOD")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .args(["doctor", "--plain"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("ALC_CA_BUNDLE"))
+        .stdout(predicate::str::contains("missing.pem"))
+        .stdout(predicate::str::contains("HTTPS_PROXY"))
+        .stdout(predicate::str::contains("proxy.example:8080"))
+        .stdout(predicate::str::contains("never-show").not())
+        .stdout(predicate::str::contains("proxy-secret").not())
+        .stdout(predicate::str::contains("exempt"));
+}
+
+fn self_signed_test_ca_pem() -> String {
+    use base64::Engine;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn sequence(body: &[u8]) -> Vec<u8> {
+        let len = u8::try_from(body.len()).unwrap();
+        assert!(len >= 128);
+        [&[0x30, 0x81, len][..], body].concat()
+    }
+
+    let rng = SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+    let key = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let algorithm = b"\x30\x05\x06\x03\x2b\x65\x70";
+    let name = b"\x30\x0f\x31\x0d\x30\x0b\x06\x03\x55\x04\x03\x0c\x04";
+    let ca_ext =
+        b"\xa3\x13\x30\x11\x30\x0f\x06\x03\x55\x1d\x13\x01\x01\xff\x04\x05\x30\x03\x01\x01\xff";
+    let fields: &[&[u8]] = &[
+        b"\xa0\x03\x02\x01\x02\x02\x01\x01",
+        algorithm,
+        name,
+        b"root",
+        b"\x30\x1e\x17\x0d200101000000Z\x17\x0d491231235959Z",
+        name,
+        b"root",
+        b"\x30\x2a",
+        algorithm,
+        b"\x03\x21\x00",
+        key.public_key().as_ref(),
+        ca_ext,
+    ];
+    let tbs = sequence(&fields.concat());
+    let signature = key.sign(&tbs);
+    let der = sequence(
+        &[
+            tbs.as_slice(),
+            algorithm,
+            b"\x03\x41\x00",
+            signature.as_ref(),
+        ]
+        .concat(),
+    );
+    let encoded = base64::engine::general_purpose::STANDARD.encode(der);
+    format!("-----BEGIN CERTIFICATE-----\n{encoded}\n-----END CERTIFICATE-----\n")
+}
+
+#[test]
+fn doctor_reports_system_store_from_ssl_cert_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let pem_path = temp.path().join("test-ca.pem");
+    std::fs::write(&pem_path, self_signed_test_ca_pem()).unwrap();
+
+    let output = alc(&temp)
+        .env("ALC_SYSTEM_CA", "1")
+        .env("SSL_CERT_FILE", &pem_path)
+        .env_remove("SSL_CERT_DIR")
+        .env_remove("ALC_CA_BUNDLE")
+        .args(["doctor", "--plain"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let network = doctor_section(&text, "Network");
+    let row = network
+        .lines()
+        .find(|line| line.contains("System store"))
+        .unwrap_or_else(|| panic!("no System store row in:\n{network}"));
+    assert!(
+        row.contains("1 certificate added") && row.contains("SSL_CERT_FILE"),
+        "{row}"
+    );
+}
+
+#[test]
+fn doctor_fails_on_invalid_alc_system_ca_value() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .env("ALC_SYSTEM_CA", "enable")
+        .env_remove("ALC_CA_BUNDLE")
+        .env_remove("SSL_CERT_FILE")
+        .env_remove("SSL_CERT_DIR")
+        .args(["doctor", "--plain"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("System store"))
+        .stdout(predicate::str::contains("ALC_SYSTEM_CA"));
 }
 
 /// Reads exactly the model calls the test expects and exits. Accept and body
@@ -3645,6 +3988,8 @@ fn metrics_claude_survives_launcher_exit_and_helper_restarts_without_persisting_
     let fake = fake_claude(work.path());
     let _stop = StopTheBridge(&temp);
     alc(&temp)
+        .env_remove("no_proxy")
+        .env("NO_PROXY", "corp")
         .env("ALC_CLAUDE_BIN", &fake)
         .env("ALC_FAKE_ARGS", work.path().join("args.txt"))
         .env("ALC_FAKE_ENV", work.path().join("env.txt"))
@@ -3658,6 +4003,9 @@ fn metrics_claude_survives_launcher_exit_and_helper_restarts_without_persisting_
         .assert()
         .success();
     let (_, env, settings) = what_claude_got(work.path());
+    for name in ["NO_PROXY", "no_proxy"] {
+        assert_eq!(settings["env"][name], "corp,127.0.0.1,localhost,::1");
+    }
     let base = settings["env"]["ANTHROPIC_BASE_URL"].as_str().unwrap();
     assert!(base.contains("/f/forward-"), "{base}");
     assert!(!env.contains("metrics-fake-key"));
@@ -3946,6 +4294,8 @@ fn metrics_dry_run_is_read_only_and_unsupported_direct_transport_is_refused() {
         ])
         .assert()
         .success()
+        .stdout(predicate::str::contains(r#""NO_PROXY":"<redacted>""#))
+        .stdout(predicate::str::contains(r#""no_proxy":"<redacted>""#))
         .stdout(predicate::str::contains("metrics: would observe"));
     assert!(!temp.path().join("usage.jsonl").exists());
     assert!(!temp.path().join("run").exists());
@@ -4073,6 +4423,55 @@ fn what_claude_got(work: &std::path::Path) -> (Vec<String>, String, serde_json::
 }
 
 #[test]
+fn claude_supervisor_keeps_the_local_exclusions_without_the_proxy_password() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    ollama_profile(&temp, "http://127.0.0.1:9");
+    let launch = |dry_run: bool| {
+        let mut command = alc(&temp);
+        command
+            .env("ALC_CLAUDE_BIN", fake_claude(work.path()))
+            .env("ALC_FAKE_ARGS", work.path().join("args.txt"))
+            .env("ALC_FAKE_ENV", work.path().join("env.txt"))
+            .env("HTTP_PROXY", "http://user:proxy-secret@proxy.example:8080")
+            .env_remove("no_proxy")
+            .env("NO_PROXY", "corp,localhost");
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        command.args([
+            "--ollama",
+            "--no-share",
+            "claude",
+            "--settings",
+            r#"{"env":{"NO_PROXY":"vpn,corp","no_proxy":"test,VPN"}}"#,
+        ]);
+        command.assert().success()
+    };
+    let preview = launch(true)
+        .stdout(predicate::str::contains("corp,localhost").not())
+        .stdout(predicate::str::contains("proxy-secret").not());
+    launch(false);
+    let (args, env, settings) = what_claude_got(work.path());
+    let filename = std::path::Path::new(&args[1])
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    preview.stdout(predicate::str::contains(filename));
+    let hosts = "corp,localhost,vpn,test,127.0.0.1,::1";
+    for name in ["NO_PROXY", "no_proxy"] {
+        assert_eq!(settings["env"][name], hosts);
+        let expected = format!("{name}={hosts}");
+        assert!(env.lines().any(
+            |line| line == expected || (cfg!(windows) && line.eq_ignore_ascii_case(&expected))
+        ));
+    }
+    assert!(!settings.to_string().contains("proxy-secret"));
+    assert!(settings["env"].get("HTTP_PROXY").is_none());
+}
+
+#[test]
 fn a_keyed_claude_launch_hands_claude_a_settings_file_and_no_key() {
     let temp = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -4099,6 +4498,8 @@ fn a_keyed_claude_launch_hands_claude_a_settings_file_and_no_key() {
         "https://openrouter.ai/api"
     );
     assert_eq!(settings["env"]["ANTHROPIC_AUTH_TOKEN"], "");
+    assert!(settings["env"].get("NO_PROXY").is_none());
+    assert!(settings["env"].get("no_proxy").is_none());
     let helper = settings["apiKeyHelper"].as_str().unwrap();
     assert!(
         helper.contains("claude-credential") && helper.contains("profile:openrouter"),
@@ -4136,6 +4537,8 @@ fn a_codex_claude_launch_runs_on_the_background_bridge_and_leaves_it_running() {
     let fake = fake_claude(work.path());
     let _stop = StopTheBridge(&temp);
     alc(&temp)
+        .env_remove("no_proxy")
+        .env("NO_PROXY", "corp")
         .env("ALC_CLAUDE_BIN", &fake)
         .env("ALC_FAKE_ARGS", work.path().join("args.txt"))
         .env("ALC_FAKE_ENV", work.path().join("env.txt"))
@@ -4158,6 +4561,9 @@ fn a_codex_claude_launch_runs_on_the_background_bridge_and_leaves_it_running() {
         args.ends_with(&["--bg".to_owned(), "fix the flaky test".to_owned()]),
         "{args:?}"
     );
+    for name in ["NO_PROXY", "no_proxy"] {
+        assert_eq!(settings["env"][name], "corp,127.0.0.1,localhost,::1");
+    }
     let base = settings["env"]["ANTHROPIC_BASE_URL"].as_str().unwrap();
     assert!(
         base.starts_with("http://127.0.0.1:") && base.contains("/r/codex-"),

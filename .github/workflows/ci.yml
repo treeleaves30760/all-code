@@ -52,6 +52,19 @@ jobs:
             echo "$sha  web/vendor/$name" | sha256sum --check --strict
           done
 
+  # Published advisories against the locked dependencies: vulnerabilities,
+  # unsound code and yanked releases. An advisory can appear against a lock
+  # file nobody has touched, so maintenance.yml runs the same scan weekly.
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Called directly: it reads Cargo.lock and needs no cargo.
+      - run: cargo-audit audit --deny unsound --deny yanked
+
   test:
     strategy:
       fail-fast: false
@@ -113,9 +126,12 @@ jobs:
           cp target/debug/alc "$fixture_dir/alc"
           cargo build --locked
           printf 'ALC_TEST_OTHER_BINARY=%s\n' "$fixture_dir/alc" >> "$GITHUB_ENV"
+      # ALC_REQUIRE_SYSTEM_CA turns the real-store test on so a green run on
+      # all three runners means the platform certificate store was read on each.
       - run: cargo test --all-targets --all-features
         env:
           ALC_REQUIRE_PAIRMUX: '1'
+          ALC_REQUIRE_SYSTEM_CA: '1'
 
   msrv:
     runs-on: ubuntu-latest

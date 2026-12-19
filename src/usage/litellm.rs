@@ -13,7 +13,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde_json::Value;
 
 pub(crate) const URL: &str =
@@ -132,20 +132,13 @@ fn url() -> Option<String> {
 }
 
 fn download(url: &str) -> Result<String> {
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
-        .build();
-    let mut response = ureq::Agent::new_with_config(config)
-        .get(url)
-        .header("User-Agent", concat!("alc/", env!("CARGO_PKG_VERSION")))
-        .call()
-        .with_context(|| format!("GET {url} failed"))?;
-    let text = response
-        .body_mut()
-        .with_config()
-        .limit(LIMIT)
-        .read_to_string()
-        .with_context(|| format!("could not read {url}"))?;
+    let text = String::from_utf8(crate::network::download(
+        url,
+        Duration::from_secs(15),
+        LIMIT,
+        &[],
+        crate::network::Redirects::Never,
+    )?)?;
     // Never replace a good cache with something that is not the map.
     ensure!(
         !prices(&text).is_empty(),

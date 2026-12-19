@@ -49,7 +49,16 @@ pub(crate) struct ModelReading {
 /// level to …:`), and there any single word is read: a closed list there
 /// would have missed `ultracode`, a real value no list here had heard of.
 const EFFORTS: &[&str] = &[
-    "none", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+    "auto",
 ];
 
 /// One kind of line, and how to read it.

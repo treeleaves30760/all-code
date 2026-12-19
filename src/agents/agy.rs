@@ -81,7 +81,7 @@ pub(crate) fn build(
         if clamped != effort {
             eprintln!(
                 "note: the Antigravity CLI tops out at 'max', so this session uses max rather \
-                 than ultra."
+                 than {effort}."
             );
         }
         spec.args.push("--effort".into());
@@ -108,10 +108,10 @@ fn build_on_bridge(
         .or(known.map(|option| option.default_effort))
         .unwrap_or(ReasoningEffort::Medium);
     let effort = clamp_for_agy(effort);
-    if plan.effort.is_some_and(|asked| asked != effort) {
+    if let Some(asked) = plan.effort.filter(|asked| *asked != effort) {
         eprintln!(
             "note: the Antigravity CLI tops out at 'max', so this session uses max rather than \
-             ultra."
+             {asked}."
         );
     }
     plan.effort = Some(effort);
@@ -142,25 +142,32 @@ fn build_on_bridge(
     Ok(())
 }
 
-/// Points agy at the bridge's Code Assist surface. agy on its own login is
-/// never bridged.
-pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgePlan) -> Result<()> {
+/// agy 1.5.32 preserves CLOUD_CODE_URL's path on both RPCs and resource
+/// requests. This leaves Authorization available for agy's Google login.
+pub(crate) fn apply_bridge(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+) -> Result<()> {
     if plan.api != BridgeApi::CodeAssist {
         bail!(
             "agy was handed a {:?} adapter plan; this is an alc bug - please report it",
             plan.api
         );
     }
-    spec.env.insert("CLOUD_CODE_URL".into(), base_url.into());
+    spec.set_secret_env("CLOUD_CODE_URL", format!("{base_url}/{token}"));
+    // HTTP traces can show a relative path without the rest of the URL.
+    spec.mark_secret_value(token);
     Ok(())
 }
 
-/// The loosest effort agy accepts. `ultra` is a Codex tier agy's
-/// `--effort` does not know, so a profile carrying it would have agy refuse
-/// the launch outright; `max` is the nearest thing it does run.
+/// The loosest effort agy accepts. `ultra` and `persistent` are Codex tiers
+/// agy's `--effort` does not know, so a profile carrying either would have
+/// agy refuse the launch outright; `max` is the nearest thing it does run.
 pub(crate) fn clamp_for_agy(effort: ReasoningEffort) -> ReasoningEffort {
     match effort {
-        ReasoningEffort::Ultra => ReasoningEffort::Max,
+        ReasoningEffort::Ultra | ReasoningEffort::Persistent => ReasoningEffort::Max,
         other => other,
     }
 }
@@ -319,10 +326,14 @@ mod tests {
     }
 
     #[test]
-    fn ultra_is_clamped_to_max_for_agy() {
+    fn ultra_and_persistent_are_clamped_to_max_for_agy() {
         assert_eq!(clamp_for_agy(ReasoningEffort::Ultra), ReasoningEffort::Max);
+        assert_eq!(
+            clamp_for_agy(ReasoningEffort::Persistent),
+            ReasoningEffort::Max
+        );
         for effort in ReasoningEffort::ALL {
-            if effort != ReasoningEffort::Ultra {
+            if !matches!(effort, ReasoningEffort::Ultra | ReasoningEffort::Persistent) {
                 assert_eq!(clamp_for_agy(effort), effort);
             }
         }
@@ -507,10 +518,22 @@ mod tests {
         assert_eq!(plan.api, BridgeApi::CodeAssist);
         assert_eq!(plan.effort, Some(ReasoningEffort::High));
 
-        apply_bridge(&mut spec, "http://127.0.0.1:9", &plan).unwrap();
+        crate::agents::apply_bridge(&mut spec, "http://127.0.0.1:9", "test-session", &plan)
+            .unwrap();
+        assert!(
+            spec.secret_values
+                .iter()
+                .any(|value| value == "test-session")
+        );
+        assert!(!spec.redacted_command().contains("test-session"));
+        assert!(
+            spec.secret_env
+                .contains(std::ffi::OsStr::new("CLOUD_CODE_URL"))
+        );
+        assert_eq!(spec.env.len(), 1);
         assert_eq!(
             spec.env.get(std::ffi::OsStr::new("CLOUD_CODE_URL")),
-            Some(&OsString::from("http://127.0.0.1:9"))
+            Some(&OsString::from("http://127.0.0.1:9/test-session"))
         );
     }
 

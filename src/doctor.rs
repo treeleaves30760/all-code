@@ -72,6 +72,7 @@ pub fn run(store: &Store) -> Result<bool> {
             );
         }
         environment(store, &theme, &mut issues);
+        network(&theme, &mut issues);
         binaries(store, &theme, &mut issues, probes.codex_version);
         profiles(store, &theme, &mut issues);
         defaults(store, &theme);
@@ -108,7 +109,7 @@ fn answer<T>(pending: Pending<'_, T>) -> T {
 /// What one Ollama profile's server said.
 struct OllamaAnswer {
     root: String,
-    version: Option<String>,
+    version: Result<String>,
     /// Asked only once the server answered, as it always was.
     facts: Option<ollama::ModelFacts>,
 }
@@ -165,7 +166,7 @@ impl<'scope> Probes<'scope> {
                     let root = ollama::api_root(provider)?;
                     let version = ollama::server_version(&root);
                     let facts = version
-                        .is_some()
+                        .is_ok()
                         .then(|| ollama::model_facts(&root, &provider.model))
                         .flatten();
                     Some(OllamaAnswer {
@@ -239,6 +240,26 @@ fn environment(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
         ),
         ("Validation", validation),
     ]);
+}
+
+fn network(theme: &Theme, issues: &mut Vec<Issue>) {
+    heading(theme, "Network");
+    let rows: Vec<_> = crate::network::report()
+        .into_iter()
+        .map(|(label, result)| {
+            let text = result.unwrap_or_else(|error| {
+                let problem = format!("{error:#}");
+                issues.push(Issue::new(label, problem.clone(), None));
+                format!(
+                    "{} {}",
+                    theme.mark(Status::Bad),
+                    theme.paint(Tone::Bad, &problem)
+                )
+            });
+            (label, text)
+        })
+        .collect();
+    pairs(&rows);
 }
 
 fn binaries(
@@ -933,7 +954,7 @@ fn codex_row(theme: &Theme, path: &Path, version: Option<&str>) -> Row {
 }
 
 /// Read as semver, a leading `v` tolerated. A pre-release counts as older
-/// than its release, as semver orders it (`0.171.0-alpha.1` < `0.171.0`);
+/// than its release, as semver orders it (`0.177.3-alpha.1` < `0.177.3`);
 /// build metadata does not count. Anything that does not parse is not
 /// called old.
 fn codex_older_than_minimum(version: &str) -> bool {
@@ -999,7 +1020,7 @@ fn local_models(
             continue;
         };
         match version {
-            Some(version) => rows.push(Row::new(
+            Ok(version) => rows.push(Row::new(
                 Status::Good,
                 name.clone(),
                 format!(
@@ -1007,11 +1028,14 @@ fn local_models(
                     theme.paint(Tone::Dim, &format!("  Ollama {version}"))
                 ),
             )),
-            None => {
+            Err(error) => {
                 rows.push(Row::new(
                     Status::Bad,
                     name.clone(),
-                    theme.paint(Tone::Bad, &format!("no server answering at {root}")),
+                    theme.paint(
+                        Tone::Bad,
+                        &format!("no server answering at {root}: {error}"),
+                    ),
                 ));
                 issues.push(Issue::new(
                     name.clone(),
@@ -1162,11 +1186,14 @@ fn openai_servers(
                 ));
                 continue;
             }
-            openai_server::Reach::Unreachable => {
+            openai_server::Reach::Unreachable(error) => {
                 rows.push(Row::new(
                     Status::Bad,
                     name.clone(),
-                    theme.paint(Tone::Bad, &format!("no server answering at {root}")),
+                    theme.paint(
+                        Tone::Bad,
+                        &format!("no server answering at {root}: {error}"),
+                    ),
                 ));
                 issues.push(Issue::new(
                     name.clone(),
@@ -1836,7 +1863,7 @@ mod tests {
     #[test]
     fn a_codex_older_than_the_minimum_is_a_warning_naming_both_versions_and_the_upgrade() {
         let path = Path::new("/bin/codex");
-        for older in ["0.170.0", "0.169.1", "0.171.0-alpha.1", "v0.170.9", "0.9.0"] {
+        for older in ["0.177.2", "0.171.0", "0.177.3-alpha.1", "v0.176.9", "0.9.0"] {
             let row = codex_row(&plain(), path, Some(older));
             assert!(row.status == Some(Status::Warn), "{older}");
             assert_eq!(
@@ -1858,12 +1885,12 @@ mod tests {
         let minimum = crate::agents::codex::MINIMUM_VERSION;
         for fine in [
             minimum,
-            "0.171.0+build.7",
-            "v0.171.0",
-            "0.171.1",
-            "0.174.0",
+            "0.177.3+build.7",
+            "v0.177.3",
+            "0.177.4",
+            "0.178.0",
             "1.0.0",
-            "0.172.0-alpha.3",
+            "0.178.0-alpha.3",
             // Not semver: alc cannot say it is old, so it does not.
             "0.170",
             "dev",

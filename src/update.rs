@@ -16,6 +16,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use crate::file_lock::{FileLock, canonical_path};
+use crate::network::Redirects;
 use crate::runtime::{self, ActiveManifest, FrontManifest, GenerationRecord};
 
 const LATEST_RELEASE_API: &str =
@@ -272,7 +273,7 @@ fn print_no_update(current: &Version, latest: &Version) {
 
 fn fetch_release() -> Result<Release> {
     let url = release_api_url();
-    let bytes = download(&url, API_DOWNLOAD_LIMIT)
+    let bytes = download(&url, API_DOWNLOAD_LIMIT, Redirects::Never)
         .with_context(|| format!("could not query the latest alc release at {url}"))?;
     let release: Release =
         serde_json::from_slice(&bytes).context("GitHub returned invalid release metadata")?;
@@ -291,24 +292,17 @@ fn release_api_url() -> String {
     LATEST_RELEASE_API.to_owned()
 }
 
-fn download(url: &str, limit: u64) -> Result<Vec<u8>> {
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(180)))
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
-    let mut response = agent
-        .get(url)
-        .header("User-Agent", concat!("alc/", env!("CARGO_PKG_VERSION")))
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .call()
-        .with_context(|| format!("GET {url} failed"))?;
-    response
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_vec()
-        .with_context(|| format!("could not read {url}"))
+fn download(url: &str, limit: u64, redirects: Redirects) -> Result<Vec<u8>> {
+    crate::network::download(
+        url,
+        Duration::from_secs(180),
+        limit,
+        &[
+            ("Accept", "application/vnd.github+json"),
+            ("X-GitHub-Api-Version", "2022-11-28"),
+        ],
+        redirects,
+    )
 }
 
 fn parse_release_version(tag: &str) -> Result<Version> {
@@ -385,11 +379,16 @@ fn acquire_bundle(release: Release) -> Result<VerifiedBundle> {
     let checksums = download(
         &checksum_asset.browser_download_url,
         CHECKSUM_DOWNLOAD_LIMIT,
+        Redirects::ReleaseAsset,
     )
     .context("could not download release checksums")?;
     let expected = checksum_for(&checksums, &asset)?;
-    let archive = download(&archive_asset.browser_download_url, ARCHIVE_DOWNLOAD_LIMIT)
-        .with_context(|| format!("could not download {asset}"))?;
+    let archive = download(
+        &archive_asset.browser_download_url,
+        ARCHIVE_DOWNLOAD_LIMIT,
+        Redirects::ReleaseAsset,
+    )
+    .with_context(|| format!("could not download {asset}"))?;
     verify_checksum(&archive, &expected, &asset)?;
     let payload = verify_archive(&archive, &asset, &version)?;
     println!("Verified {asset} (SHA-256 and alc version).");

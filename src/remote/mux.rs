@@ -167,9 +167,15 @@
 //! user's shell. `--no-log` keeps pairmux from writing anything the agent
 //! prints to disk; the hub's ring buffer is the session's only history.
 //!
-//! The argv after `--` reaches the program exactly, with no shell in
-//! between, and `--cwd` sets its directory. That holds on Windows too
-//! (ConPTY), which is why there is no longer a Windows pane launcher.
+//! pairmux runs the argv after `--` with no shell in between, and `--cwd`
+//! sets its directory. That holds on Windows too (ConPTY), which is why
+//! there is no longer a Windows pane launcher. With `--bare --agent-hooks`
+//! pairmux can add flags for a CLI it knows, leaving every argument alc
+//! passed intact. For Claude Code it adds `--plugin-dir` under the terminal's
+//! state directory. That directory goes away with the terminal, which Claude
+//! Code tolerates. Its supervisor can still read the same `--settings` file
+//! alc gave it when it restarts a background session. With `--no-log` only
+//! the turn's state is recorded for the card, never what the agent said.
 //!
 //! # What pairmux is not
 //!
@@ -202,7 +208,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::remote::pty::PtyCommand;
-use crate::remote::wire::ExitInfo;
+use crate::remote::wire::{AgentActivity, ExitInfo};
 
 /// The oldest pairmux alc will use.
 ///
@@ -215,6 +221,13 @@ use crate::remote::wire::ExitInfo;
 /// agent's own bytes (see the module note). An older one would fail on the
 /// first of them it has never heard of, mid-launch, with its own message.
 pub(crate) const MIN_VERSION: (u32, u32, u32) = (1, 10, 0);
+
+/// The first pairmux with `new --agent-hooks` and `agent.state` in `peek`.
+///
+/// 1.12.0 also lets a local `attach --quiet` client list its keys with
+/// `Ctrl-b` then `?`. Both are optional. An older pairmux still hosts the
+/// session just as well, but would refuse `new` if given the unknown flag.
+pub(crate) const AGENT_STATE_VERSION: (u32, u32, u32) = (1, 12, 0);
 
 /// Names the pairmux binary to use instead of the one on PATH - for tests,
 /// CI, and anybody with more than one installed.
@@ -526,6 +539,12 @@ pub(crate) struct Mux {
 pub(crate) struct Snapshot {
     /// Whether the program has ended.
     pub dead: bool,
+    /// Whether the CLI has hooks to report turns. This is known before
+    /// the first report, when output is already worth another look.
+    pub hooks_active: bool,
+    /// Only a report from the CLI itself counts. A quiet terminal could
+    /// just as well be waiting for the provider as waiting for the user.
+    pub activity: Option<AgentActivity>,
     /// How it ended, when pairmux recorded it. The server writes the record
     /// before it lists the terminal dead, so a dead terminal without one was
     /// ended by `pairmux kill` - by alc's own `stop`, or by hand.
@@ -598,6 +617,14 @@ impl Snapshot {
         };
         Some(Self {
             dead,
+            hooks_active: value
+                .pointer("/agent/hooks")
+                .and_then(serde_json::Value::as_str)
+                == Some("active"),
+            activity: value
+                .pointer("/agent/state")
+                .filter(|state| !dead && state.is_string())
+                .and_then(|state| AgentActivity::deserialize(state).ok()),
             exit,
             window: size("cols").zip(size("rows")),
             pid: value
@@ -1266,6 +1293,37 @@ impl Mux {
         run_step(self.command(binary).args(args), None, step, binary)
     }
 
+    /// The command for `new`. pairmux decides which programs it knows how
+    /// to hook, so even for an overridden agent binary the only decision
+    /// here is whether this pairmux understands the flag.
+    fn create_command(
+        &self,
+        found: &Found,
+        launch: &Launch,
+        cwd: &Path,
+        cols: u16,
+        rows: u16,
+    ) -> Command {
+        let size = format!("{}x{}", cols.clamp(20, 1000), rows.clamp(4, 1000));
+        let mut command = self.command(&found.binary);
+        command
+            .args(["new", "--name", &self.terminal, "--cwd"])
+            .arg(cwd)
+            .args([
+                "--size",
+                &size,
+                "--no-log",
+                "--bare",
+                "--env-stdin",
+                "--hold-output",
+            ]);
+        if found.version >= AGENT_STATE_VERSION {
+            command.arg("--agent-hooks");
+        }
+        command.arg("--").arg(&launch.program).args(&launch.args);
+        command
+    }
+
     /// Starts the server and the terminal the agent runs in.
     ///
     /// One command, and the server is started by it, which is why its
@@ -1288,7 +1346,7 @@ impl Mux {
     /// caller stops it either way.
     pub(crate) fn create(
         &self,
-        binary: &Path,
+        found: &Found,
         launch: &Launch,
         cwd: &Path,
         cols: u16,
@@ -1296,22 +1354,8 @@ impl Mux {
     ) -> Result<Snapshot> {
         prepare_runtime_dir(Path::new(&self.runtime_dir))?;
         crate::remote::settings::restricted_dir(Path::new(&self.state_dir))?;
-        let size = format!("{}x{}", cols.clamp(20, 1000), rows.clamp(4, 1000));
-        let mut command = self.command(binary);
-        command
-            .args(["new", "--name", &self.terminal, "--cwd"])
-            .arg(cwd)
-            .args([
-                "--size",
-                &size,
-                "--no-log",
-                "--bare",
-                "--env-stdin",
-                "--hold-output",
-                "--",
-            ])
-            .arg(&launch.program)
-            .args(&launch.args);
+        let binary = &found.binary;
+        let mut command = self.create_command(found, launch, cwd, cols, rows);
         // The records go in on a thread of `run_step`'s, so a pairmux that
         // refuses before reading its stdin cannot leave this waiting to
         // write into a full pipe.
@@ -1328,7 +1372,6 @@ impl Mux {
             // it. Only the second is listed dead moments later, so that case
             // alone is asked again (`hold_was_kept`); a held reply, the
             // normal one, is taken as it is.
-            let binary_again = binary.to_owned();
             let deadline = std::time::Instant::now() + EXIT_RECORD;
             let mut looks = 0;
             let later = std::iter::from_fn(|| {
@@ -1337,7 +1380,7 @@ impl Mux {
                 }
                 std::thread::sleep(backoff(looks, EXIT_RECORD_POLL, EXIT_RECORD_POLL_MAX));
                 looks += 1;
-                Some(self.probe(&binary_again))
+                Some(self.probe(binary))
             });
             if !hold_was_kept(&snapshot, later) {
                 bail!(
@@ -1358,8 +1401,8 @@ impl Mux {
 
     /// Everything alc asks about a session, read in one call.
     ///
-    /// One `peek` rather than one call per field because this is polled: a
-    /// few milliseconds twice a second, for a session that is doing nothing.
+    /// The watcher polls even a quiet session. Each look costs a process
+    /// start, so the pid, exit and activity all come from the same `peek`.
     /// It answers from the state directory once the server has gone, so a
     /// recorded exit can still be read after the server exits. A terminal is
     /// listed dead only once its exit record is written (pairmux 1.9.0), so
@@ -1841,7 +1884,10 @@ mod tests {
     #[test]
     fn a_pairmux_that_hangs_on_new_fails_the_create_saying_so() {
         let dir = tempfile::tempdir().unwrap();
-        let stub = hanging_pairmux(dir.path());
+        let stub = Found {
+            binary: hanging_pairmux(dir.path()),
+            version: MIN_VERSION,
+        };
         let mux = stub_mux(dir.path());
         let launch = Launch {
             program: PathBuf::from("agent"),
@@ -2162,7 +2208,7 @@ mod tests {
     }
 
     #[test]
-    fn the_floor_is_the_release_with_everything_alc_uses() {
+    fn the_floor_is_the_release_with_everything_alc_requires() {
         assert_eq!(MIN_VERSION, (1, 10, 0));
         // 1.9 has everything but `--hold-output` and `attach --stream`.
         for below in ["1.9.0", "1.9.9", "1.10.0-rc.1", "0.99.99"] {
@@ -2342,6 +2388,50 @@ mod tests {
     }
 
     #[test]
+    fn new_asks_only_a_pairmux_that_knows_agent_hooks_to_add_them() {
+        let mux = Mux::for_session("claude-ABCDEFGHJK", Path::new("/r")).unwrap();
+        let launch = Launch {
+            program: PathBuf::from("/opt/claude"),
+            args: vec!["--settings".into(), "my settings.json".into()],
+            env: Vec::new(),
+        };
+        let argv = |version| {
+            let found = Found {
+                binary: PathBuf::from("/bin/pairmux"),
+                version,
+            };
+            let command = mux.create_command(&found, &launch, Path::new("/work"), 80, 24);
+            strings(command.get_args().map(OsString::from).collect())
+        };
+        let mut expected = vec![
+            "--json",
+            "--socket",
+            "alc-claude-abcdefghjk",
+            "new",
+            "--name",
+            "agent",
+            "--cwd",
+            "/work",
+            "--size",
+            "80x24",
+            "--no-log",
+            "--bare",
+            "--env-stdin",
+            "--hold-output",
+            "--",
+            "/opt/claude",
+            "--settings",
+            "my settings.json",
+        ];
+        assert_eq!(argv((1, 10, 0)), expected);
+        assert_eq!(argv((1, 11, 9)), expected);
+        let separator = expected.iter().position(|arg| *arg == "--").unwrap();
+        expected.insert(separator, "--agent-hooks");
+        assert_eq!(argv((1, 12, 0)), expected);
+        assert_eq!(argv((2, 0, 0)), expected);
+    }
+
+    #[test]
     fn only_the_local_terminal_stays_out_of_sizing() {
         // The flags the whole feature turns on, asserted through the two
         // role-named constructors, which are the only place the decision is
@@ -2438,12 +2528,53 @@ mod tests {
         assert!(snapshot.exit.is_none());
         assert_eq!(snapshot.window, Some((80, 24)));
         assert_eq!(snapshot.pid, Some(4242));
+        assert!(!snapshot.hooks_active);
+        assert_eq!(snapshot.activity, None);
         assert!(!snapshot.held, "an absent field means not held");
+    }
+
+    #[test]
+    fn only_a_known_state_reported_by_a_live_agent_is_activity() {
+        for (state, expected) in [
+            ("working", Some(AgentActivity::Working)),
+            ("idle", Some(AgentActivity::Idle)),
+            ("blocked", Some(AgentActivity::Blocked)),
+            ("something-new", None),
+        ] {
+            let reply = serde_json::json!({
+                "ok": true, "status": "running",
+                "agent": {"tool": "claude", "hooks": "active", "state": state}
+            });
+            let snapshot = Snapshot::parse(&reply.to_string()).unwrap();
+            assert!(snapshot.hooks_active);
+            assert_eq!(snapshot.activity, expected, "{state}");
+        }
+        let dead = Snapshot::parse(
+            r#"{"ok":true,"status":"dead","agent":{"hooks":"active","state":"working"}}"#,
+        )
+        .unwrap();
+        assert_eq!(dead.activity, None);
+    }
+
+    #[test]
+    fn active_hooks_are_known_even_before_the_first_turn() {
+        for (agent, active) in [
+            (serde_json::json!({"tool":"agy","hooks":"active"}), true),
+            (serde_json::json!({"tool":"codex","hooks":"none"}), false),
+            (serde_json::json!({"tool":"claude"}), false),
+        ] {
+            let reply = serde_json::json!({"ok":true, "status":"running", "agent":agent});
+            let snapshot = Snapshot::parse(&reply.to_string()).unwrap();
+            assert_eq!(snapshot.hooks_active, active, "{reply}");
+            assert_eq!(snapshot.activity, None, "{reply}");
+        }
     }
 
     fn reading(dead: bool, held: bool) -> Snapshot {
         Snapshot {
             dead,
+            hooks_active: false,
+            activity: None,
             exit: None,
             window: None,
             pid: Some(1),
@@ -2655,7 +2786,7 @@ pub(crate) mod live {
     ) -> Live {
         let run = run_dir();
         let mux = Mux::for_session(id, run.path()).unwrap();
-        let snapshot = mux.create(&found.binary, launch, cwd, cols, rows).unwrap();
+        let snapshot = mux.create(found, launch, cwd, cols, rows).unwrap();
         Live {
             mux,
             binary: found.binary.clone(),
@@ -3214,7 +3345,7 @@ pub(crate) mod live {
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(config.join("policy"), "this is not a policy\n").unwrap();
         let created = mux.create(
-            &found.binary,
+            &found,
             &launch_shell("sleep 5", &[]),
             Path::new("/"),
             80,
@@ -3235,12 +3366,12 @@ pub(crate) mod live {
         let shell = launch_shell("sleep 0.2; exit 3", &[]);
         let ended = Mux::for_session("claude-ORPHANEND1", run.path()).unwrap();
         ended
-            .create(&found.binary, &shell, Path::new("/"), 80, 24)
+            .create(&found, &shell, Path::new("/"), 80, 24)
             .unwrap();
         let running = Mux::for_session("claude-ORPHANRUN1", run.path()).unwrap();
         let alive = running
             .create(
-                &found.binary,
+                &found,
                 &launch_shell("sleep 60", &[]),
                 Path::new("/"),
                 80,
@@ -3317,7 +3448,7 @@ pub(crate) mod live {
             env: vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())],
         };
         let error = mux
-            .create(&found.binary, &launch, Path::new("/"), 80, 24)
+            .create(&found, &launch, Path::new("/"), 80, 24)
             .unwrap_err();
         assert!(format!("{error:#}").contains("no-such-agent"), "{error:#}");
         assert!(mux.probe(&found.binary).is_none());
@@ -3382,7 +3513,7 @@ mod live_windows {
     fn start(found: &Found, id: &str, launch: &Launch, cwd: &Path) -> Live {
         let run = tempfile::tempdir().unwrap();
         let mux = Mux::for_session(id, run.path()).unwrap();
-        let snapshot = mux.create(&found.binary, launch, cwd, 96, 28).unwrap();
+        let snapshot = mux.create(found, launch, cwd, 96, 28).unwrap();
         Live {
             mux,
             binary: found.binary.clone(),
@@ -3391,8 +3522,11 @@ mod live_windows {
         }
     }
 
+    /// The limit is for a slow runner, not for the agent: a Windows runner
+    /// that took three times as long over the whole suite once needed more
+    /// than 20 s to start this test binary in a pane and see it exit.
     fn wait_for_end(live: &Live) -> Option<Snapshot> {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(90);
         while Instant::now() < deadline {
             if let Some(snapshot) = live.mux.probe(&live.binary).filter(|snap| snap.dead) {
                 return Some(snapshot);
@@ -3596,7 +3730,14 @@ mod live_windows {
         );
         let live = start(&found, "claude-WINLAUNCH1", &agent, &cwd);
         let _mirror = mirror(&live, 96, 28);
-        let exit = wait_for_end(&live).and_then(|snapshot| snapshot.exit);
+        // Two assertions, so a failure says which it was: the agent never
+        // ended in time, or it ended without the status it exits with.
+        let end = wait_for_end(&live);
+        assert!(
+            end.is_some(),
+            "the agent had not ended when the wait gave up"
+        );
+        let exit = end.and_then(|snapshot| snapshot.exit);
         assert_eq!(exit.and_then(|exit| exit.code), Some(7));
 
         let seen: serde_json::Value =

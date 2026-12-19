@@ -23,13 +23,15 @@ use crate::config::{Agent, ProviderKind};
 /// Declaration order is drop order, and it is deliberate: the settings
 /// restore goes first, because `Bridge::drop` waits up to two seconds for
 /// its runtime thread and the user's shell should not come back before
-/// their `~/.claude/settings.json` is right again.
+/// their `~/.claude/settings.json` is right again. Remove Pi's temporary
+/// provider while the bridge still owns the port used in its name.
 pub(crate) struct SessionGuards {
     #[allow(
         dead_code,
         reason = "held for its Drop; it restores the pinned model on exit"
     )]
     claude_default: Option<crate::agents::claude::DefaultModelGuard>,
+    cleanup: CleanupFiles,
     #[allow(
         dead_code,
         reason = "held for its Drop; the bridge dies with the session"
@@ -37,7 +39,6 @@ pub(crate) struct SessionGuards {
     bridge: Option<Bridge>,
     #[allow(dead_code, reason = "held while the child uses its loopback endpoint")]
     forward: Option<crate::usage::forward::ForwardServer>,
-    cleanup: CleanupFiles,
 }
 
 impl SessionGuards {
@@ -50,9 +51,9 @@ impl SessionGuards {
     pub(crate) fn none() -> Self {
         Self {
             claude_default: None,
+            cleanup: CleanupFiles::default(),
             bridge: None,
             forward: None,
-            cleanup: CleanupFiles(Vec::new()),
         }
     }
 }
@@ -73,7 +74,7 @@ impl Prepared {
     pub(crate) fn cleanup_paths(&self) -> Vec<String> {
         self.guards
             .cleanup
-            .0
+            .paths
             .iter()
             .map(|path| path.display().to_string())
             .collect()
@@ -124,9 +125,23 @@ pub(super) fn needs_an_adapter_and_has_one(spec: &LaunchSpec) -> Result<()> {
 /// function and nothing else does, while `--dry-run` returns before reaching
 /// it, so a dry run still takes no snapshot, writes no settings file and
 /// starts no bridge.
-pub(crate) fn prepare(mut spec: LaunchSpec, config_dir: &Path) -> Result<Prepared> {
+pub(crate) fn prepare(
+    mut spec: LaunchSpec,
+    config_dir: &Path,
+    shared_cwd: Option<&Path>,
+) -> Result<Prepared> {
     crate::runtime::require_own_generation()?;
     needs_an_adapter_and_has_one(&spec)?;
+    // The hub may have been started days ago in another directory. Its
+    // environment must never decide which proxy sees this session's traffic.
+    let network = || match shared_cwd {
+        Some(cwd) => crate::network::Network::for_session(&spec.env, cwd),
+        None => crate::network::Network::current(),
+    };
+    let network = (spec.is_bridged() || spec.forward.is_some())
+        .then(network)
+        .transpose()?;
+
     crate::runtime::claim_namespace(config_dir)?;
     if spec
         .settings_plan
@@ -160,8 +175,13 @@ pub(crate) fn prepare(mut spec: LaunchSpec, config_dir: &Path) -> Result<Prepare
         });
 
     let bridge = if let Some(plan) = spec.bridge.clone() {
-        let bridge = Bridge::start(&plan, &spec, config_dir)?;
-        agents::apply_bridge(&mut spec, &bridge.base_url(), &plan)?;
+        let bridge = Bridge::start(
+            &plan,
+            &spec,
+            config_dir,
+            network.as_ref().expect("bridge network"),
+        )?;
+        agents::apply_bridge(&mut spec, &bridge.base_url(), &bridge.token, &plan)?;
         Some(bridge)
     } else {
         None
@@ -179,8 +199,13 @@ pub(crate) fn prepare(mut spec: LaunchSpec, config_dir: &Path) -> Result<Prepare
                 spec.provider_kind,
                 None,
             ));
-            let server = crate::usage::forward::ForwardServer::start(&plan.upstream, ledger, plan.key_digests.clone())
-                .context("could not start API observation; retry without --metrics to keep a direct connection")?;
+            let server = crate::usage::forward::ForwardServer::start(
+                &plan.upstream,
+                ledger,
+                plan.key_digests.clone(),
+                network.as_ref().expect("forwarding network"),
+            )
+            .context("could not start API observation; retry without --metrics to keep a direct connection")?;
             crate::agents::metrics::apply(&mut spec, &server.base_url(), &plan)?;
             Some(server)
         }
@@ -206,7 +231,7 @@ pub(crate) fn prepare(mut spec: LaunchSpec, config_dir: &Path) -> Result<Prepare
     }
 
     // Held until the child exits so a failed launch still cleans up.
-    let cleanup = CleanupFiles(process_file_setup(&spec)?);
+    let cleanup = process_file_setup(&spec)?;
     let program = resolve_program(&spec.program, spec.agent)?;
     if spec.agent == Agent::Opencode {
         crate::agents::opencode::finish_for_binary(&mut spec, &program);
@@ -224,15 +249,15 @@ pub(crate) fn prepare(mut spec: LaunchSpec, config_dir: &Path) -> Result<Prepare
         spec,
         guards: SessionGuards {
             claude_default,
+            cleanup,
             bridge,
             forward,
-            cleanup,
         },
     })
 }
 
 pub fn execute(spec: LaunchSpec, config_dir: &Path) -> Result<u8> {
-    let prepared = prepare(spec, config_dir)?;
+    let prepared = prepare(spec, config_dir, None)?;
     let Prepared {
         program,
         spec,

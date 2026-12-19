@@ -74,9 +74,13 @@ pub(crate) fn build(
 }
 
 /// Wires the bundled Codex bridge (listening on `base_url`) into Copilot's
-/// environment as an OpenAI-shaped provider. The loopback bridge ignores
-/// auth entirely, so `COPILOT_PROVIDER_API_KEY` is a fixed placeholder.
-pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgePlan) -> Result<()> {
+/// environment as an OpenAI-shaped provider.
+pub(crate) fn apply_bridge(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+) -> Result<()> {
     spec.env.insert(
         OsString::from("COPILOT_PROVIDER_TYPE"),
         OsString::from("openai"),
@@ -85,10 +89,11 @@ pub(crate) fn apply_bridge(spec: &mut LaunchSpec, base_url: &str, plan: &BridgeP
         OsString::from("COPILOT_PROVIDER_BASE_URL"),
         OsString::from(format!("{base_url}/v1")),
     );
-    spec.env.insert(
-        OsString::from("COPILOT_PROVIDER_API_KEY"),
-        OsString::from("alc"),
-    );
+    spec.set_secret_env("COPILOT_PROVIDER_API_KEY", token);
+    spec.env_remove.extend([
+        "COPILOT_PROVIDER_BEARER_TOKEN".into(),
+        "COPILOT_PROVIDER_API_KEY_COMMAND".into(),
+    ]);
     if !has_option(&spec.args, "--model", "--model") {
         spec.env.insert(
             OsString::from("COPILOT_MODEL"),
@@ -263,7 +268,7 @@ mod tests {
         assert_eq!(plan.api, BridgeApi::Chat);
         assert_eq!(plan.model, "gpt-5.6-terra");
 
-        super::apply_bridge(&mut spec, "http://127.0.0.1:9", &plan).unwrap();
+        super::apply_bridge(&mut spec, "http://127.0.0.1:9", "test-session", &plan).unwrap();
 
         assert_eq!(
             env_value(&spec, "COPILOT_PROVIDER_TYPE").as_deref(),
@@ -275,8 +280,14 @@ mod tests {
         );
         assert_eq!(
             env_value(&spec, "COPILOT_PROVIDER_API_KEY").as_deref(),
-            Some("alc")
+            Some("test-session")
         );
+        for name in [
+            "COPILOT_PROVIDER_BEARER_TOKEN",
+            "COPILOT_PROVIDER_API_KEY_COMMAND",
+        ] {
+            assert!(spec.env_remove.iter().any(|key| key == name));
+        }
         assert_eq!(
             env_value(&spec, "COPILOT_MODEL").as_deref(),
             Some("gpt-5.6-terra")

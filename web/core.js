@@ -79,6 +79,9 @@
       ended: 'ended',
       signalled: 'killed by',
       viewers: 'watching',
+      working: 'working',
+      idle: 'idle',
+      needsApproval: 'needs approval',
       loadFailed: 'Could not reach alc.',
       denied: 'This link is no longer valid — open a fresh one from `alc sessions`.',
       unsandboxed: 'no permission model',
@@ -169,6 +172,9 @@
       ended: '已斷線',
       signalled: '被中止：',
       viewers: '人在看',
+      working: '工作中',
+      idle: '閒置中',
+      needsApproval: '等待核准',
       loadFailed: '無法連上 alc。',
       denied: '這個連結已失效 —— 請用 `alc sessions` 取得新的。',
       unsandboxed: '無權限模式',
@@ -504,6 +510,16 @@
     return bits.filter(Boolean);
   }
 
+  /* Only the agent can say whether a quiet terminal is waiting for
+   * approval. Leave the chip out until it reports a state we know. */
+  function activityChip(card, t) {
+    if (card.state === 'exited') return null;
+    if (card.activity === 'working') return { text: t.working, tone: '' };
+    if (card.activity === 'idle') return { text: t.idle, tone: '' };
+    if (card.activity === 'blocked') return { text: t.needsApproval, tone: 'warn' };
+    return null;
+  }
+
   /* The card fields that can change while a session runs and that the page
    * draws above the terminal: the name (`alc rename`), what the agent says it
    * is running on, and its permission mode. Size is not here - it has its
@@ -521,7 +537,8 @@
    * same session in a list poll - changes about the one the page holds.
    *
    * Returns the card to hold next and what to redraw: `header` for the
-   * subtitle, `permission` for the mode chip. The card is the same object
+   * subtitle, `permission` for the mode chip. Activity only changes the
+   * list row, so neither needs redrawing for it. The card is the same object
    * when nothing changed, so a signal holding it does not fire; otherwise
    * it is a new one with only these fields taken from `fresh`, because the
    * size the page holds is decided elsewhere and must not be overwritten by
@@ -532,10 +549,14 @@
     if (!current || !fresh || typeof fresh !== 'object' || fresh.id !== current.id) return none;
     const header = HEADER_FIELDS.some((key) => key in fresh && !sameValue(current[key], fresh[key]));
     const permission = 'permission' in fresh && !sameValue(current.permission, fresh.permission);
-    if (!header && !permission) return none;
+    if (!header && !permission && current.activity === fresh.activity) return none;
     const card = { ...current };
     for (const key of HEADER_FIELDS) if (key in fresh) card[key] = fresh[key];
     if ('permission' in fresh) card.permission = fresh.permission;
+    // A whole card omits unknown activity. An older list arriving after
+    // that push must not put a stale "needs approval" back on the row.
+    if ('activity' in fresh) card.activity = fresh.activity;
+    else delete card.activity;
     return { card, header, permission };
   }
 
@@ -680,6 +701,51 @@
     if (!s.live) return { poll: true, ask: false, drop: false, ages: false, notify: false };
     if (now - (s.heardAt || 0) > LIST_SILENCE_MS) return { poll: true, ask: false, drop: true, ages: false, notify: false };
     return { poll: false, ask: now - (s.askedAt || 0) >= LIST_CHECK_MS, drop: false, ages: !s.hidden, notify: true };
+  }
+
+  /* Coalesce edits, but never let a debounce timer outlive the batch it
+   * belongs to. A layout operation needs to drain even edits that arrived
+   * while it was waiting for an earlier write. */
+  function createWebSaves(write, schedule = setTimeout, cancel = clearTimeout) {
+    let timer;
+    let active = null;
+    let pending = [];
+
+    function enqueue(immediate) {
+      const result = new Promise((resolve) => pending.push(resolve));
+      cancel(timer);
+      timer = schedule(flush, immediate ? 0 : 450);
+      return result;
+    }
+
+    function flush() {
+      if (!pending.length) return;
+      cancel(timer);
+      if (active) {
+        timer = schedule(flush, 200);
+        return;
+      }
+      const batch = pending;
+      pending = [];
+      active = Promise.resolve().then(write).catch(() => false).then((ok) => {
+        active = null;
+        for (const resolve of batch) resolve(ok);
+      });
+    }
+
+    async function settle() {
+      for (;;) {
+        if (!active) flush();
+        if (!active) return;
+        await active;
+      }
+    }
+
+    return {
+      enqueue, settle,
+      get queued() { return pending.length > 0; },
+      get busy() { return !!active || pending.length > 0; },
+    };
   }
 
   /* The page's folder - settings, themes, mods, layouts, backgrounds -
@@ -3141,6 +3207,7 @@
     matchesQuery,
     createSessionStore,
     describeSession,
+    activityChip,
     mergeSessionCard,
     overlayPushedCards,
     cardsFromListFrame,
@@ -3155,6 +3222,7 @@
     FLOW_SCREEN_MS,
     LIST_TICK_MS,
     WEB_POLL_MS,
+    createWebSaves,
     createWebFollow,
     LIST_CHECK_MS,
     LIST_SILENCE_MS,

@@ -255,10 +255,10 @@ export class PageBench {
     return hub;
   }
 
-  async sessions(etag) {
+  async sessions(etag, signal) {
     const headers = { Authorization: `Bearer ${this.hub.operator}` };
     if (etag) headers['If-None-Match'] = etag;
-    const response = await fetch(`http://127.0.0.1:${this.hub.port}/api/sessions`, { headers });
+    const response = await fetch(`http://127.0.0.1:${this.hub.port}/api/sessions`, { headers, signal });
     const text = await response.text();
     return { status: response.status, etag: response.headers.get('etag'), body: text ? JSON.parse(text) : null };
   }

@@ -54,10 +54,11 @@ API-key `--metrics` 改為回傳下文說明的密封本機觀測憑證，不會
 傳原始服務商金鑰。只在原本 shell 可用的 key，之後背景重啟可能讀不到；請用
 `alc config key <profile>` 儲存。helper 永遠不會退回去用你的 Claude 登入。
 
-一個背景 session 會一直用著 alc 在啟動時合併好的那份設定。你自己傳
-`--settings` 時，alc 會把它合併進自己寫出來的那份文件，衝突時以你的為準，因為
-Claude Code 只讀一份 —— 所以你之後對自己那個檔案做的修改，只會傳到之後才啟動
-的 session，不會傳到已經在跑的那些。alc 新增的相容性預設值，也只會套用到升級後
+背景 session 會沿用啟動時合併好的設定。Claude Code 只讀取一份 `--settings`
+檔案，因此 alc 會將你的設定合併進去。除了 session 專屬轉接器的端點與憑證，
+其他設定若有衝突，都以你的為準。使用這類轉接器時，`claude-credential session`
+會從 Claude Code 的環境變數讀取金鑰。啟動程式結束時，轉接器也會停止。
+之後修改設定檔，只會影響新啟動的 session。alc 新增的相容性預設值，也只會套用到升級後
 才啟動的 session。穩定入口即使啟用新版，helper 執行檔與明確的 runtime 身分
 仍留在該 session 的世代。舊的未指定 scope 的 `claude-credential` 呼叫仍選
 legacy，不會改用最新 host。
@@ -139,7 +140,7 @@ Codex 協定轉譯請求會自動觀測，不必加 `--metrics`；原生／只�
 | Claude Code 在哪裡挑模型 | 在 alc --codex claude 底下 |
 | --- | --- |
 | session 啟動時用的模型、`/model`、Default 那一列 | 只有 Codex 模型 |
-| `opus`、`fable`、`best` | alc catalog 裡排第一的模型（目前是預設主力 GPT-6.2 Sol） |
+| `opus`、`fable`、`best` | alc catalog 裡排第一的模型（目前是 session 預設的起始模型 GPT-6.3 Astra） |
 | `sonnet`，以及不在 plan 模式下的 `opusplan` | 這次 session 啟動時用的那個模型 |
 | `haiku`，以及 Claude Code 自己的背景工作（標題、摘要、agent view 的那幾列） | 最便宜的那個 Codex 模型 |
 | 指名完整名稱的 Claude 模型：`/model claude-opus-5`、subagent 的 `model:`、fallback 鏈 | 同一級的 Codex 模型 |

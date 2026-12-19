@@ -19,7 +19,9 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
-use reqwest::{Client, Url};
+#[cfg(test)]
+use reqwest::Client;
+use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
@@ -35,7 +37,7 @@ pub(crate) struct ForwardTarget {
     endpoint: String,
     ledger: Arc<Ledger>,
     expected_key_digests: Vec<String>,
-    client: Client,
+    http: crate::network::Http,
 }
 
 impl ForwardTarget {
@@ -44,32 +46,47 @@ impl ForwardTarget {
         ledger: Arc<Ledger>,
         expected_key_digests: Vec<String>,
     ) -> Result<Self> {
+        Self::with_network(
+            upstream,
+            ledger,
+            expected_key_digests,
+            &crate::network::Network::current()?,
+        )
+    }
+
+    fn with_network(
+        upstream: &str,
+        ledger: Arc<Ledger>,
+        expected_key_digests: Vec<String>,
+        network: &crate::network::Network,
+    ) -> Result<Self> {
         let mut url = parse_upstream(upstream)?;
         if !url.username().is_empty() || url.password().is_some() {
             bail!("direct API forwarding does not accept URL credentials");
         }
         url.set_fragment(None);
         let endpoint = sanitized_endpoint(upstream)?;
-        let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            // Also stay byte-preserving if another dependency enables these
-            // reqwest features in the future.
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .no_zstd()
-            .connect_timeout(Duration::from_secs(30))
-            // No total/read deadline: native long-running requests remain native.
-            .build()
+        // Native streams can run for hours. Only the connect has a deadline.
+        let http = network
+            .client(|builder| {
+                builder
+                    .redirect(reqwest::redirect::Policy::none())
+                    .retry(reqwest::retry::never())
+                    // Also stay byte-preserving if another dependency enables these
+                    // reqwest features in the future.
+                    .no_gzip()
+                    .no_brotli()
+                    .no_deflate()
+                    .no_zstd()
+                    .connect_timeout(Duration::from_secs(30))
+            })
             .map_err(|_| anyhow::anyhow!("could not create the direct API forwarding client"))?;
         Ok(Self {
             upstream: url,
             endpoint,
             ledger,
             expected_key_digests,
-            client,
+            http,
         })
     }
 
@@ -365,6 +382,7 @@ pub(crate) async fn relay(target: Arc<ForwardTarget>, suffix: &str, request: Req
         encoded_upload,
     );
     let response = match target
+        .http
         .client
         .request(parts.method.clone(), url)
         .headers(headers)
@@ -389,7 +407,10 @@ pub(crate) async fn relay(target: Arc<ForwardTarget>, suffix: &str, request: Req
                 } else {
                     StatusCode::BAD_GATEWAY
                 },
-                "direct API upstream request failed",
+                target
+                    .http
+                    .hint(&error)
+                    .unwrap_or("direct API upstream request failed"),
             );
         }
     };
@@ -805,8 +826,22 @@ impl ForwardServer {
         upstream: &str,
         ledger: Arc<Ledger>,
         expected_key_digests: Vec<String>,
+        network: &crate::network::Network,
     ) -> Result<Self> {
-        let target = Arc::new(ForwardTarget::new(upstream, ledger, expected_key_digests)?);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .context("could not start the API forwarding runtime")?;
+        let target = {
+            let _entered = runtime.enter();
+            Arc::new(ForwardTarget::with_network(
+                upstream,
+                ledger,
+                expected_key_digests,
+                network,
+            )?)
+        };
         let mount = format!("/{}", crate::remote::generate_token()?);
         let listener = TcpListener::bind("127.0.0.1:0")
             .context("could not reserve a loopback API forwarding port")?;
@@ -824,17 +859,6 @@ impl ForwardServer {
         let thread = thread::Builder::new()
             .name("api-forward".to_owned())
             .spawn(move || {
-                let runtime = match tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .enable_all()
-                    .build()
-                {
-                    Ok(runtime) => runtime,
-                    Err(_) => {
-                        let _ = ready.send(Err("could not start the API forwarding runtime"));
-                        return;
-                    }
-                };
                 runtime.block_on(async move {
                     let listener = match tokio::net::TcpListener::from_std(listener) {
                         Ok(listener) => listener,
@@ -1475,8 +1499,13 @@ mod tests {
         let upstream =
             FakeServer::start(Reply::json(Bytes::from_static(br#"{"usage":null}"#))).await;
         let dir = tempfile::tempdir().unwrap();
-        let server =
-            ForwardServer::start(&upstream.base_url, ledger(dir.path()), Vec::new()).unwrap();
+        let server = ForwardServer::start(
+            &upstream.base_url,
+            ledger(dir.path()),
+            Vec::new(),
+            &crate::network::Network::current().unwrap(),
+        )
+        .unwrap();
         let base = server.base_url();
         assert_eq!(Url::parse(&base).unwrap().host_str(), Some("127.0.0.1"));
         assert_eq!(Url::parse(&base).unwrap().path().len(), 44);

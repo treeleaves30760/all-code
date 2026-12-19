@@ -229,6 +229,7 @@ fn plan(store: &Store, name: &str, primary_login: Option<&Path>) -> Result<Fallb
 /// Everything a bridge needs to build its [`Failover`], from where it runs.
 pub(crate) struct Setup<'a> {
     pub config_dir: &'a Path,
+    pub network: &'a crate::network::Network,
     /// The launched profile.
     pub primary: &'a str,
     pub agent: Agent,
@@ -276,15 +277,7 @@ pub(crate) fn for_bridge(
             ),
         }
     }
-    let failover = Failover::new(
-        setup.primary,
-        setup.agent,
-        setup.primary_cooldown,
-        plans,
-        setup.ledger.as_deref(),
-        events,
-        login,
-    );
+    let failover = Failover::new(setup, plans, events, login);
     // Nothing usable is the same as nothing listed: the bridge then serves
     // exactly as it would without a list.
     (!failover.fallbacks.is_empty()).then_some(failover)
@@ -411,15 +404,20 @@ pub(crate) struct Failover {
 }
 
 impl Failover {
-    pub(crate) fn new(
-        primary: &str,
-        agent: Agent,
-        primary_cooldown: Arc<Cooldown>,
+    fn new(
+        setup: Setup<'_>,
         plans: Vec<FallbackPlan>,
-        ledger: Option<&Path>,
         events: Option<PathBuf>,
         login: &dyn Fn(&Path) -> Arc<AuthManager>,
     ) -> Self {
+        let Setup {
+            primary,
+            agent,
+            primary_cooldown,
+            ledger,
+            network,
+            ..
+        } = setup;
         let mut fallbacks = Vec::new();
         for plan in plans {
             let (upstream, account) = match (&plan.upstream, &plan.auth_file) {
@@ -429,7 +427,7 @@ impl Failover {
                     (Upstream::Codex(auth), account)
                 }
                 (UpstreamKind::Api(endpoint), _) => {
-                    match super::api::ApiUpstream::new(endpoint.clone()) {
+                    match super::api::ApiUpstream::with_network(endpoint.clone(), network) {
                         Ok(api) => (Upstream::Api(Arc::new(api)), None),
                         Err(error) => {
                             append(
@@ -449,7 +447,7 @@ impl Failover {
                 // A plan is built with its login or not at all.
                 (UpstreamKind::Codex, None) => continue,
             };
-            let ledger = ledger.map(|path| {
+            let ledger = ledger.as_deref().map(|path| {
                 Arc::new(Ledger::new(
                     path.to_owned(),
                     agent,

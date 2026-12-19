@@ -229,6 +229,7 @@ impl WebDir {
     /// layout is not applied at all and `review` lists them: half a skin -
     /// the theme without the CSS that makes it readable - is worse than none.
     pub(crate) fn apply_layout(&self, id: &str, enable_mods: bool) -> Result<Applied> {
+        let _lock = self.settings_lock()?;
         let def = self.load_layout(id)?;
         let (mut settings, error) = self.load_settings();
         if let Some(error) = error {
@@ -329,12 +330,12 @@ impl WebDir {
         let mut installed_paths = Vec::new();
         let outcome = (|| -> Result<()> {
             for mod_id in &to_install {
-                self.install_official(CatalogKind::Mod, mod_id, false)?;
+                self.copy_official(CatalogKind::Mod, mod_id, false)?;
                 installed_paths.push(self.root.join("mods").join(mod_id));
                 applied.installed.push(mod_id.clone());
             }
             if let Some(theme) = &theme_to_install {
-                self.install_official(CatalogKind::Theme, theme, false)?;
+                self.copy_official(CatalogKind::Theme, theme, false)?;
                 installed_paths.push(self.root.join("themes").join(format!("{theme}.json")));
             }
             self.write_settings(&settings)
@@ -361,6 +362,7 @@ impl WebDir {
     /// person their own theme, accent and density back, and puts the
     /// widgets, background and terminal back to alc's own.
     pub(crate) fn reset_layout(&self) -> Result<Applied> {
+        let _lock = self.settings_lock()?;
         let (mut settings, error) = self.load_settings();
         if let Some(error) = error {
             bail!("{error}; fix settings.json first (alc remote web check)");

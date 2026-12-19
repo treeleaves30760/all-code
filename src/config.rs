@@ -28,16 +28,26 @@ pub enum ReasoningEffort {
     /// boundary, out loud, rather than letting the rejection surface as a
     /// confusing provider error mid-session.
     Ultra,
+    /// GPT-6.3 Astra's long-running mode. Unlike the rungs below it, this is
+    /// a mode of the Codex client rather than a depth the model is asked for:
+    /// Codex adds persistent-mode instructions and a deadline it keeps
+    /// renewing, and sends the Responses API an effort of `disabled`.
+    ///
+    /// So only native `alc codex` reaches it. Every bridged session is
+    /// clamped to `max` at the same boundary as [`Self::Ultra`], out loud:
+    /// the bridge has no agent loop to keep the work going.
+    Persistent,
 }
 
 impl ReasoningEffort {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Low,
         Self::Medium,
         Self::High,
         Self::Xhigh,
         Self::Max,
         Self::Ultra,
+        Self::Persistent,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -48,6 +58,7 @@ impl ReasoningEffort {
             Self::Xhigh => "xhigh",
             Self::Max => "max",
             Self::Ultra => "ultra",
+            Self::Persistent => "persistent",
         }
     }
 }
@@ -69,8 +80,9 @@ impl std::str::FromStr for ReasoningEffort {
             "xhigh" | "x-high" => Ok(Self::Xhigh),
             "max" => Ok(Self::Max),
             "ultra" => Ok(Self::Ultra),
+            "persistent" => Ok(Self::Persistent),
             _ => bail!(
-                "unknown reasoning effort '{value}'; expected low, medium, high, xhigh, max, or ultra"
+                "unknown reasoning effort '{value}'; expected low, medium, high, xhigh, max, ultra, or persistent"
             ),
         }
     }
@@ -190,8 +202,8 @@ impl Agent {
             Self::Qwen => "Qwen Code needs an OpenAI-, Anthropic-, or Gemini-compatible endpoint",
             Self::Kimi => "Kimi Code CLI needs an OpenAI- or Anthropic-compatible endpoint",
             Self::Agy => {
-                "the Antigravity CLI runs only on the antigravity kind (its own Google login) or the \
-                 codex kind (through alc's bridge)"
+                "the Antigravity CLI needs its own Google login, or a Codex login or compatible \
+                 API provider through alc's bridge"
             }
         }
     }
@@ -1197,7 +1209,10 @@ impl Store {
     }
 
     pub fn load(override_dir: Option<PathBuf>) -> Result<Self> {
-        let dir = override_dir.unwrap_or(config_dir()?);
+        let dir = match override_dir {
+            Some(dir) => dir,
+            None => config_dir()?,
+        };
         let config_path = dir.join("config.toml");
         let credentials_path = dir.join("credentials.toml");
 
@@ -1486,6 +1501,15 @@ fn write_and_rename(
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
+}
+
+/// Publish a staged file or restore a backup with the same Windows retry
+/// policy as an atomic config write.
+pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return rename_patiently(from, to, RENAME_PATIENCE).map_err(std::io::Error::other);
+    #[cfg(not(windows))]
+    fs::rename(from, to)
 }
 
 /// Moves `temp` over `path`, trying again for up to `patience` while Windows
@@ -2222,7 +2246,14 @@ enabled = true
     }
 
     #[test]
-    fn the_antigravity_kind_runs_agy_alone_and_agy_runs_only_on_it_and_codex() {
+    fn agy_diagnostic_includes_bridged_api_providers() {
+        let provider = Provider::for_kind(ProviderKind::Anthropic);
+        assert!(provider.supports(Agent::Agy));
+        assert!(Agent::Agy.requirement().contains("API"));
+    }
+
+    #[test]
+    fn antigravity_is_agy_only_and_other_api_kinds_need_the_bridge_for_agy() {
         let antigravity = Provider::for_kind(ProviderKind::Antigravity);
         for agent in Agent::ALL {
             assert_eq!(antigravity.supports(agent), agent == Agent::Agy, "{agent}");

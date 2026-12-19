@@ -8,6 +8,7 @@ keywords:
   - claude code with gpt
   - codex subscription
   - chatgpt plan coding agent
+  - gpt-6.3-astra
   - gpt-6.2-sol
   - gpt-6.2-astra
   - gpt-6.1-terra
@@ -20,8 +21,9 @@ keywords:
 
 # Codex bridge
 
-`alc --codex <agent>` starts a loopback adapter and points one agent's session
-at it. One `codex login` serves every agent alc launches. The Antigravity CLI
+One `codex login` serves every agent alc launches. Codex CLI uses it directly.
+With `alc --codex <agent>`, Claude Code connects to a background host and the
+other seven agents each get a per-session loopback adapter. The Antigravity CLI
 keeps its own Google login for its own models and gains the Codex models next to
 them ([On the Codex login](./agents.md#on-the-codex-login)). That Google login
 stays agy's alone; no other agent runs on it
@@ -46,10 +48,8 @@ the model and effort in every request, so alc pins neither on the adapter.
 agy is pointed at the adapter with `CLOUD_CODE_URL` and lists one Codex entry
 per effort; whatever is not a Codex model goes on to Google. Pointing the
 official client at another endpoint is not something Antigravity sanctions, so
-`alc --codex agy` is at your own risk. The others are
-wired through the same mechanism each already uses for the `openai`
-kind, pointed at the adapter with a placeholder key — see
-[Agents](./agents.md) for what each one receives.
+`alc --codex agy` is at your own risk. The other clients use their usual
+[OpenAI provider settings](./agents.md) to reach the adapter.
 
 ## Models
 
@@ -57,8 +57,9 @@ Claude Code lists these in its own `/model` picker:
 
 | Model | Use case | Codex default effort |
 | --- | --- | --- |
-| `gpt-6.2-sol` | GPT-6.2 Sol. Fast, go-to model for coding and everyday work; recommended starting point | `low` |
-| `gpt-6.2-astra` | GPT-6.2 Astra. The most capable model, for complex coding and professional work | `low` |
+| `gpt-6.3-astra` | GPT-6.3 Astra. The most capable and intuitive model; recommended starting point | `medium` |
+| `gpt-6.2-sol` | GPT-6.2 Sol. Fast, go-to model for coding and everyday work, with the 500K window | `low` |
+| `gpt-6.2-astra` | Previous generation; complex coding and professional work | `low` |
 | `gpt-6.1-terra` | GPT-6.1 Terra. Efficient; strong at visual understanding and computer use, with the 500K window | `low` |
 | `gpt-6.1-sol` | Previous generation; coding and everyday work, with the 500K window | `low` |
 | `gpt-6-astra` | Previous generation; complex coding and professional work | `medium` |
@@ -66,7 +67,7 @@ Claude Code lists these in its own `/model` picker:
 | `gpt-5.6-luna` | Previous generation; fast, affordable work | `medium` |
 | `gpt-6-luna` | GPT-6. Fast and the cheapest; quick fixes and high-volume work | `medium` |
 
-See OpenAI's [GPT-6.2 Sol reference](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+See OpenAI's [GPT-6.3 Astra reference](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
 and [GPT-6 Luna reference](https://developers.openai.com/api/docs/models/gpt-6-luna)
 for current upstream details.
 
@@ -81,7 +82,7 @@ Under `alc --codex claude` no request reaches a Claude model: the `/model`
 picker lists these, plus any models discovery adds. Every alias Claude
 Code has — `opus`, `sonnet`, `haiku`, `fable`, `best`, `opusplan` — lands on a
 Codex model, and a Claude model named in full is answered by the same tier.
-`opus` and `fable` use GPT-6.2 Sol; `haiku` and small-fast work stay on GPT-6 Luna;
+`opus` and `fable` use GPT-6.3 Astra; `haiku` and small-fast work stay on GPT-6 Luna;
 `sonnet` follows the session's starting model.
 Claude Code's own background work goes the same way, so a title or a summary is
 Codex quota rather than a request to Anthropic. [Background
@@ -98,10 +99,27 @@ Every model but the two Lunas also offers `ultra`, which native `alc codex` can
 reach but the bridge cannot. alc clamps it to `max` and says so at launch,
 rather than letting the request be refused mid-session.
 
+GPT-6.3 Astra also offers `persistent`, for long-running tasks. It is a mode of
+the Codex client rather than a deeper effort: Codex adds instructions to keep
+going, and a deadline it renews every 12 hours, so a turn can keep working for
+hours. Since 3.7.0, native `alc codex` passes it to Codex as is:
+
+```sh
+alc config upsert codex --effort persistent             # the Codex profile's default
+alc codex -c model_reasoning_effort='"persistent"'     # this run only
+```
+
+The guided model and effort chooser in the
+[configuration TUI](./configuration.md#the-configuration-tui) offers it too: its
+effort list shows only the levels the chosen model accepts.
+
+A bridged session has no Codex agent loop to keep going, so `persistent` starts
+there at `max`, with the same note as `ultra`.
+
 ## Context window
 
 Each model starts on the window Codex itself gives it: 500K tokens for GPT-6.2
-Sol, GPT-6.1 Sol and GPT-6.1 Terra, 272K for the others (GPT-6.2 Astra
+Sol, GPT-6.1 Sol and GPT-6.1 Terra, 272K for the others (GPT-6.3 Astra
 included). Every one of them can run with up to 872K, and
 `--context max` asks for that:
 
@@ -125,12 +143,12 @@ off a Codex provider.
 
 ## Starting somewhere else
 
-An unconfigured session starts on GPT-6.2 Sol at `low` effort. A model or effort
+An unconfigured session starts on GPT-6.3 Astra at `medium` effort. A model or effort
 you already selected on the alc profile or in your Codex config still wins.
 
 ```sh
 alc --codex claude --model gpt-6-luna --effort low
-alc --codex claude --model gpt-6.2-astra --effort low --save
+alc --codex claude --model gpt-6.2-sol --effort low --save
 alc --codex claude --context max --save
 ```
 
@@ -138,7 +156,8 @@ alc --codex claude --context max --save
 profile. Without them a session starts on the profile's values, then the
 selected Codex profile, then the model's own default; the context choice comes
 only from `--context` or the profile, and is the standard window otherwise.
-Anything after `--` goes to the agent untouched and wins.
+Arguments after `--` can override the agent's model selection. Overriding
+its provider or credentials can cause a [session bridge 401](./troubleshooting.md#session-bridge-401).
 
 A model chosen with `/model` applies to that session only; the next launch
 starts from the profile again.
@@ -179,9 +198,10 @@ cannot happen, and the catalog bundled into the binary is a floor neither of
 them can drop below: a synced list may add models, never remove one. The sync
 runs once a day, and again as soon as Codex is upgraded.
 
-alc declares at least Codex client version `0.173.0`, the client the bundled
+alc declares at least Codex client version `0.177.3`, the client the bundled
 catalog was captured with, or your installed version if newer. It is what alc
-tells chatgpt.com, not the oldest Codex CLI alc supports, which is `0.171.0`
+tells chatgpt.com, and since 3.6.0 also the oldest Codex CLI alc supports
+(`0.177.3`, the first whose own catalog has GPT-6.3 Astra)
 ([Agents](./agents.md#codex-cli)). This operational
 floor is separate from the upstream model row's literal `minimal_client_version`
 of `0.153.0`; you do not need to upgrade Codex just to see the bundled model.
@@ -226,14 +246,21 @@ override alc's Claude Code defaults.
 
 ## How it works
 
-The bridge is alc's own code. For Claude Code it runs as a background process
+For Claude Code on the Codex login, the bridge runs as a background process
 of its own on a loopback port it keeps (`alc bridge`), because a session moved
 into the background outlives the `alc` that started it — see [Background
-sessions](./background-sessions.md#the-background-bridge). For every other
-agent it runs inside the `alc` process on a random port, serving only the agent
-it launched and stopping when that session ends. It reads and may refresh
-`~/.codex/auth.json`; no credential is ever copied into alc's own
-configuration. New helpers and hosts are pinned to their runtime generation;
+sessions](./background-sessions.md#the-background-bridge). This host checks
+a token from Claude Code's credential helper.
+
+Per-session adapters run inside `alc` on a random loopback-only port until the
+session ends. They check the host and port, reject requests with `Origin` or a
+`Sec-Fetch-Site` other than `none` or `same-origin`, and require a fresh secret
+per session. Only `/healthz` stays open. agy sends the secret in the URL path.
+The adapter strips it before forwarding requests to Google, but agy's own
+logs may contain the secret. Redact it before sharing those logs.
+
+The bridge reads and may refresh `~/.codex/auth.json`. Codex credentials stay
+out of alc's own configuration. New helpers and hosts are pinned to their runtime generation;
 updates leave existing hosts/session routes in place and new launches use the
 new generation. New alc-managed refreshes lock the canonical auth path across
 processes and reread after locking. Older hosts and external Codex CLI do not
@@ -261,8 +288,9 @@ already carries a Codex profile and is read in memory. What it does keep is a
 model catalog cache, metadata-only usage records, and the runtime and settings
 files that let [background sessions](./background-sessions.md) survive.
 
-alc prints nothing at launch — bar one note when an `ultra` effort from your
-Codex config is clamped to `max` — so what you are looking at is Claude Code.
+alc prints nothing at launch — bar one note when an `ultra` or `persistent`
+effort from your Codex config is clamped to `max` — so what you are looking at
+is Claude Code.
 
 ## The picker
 
@@ -275,14 +303,16 @@ selectable entry. The Default row follows the alc default.
 
 ## How the other agents are wired
 
-OpenCode, Pi, and Kimi Code CLI speak the adapter's OpenAI Responses surface
-directly; Copilot CLI, Goose, and Qwen Code speak its OpenAI Chat Completions
-surface. Each is wired in with its own mechanism — `alc-codex` in
-`OPENCODE_CONFIG_CONTENT`, an `alc-codex` `models.json` entry, an `alc-codex`
-temp config, or the same BYOK environment variables and `--auth-type` each
-already uses for the `openai` kind — pointed at the loopback adapter instead of
-an in-session picker. Codex CLI itself (`alc codex`) runs natively on its own
-login, with no bridge and its own picker.
+OpenCode, Pi and Kimi Code CLI use OpenAI Responses. OpenCode's inline
+`alc-codex` provider reads `ALC_BRIDGE_API_KEY`. Pi's `models.json` has one
+`alc-codex-<port>` provider per session, each referencing its own
+`$ALC_BRIDGE_API_KEY_<port>`. Kimi reads the secret from the temporary
+`alc-codex` provider in its `--config-file`.
+
+Copilot CLI, Goose and Qwen Code use OpenAI Chat Completions. alc supplies
+the session secret in `COPILOT_PROVIDER_API_KEY` for Copilot and
+`OPENAI_API_KEY` for Goose and Qwen. See the [agent guide](./agents.md)
+for the individual settings.
 
 ## Upstream references
 

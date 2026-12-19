@@ -259,7 +259,8 @@ struct ClaudeArgs {
     #[arg(long, value_name = "MODEL")]
     model: Option<String>,
 
-    /// Starting Codex reasoning effort: low, medium, high, xhigh, or max.
+    /// Starting Codex reasoning effort: low, medium, high, xhigh, or max
+    /// (ultra and persistent are native-Codex only and start at max here).
     #[arg(long, value_name = "LEVEL")]
     effort: Option<ReasoningEffort>,
 
@@ -349,7 +350,7 @@ enum BridgeCommand {
 
 #[derive(Debug, Args)]
 struct ClaudeCredentialArgs {
-    /// `codex-<id>` or `profile:<name>`, as alc wrote it.
+    /// A bridge route, `session` or `profile:<name>`, as alc wrote it.
     route: String,
 }
 
@@ -406,7 +407,7 @@ enum RemoteSubcommand {
     On,
     /// Refuse to share sessions.
     Off,
-    /// Replace the tokens, invalidating every link handed out so far.
+    /// Rotate the selected runtime's tokens and report whether its hub revoked old links.
     Token(RemoteTokenArgs),
     /// Answer to another name, for a tunnel's hostname.
     ///
@@ -1294,12 +1295,12 @@ fn resolve_codex_defaults(
 /// would be worse, and refusing outright would block a session that works
 /// perfectly well at `max`.
 fn clamp_for_bridge(effort: ReasoningEffort) -> ReasoningEffort {
-    if effort != ReasoningEffort::Ultra {
+    if !matches!(effort, ReasoningEffort::Ultra | ReasoningEffort::Persistent) {
         return effort;
     }
     eprintln!(
         "note: the bundled Codex bridge tops out at 'max', so this session uses max rather \
-         than ultra. Native `alc codex` reaches ultra."
+         than {effort}. Native `alc codex` reaches {effort}."
     );
     ReasoningEffort::Max
 }
@@ -1460,6 +1461,40 @@ fn routable_model_options(catalog: &ModelCatalog) -> Vec<ModelInfo> {
         .collect()
 }
 
+// Merge in the launching shell before a hub or pairmux takes over.
+// A child may also have its own proxy settings, absent from this shell.
+fn loopback_exclusions(
+    store: &Store,
+    spec: &mut launch::LaunchSpec,
+) -> Option<[(&'static str, String); 2]> {
+    let local =
+        |url: &str| reqwest::Url::parse(url).is_ok_and(|url| crate::network::loopback(&url));
+    let local_provider = store
+        .config
+        .providers
+        .get(&spec.provider_name)
+        .is_some_and(|provider| {
+            [
+                provider.effective_base_url(),
+                provider.effective_anthropic_base_url(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(local)
+        });
+    let local_settings = spec
+        .settings_plan
+        .as_ref()
+        .and_then(|plan| plan.document.pointer("/env/ANTHROPIC_BASE_URL")?.as_str())
+        .is_some_and(local);
+    (spec.is_bridged() || spec.forward.is_some() || local_provider || local_settings).then(|| {
+        match &mut spec.settings_plan {
+            Some(plan) => plan.exempt_loopback(),
+            None => crate::network::child_exclusions(&[]),
+        }
+    })
+}
+
 fn run_spec(
     store: &Store,
     mut spec: launch::LaunchSpec,
@@ -1502,6 +1537,9 @@ fn run_spec(
         );
     }
 
+    // The document's contents determine its filename, even in a preview.
+    // Keep private host lists out of the printed command line.
+    let exclusions = loopback_exclusions(store, &mut spec);
     if dry_run {
         if share_now {
             remote::arm_for_dry_run(&mut spec, sharing.permission.as_deref())?;
@@ -1606,6 +1644,11 @@ fn run_spec(
             }
         }
         return Ok(0);
+    }
+    if let Some(exclusions) = exclusions {
+        for (name, value) in exclusions {
+            spec.env.insert(name.into(), value.into());
+        }
     }
     if share_now {
         return remote::share(
@@ -2125,13 +2168,16 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfigured_codex_session_defaults_to_gpt_6_2_sol_at_low_effort() {
+    fn an_unconfigured_codex_session_defaults_to_gpt_6_3_astra_at_medium_effort() {
         let home = tempfile::tempdir().unwrap();
         let mut provider = codex_provider("", None);
         provider.codex_home = Some(home.path().display().to_string());
         let resolved =
             resolve_codex_defaults(&provider, &ModelCatalog::built_in(), None, None).unwrap();
-        assert_eq!(resolved, ("gpt-6.2-sol".to_owned(), ReasoningEffort::Low));
+        assert_eq!(
+            resolved,
+            ("gpt-6.3-astra".to_owned(), ReasoningEffort::Medium)
+        );
     }
 
     #[test]
@@ -2174,14 +2220,14 @@ mod tests {
     }
 
     #[test]
-    fn gpt_6_2_sol_is_offered_with_its_own_top_tier() {
+    fn gpt_6_3_astra_is_offered_with_its_own_top_tier() {
         let catalog = ModelCatalog::built_in();
-        let sol = catalog
-            .find("gpt-6.2-sol")
-            .expect("gpt-6.2-sol in the catalog");
-        assert!(sol.supported_efforts.contains(&ReasoningEffort::Ultra));
+        let astra = catalog
+            .find("gpt-6.3-astra")
+            .expect("gpt-6.3-astra in the catalog");
+        assert!(astra.supported_efforts.contains(&ReasoningEffort::Ultra));
         // Most capable first, so a picker's first row is the best model.
-        assert_eq!(catalog.models[0].id, "gpt-6.2-sol");
+        assert_eq!(catalog.models[0].id, "gpt-6.3-astra");
     }
 
     #[test]
@@ -2251,10 +2297,39 @@ mod tests {
         assert_eq!(effort, ReasoningEffort::Max);
     }
 
+    /// `persistent` is a mode of the Codex client (instructions and a
+    /// renewed deadline), so a bridged Claude Code session cannot have it;
+    /// it starts at max, said out loud like `ultra`.
+    #[test]
+    fn a_bridged_persistent_session_starts_at_max() {
+        let provider = codex_provider("gpt-6.3-astra", None);
+        let (_, effort) = resolve_codex_defaults(
+            &provider,
+            &ModelCatalog::built_in(),
+            None,
+            Some(ReasoningEffort::Persistent),
+        )
+        .unwrap();
+        assert_eq!(effort, ReasoningEffort::Max);
+    }
+
+    #[test]
+    fn persistent_on_a_model_without_it_is_refused() {
+        let provider = codex_provider("gpt-6.2-sol", None);
+        let error = resolve_codex_defaults(
+            &provider,
+            &ModelCatalog::built_in(),
+            None,
+            Some(ReasoningEffort::Persistent),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("does not support"), "{error}");
+    }
+
     #[test]
     fn every_other_effort_passes_through_untouched() {
         for effort in ReasoningEffort::ALL {
-            if effort == ReasoningEffort::Ultra {
+            if matches!(effort, ReasoningEffort::Ultra | ReasoningEffort::Persistent) {
                 continue;
             }
             assert_eq!(clamp_for_bridge(effort), effort);

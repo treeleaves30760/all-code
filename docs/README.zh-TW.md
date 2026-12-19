@@ -12,6 +12,8 @@ agent 也一樣，用同一個登入，或是你指給它們的任何一家 prov
 📖 **[完整文件](https://treeleaves30760.github.io/all-code/zh-TW/)** ·
 🇬🇧 **[English](https://treeleaves30760.github.io/all-code/)**
 
+[安全性總覽](https://treeleaves30760.github.io/all-code/zh-TW/security) · [部署與管理](https://treeleaves30760.github.io/all-code/zh-TW/administration) · [相容性](https://treeleaves30760.github.io/all-code/zh-TW/compatibility)
+
 ## 快速開始
 
 ```sh
@@ -36,9 +38,9 @@ Windows PowerShell：`irm https://raw.githubusercontent.com/treeleaves30760/all-
 
 ## 用 Codex／ChatGPT 方案跑 Claude Code
 
-Claude Code 會以 `gpt-6.2-sol`、`low` 強度啟動 —— 或是你自己的
+Claude Code 會以 `gpt-6.3-astra`、`medium` 強度啟動 —— 或是你自己的
 `~/.codex/config.toml` 裡寫好的模型 —— 帶著該模型在 Codex 上真正的 context
-window（GPT-6.2 Sol、GPT-6.1 Sol 與 Terra 是 500K，其他模型——包括 GPT-6.2 Astra——是 272K），而且 Codex 提供的每個 GPT 模型
+window（GPT-6.2 Sol、GPT-6.1 Sol 與 Terra 是 500K，其他模型——包括 GPT-6.3 Astra——是 272K），而且 Codex 提供的每個 GPT 模型
 都會出現在它自己的 `/model` 選單裡。Claude 的每個別名都會落在 Codex 模型上，
 所以沒有任何請求會送到 Claude 模型。之後你直接跑 `claude`，還是會連到
 Anthropic：選單寫進 `~/.claude/settings.json` 的預設模型，alc 會放回去；就算
@@ -55,7 +57,7 @@ alc codex                                            # Codex CLI 本身，用它
 Code 可以在 session 進行中換模型；OpenCode、Pi、Copilot CLI、Goose、Qwen Code
 與 Kimi Code CLI 則在啟動時選定一個。
 
-alc 支援 Codex CLI **0.171.0 以上**的版本，並隨 Codex 為新模型更新而跟進，不為
+alc 支援 Codex CLI **0.177.3 以上**的版本，並隨 Codex 為新模型更新而跟進，不為
 舊版保留相容；升級只要 `codex update`。已安裝的 Codex 比這個版本舊時，
 `alc doctor` 會提出警告；仍然可以啟動。
 
@@ -124,6 +126,10 @@ hub 擁有，所以活得比啟動它的終端機久（`ctrl-\` 然後 `d` 卸�
 大顆的確認、取消、中斷按鈕和語音輸入可以回應 agent。它只綁在 loopback 上，直到
 你允許更多：自己的 Wi-Fi 用 `--bind-lan`，或是開一條 tunnel —— hub 只有在
 tunnel 執行期間才認得它的名字。
+
+使用 `--mux` 搭配 pairmux 1.12.0 以上版本時，session 清單會顯示各個 agent 是
+「工作中」、「閒置中」還是「等待核准」。這項功能只採用 agent 的 CLI 回報的狀態，
+不會儲存 agent 說的任何內容。
 
 連結本身就是憑證：拿到的人就能對 session 輸入。被共享的 Claude Code、Codex、
 OpenCode 與 agy session 會以 **ask** 模式啟動，而要把 session 放寬到超過你設定的

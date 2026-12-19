@@ -122,9 +122,9 @@ MiniMax、Groq、xAI、Google，或你自己的端點。加一個旗標就能只
 <p className="alc-section__title">運作方式</p>
 
 <ul className="alc-facts">
-  <li><strong>不用先設定</strong>起始設定已編譯進執行檔。<code>alc --codex claude</code> 直接在記憶體裡讀它，不寫任何自己的檔案。</li>
+  <li><strong>不用先設定</strong>起始設定已編譯進執行檔。<code>alc --codex claude</code> 不必先建立 <code>config.toml</code> 就能啟動，橋接程式和 agent 仍會寫入執行時所需的檔案。</li>
   <li><strong>啟動前先檢查</strong>agent 與 provider 講的線路協定不一樣。alc 會拒絕注定失敗的組合，而不是把請求送出去。</li>
-  <li><strong>金鑰留在原地</strong>API key 放在 <code>credentials.toml</code>（權限 0600）或環境變數裡，不會在 agent 之間複製。</li>
+  <li><strong>API 金鑰</strong>alc 從環境變數或 <code>credentials.toml</code>（明文，Unix 權限 0600）讀取金鑰，啟動時可能交給 agent 或橋接程式。</li>
 </ul>
 
 </div>

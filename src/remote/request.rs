@@ -1,7 +1,7 @@
 //! A narrow HTTP/1.1 request parser and the auth guard.
 //!
-//! Both halves are pure: `read_request` takes any `BufRead`, `Guard::check`
-//! takes an already-parsed request. Nothing here opens a socket, so the
+//! `read_request` takes any `BufRead`, `Guard::check` takes an already-parsed
+//! request. Nothing here opens a listener, so the
 //! decisions that keep an unauthenticated peer out are unit tested directly
 //! rather than through a live server.
 //!
@@ -18,9 +18,13 @@
 //! a request has been refused, the stream position is no longer trustworthy.
 
 use std::io::{BufRead, Read};
-use std::sync::RwLock;
+use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use anyhow::{Context, Result, bail};
+
+use crate::remote::settings::Secrets;
 
 /// Request line ceiling, terminator included. Generous next to the longest
 /// route this server has (`/api/sessions/<id>`), and small enough that the
@@ -358,9 +362,6 @@ pub(crate) enum Grade {
     Operator,
 }
 
-/// The one place a request is decided on. Every route goes through
-/// `check`, including the ones that need no token, so adding a route cannot
-/// accidentally add a way past the `Host` and `Origin` checks.
 /// A name this server answers to.
 ///
 /// Exact for a fixed address, wildcard for a tunnel that mints a fresh
@@ -401,6 +402,8 @@ impl HostPattern {
     }
 }
 
+/// Every route goes through `check`, including the ones that need no token,
+/// so public routes also enforce the `Host` and `Origin` checks.
 pub(crate) struct Guard {
     /// Every name this server answers to.
     ///
@@ -414,24 +417,138 @@ pub(crate) struct Guard {
     /// for a new name would end every session it carries. Only the hub's
     /// control channel can replace it, and only with what `remote.toml`
     /// and the live tunnels say - never with anything a browser sent.
-    pub hosts: RwLock<Vec<HostPattern>>,
-    pub operator: String,
-    pub viewer: String,
+    hosts: RwLock<Hosts>,
+    tokens: Mutex<Tokens>,
+}
+
+struct Hosts {
+    configured: Vec<HostPattern>,
+    held: Vec<String>,
+}
+
+/// Releasing a tunnel must work even if remote.toml has become unreadable.
+pub(crate) struct HostHold<'a> {
+    guard: &'a Guard,
+    host: String,
+}
+
+impl Drop for HostHold<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut hosts) = self.guard.hosts.write()
+            && let Some(index) = hosts.held.iter().position(|entry| *entry == self.host)
+        {
+            hosts.held.swap_remove(index);
+        }
+    }
+}
+
+/// All three checks use one copy. Authenticating a WebSocket and registering
+/// it under the same lock closes the race with a concurrent rotation.
+struct Tokens {
+    secrets: Secrets,
+    pages: Vec<Weak<PageSocket>>,
+}
+
+pub(crate) struct PageSocket {
+    stream: TcpStream,
+    revoked: AtomicBool,
+}
+
+impl PageSocket {
+    pub(crate) fn active(&self) -> bool {
+        !self.revoked.load(Ordering::Acquire)
+    }
 }
 
 impl Guard {
+    pub(crate) fn new(hosts: Vec<HostPattern>, secrets: Secrets) -> Self {
+        Self {
+            hosts: RwLock::new(Hosts {
+                configured: hosts,
+                held: Vec::new(),
+            }),
+            tokens: Mutex::new(Tokens {
+                secrets,
+                pages: Vec::new(),
+            }),
+        }
+    }
+
+    pub(crate) fn accepts_ctl(&self, candidate: &str) -> bool {
+        !candidate.is_empty()
+            && self.tokens.lock().is_ok_and(|tokens| {
+                constant_time_eq(candidate.as_bytes(), tokens.secrets.ctl.as_bytes())
+            })
+    }
+
+    pub(crate) fn rotate(&self, config_dir: &std::path::Path) -> Result<()> {
+        self.rotate_with(config_dir, crate::config::replace_file)
+    }
+
+    fn rotate_with(
+        &self,
+        config_dir: &std::path::Path,
+        rename: impl FnMut(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+    ) -> Result<()> {
+        let mut tokens = self
+            .tokens
+            .lock()
+            .map_err(|_| anyhow::anyhow!("hub credentials unavailable"))?;
+        let next = Secrets::rotate_with(config_dir, rename, |operator, viewer| {
+            // A failed rollback left new page credentials on disk. Never
+            // accept an unchanged viewer token alongside a new operator.
+            // grade_token unconditionally refuses the empty string.
+            tokens.secrets.operator = operator;
+            tokens.secrets.viewer = viewer.unwrap_or_default();
+            tokens.revoke_pages();
+        })?;
+        tokens.secrets = next;
+        tokens.revoke_pages();
+        Ok(())
+    }
+
+    pub(crate) fn authenticate_page(
+        &self,
+        token: &str,
+        stream: &TcpStream,
+    ) -> Option<(Grade, Arc<PageSocket>)> {
+        let mut tokens = self.tokens.lock().ok()?;
+        let grade = tokens.grade_token(token)?;
+        let page = Arc::new(PageSocket {
+            stream: stream.try_clone().ok()?,
+            revoked: AtomicBool::new(false),
+        });
+        tokens.pages.retain(|page| page.strong_count() > 0);
+        tokens.pages.push(Arc::downgrade(&page));
+        Some((grade, page))
+    }
+
     fn allows_host(&self, host: &str) -> bool {
         // A poisoned lock means a writer panicked mid-swap; refusing every
         // host is the failure that cannot let anyone in.
-        self.hosts
-            .read()
-            .is_ok_and(|hosts| hosts.iter().any(|pattern| pattern.matches(host)))
+        self.hosts.read().is_ok_and(|hosts| {
+            hosts.configured.iter().any(|pattern| pattern.matches(host))
+                || hosts
+                    .held
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(host))
+        })
     }
 
-    /// Replaces every name this server answers to at once.
+    /// One exact name per live tunnel. A reload cannot revive a closed hold.
+    pub(crate) fn hold_host(&self, host: String) -> Result<HostHold<'_>> {
+        let mut hosts = self
+            .hosts
+            .write()
+            .map_err(|_| anyhow::anyhow!("the hub's host list is unavailable"))?;
+        hosts.held.push(host.clone());
+        Ok(HostHold { guard: self, host })
+    }
+
+    /// Replace only the configured names, preserving any live tunnels.
     pub(crate) fn replace_hosts(&self, hosts: Vec<HostPattern>) {
         if let Ok(mut current) = self.hosts.write() {
-            *current = hosts;
+            current.configured = hosts;
         }
     }
 
@@ -499,8 +616,20 @@ impl Guard {
         grade.map(Some).ok_or(Denied::Token)
     }
 
-    /// Grades a bare token, for the WebSocket's first-frame auth.
-    pub(crate) fn grade_token(&self, token: &str) -> Option<Grade> {
+    fn grade_token(&self, token: &str) -> Option<Grade> {
+        self.tokens.lock().ok()?.grade_token(token)
+    }
+}
+
+impl Tokens {
+    fn revoke_pages(&mut self) {
+        for page in self.pages.drain(..).filter_map(|weak| weak.upgrade()) {
+            page.revoked.store(true, Ordering::Release);
+            let _ = page.stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn grade_token(&self, token: &str) -> Option<Grade> {
         // An empty candidate would match an empty configured secret, which
         // is a misconfiguration that would hand the session to anyone. Cheap
         // to refuse here rather than trusting every construction site.
@@ -510,8 +639,8 @@ impl Guard {
         // Both compares always run. Written as two bindings rather than an
         // `if … else if` over the calls so that neither the operator nor the
         // viewer comparison can be skipped by short-circuiting.
-        let operator = constant_time_eq(token.as_bytes(), self.operator.as_bytes());
-        let viewer = constant_time_eq(token.as_bytes(), self.viewer.as_bytes());
+        let operator = constant_time_eq(token.as_bytes(), self.secrets.operator.as_bytes());
+        let viewer = constant_time_eq(token.as_bytes(), self.secrets.viewer.as_bytes());
         match (operator, viewer) {
             (true, _) => Some(Grade::Operator),
             (false, true) => Some(Grade::Viewer),
@@ -554,16 +683,17 @@ mod host_pattern_tests {
     use super::*;
 
     fn guard(hosts: &[&str]) -> Guard {
-        Guard {
-            hosts: RwLock::new(
-                hosts
-                    .iter()
-                    .map(|entry| HostPattern::parse(entry))
-                    .collect(),
-            ),
-            operator: "operator-token-for-tests-0000".to_owned(),
-            viewer: "viewer-token-for-tests-000000".to_owned(),
-        }
+        Guard::new(
+            hosts
+                .iter()
+                .map(|entry| HostPattern::parse(entry))
+                .collect(),
+            Secrets {
+                ctl: "ctl".to_owned(),
+                operator: "operator-token-for-tests-0000".to_owned(),
+                viewer: "viewer-token-for-tests-000000".to_owned(),
+            },
+        )
     }
 
     /// A running hub is told about a tunnel's name after it started; the
@@ -584,6 +714,22 @@ mod host_pattern_tests {
     }
 
     #[test]
+    fn tunnel_holds_end_independently_of_configured_hosts() {
+        let guard = guard(&["localhost:8787"]);
+        let host = "quiet-river.trycloudflare.com";
+        let one = guard.hold_host(host.to_owned()).unwrap();
+        let two = guard.hold_host(host.to_owned()).unwrap();
+        assert!(guard.allows_host(host));
+        assert!(!guard.allows_host("other.trycloudflare.com"));
+        guard.replace_hosts(vec![HostPattern::parse("permanent.example")]);
+        drop(one);
+        assert!(guard.allows_origin(&format!("https://{host}")));
+        drop(two);
+        assert!(!guard.allows_host(host));
+        assert!(guard.allows_host("permanent.example"));
+    }
+
+    #[test]
     fn an_exact_entry_matches_only_itself() {
         let guard = guard(&["127.0.0.1:8787"]);
         assert!(guard.allows_host("127.0.0.1:8787"));
@@ -595,11 +741,12 @@ mod host_pattern_tests {
     }
 
     #[test]
-    fn a_tunnel_hostname_matches_with_or_without_a_port() {
+    fn an_exact_tunnel_hostname_does_not_match_an_extra_port() {
         // A tunnel terminating on 443 sends no port at all.
         let guard = guard(&["box.tail1a2b.ts.net"]);
         assert!(guard.allows_host("box.tail1a2b.ts.net"));
         assert!(guard.allows_host("BOX.TAIL1A2B.TS.NET"));
+        assert!(!guard.allows_host("box.tail1a2b.ts.net:8000"));
         assert!(!guard.allows_host("other.tail1a2b.ts.net"));
     }
 
@@ -679,15 +826,21 @@ mod tests {
         read_request(&mut raw.as_bytes())
     }
 
+    const OPERATOR: &str = "operator-token-0000000000000000";
+    const VIEWER: &str = "viewer-token-000000000000000000";
+
     fn guard() -> Guard {
-        Guard {
-            hosts: RwLock::new(vec![
+        Guard::new(
+            vec![
                 HostPattern::Exact("127.0.0.1:8787".to_owned()),
                 HostPattern::Exact("alc.example:8787".to_owned()),
-            ]),
-            operator: "operator-token-0000000000000000".to_owned(),
-            viewer: "viewer-token-000000000000000000".to_owned(),
-        }
+            ],
+            Secrets {
+                ctl: "ctl".to_owned(),
+                operator: OPERATOR.to_owned(),
+                viewer: VIEWER.to_owned(),
+            },
+        )
     }
 
     /// A request with the shape every browser page load has.
@@ -917,6 +1070,150 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_token_does_not_replace_the_other_credentials() {
+        use std::fs;
+        let _lock = crate::remote::settings::tests::lock();
+        for blocked in ["viewer.token", "ctl.token"] {
+            let temp = tempfile::tempdir().unwrap();
+            let old = Secrets::load_or_create(temp.path()).unwrap();
+            let guard = Guard::new(Vec::new(), old.clone());
+            let dir = Secrets::run_dir(temp.path());
+            fs::remove_file(dir.join(blocked)).unwrap();
+            fs::create_dir(dir.join(blocked)).unwrap();
+            assert!(guard.rotate(temp.path()).is_err());
+            assert!(guard.accepts_ctl(&old.ctl));
+            assert_eq!(guard.grade_token(&old.operator), Some(Grade::Operator));
+            assert_eq!(guard.grade_token(&old.viewer), Some(Grade::Viewer));
+            for (name, expected) in [
+                ("operator.token", old.operator),
+                ("viewer.token", old.viewer),
+                ("ctl.token", old.ctl),
+            ] {
+                if name != blocked {
+                    assert_eq!(
+                        fs::read_to_string(dir.join(name)).unwrap(),
+                        expected,
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_rename_failure_rolls_back_the_files_and_keeps_the_live_tokens() {
+        use std::fs;
+        let _lock = crate::remote::settings::tests::lock();
+        for blocked in ["viewer.token", "ctl.token"] {
+            let temp = tempfile::tempdir().unwrap();
+            let old = Secrets::load_or_create(temp.path()).unwrap();
+            let guard = Guard::new(Vec::new(), old.clone());
+            let dir = Secrets::run_dir(temp.path());
+            // A byte-for-byte restore must even preserve hand-written whitespace.
+            let operator = format!("{}\n", old.operator);
+            fs::write(dir.join("operator.token"), &operator).unwrap();
+            let error = guard
+                .rotate_with(temp.path(), |from, to| {
+                    if to == dir.join(blocked) {
+                        assert_ne!(
+                            fs::read_to_string(dir.join("operator.token")).unwrap(),
+                            operator
+                        );
+                        return Err(std::io::ErrorKind::PermissionDenied.into());
+                    }
+                    fs::rename(from, to)
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains(blocked), "{error}");
+            assert_eq!(
+                fs::read_to_string(dir.join("operator.token")).unwrap(),
+                operator
+            );
+            assert_eq!(
+                fs::read_to_string(dir.join("viewer.token")).unwrap(),
+                old.viewer
+            );
+            assert_eq!(fs::read_to_string(dir.join("ctl.token")).unwrap(), old.ctl);
+            assert!(guard.accepts_ctl(&old.ctl));
+            assert_eq!(guard.grade_token(&old.operator), Some(Grade::Operator));
+            assert_eq!(guard.grade_token(&old.viewer), Some(Grade::Viewer));
+        }
+    }
+
+    #[test]
+    fn an_incomplete_rollback_adopts_published_tokens_and_rejects_both_old_links() {
+        use std::fs;
+        let _lock = crate::remote::settings::tests::lock();
+        for blocked in ["viewer.token", "ctl.token"] {
+            let temp = tempfile::tempdir().unwrap();
+            let old = Secrets::load_or_create(temp.path()).unwrap();
+            let guard = Guard::new(Vec::new(), old.clone());
+            let dir = Secrets::run_dir(temp.path());
+            let mut failed = false;
+            let error = guard
+                .rotate_with(temp.path(), |from, to| {
+                    if failed || to == dir.join(blocked) {
+                        failed = true;
+                        return Err(std::io::ErrorKind::PermissionDenied.into());
+                    }
+                    fs::rename(from, to)
+                })
+                .unwrap_err()
+                .to_string();
+            let new = Secrets::load_or_create(temp.path()).unwrap();
+            assert!(error.contains("Rollback failed"), "{error}");
+            assert!(error.contains("ctl.token"), "{error}");
+            assert!(!error.contains(&new.operator));
+            assert_eq!(new.ctl, old.ctl);
+            assert!(guard.accepts_ctl(&old.ctl));
+            assert_eq!(guard.grade_token(&old.operator), None);
+            assert_eq!(guard.grade_token(&old.viewer), None);
+            assert_eq!(guard.grade_token(&new.operator), Some(Grade::Operator));
+            if blocked == "viewer.token" {
+                assert_eq!(old.viewer, new.viewer);
+                assert!(
+                    error.contains("viewer.token and ctl.token did not rotate"),
+                    "{error}"
+                );
+            } else {
+                assert_eq!(guard.grade_token(&new.viewer), Some(Grade::Viewer));
+                assert!(error.contains("ctl.token did not rotate"), "{error}");
+            }
+            guard.rotate(temp.path()).unwrap();
+            let recovered = Secrets::load_or_create(temp.path()).unwrap();
+            assert_eq!(guard.grade_token(&recovered.viewer), Some(Grade::Viewer));
+        }
+    }
+
+    #[test]
+    fn rotation_replaces_the_control_and_both_page_credentials_together() {
+        let _lock = crate::remote::settings::tests::lock();
+        let temp = tempfile::tempdir().unwrap();
+        let old = Secrets::load_or_create(temp.path()).unwrap();
+        let guard = Guard::new(Vec::new(), old.clone());
+        let accepts = |token: &str| {
+            let line = format!(r#"{{"secret":"{token}","request":{{"op":"list"}}}}"#);
+            crate::remote::ctl::read_request(&mut line.as_bytes(), |candidate| {
+                guard.accepts_ctl(candidate)
+            })
+            .is_ok()
+        };
+        assert!(accepts(&old.ctl));
+        assert_eq!(guard.grade_token(&old.operator), Some(Grade::Operator));
+        assert_eq!(guard.grade_token(&old.viewer), Some(Grade::Viewer));
+        guard.rotate(temp.path()).unwrap();
+        assert!(!accepts(&old.ctl));
+        assert_eq!(guard.grade_token(&old.operator), None);
+        assert_eq!(guard.grade_token(&old.viewer), None);
+        let new = Secrets::load_or_create(temp.path()).unwrap();
+        assert!(accepts(&new.ctl));
+        assert!(!accepts(&new.operator));
+        assert_eq!(guard.grade_token(&new.operator), Some(Grade::Operator));
+        assert_eq!(guard.grade_token(&new.viewer), Some(Grade::Viewer));
+        assert_eq!(guard.grade_token(&new.ctl), None);
+    }
+
+    #[test]
     fn a_token_is_graded_and_anything_else_is_denied() {
         let guard = guard();
         let with = |token: &str| {
@@ -926,20 +1223,17 @@ mod tests {
         };
 
         assert_eq!(
-            guard.check(&with(&guard.operator), false),
+            guard.check(&with(OPERATOR), false),
             Ok(Some(Grade::Operator))
         );
-        assert_eq!(
-            guard.check(&with(&guard.viewer), false),
-            Ok(Some(Grade::Viewer))
-        );
+        assert_eq!(guard.check(&with(VIEWER), false), Ok(Some(Grade::Viewer)));
 
         // Right length, last byte wrong: the case a comparison that stops at
         // the first difference would answer measurably faster.
-        let mut near = guard.operator.clone();
+        let mut near = OPERATOR.to_owned();
         near.pop();
         near.push('1');
-        assert_eq!(near.len(), guard.operator.len());
+        assert_eq!(near.len(), OPERATOR.len());
         assert_eq!(guard.check(&with(&near), false), Err(Denied::Token));
 
         assert_eq!(guard.check(&with(""), false), Err(Denied::Token));
@@ -953,8 +1247,8 @@ mod tests {
         let wrong_scheme = get("Host: 127.0.0.1:8787\r\nAuthorization: Basic operator-token\r\n");
         assert_eq!(guard.check(&wrong_scheme, false), Err(Denied::Token));
 
-        assert_eq!(guard.grade_token(&guard.operator), Some(Grade::Operator));
-        assert_eq!(guard.grade_token(&guard.viewer), Some(Grade::Viewer));
+        assert_eq!(guard.grade_token(OPERATOR), Some(Grade::Operator));
+        assert_eq!(guard.grade_token(VIEWER), Some(Grade::Viewer));
         assert_eq!(guard.grade_token(""), None);
         assert!(Grade::Operator > Grade::Viewer);
     }
@@ -963,11 +1257,14 @@ mod tests {
     fn an_empty_configured_token_still_matches_nothing() {
         // A guard built before its secrets were loaded must not accept the
         // empty string as either grade.
-        let guard = Guard {
-            hosts: RwLock::new(Vec::new()),
-            operator: String::new(),
-            viewer: String::new(),
-        };
+        let guard = Guard::new(
+            Vec::new(),
+            Secrets {
+                ctl: String::new(),
+                operator: String::new(),
+                viewer: String::new(),
+            },
+        );
         assert_eq!(guard.grade_token(""), None);
     }
 
@@ -981,7 +1278,7 @@ mod tests {
         // A token that was sent is still graded on a public route.
         let carried = get(&format!(
             "Host: 127.0.0.1:8787\r\nAuthorization: Bearer {}\r\n",
-            guard.viewer
+            VIEWER
         ));
         assert_eq!(guard.check(&carried, true), Ok(Some(Grade::Viewer)));
 

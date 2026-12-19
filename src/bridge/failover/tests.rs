@@ -191,11 +191,16 @@ fn no_codex_login(_: &Path) -> Arc<AuthManager> {
 
 fn failover(dir: &Path, plans: Vec<FallbackPlan>, clock: Clock) -> Failover {
     Failover::new(
-        "primary",
-        Agent::Claude,
-        Arc::default(),
+        Setup {
+            config_dir: dir,
+            network: &crate::network::Network::current().unwrap(),
+            primary: "primary",
+            agent: Agent::Claude,
+            primary_login: None,
+            primary_cooldown: Arc::default(),
+            ledger: Some(dir.join(LEDGER_FILE)),
+        },
         plans,
-        Some(&dir.join(LEDGER_FILE)),
         Some(dir.join(EVENTS_FILE)),
         &no_codex_login,
     )
@@ -224,16 +229,16 @@ fn bridge(dir: &Path, primary: &StandIn, failover: Option<Failover>) -> Arc<Brid
 }
 
 async fn post(state: &Arc<BridgeState>, path: &str, body: &Value) -> (StatusCode, String) {
+    let (router, token) = server::router(Arc::clone(state), 9000).unwrap();
     let request = Request::builder()
         .method("POST")
         .uri(path)
+        .header("host", "127.0.0.1:9000")
+        .header("authorization", format!("Bearer {token}"))
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))
         .unwrap();
-    let response = server::router(Arc::clone(state))
-        .oneshot(request)
-        .await
-        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
@@ -1034,7 +1039,9 @@ fn a_bridge_builds_no_failover_unless_the_profile_asks_and_notes_what_it_cannot_
         .fallback
         .clear();
     store.save().unwrap();
+    let network = crate::network::Network::current().unwrap();
     let setup = |primary| Setup {
+        network: &network,
         config_dir: dir.path(),
         primary,
         agent: Agent::Claude,
