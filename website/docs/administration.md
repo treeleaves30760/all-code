@@ -304,8 +304,9 @@ absolute paths. With a different config directory, the usage cache moves
 to its `cache/` subdirectory. Agent homes and the install directory are
 independent. alc updates Pi's `models.json` under `PI_CODING_AGENT_DIR` or
 `~/.pi/agent`. When a bridged session ends, alc restores the previous defaults
-in `settings.json` if the session's provider is still the default. Kimi
-reads its own config and uses a temporary copy.
+in `settings.json` if the session's provider is still the default. Kimi Code
+CLI is configured for the run through `KIMI_MODEL_*` environment variables and
+leaves `~/.kimi-code/config.toml` untouched.
 
 ```sh
 alc --config-dir "$HOME/private/alc" config path
@@ -353,7 +354,6 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 | `ALC_CLAUDE_BIN`, `ALC_CODEX_BIN`, `ALC_OPENCODE_BIN` | Override `claude`, `codex` and `opencode` respectively. |
 | `ALC_PI_BIN`, `ALC_COPILOT_BIN`, `ALC_GOOSE_BIN` | Override `pi`, `copilot` and `goose`. |
 | `ALC_QWEN_BIN`, `ALC_KIMI_BIN`, `ALC_AGY_BIN` | Override `qwen`, `kimi` and `agy`. |
-| `ALC_KIMI_CONFIG` | Source file for Kimi's merge, normally `~/.kimi/config.toml`. |
 | `ALC_NO_TUI` | If present, disables interactive doctor, usage and tps reports. |
 | `ALC_ASCII` | If present, selects ASCII for doctor and suppresses terminal QR drawing. |
 

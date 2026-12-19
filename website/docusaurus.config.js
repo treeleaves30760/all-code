@@ -174,7 +174,7 @@ const config = {
               },
               {
                 label: 'Kimi Code CLI',
-                href: 'https://github.com/MoonshotAI/kimi-cli',
+                href: 'https://github.com/MoonshotAI/kimi-code',
               },
             ],
           },

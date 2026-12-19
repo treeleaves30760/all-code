@@ -58,8 +58,7 @@ Windows 檔案會繼承目錄的存取權限。請檢查整個目錄的存取控
 alc 儲存**自己的金鑰**時沒有使用作業系統的鑰匙圈。若 `api_key_env` 指定的環境變數
 有值，就優先使用，否則才讀取設定檔對應的金鑰。依[各 agent](./agents.md)的接法，
 金鑰可能透過子行程的環境變數、Claude 的 `apiKeyHelper`、暫存檔或橋接程式傳遞。
-Kimi 合併後的暫存 TOML 可能含有供應商金鑰或 session 金鑰（Unix 權限為 `0600`，
-正常結束時會移除）。Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名稱。
+Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名稱。
 
 | 憑證 | 用途與傳送對象 |
 | --- | --- |

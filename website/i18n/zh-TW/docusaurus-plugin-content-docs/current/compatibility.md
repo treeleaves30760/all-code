@@ -56,7 +56,7 @@ PATH 上第一個找到的 pairmux。若有設定 `ALC_PAIRMUX`，也要確認�
 | Copilot CLI（`copilot`） | 透過 `COPILOT_PROVIDER_*` 和 `COPILOT_MODEL` 環境變數傳入 provider 金鑰並選擇模型。 |
 | Goose（`goose`） | 使用 `GOOSE_PROVIDER`、`GOOSE_MODEL` 和對應 provider 的環境變數。 |
 | Qwen Code（`qwen`） | 使用 `--auth-type` 和對應的 OpenAI、Anthropic 或 Gemini 環境變數。 |
-| Kimi Code CLI（`kimi`） | 透過 `--config-file` 讀取 alc 產生的 TOML 檔案。若自行傳入 `--config` 或 `--config-file`，alc 就會略過合併。 |
+| Kimi Code CLI（`kimi`） | 透過 `KIMI_MODEL_*` 環境變數在該次執行時設定（不寫檔，`~/.kimi-code/config.toml` 維持原樣）。傳入 `-m`／`--model` 會改用自己設定檔裡的別名並繞過 alc profile。不支援已封存的 `kimi-cli`，macOS 與 Linux 上會拒絕啟動。 |
 | Antigravity CLI（`agy`） | 使用自己的 Google 帳號登入。橋接時，RPC 和資源請求都必須保留 `CLOUD_CODE_URL` 的網址路徑，已在 1.5.32 確認。MCP 的 `stream-json` 範例來自 1.5.18。這兩個版本都沒有列為最低版本。 |
 
 測試新版 agent 時，請透過 alc 啟動新的 session。用戶端必須使用啟動時取得的

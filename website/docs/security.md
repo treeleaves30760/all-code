@@ -61,10 +61,8 @@ The agents maintain their own transcripts. Treat both the histories and the
 alc has no OS keychain for its **own** stored keys. The non-empty variable
 named by `api_key_env` wins over the profile's saved key. Depending on the
 [agent](./agents.md), the key reaches a child environment, Claude's
-`apiKeyHelper`, a temporary file or a bridge. Kimi's merged temporary TOML
-can contain a provider key or a session secret (`0600` on Unix, removed on
-normal cleanup). Pi's `models.json` stores an environment variable reference
-for each bridged session.
+`apiKeyHelper`, a temporary file or a bridge. Pi's `models.json` stores an
+environment variable reference for each bridged session.
 
 | Credential | Where it goes |
 | --- | --- |

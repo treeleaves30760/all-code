@@ -307,7 +307,7 @@ OpenCode, Pi and Kimi Code CLI use OpenAI Responses. OpenCode's inline
 `alc-codex` provider reads `ALC_BRIDGE_API_KEY`. Pi's `models.json` has one
 `alc-codex-<port>` provider per session, each referencing its own
 `$ALC_BRIDGE_API_KEY_<port>`. Kimi reads the secret from the temporary
-`alc-codex` provider in its `--config-file`.
+`KIMI_MODEL_API_KEY` environment variable.
 
 Copilot CLI, Goose and Qwen Code use OpenAI Chat Completions. alc supplies
 the session secret in `COPILOT_PROVIDER_API_KEY` for Copilot and

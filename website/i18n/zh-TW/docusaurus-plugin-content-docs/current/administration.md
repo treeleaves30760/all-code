@@ -274,7 +274,8 @@ PowerShell 與 uv 也各有自己的代理伺服器和信任設定。
 的 `cache/`。各 agent 的目錄和 alc 安裝目錄仍各自獨立。alc 會更新 Pi 在
 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent` 下的 `models.json`。若 session 結束時
 Pi 的預設供應商仍是這次橋接用的供應商，alc 會還原 `settings.json` 裡的預設供應商和模型。
-Kimi 會讀取自己的設定檔，再使用暫存副本。
+Kimi Code CLI 透過 `KIMI_MODEL_*` 環境變數在該次執行時設定端點，不會更動
+`~/.kimi-code/config.toml`。
 
 ```sh
 alc --config-dir "$HOME/private/alc" config path
@@ -318,7 +319,6 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 | `ALC_CLAUDE_BIN`、`ALC_CODEX_BIN`、`ALC_OPENCODE_BIN` | 依序指定 `claude`、`codex` 和 `opencode` 的執行檔。 |
 | `ALC_PI_BIN`、`ALC_COPILOT_BIN`、`ALC_GOOSE_BIN` | 依序指定 `pi`、`copilot` 和 `goose` 的執行檔。 |
 | `ALC_QWEN_BIN`、`ALC_KIMI_BIN`、`ALC_AGY_BIN` | 依序指定 `qwen`、`kimi` 和 `agy` 的執行檔。 |
-| `ALC_KIMI_CONFIG` | 合併 Kimi 設定時要讀取的檔案，預設為 `~/.kimi/config.toml`。 |
 | `ALC_NO_TUI` | 只要有設定，doctor、usage 和 tps 就不開啟互動式報表。 |
 | `ALC_ASCII` | 只要有設定，doctor 就會採用 ASCII，終端機也不會繪製 QR Code。 |
 

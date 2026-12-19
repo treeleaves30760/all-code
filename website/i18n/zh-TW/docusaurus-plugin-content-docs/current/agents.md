@@ -182,15 +182,17 @@ alc --xai qwen
 
 ## Kimi Code CLI
 
-`kimi` —— [安裝](https://github.com/MoonshotAI/kimi-cli) · 支援 OpenAI 或
-Anthropic 相容端點。
+`kimi` —— [安裝](https://github.com/MoonshotAI/kimi-code)（`npm i -g @moonshot-ai/kimi-code`）·
+支援 OpenAI 或 Anthropic 相容端點。alc 需要 Kimi Code CLI；已封存的 Python 版
+`kimi-cli` 在 macOS 與 Linux 上會被拒絕啟動，且所有平台都不支援。
 
-alc 會讀取你現有的設定（`~/.kimi/config.toml`，或 `ALC_KIMI_CONFIG`），合併進
-`providers.alc-<profile>`、`models.alc-<profile>` 與 `default_model`，再把
-合併後的結果寫進暫存檔（Unix 權限為 `0600`），以 `--config-file` 傳入。
-使用 Codex 橋接時，`providers.alc-codex.api_key` 會存放 session 金鑰。
-alc 會保留原本的設定檔，正常結束時刪除暫存檔。自行傳入 `--config-file` 或
-`--config` 就會略過合併。
+alc 會在該次執行時設定 `KIMI_MODEL_NAME`、`KIMI_MODEL_PROVIDER_TYPE`、
+`KIMI_MODEL_BASE_URL` 與 `KIMI_MODEL_API_KEY`，不寫入任何檔案，你原本的
+`~/.kimi-code/config.toml` 仍會套用到其他所有設定。使用 Codex 橋接時，
+`KIMI_MODEL_API_KEY` 會存放 session 金鑰。傳入 `-m` 或 `--model` 會從你自己的
+`config.toml` 選取別名，並繞過 alc 的 profile。你另外 export 的其他
+`KIMI_MODEL_*` 環境變數（例如模型視窗較小時用的 `KIMI_MODEL_MAX_CONTEXT_SIZE`，
+Kimi 預設為 `262144`）都會原封不動傳給 Kimi。
 
 ```sh
 alc kimi

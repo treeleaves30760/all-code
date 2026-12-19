@@ -69,20 +69,26 @@ pub(super) fn agent_binary_override(agent: Agent) -> Option<OsString> {
 
 pub(super) fn resolve_program(program: &OsStr, agent: Agent) -> Result<PathBuf> {
     let as_path = PathBuf::from(program);
-    if as_path.components().count() > 1 || as_path.is_absolute() {
+    let resolved = if as_path.components().count() > 1 || as_path.is_absolute() {
         if as_path.exists() {
-            return Ok(as_path);
+            as_path
+        } else {
+            bail!(
+                "configured {agent} binary does not exist: {}",
+                as_path.display()
+            );
         }
-        bail!(
-            "configured {agent} binary does not exist: {}",
-            as_path.display()
-        );
+    } else {
+        which::which(program).with_context(|| {
+            format!(
+                "'{agent}' is not installed or not on PATH; install it first, then retry `alc {agent}`"
+            )
+        })?
+    };
+    if agent == Agent::Kimi {
+        crate::agents::kimi::reject_archived_cli(&resolved)?;
     }
-    which::which(program).with_context(|| {
-        format!(
-            "'{agent}' is not installed or not on PATH; install it first, then retry `alc {agent}`"
-        )
-    })
+    Ok(resolved)
 }
 
 pub(super) fn exit_code(status: ExitStatus) -> u8 {

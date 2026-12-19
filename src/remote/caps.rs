@@ -459,6 +459,14 @@ const KIMI_MODES: &[NativeMode] = &[
         rung: SafetyRung::Auto,
         escalation: true,
     },
+    NativeMode {
+        label: "Never ask",
+        cli: &["--auto"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Full,
+        escalation: true,
+    },
 ];
 
 const COPILOT_MODES: &[NativeMode] = &[
@@ -662,7 +670,9 @@ pub(crate) const CAPS: [AgentCaps; 9] = [
     AgentCaps {
         agent: Agent::Kimi,
         sandboxed: true,
-        flags_verified: false,
+        // Checked against Kimi Code CLI 2.10.1: its `--help`, and each flag
+        // started for real with the mode it names on the status line.
+        flags_verified: true,
         set_verified: false,
         axes: &["mode"],
         modes: KIMI_MODES,
@@ -790,18 +800,18 @@ mod tests {
     #[test]
     fn an_agent_with_no_verified_flags_is_never_treated_as_confirmed() {
         // alc injects a permission flag at launch only for verified rows.
-        // These five come from documentation, and a wrong flag name in argv
+        // These four come from documentation, and a wrong flag name in argv
         // is a session that will not start.
-        for agent in [
-            Agent::Pi,
-            Agent::Copilot,
-            Agent::Goose,
-            Agent::Qwen,
-            Agent::Kimi,
-        ] {
+        for agent in [Agent::Pi, Agent::Copilot, Agent::Goose, Agent::Qwen] {
             assert!(!caps(agent).flags_verified, "{agent} claims verification");
         }
-        for agent in [Agent::Claude, Agent::Codex, Agent::Opencode, Agent::Agy] {
+        for agent in [
+            Agent::Claude,
+            Agent::Codex,
+            Agent::Opencode,
+            Agent::Agy,
+            Agent::Kimi,
+        ] {
             assert!(!caps(agent).modes.is_empty(), "{agent} has no modes");
             assert!(caps(agent).flags_verified, "{agent} was verified by hand");
         }
@@ -837,6 +847,25 @@ mod tests {
             assert_eq!(rung.as_str().parse::<SafetyRung>().unwrap(), rung);
         }
         assert!("nonsense".parse::<SafetyRung>().is_err());
+    }
+
+    #[test]
+    fn kimi_modes_cover_plan_ask_auto_and_full() {
+        let row = caps(Agent::Kimi);
+        let summary: Vec<_> = row
+            .modes
+            .iter()
+            .map(|mode| (mode.label, mode.cli, mode.rung, mode.escalation))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("plan", &["--plan"][..], SafetyRung::Plan, false),
+                ("Always ask", &[][..], SafetyRung::Ask, false),
+                ("Ask when needed", &["--yolo"][..], SafetyRung::Auto, true),
+                ("Never ask", &["--auto"][..], SafetyRung::Full, true),
+            ]
+        );
     }
 
     #[test]

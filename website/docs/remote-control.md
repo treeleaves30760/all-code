@@ -439,7 +439,7 @@ the most permissive setting Goose has and a mid-tier one for Claude Code.
 | opencode | `default_agent` plan\|build (inline config), `--auto` | Tab toggles build ↔ plan |
 | goose | `GOOSE_MODE=chat\|approve\|smart_approve\|auto` | `/mode <name>` |
 | qwen | `--approval-mode plan\|default\|auto-edit\|auto\|yolo` | `/approval-mode <name>` |
-| kimi | `--plan`, `--yolo` | relaunch only |
+| kimi | `--plan`, `--yolo` (Ask when needed), `--auto` (Never ask) | relaunch only |
 | copilot | `--mode plan\|interactive`, `--allow-all-tools` | `/permissions` opens its picker |
 | pi | — | not supported: Pi has no permission modes or sandbox, by design |
 | agy | `--mode plan`, `--mode accept-edits`, `--sandbox --dangerously-skip-permissions`, `--dangerously-skip-permissions` | relaunch only |
@@ -720,11 +720,12 @@ alc has five rungs, loosest last: `plan` (reads and plans, writes nothing), `ask
 asking, still asks for commands), `auto` (acts inside whatever sandbox the agent
 has), and `full` (no gate). `--permission <rung>` sets where a session starts.
 
-A shared session with no `--permission` starts at **ask** on the four agents
+A shared session with no `--permission` starts at **ask** on the five agents
 whose flags alc verified against a real `--help` — Claude Code, Codex, OpenCode,
-and agy, whose own default already asks, so alc adds no flag to it — so a link
-opened on a phone is not looking at an autonomous agent there. Pi, Copilot CLI,
-Goose, Qwen Code, and Kimi launch exactly as they would on their own, because
+and agy and Kimi Code CLI, whose own default already asks, so alc adds no flag
+to them — so a link opened on a phone is not looking at an autonomous agent
+there. Pi, Copilot CLI, Goose, and Qwen Code launch exactly as they would on
+their own, because
 guessing an unverified flag name into argv produces a session that will not
 start rather than a tightened one; name the rung with `--permission` to have alc
 pass the documented flag anyway, except on Pi, which has no permission model to

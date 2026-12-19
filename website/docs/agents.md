@@ -188,15 +188,19 @@ alc --xai qwen
 
 ## Kimi Code CLI
 
-`kimi` — [install](https://github.com/MoonshotAI/kimi-cli) · accepts OpenAI-
-or Anthropic-compatible.
+`kimi` — [install](https://github.com/MoonshotAI/kimi-code) (`npm i -g @moonshot-ai/kimi-code`) ·
+accepts OpenAI- or Anthropic-compatible endpoints. alc needs Kimi Code CLI; the
+archived Python `kimi-cli` is refused on macOS and Linux and unsupported
+everywhere.
 
-alc reads your existing config (`~/.kimi/config.toml`, or `ALC_KIMI_CONFIG`),
-merges in `providers.alc-<profile>`, `models.alc-<profile>` and
-`default_model`, and passes the result as a temporary `--config-file`
-(`0600` on Unix). On the Codex bridge, `providers.alc-codex.api_key` holds
-the session secret. alc leaves your config untouched and deletes the copy
-on normal exit. Passing `--config-file` or `--config` skips the merge.
+alc sets `KIMI_MODEL_NAME`, `KIMI_MODEL_PROVIDER_TYPE`, `KIMI_MODEL_BASE_URL`
+and `KIMI_MODEL_API_KEY` for the one run and writes nothing, so your own
+`~/.kimi-code/config.toml` keeps applying for everything else. On the Codex
+bridge, `KIMI_MODEL_API_KEY` holds the session secret. Passing `-m` or
+`--model` picks an alias from your own `config.toml` and bypasses the alc
+profile. Other `KIMI_MODEL_*` variables you export (for example
+`KIMI_MODEL_MAX_CONTEXT_SIZE`, which Kimi defaults to `262144`, for a model
+with a smaller window) pass through untouched.
 
 ```sh
 alc kimi
