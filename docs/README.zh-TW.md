@@ -49,13 +49,13 @@ session 來不及放回去就被砍掉，你下一次執行的 `alc` 指令也�
 ```sh
 alc --codex claude --model gpt-6-luna --effort low   # 只有這一次
 alc --codex claude --context max                     # 最大 872K；消耗方案額度較快
-alc --codex opencode                                 # 或 pi、copilot、goose、qwen、kimi、kilo
+alc --codex opencode                                 # 或 pi、copilot、goose、qwen、kimi、kilo、aider
 alc codex                                            # Codex CLI 本身，用它自己的登入
 ```
 
 同一次 `codex login` 就能驅動 alc 啟動的每個 agent，不用第二把金鑰。Claude
 Code 可以在 session 進行中換模型；OpenCode、Pi、Copilot CLI、Goose、Qwen Code、
-Kimi Code CLI 與 Kilo CLI 則在啟動時選定一個。
+Kimi Code CLI、Kilo CLI 與 Aider 則在啟動時選定一個。
 
 alc 支援 Codex CLI **0.177.3 以上**的版本，並隨 Codex 為新模型更新而跟進，不為
 舊版保留相容；升級只要 `codex update`。已安裝的 Codex 比這個版本舊時，

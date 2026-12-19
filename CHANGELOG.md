@@ -16,6 +16,22 @@ release commits.
   hosted default model. Remote control starts a shared Kilo session on its
   `code` agent, and offers its `plan` agent and `--auto`. Not available for
   Kilo yet: `--metrics` on a direct launch, and native history in `alc usage`.
+- `alc aider` launches Aider (measured with 0.86.2) on any OpenAI Chat
+  Completions or Anthropic Messages provider, or on your Codex subscription
+  through alc's bridge (`ALC_AIDER_BIN` overrides the binary). The key stays in
+  the environment. Aider lets files in the project directory outrank the
+  environment, so alc gives it the endpoint twice: on the command line
+  (`--openai-api-base` and `--set-env`), and in a model settings file of its
+  own, `aider/endpoint-<hash>.yml` in alc's config directory, which holds the
+  address and no key. With both, a project's `.env`, `.aider.conf.yml` or
+  `.aider.model.settings.yml` did not move the request in any of 16 cases
+  measured; the command-line flags alone do not beat a model settings file.
+  The cost: a `set-env` list and `model-settings-file` in a project's
+  `.aider.conf.yml` are not applied, an `aider/extra_params` entry in your own
+  model settings gives way to alc's, and alc refuses `--model-settings-file`,
+  `--openai-api-base` and an endpoint `--set-env` after `alc aider`.
+  `--metrics`, remote-control permission modes, and native `alc usage` history
+  are not available for Aider yet.
 
 ## [3.11.0] - 2026-12-19
 

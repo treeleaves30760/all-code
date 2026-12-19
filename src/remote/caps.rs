@@ -573,8 +573,8 @@ const KILO_MODES: &[NativeMode] = &[
     },
 ];
 
-/// The ten rows. Ordered as `Agent::ALL`, and a test asserts that.
-pub(crate) const CAPS: [AgentCaps; 10] = [
+/// The eleven rows. Ordered as `Agent::ALL`, and a test asserts that.
+pub(crate) const CAPS: [AgentCaps; 11] = [
     AgentCaps {
         agent: Agent::Claude,
         sandboxed: true,
@@ -741,6 +741,23 @@ pub(crate) const CAPS: [AgentCaps; 10] = [
         probe: &[],
         mobile_hint: None,
     },
+    AgentCaps {
+        agent: Agent::Aider,
+        // Aider has no sandbox and no permission modes alc can map with
+        // confidence (`--yes-always` answers every confirmation; `--dry-run`
+        // writes nothing).
+        sandboxed: false,
+        flags_verified: false,
+        set_verified: false,
+        axes: &[],
+        modes: &[],
+        set: SetMethod::Unsupported {
+            reason: "Aider has no permission modes alc can map with confidence \
+                     (--yes-always answers every confirmation; --dry-run writes nothing).",
+        },
+        probe: &[],
+        mobile_hint: None,
+    },
 ];
 
 pub(crate) fn caps(agent: Agent) -> &'static AgentCaps {
@@ -844,7 +861,13 @@ mod tests {
         // alc injects a permission flag at launch only for verified rows.
         // These four come from documentation, and a wrong flag name in argv
         // is a session that will not start.
-        for agent in [Agent::Pi, Agent::Copilot, Agent::Goose, Agent::Qwen] {
+        for agent in [
+            Agent::Pi,
+            Agent::Copilot,
+            Agent::Goose,
+            Agent::Qwen,
+            Agent::Aider,
+        ] {
             assert!(!caps(agent).flags_verified, "{agent} claims verification");
         }
         for agent in [

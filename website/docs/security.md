@@ -69,7 +69,7 @@ environment variable reference for each bridged session.
 | Codex `auth.json` | The bridge uses the access token and account ID at `chatgpt.com/backend-api/codex/responses`. Model lookup uses `/backend-api/codex/models`. The bridge can send a refresh token to `auth.openai.com/oauth/token` and write rotated credentials back. |
 | Claude Code login | For quota on an Anthropic profile without a key, alc reads `.credentials.json`. On macOS the CLI tries Claude's Keychain entry first. The hub uses files only. Quota reads don't refresh logins. |
 | Antigravity login | `agy` owns the Google login. When bridged, alc relays agy's own model requests and other Code Assist calls to `daily-cloudcode-pa.googleapis.com` with agy's Google authorization header. Only debug builds honor `ALC_CODE_ASSIST_UPSTREAM`. Other agents can delegate work to `agy` over MCP. |
-| Provider keys | Direct or translated calls go to the selected endpoint. Check `base_url` and `anthropic_base_url` before supplying a key. A local server can receive a configured key too, even when it normally works without one. |
+| Provider keys | Direct or translated calls go to the selected endpoint. Check `base_url` and `anthropic_base_url` before supplying a key. A local server can receive a configured key too, even when it normally works without one. For Aider, whose project files outrank the environment, alc also gives the endpoint on the command line and in a model settings file of its own, so a `.env`, `.aider.conf.yml` or `.aider.model.settings.yml` in the project does not move the request (measured with Aider 0.86.2; see [Aider](agents.md#aider)). |
 
 ### Outbound connections
 
@@ -172,7 +172,7 @@ and Code Assist, require the secret and pass through the same browser checks.
 | Agent using the adapter | How it presents the secret |
 | --- | --- |
 | Claude Code on a translated API profile | `apiKeyHelper` supplies the credential for `Authorization: Bearer …` or `x-api-key`. Claude Code on Codex uses the background host above. |
-| Codex CLI on a translated profile, or OpenCode, Kilo, Pi, Kimi, Copilot, Goose and Qwen Code on Codex | The OpenAI-compatible client sends `Authorization: Bearer …`. |
+| Codex CLI on a translated profile, or OpenCode, Kilo, Pi, Kimi, Copilot, Goose, Qwen Code and Aider on Codex | The OpenAI-compatible client sends `Authorization: Bearer …`. |
 | Antigravity CLI (`agy`) | The first path segment in `CLOUD_CODE_URL` is the secret. Headers cannot replace it. alc strips the prefix and `Referer` before relaying to Google, preserving agy's Google bearer token. |
 
 For all agents except agy, the adapter accepts the secret in

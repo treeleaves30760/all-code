@@ -226,6 +226,8 @@ enum Command {
     Agy(Passthrough),
     /// Launch Kilo CLI.
     Kilo(Passthrough),
+    /// Launch Aider.
+    Aider(Passthrough),
     /// Serve an agent as an MCP tool other agents can call, over stdio.
     Mcp(McpArgs),
 }
@@ -296,7 +298,7 @@ struct ClaudeArgs {
 
 #[derive(Debug, Args)]
 struct ShareArgs {
-    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, or kilo.
+    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, or aider.
     agent: Agent,
 
     /// Arguments passed unchanged to the coding agent.
@@ -616,7 +618,7 @@ enum ConfigCommand {
     },
     /// Change an agent's default provider profile.
     SetDefault {
-        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, or kilo.
+        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, or aider.
         agent: Agent,
         /// Provider profile name.
         provider: String,
@@ -978,6 +980,14 @@ pub fn run() -> Result<u8> {
         Command::Kilo(args) => run_agent(
             &store,
             Agent::Kilo,
+            requested_provider.as_deref(),
+            args.args,
+            cli.dry_run,
+            sharing,
+        ),
+        Command::Aider(args) => run_agent(
+            &store,
+            Agent::Aider,
             requested_provider.as_deref(),
             args.args,
             cli.dry_run,

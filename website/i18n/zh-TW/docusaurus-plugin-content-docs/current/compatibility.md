@@ -53,6 +53,7 @@ PATH 上第一個找到的 pairmux。若有設定 `ALC_PAIRMUX`，也要確認�
 | Codex CLI（`codex`） | 支援 0.177.3 以上。透過橋接使用 ChatGPT 帳號需要 `codex login` 寫入的 `auth.json`。原生的 `alc codex` 能處理 `persistent` 推理強度。 |
 | OpenCode（`opencode`） | alc 會檢查主要版本號。一般 session 從第 2 版起會加上 `--standalone`，讓這次啟動的環境獨立運作。第 1 版不接受這個參數。 |
 | Kilo CLI（`kilo`） | 已以 7.10.0（`@kilocode/cli`）實測。透過 `KILO_CONFIG_CONTENT` 設定，並一律設定 `KILO_NO_DAEMON=1`，避免執行中的 Kilo daemon 接手 session 而忽略設定檔。 |
+| Aider（`aider`） | 以 0.86.2（`aider-chat`）實測。透過 LiteLLM 支援 Chat Completions 與 Anthropic Messages。alc 會用命令列參數和自己的模型設定檔指定端點，專案的 `.env`、`.aider.conf.yml` 或 `.aider.model.settings.yml` 都無法改變請求的去向；代價見 [Aider](agents.md#aider)。 |
 | Pi（`pi`） | 使用 `models.json`、`--provider`、`--model`，設定推理強度時還會用 `--thinking`。使用 Codex 帳號時，Pi 必須能把 `apiKey` 裡的 `$NAME` 展開為環境變數的值，並在 `authHeader: true` 時送出 Bearer 權杖。 |
 | Copilot CLI（`copilot`） | 透過 `COPILOT_PROVIDER_*` 和 `COPILOT_MODEL` 環境變數傳入 provider 金鑰並選擇模型。 |
 | Goose（`goose`） | 使用 `GOOSE_PROVIDER`、`GOOSE_MODEL` 和對應 provider 的環境變數。 |

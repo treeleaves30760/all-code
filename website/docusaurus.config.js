@@ -180,6 +180,10 @@ const config = {
                 label: 'Kilo CLI',
                 href: 'https://github.com/Kilo-Org/kilocode',
               },
+              {
+                label: 'Aider',
+                href: 'https://aider.chat',
+              },
             ],
           },
         ],

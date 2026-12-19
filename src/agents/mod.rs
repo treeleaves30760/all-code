@@ -1,4 +1,5 @@
 pub mod agy;
+pub mod aider;
 pub mod claude;
 pub mod claude_settings;
 pub mod codex;
@@ -42,6 +43,7 @@ pub fn build(
         Agent::Kimi => kimi::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Agy => agy::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Kilo => kilo::build(spec, store, profile_name, provider, passthrough, overrides),
+        Agent::Aider => aider::build(spec, store, profile_name, provider, passthrough, overrides),
     }
 }
 
@@ -63,5 +65,6 @@ pub fn apply_bridge(
         Agent::Qwen => qwen::apply_bridge(spec, base_url, token, plan),
         Agent::Agy => agy::apply_bridge(spec, base_url, token, plan),
         Agent::Kilo => kilo::apply_bridge(spec, base_url, token, plan),
+        Agent::Aider => aider::apply_bridge(spec, base_url, token, plan),
     }
 }

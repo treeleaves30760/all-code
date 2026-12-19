@@ -65,7 +65,7 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 | Codex 的 `auth.json` | 橋接程式用存取權杖與帳號 ID 呼叫 `chatgpt.com/backend-api/codex/responses`，查詢模型時用 `/backend-api/codex/models`。需要更新時，可能將更新權杖送到 `auth.openai.com/oauth/token`，再將新憑證寫回檔案。 |
 | Claude Code 登入資料 | Anthropic 設定檔沒有金鑰時，alc 會讀取 `.credentials.json` 來查詢額度。macOS 上的 CLI 會先查 Claude 的鑰匙圈項目，hub 只讀檔案。查詢額度不會更新登入憑證。 |
 | Antigravity 登入資料 | Google 登入由 `agy` 管理。使用橋接時，alc 會將 agy 自有模型的請求和其他 Code Assist 呼叫連同 Google 驗證標頭送到 `daily-cloudcode-pa.googleapis.com`。只有除錯版會讀取 `ALC_CODE_ASSIST_UPSTREAM`。其他 agent 可以透過 MCP 把工作交給 `agy`。 |
-| 供應商金鑰 | 無論直接呼叫或經過轉譯，請求都會送到選定的端點。提供金鑰前先檢查 `base_url` 和 `anthropic_base_url`。本機伺服器即使平常不要求金鑰，也可能收到已設定的金鑰。 |
+| 供應商金鑰 | 無論直接呼叫或經過轉譯，請求都會送到選定的端點。提供金鑰前先檢查 `base_url` 和 `anthropic_base_url`。本機伺服器即使平常不要求金鑰，也可能收到已設定的金鑰。Aider 專案檔的優先順序高於環境變數，因此 alc 還會用命令列參數和自己的模型設定檔指定端點，專案裡的 `.env`、`.aider.conf.yml` 或 `.aider.model.settings.yml` 都無法改變請求的去向（以 Aider 0.86.2 實測，見 [Aider](agents.md#aider)）。 |
 
 ### 對外連線
 
@@ -160,7 +160,7 @@ alc 綁定 `127.0.0.1:0`，由作業系統分配連接埠，並為每個 session
 | 使用轉接器的 agent | 如何傳送 session 金鑰 |
 | --- | --- |
 | Claude Code 使用需要轉譯的 API 設定檔 | `apiKeyHelper` 提供憑證，由 `Authorization: Bearer …` 或 `x-api-key` 傳送。使用 Codex 帳號時則走前述的背景橋接程式。 |
-| Codex CLI 使用需要轉譯的設定檔，或 OpenCode、Kilo、Pi、Kimi、Copilot、Goose、Qwen Code 使用 Codex 帳號 | 相容於 OpenAI 的用戶端透過 `Authorization: Bearer …` 傳送。 |
+| Codex CLI 使用需要轉譯的設定檔，或 OpenCode、Kilo、Pi、Kimi、Copilot、Goose、Qwen Code、Aider 使用 Codex 帳號 | 相容於 OpenAI 的用戶端透過 `Authorization: Bearer …` 傳送。 |
 | Antigravity CLI（`agy`） | 金鑰放在 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。alc 轉送到 Google 前會移除這段路徑和 `Referer`，保留 agy 的 Google 存取權杖。 |
 
 除了 agy，轉接器都接受透過 `Authorization: Bearer …`、`x-api-key` 或

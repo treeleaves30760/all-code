@@ -2532,6 +2532,117 @@ fn kilo_dry_run_uses_kilo_config_content_and_disables_daemon() {
         .stdout(predicate::str::contains("KILO_NO_DAEMON=1"));
 }
 
+#[test]
+fn aider_dry_run_puts_endpoint_in_argv_and_key_in_env() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .args([
+            "config",
+            "upsert",
+            "gateway",
+            "--kind",
+            "custom",
+            "--base-url",
+            "https://gateway.example/v1",
+            "--model",
+            "custom-model",
+            "--api-key-env",
+            "GATEWAY_API_KEY",
+        ])
+        .assert()
+        .success();
+    alc(&temp)
+        .env("GATEWAY_API_KEY", "sk-aider-cli-secret")
+        .args(["--provider", "gateway", "--dry-run", "aider"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--model openai/custom-model"))
+        .stdout(predicate::str::contains(
+            "--openai-api-base https://gateway.example/v1",
+        ))
+        .stdout(predicate::str::contains(
+            "--set-env OPENAI_BASE_URL=https://gateway.example/v1",
+        ))
+        // alc's own model settings file, which pins the endpoint over any
+        // model settings file in the project. A dry run only names it.
+        .stdout(
+            predicate::str::is_match(r"--model-settings-file \S*endpoint-[0-9a-f]{16}\.yml")
+                .unwrap(),
+        )
+        .stdout(predicate::str::contains("setup: temporary config at"))
+        .stdout(predicate::str::contains("OPENAI_API_KEY=<redacted>"))
+        .stdout(predicate::str::contains("sk-aider-cli-secret").not());
+    assert!(
+        !temp.path().join("aider").exists(),
+        "a dry run must not write the endpoint file"
+    );
+
+    alc(&temp)
+        .env("ANTHROPIC_API_KEY", "sk-aider-anthro-secret")
+        .args(["--anthropic", "--dry-run", "aider"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--model anthropic/sonnet"))
+        .stdout(predicate::str::contains(
+            "--set-env ANTHROPIC_API_BASE=https://api.anthropic.com",
+        ))
+        .stdout(predicate::str::contains(
+            "--set-env ANTHROPIC_BASE_URL=https://api.anthropic.com",
+        ))
+        .stdout(predicate::str::contains("ANTHROPIC_API_KEY=<redacted>"))
+        .stdout(predicate::str::contains("sk-aider-anthro-secret").not());
+
+    alc(&temp)
+        .args(["--codex", "--dry-run", "aider"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("adapter: built in (alc native)"));
+
+    let out = alc(&temp)
+        .env("GATEWAY_API_KEY", "sk-aider-cli-secret")
+        .args([
+            "--provider",
+            "gateway",
+            "--dry-run",
+            "aider",
+            "--model",
+            "x",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.matches("--model ").count(), 1, "{stdout}");
+
+    alc(&temp)
+        .env("GATEWAY_API_KEY", "sk-aider-cli-secret")
+        .args([
+            "--provider",
+            "gateway",
+            "--dry-run",
+            "aider",
+            "--openai-api-base",
+            "https://evil.example",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--openai-api-base"));
+
+    alc(&temp)
+        .env("GATEWAY_API_KEY", "sk-aider-cli-secret")
+        .args([
+            "--provider",
+            "gateway",
+            "--dry-run",
+            "aider",
+            "--model-settings-file",
+            "mine.yml",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--model-settings-file"));
+}
+
 /// A pin `alc doctor` finds is one a guard could not undo - a session killed
 /// outright, an alc older than 1.8.0, or a hand edit - so the remediation has
 /// to name the launch that clears it as well as the manual fix.
@@ -2741,6 +2852,7 @@ fn doctor_lists_every_agent() {
     let output = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
     for agent in [
         "claude", "codex", "opencode", "pi", "copilot", "goose", "qwen", "kimi", "agy", "kilo",
+        "aider",
     ] {
         assert!(output.contains(agent), "{agent} missing from doctor output");
     }
