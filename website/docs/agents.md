@@ -100,6 +100,11 @@ vLLM, llama.cpp, custom and the newer presets; for the first four only when the 
 has been pointed away from that kind's default. `options.apiKey` appears only
 when the profile needs a key, so a default Ollama profile gets none.
 
+For a provider that speaks the Anthropic protocol, `options.baseURL` is the
+profile's base URL with `/v1` added (unless it already ends in `/v1`).
+OpenCode's Anthropic package appends only `/messages`, where Claude Code
+appends `/v1/messages`, so the same profile works in both.
+
 For `alc --codex opencode`, the inline provider is `alc-codex` and
 `options.apiKey` is `{env:ALC_BRIDGE_API_KEY}`. The server needs the
 environment of this launch.

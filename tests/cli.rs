@@ -595,6 +595,63 @@ fn dry_run_redacts_a_key_stored_under_a_custom_env_name() {
         .stdout(predicate::str::contains("never-print-this").not());
 }
 
+/// OpenCode's Anthropic package appends `/messages` to its base URL, while an
+/// alc profile stores the root every other agent appends `/v1/messages` to.
+/// One profile has to serve both, so OpenCode is handed the root plus `/v1`.
+#[test]
+fn opencode_dry_run_gives_an_anthropic_gateway_the_v1_base_url() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, base_url, expected) in [
+        (
+            "gateway",
+            "https://gateway.example/anthropic",
+            r#""baseURL":"https://gateway.example/anthropic/v1""#,
+        ),
+        (
+            "slashed",
+            "https://gateway.example/",
+            r#""baseURL":"https://gateway.example/v1""#,
+        ),
+        (
+            "versioned",
+            "https://gateway.example/v1",
+            r#""baseURL":"https://gateway.example/v1""#,
+        ),
+    ] {
+        alc(&temp)
+            .args([
+                "config",
+                "upsert",
+                name,
+                "--kind",
+                "anthropic",
+                "--base-url",
+                base_url,
+                "--model",
+                "some-model",
+            ])
+            .assert()
+            .success();
+        alc(&temp)
+            .env("ANTHROPIC_API_KEY", "key-for-this-test-only")
+            .args(["--provider", name, "--dry-run", "opencode"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(r#""npm":"@ai-sdk/anthropic""#))
+            .stdout(predicate::str::contains(expected));
+        // Claude Code keeps the root: it appends `/v1/messages` itself.
+        alc(&temp)
+            .env("ANTHROPIC_API_KEY", "key-for-this-test-only")
+            .args(["--provider", name, "--dry-run", "claude"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(format!(
+                r#""ANTHROPIC_BASE_URL":"{}""#,
+                base_url.trim_end_matches('/')
+            )));
+    }
+}
+
 /// `--share` needs a terminal on both ends. A scripted `alc claude -p … >
 /// out.txt` must fail loudly rather than fill that file with the escape
 /// sequences a mirrored TUI session emits.

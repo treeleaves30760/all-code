@@ -48,7 +48,14 @@ release commits.
   checked against the real CLI, so a shared Kimi session started without
   `--permission` is shown as starting at ask, which is Kimi's own default,
   instead of as unknown.
-
+- `alc opencode` reaches an Anthropic-compatible gateway. A profile of kind
+  `anthropic` (or any profile with the `anthropic-messages` protocol) that has
+  its own base URL, such as a company gateway, sent OpenCode's requests to
+  `<base URL>/messages`, where no Anthropic-shaped server answers, while the
+  same profile worked in Claude Code. OpenCode's Anthropic package appends
+  only `/messages`; alc now gives it the base URL with `/v1` added, so one
+  profile serves both agents. A base URL already ending in `/v1` is left as it
+  is. Profiles on Anthropic's own address were not affected.
 
 ## [3.10.1] - 2026-12-18
 
