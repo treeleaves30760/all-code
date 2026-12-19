@@ -1694,6 +1694,7 @@ fn run_with_a_spare_descriptor(temp: &tempfile::TempDir, args: &[&str]) -> Optio
     use std::time::{Duration, Instant};
 
     let config = temp.path();
+    let errors = config.join("spare-descriptor.stderr");
     let alc = Command::cargo_bin("alc").expect("alc binary");
     let mut child = std::process::Command::new("sh")
         .args(["-c", r#"exec "$0" "$@" 9>&1"#])
@@ -1708,7 +1709,9 @@ fn run_with_a_spare_descriptor(temp: &tempfile::TempDir, args: &[&str]) -> Optio
         .env("ALC_AGY_CREDENTIAL_FILE", config.join("agy-login"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        // To a file, so a failed start can say why without a second pipe
+        // that something could hold open.
+        .stderr(std::fs::File::create(&errors).expect("a file for alc's errors"))
         .spawn()
         .expect("run alc through sh");
     let mut stdout = child.stdout.take().expect("a piped stdout");
@@ -1733,7 +1736,11 @@ fn run_with_a_spare_descriptor(temp: &tempfile::TempDir, args: &[&str]) -> Optio
         }
         thread::sleep(Duration::from_millis(50));
     };
-    assert!(status.success(), "alc {args:?} failed: {status}");
+    assert!(
+        status.success(),
+        "alc {args:?} failed: {status}\n{}",
+        std::fs::read_to_string(&errors).unwrap_or_default()
+    );
     ended.recv_timeout(Duration::from_secs(10)).ok()
 }
 

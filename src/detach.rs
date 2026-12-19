@@ -54,7 +54,9 @@ pub(crate) fn inherit_only_std(command: &mut Command) {
 }
 
 /// One past the highest descriptor number the sweep looks at: the limit on
-/// open files, which no descriptor opened under it can reach.
+/// open files, or the ceiling when that is lower. A descriptor numbered
+/// above the ceiling is not swept, nor is one opened before the limit was
+/// lowered to below its number.
 fn sweep_end() -> libc::c_int {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -69,14 +71,17 @@ fn sweep_end() -> libc::c_int {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::process::Stdio;
 
     /// Whether descriptor `number` is open in the shell `command` starts.
-    /// `: >&N` is a redirection onto N, which fails when N is not open.
+    ///
+    /// Asked through `/dev/fd`, not with a redirection onto the number: a
+    /// shell saves its own standard output at the first free descriptor from
+    /// 10 up before it redirects, so `: >&10` succeeds on a closed 10.
     fn reaches(mut command: Command, number: libc::c_int) -> bool {
         command
-            .args(["-c", &format!(": >&{number}")])
+            .args(["-c", &format!("[ -e /dev/fd/{number} ]")])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -88,12 +93,19 @@ mod tests {
     #[test]
     fn a_descriptor_left_inheritable_does_not_reach_the_process() {
         let (_reader, writer) = std::io::pipe().expect("a pipe");
-        let number = writer.as_raw_fd();
-        // std marks its own pipes close-on-exec. Take the mark off: the state
-        // of a descriptor a shell handed down, or one caught between `pipe`
-        // and `fcntl` on macOS.
-        // SAFETY: changes a flag on a descriptor this test owns and keeps open.
-        assert_eq!(unsafe { libc::fcntl(number, libc::F_SETFD, 0) }, 0);
+        // A copy without the close-on-exec mark std puts on its own pipes:
+        // the state of a descriptor a shell handed down, or one caught
+        // between `pipe` and `fcntl` on macOS. Nothing reads this pipe, so a
+        // child of another test that inherits the copy meanwhile holds
+        // nothing anyone waits for.
+        // SAFETY: duplicates a descriptor this test owns; the copy is owned
+        // by `inheritable` from here and closed when it drops.
+        let inheritable = unsafe {
+            let copy = libc::fcntl(writer.as_raw_fd(), libc::F_DUPFD, 100);
+            assert!(copy >= 100, "no copy of the pipe: {copy}");
+            OwnedFd::from_raw_fd(copy)
+        };
+        let number = inheritable.as_raw_fd();
 
         assert!(
             reaches(Command::new("sh"), number),
