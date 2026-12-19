@@ -212,6 +212,27 @@ alc kimi
 alc --moonshot kimi
 ```
 
+## Kilo CLI
+
+`kilo` — [install](https://github.com/Kilo-Org/kilocode) (`npm i -g @kilocode/cli`,
+tested with 7.10.0) · fork of OpenCode · accepts any API-compatible provider.
+
+alc hands Kilo the provider, model and key for the one run through
+`KILO_CONFIG_CONTENT` and writes no file, so your own Kilo configuration keeps
+applying for everything else. alc always sets `KILO_NO_DAEMON=1`: when Kilo's
+background daemon is running, `kilo` would otherwise attach to it and ignore
+the alc profile, answering from Kilo's own hosted default model instead. By
+Kilo's documentation, an organization's cloud configuration and managed
+configuration are applied **after** `KILO_CONFIG_CONTENT`, so those win over
+the alc profile. Passing
+`-m`/`--model` yourself picks the model for the run, as with OpenCode.
+`alc usage` has no native history for Kilo yet.
+
+```sh
+alc kilo
+alc --codex kilo
+```
+
 ## Antigravity CLI (agy)
 
 `agy` — Google's Antigravity CLI · runs on its own Google login, and on the
@@ -299,6 +320,7 @@ automatically. Native Codex CLI login traffic is not bridge traffic.
 | Kimi Code CLI | The endpoint in alc's generated temporary provider config, not a user config/model/provider override. |
 | Pi | Unavailable for direct launches: its endpoint is in a persistent shared `models.json`, which alc will not point at an ephemeral observer. |
 | Antigravity CLI | Unavailable: agy runs on its own login. agy's Codex turns under `alc --codex agy` are observed by alc's bridge automatically; runs through `alc mcp agy` are not recorded. |
+| Kilo CLI | Unavailable for direct launches yet. Codex turns under `alc --codex kilo` are observed by alc's bridge automatically. |
 
 Native OAuth/login and explicit endpoint/helper/config/provider overrides
 outside these seams are not silently intercepted; explicit `--metrics` fails
@@ -331,3 +353,4 @@ Point any agent at a specific binary instead of resolving it from `PATH`:
 | Qwen Code | `ALC_QWEN_BIN` |
 | Kimi Code CLI | `ALC_KIMI_BIN` |
 | Antigravity CLI | `ALC_AGY_BIN` |
+| Kilo CLI | `ALC_KILO_BIN` |

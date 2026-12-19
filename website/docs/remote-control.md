@@ -443,6 +443,7 @@ the most permissive setting Goose has and a mid-tier one for Claude Code.
 | copilot | `--mode plan\|interactive`, `--allow-all-tools` | `/permissions` opens its picker |
 | pi | — | not supported: Pi has no permission modes or sandbox, by design |
 | agy | `--mode plan`, `--mode accept-edits`, `--sandbox --dangerously-skip-permissions`, `--dangerously-skip-permissions` | relaunch only |
+| kilo | `default_agent` plan\|code (inline config), `--auto` | relaunch only |
 
 alc injects a permission flag only for agents it has confirmed against a real
 `--help`; for the rest it changes nothing unless you ask with `--permission`.
@@ -720,12 +721,12 @@ alc has five rungs, loosest last: `plan` (reads and plans, writes nothing), `ask
 asking, still asks for commands), `auto` (acts inside whatever sandbox the agent
 has), and `full` (no gate). `--permission <rung>` sets where a session starts.
 
-A shared session with no `--permission` starts at **ask** on the five agents
-whose flags alc verified against a real `--help` — Claude Code, Codex, OpenCode,
-and agy and Kimi Code CLI, whose own default already asks, so alc adds no flag
-to them — so a link opened on a phone is not looking at an autonomous agent
-there. Pi, Copilot CLI, Goose, and Qwen Code launch exactly as they would on
-their own, because
+A shared session with no `--permission` starts at **ask** on the six agents
+whose flags alc verified against the real program — Claude Code, Codex,
+OpenCode, Kilo CLI, and agy and Kimi Code CLI, whose own default already asks,
+so alc adds no flag to them — so a link opened on a phone is not looking at an
+autonomous agent there. Pi, Copilot CLI, Goose, and Qwen Code launch exactly
+as they would on their own, because
 guessing an unverified flag name into argv produces a session that will not
 start rather than a tightened one; name the rung with `--permission` to have alc
 pass the documented flag anyway, except on Pi, which has no permission model to
@@ -737,7 +738,7 @@ See [Permission modes](#permission-modes) for confirmation deadlines and the
 limits of the ceiling.
 
 For each agent alc records whether it verified the flags against a real
-`--help`, whether the mode can be changed mid-session at all (Kimi and agy are
+`--help`, whether the mode can be changed mid-session at all (Kimi, agy and Kilo are
 relaunch-only; Pi has no permission model and is not sandboxed), and whether the
 current mode was set at launch, read back off the screen, or merely assumed. The
 page shows the agent's own word beside alc's rung — `auto-edit · Accept edits`.

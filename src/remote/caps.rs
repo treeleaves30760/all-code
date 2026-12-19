@@ -546,8 +546,35 @@ const AGY_MODES: &[NativeMode] = &[
     },
 ];
 
-/// The nine rows. Ordered as `Agent::ALL`, and a test asserts that.
-pub(crate) const CAPS: [AgentCaps; 9] = [
+const KILO_MODES: &[NativeMode] = &[
+    NativeMode {
+        label: "plan agent",
+        cli: &[],
+        env: None,
+        inline_config: Some(("default_agent", "plan")),
+        rung: SafetyRung::Plan,
+        escalation: false,
+    },
+    NativeMode {
+        label: "code agent",
+        cli: &[],
+        env: None,
+        inline_config: Some(("default_agent", "code")),
+        rung: SafetyRung::Ask,
+        escalation: false,
+    },
+    NativeMode {
+        label: "auto-approve",
+        cli: &["--auto"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Auto,
+        escalation: true,
+    },
+];
+
+/// The ten rows. Ordered as `Agent::ALL`, and a test asserts that.
+pub(crate) const CAPS: [AgentCaps; 10] = [
     AgentCaps {
         agent: Agent::Claude,
         sandboxed: true,
@@ -699,6 +726,21 @@ pub(crate) const CAPS: [AgentCaps; 9] = [
         probe: &[],
         mobile_hint: None,
     },
+    AgentCaps {
+        agent: Agent::Kilo,
+        sandboxed: true,
+        // Checked against Kilo CLI 7.10.0: `default_agent` plan and code, and
+        // `--auto`, each started for real with the mode on the status line.
+        flags_verified: true,
+        set_verified: false,
+        axes: &["agent"],
+        modes: KILO_MODES,
+        // Kilo cycles through five primary agents rather than OpenCode's two,
+        // so mode changes relaunch instead of sending Tab.
+        set: SetMethod::RelaunchOnly,
+        probe: &[],
+        mobile_hint: None,
+    },
 ];
 
 pub(crate) fn caps(agent: Agent) -> &'static AgentCaps {
@@ -811,6 +853,7 @@ mod tests {
             Agent::Opencode,
             Agent::Agy,
             Agent::Kimi,
+            Agent::Kilo,
         ] {
             assert!(!caps(agent).modes.is_empty(), "{agent} has no modes");
             assert!(caps(agent).flags_verified, "{agent} was verified by hand");
@@ -864,6 +907,41 @@ mod tests {
                 ("Always ask", &[][..], SafetyRung::Ask, false),
                 ("Ask when needed", &["--yolo"][..], SafetyRung::Auto, true),
                 ("Never ask", &["--auto"][..], SafetyRung::Full, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn kilo_modes_cover_plan_ask_and_auto_and_relaunch_only() {
+        let row = caps(Agent::Kilo);
+        assert!(row.flags_verified);
+        assert!(row.modes.iter().all(|mode| {
+            // Only auto-approve loosens the session, so only it is confirmed.
+            mode.escalation == (mode.rung == SafetyRung::Auto)
+        }));
+        assert!(row.probe.is_empty());
+        assert!(matches!(row.set, SetMethod::RelaunchOnly));
+        let summary: Vec<_> = row
+            .modes
+            .iter()
+            .map(|mode| (mode.label, mode.cli, mode.inline_config, mode.rung))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (
+                    "plan agent",
+                    &[][..],
+                    Some(("default_agent", "plan")),
+                    SafetyRung::Plan,
+                ),
+                (
+                    "code agent",
+                    &[][..],
+                    Some(("default_agent", "code")),
+                    SafetyRung::Ask,
+                ),
+                ("auto-approve", &["--auto"][..], None, SafetyRung::Auto),
             ]
         );
     }

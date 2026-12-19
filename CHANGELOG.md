@@ -5,6 +5,18 @@ release commits.
 
 ## [Unreleased]
 
+### Added
+
+- `alc kilo` launches Kilo CLI (`@kilocode/cli`, tested with 7.10.0) on any
+  configured API provider or on your Codex subscription through alc's bridge,
+  by passing the provider, model and key for the one run in
+  `KILO_CONFIG_CONTENT` without writing any file (`ALC_KILO_BIN` overrides
+  the binary). alc always sets `KILO_NO_DAEMON=1` so a running Kilo daemon
+  cannot take over the session and ignore the profile in favour of Kilo's
+  hosted default model. Remote control starts a shared Kilo session on its
+  `code` agent, and offers its `plan` agent and `--auto`. Not available for
+  Kilo yet: `--metrics` on a direct launch, and native history in `alc usage`.
+
 ## [3.11.0] - 2026-12-19
 
 Three things. On macOS and Linux an update now also replaces the `alc` on your

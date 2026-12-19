@@ -161,6 +161,12 @@ pub fn plan(spec: &LaunchSpec, store: &Store) -> Result<ForwardPlan> {
         Agent::Agy => {
             bail!("--metrics is unavailable for the Antigravity CLI, which runs on its own login")
         }
+        Agent::Kilo => {
+            // `EndpointPatch::OpenCodeConfig` is serialized on the wire without
+            // an env-var field, so supporting Kilo without changing the wire
+            // schema is deferred.
+            bail!("--metrics is unavailable for Kilo yet")
+        }
     };
     validate_endpoint(&result.upstream, result.durable)?;
     Ok(result)
@@ -1748,6 +1754,14 @@ mod tests {
                 .contains("persistent shared models.json")
         );
         assert_eq!(spec, before);
+
+        let spec = fixture.build(Agent::Kilo, &[]);
+        assert!(
+            plan(&spec, &fixture.store)
+                .unwrap_err()
+                .to_string()
+                .contains("unavailable for Kilo yet")
+        );
     }
 
     #[test]

@@ -113,6 +113,7 @@ On a terminal both open interactive views.
 [Qwen Code](./agents.md#qwen-code)
 [Kimi Code CLI](./agents.md#kimi-code-cli)
 [Antigravity CLI](./agents.md#antigravity-cli-agy)
+[Kilo CLI](./agents.md#kilo-cli)
 
 </div>
 

@@ -56,6 +56,7 @@ your launch uses before rolling out a new CLI.
 | Claude Code (`claude`) | Uses `--settings` and, on managed credential routes, `apiKeyHelper`. The [model picker](./codex-to-claude.md) uses `modelPicker` from 2.1.243. Older clients still get a selectable launch default. |
 | Codex CLI (`codex`) | Supported from 0.177.3. A bridged ChatGPT login needs the `auth.json` written by `codex login`. Native `alc codex` handles `persistent` effort. |
 | OpenCode (`opencode`) | alc checks the major version. For ordinary sessions it adds `--standalone` on 2 and later to isolate the launch environment. Version 1 rejects that flag. |
+| Kilo CLI (`kilo`) | Tested with 7.10.0 (`@kilocode/cli`). Configured via `KILO_CONFIG_CONTENT` with `KILO_NO_DAEMON=1` always set so a running Kilo daemon does not take the session and ignore the profile. |
 | Pi (`pi`) | Uses `models.json`, `--provider`, `--model` and, when configured, `--thinking`. On Codex, Pi must expand `$NAME` in `apiKey` and send the bearer token for `authHeader: true`. |
 | Copilot CLI (`copilot`) | Uses the `COPILOT_PROVIDER_*` and `COPILOT_MODEL` environment variables for provider keys and model selection. |
 | Goose (`goose`) | Uses `GOOSE_PROVIDER`, `GOOSE_MODEL` and the chosen provider's variables. |

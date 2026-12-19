@@ -2465,6 +2465,73 @@ fn codex_to_opencode_dry_run_reports_the_bridge() {
         .stdout(predicate::str::contains("adapter: built in (alc native)"));
 }
 
+#[test]
+fn kilo_dry_run_uses_kilo_config_content_and_disables_daemon() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .args([
+            "config",
+            "upsert",
+            "gateway",
+            "--kind",
+            "custom",
+            "--base-url",
+            "https://gateway.example/v1",
+            "--model",
+            "custom-model",
+            "--api-key-env",
+            "GATEWAY_API_KEY",
+        ])
+        .assert()
+        .success();
+    alc(&temp)
+        .env("GATEWAY_API_KEY", "sk-kilo-test-secret")
+        .args(["--provider", "gateway", "--dry-run", "kilo"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("KILO_CONFIG_CONTENT="))
+        .stdout(predicate::str::contains(r#""alc-gateway""#))
+        .stdout(predicate::str::contains("KILO_NO_DAEMON=1"))
+        .stdout(predicate::str::contains("<redacted>"))
+        .stdout(predicate::str::contains("sk-kilo-test-secret").not())
+        .stdout(predicate::str::contains("OPENCODE_CONFIG_CONTENT").not())
+        .stdout(predicate::str::contains("--standalone").not());
+
+    alc(&temp)
+        .args([
+            "config",
+            "upsert",
+            "anthro-gw",
+            "--kind",
+            "anthropic",
+            "--base-url",
+            "https://gateway.example/anthropic",
+            "--model",
+            "some-model",
+        ])
+        .assert()
+        .success();
+    alc(&temp)
+        .env("ANTHROPIC_API_KEY", "sk-kilo-anthro-secret")
+        .args(["--provider", "anthro-gw", "--dry-run", "kilo"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("KILO_CONFIG_CONTENT="))
+        .stdout(predicate::str::contains(r#""npm":"@ai-sdk/anthropic""#))
+        .stdout(predicate::str::contains(
+            r#""baseURL":"https://gateway.example/anthropic/v1""#,
+        ))
+        .stdout(predicate::str::contains("KILO_NO_DAEMON=1"))
+        .stdout(predicate::str::contains("sk-kilo-anthro-secret").not());
+
+    alc(&temp)
+        .args(["--codex", "--dry-run", "kilo"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("adapter: built in (alc native)"))
+        .stdout(predicate::str::contains("KILO_NO_DAEMON=1"));
+}
+
 /// A pin `alc doctor` finds is one a guard could not undo - a session killed
 /// outright, an alc older than 1.8.0, or a hand edit - so the remediation has
 /// to name the launch that clears it as well as the manual fix.
@@ -2673,7 +2740,7 @@ fn doctor_lists_every_agent() {
     let assert = alc(&temp).args(["doctor"]).assert();
     let output = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
     for agent in [
-        "claude", "codex", "opencode", "pi", "copilot", "goose", "qwen", "kimi", "agy",
+        "claude", "codex", "opencode", "pi", "copilot", "goose", "qwen", "kimi", "agy", "kilo",
     ] {
         assert!(output.contains(agent), "{agent} missing from doctor output");
     }

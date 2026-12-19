@@ -665,6 +665,7 @@ fn binary_override(agent: Agent) -> &'static str {
         Agent::Qwen => "ALC_QWEN_BIN",
         Agent::Kimi => "ALC_KIMI_BIN",
         Agent::Agy => "ALC_AGY_BIN",
+        Agent::Kilo => "ALC_KILO_BIN",
     }
 }
 
@@ -2130,9 +2131,17 @@ mod allowlist_tests {
         // are always on the same machine, so there is no cross-platform
         // case to model here.
         #[cfg(windows)]
-        assert!(accepted(r"C:\tools\opencode.exe", Agent::Opencode, &[]));
+        {
+            assert!(accepted(r"C:\tools\opencode.exe", Agent::Opencode, &[]));
+            assert!(accepted(r"C:\tools\kilo.exe", Agent::Kilo, &[]));
+            assert!(accepted(r"C:\tools\kilocode.cmd", Agent::Kilo, &[]));
+        }
         #[cfg(not(windows))]
-        assert!(accepted("/opt/bin/opencode", Agent::Opencode, &[]));
+        {
+            assert!(accepted("/opt/bin/opencode", Agent::Opencode, &[]));
+            assert!(accepted("/opt/bin/kilo", Agent::Kilo, &[]));
+            assert!(accepted("/opt/bin/kilocode", Agent::Kilo, &[]));
+        }
     }
 
     #[test]
