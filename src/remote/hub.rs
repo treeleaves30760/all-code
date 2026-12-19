@@ -667,6 +667,7 @@ fn binary_override(agent: Agent) -> &'static str {
         Agent::Agy => "ALC_AGY_BIN",
         Agent::Kilo => "ALC_KILO_BIN",
         Agent::Aider => "ALC_AIDER_BIN",
+        Agent::Gemini => "ALC_GEMINI_BIN",
     }
 }
 
@@ -2137,6 +2138,7 @@ mod allowlist_tests {
             assert!(accepted(r"C:\tools\kilo.exe", Agent::Kilo, &[]));
             assert!(accepted(r"C:\tools\kilocode.cmd", Agent::Kilo, &[]));
             assert!(accepted(r"C:\tools\aider.exe", Agent::Aider, &[]));
+            assert!(accepted(r"C:\tools\gemini.exe", Agent::Gemini, &[]));
         }
         #[cfg(not(windows))]
         {
@@ -2144,6 +2146,7 @@ mod allowlist_tests {
             assert!(accepted("/opt/bin/kilo", Agent::Kilo, &[]));
             assert!(accepted("/opt/bin/kilocode", Agent::Kilo, &[]));
             assert!(accepted("/opt/bin/aider", Agent::Aider, &[]));
+            assert!(accepted("/opt/bin/gemini", Agent::Gemini, &[]));
         }
     }
 

@@ -32,6 +32,21 @@ release commits.
   `--openai-api-base` and an endpoint `--set-env` after `alc aider`.
   `--metrics`, remote-control permission modes, and native `alc usage` history
   are not available for Aider yet.
+- `alc gemini` launches Gemini CLI (`@google/gemini-cli`, checked against
+  0.74.1) on a `google` profile on Google's own address (`ALC_GEMINI_BIN`
+  overrides the binary). The model goes in `-m` and the key in
+  `GEMINI_API_KEY`. Gemini takes its sign-in from its own settings before the
+  environment, so alc reads those settings (never writes them) and refuses to
+  start when they choose or enforce Google login or Vertex AI, where Gemini
+  would run on that sign-in and ignore the profile's key without saying so. A
+  `.env` in a folder Gemini trusts can otherwise switch the sign-in or move
+  the address: with `GOOGLE_GEMINI_BASE_URL` absent from the environment,
+  Gemini 0.74.1 connected to the address a project's `.env` named, and with it
+  present and empty it connected to Google. So alc sets that variable,
+  `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_GENAI_USE_GCA` to empty values for
+  the session. The first interactive run shows Gemini's sign-in list once,
+  with the API key already selected. Not yet: a custom `base_url` (refused),
+  `--metrics`, and native history for `alc usage`.
 
 ## [3.11.0] - 2026-12-19
 

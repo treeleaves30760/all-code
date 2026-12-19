@@ -115,6 +115,7 @@ On a terminal both open interactive views.
 [Antigravity CLI](./agents.md#antigravity-cli-agy)
 [Kilo CLI](./agents.md#kilo-cli)
 [Aider](./agents.md#aider)
+[Gemini CLI](./agents.md#gemini-cli)
 
 </div>
 

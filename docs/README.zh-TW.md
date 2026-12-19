@@ -97,7 +97,8 @@ fallback = ["openrouter", "ollama"]
 Google 的 Antigravity CLI 以它自己的身分執行：`alc agy` 用它自己的 Google 登入
 啟動它，alc 從不讀取那個登入。Antigravity 的條款禁止其他工具用那個登入登入，
 所以其他 agent 用它都會被拒絕；`alc claude --with-agy` 則讓 Claude Code 透過
-MCP 把任務交給 agy。
+MCP 把任務交給 agy。Gemini CLI（`alc gemini`）則在指向 Google 自身位址的 `google`
+profile 上執行。
 
 → [Provider](https://treeleaves30760.github.io/all-code/zh-TW/providers) ·
 [Agent](https://treeleaves30760.github.io/all-code/zh-TW/agents) ·

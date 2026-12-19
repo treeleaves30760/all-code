@@ -83,6 +83,7 @@ session 金鑰或金鑰錯誤，[本機轉接器](./security.md#個別-session-�
 | OpenCode | 拿掉 `--attach` 再試一次。已在執行的伺服器可能讀不到這次啟動的 `OPENCODE_CONFIG_CONTENT` 和 `ALC_BRIDGE_API_KEY`。 |
 | Kilo CLI | 保留環境中的 `KILO_NO_DAEMON=1`、`KILO_CONFIG_CONTENT` 與 `ALC_BRIDGE_API_KEY`。執行中的 Kilo daemon 會忽略這次啟動的環境變數。 |
 | Aider | 檢查專案的 `.env` 是否設定了 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY`：它會換掉設定檔的金鑰，端點就會拒絕。端點本身一律來自設定檔，不受專案檔影響；可以用 `alc --dry-run aider` 查看。 |
+| Gemini CLI | 若 Gemini 的使用者、工作區或系統設定檔選用或強制了 `gemini-api-key` 以外的登入方式，`alc gemini` 會拒絕啟動。請將 `security.auth.selectedType`（或 `enforcedType`）改為 `"gemini-api-key"`，或直接執行 `gemini`。 |
 | Pi | 拿掉自行指定的 `--provider`，讓 alc 選用這個 session 的 `alc-codex-<port>`。`models.json` 裡的項目必須引用相同埠號的 `$ALC_BRIDGE_API_KEY_<port>`。 |
 | Copilot CLI | 檢查啟動腳本是否覆寫了 `COPILOT_PROVIDER_API_KEY`。alc 已移除繼承的 `COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。 |
 | Goose | 保留 alc 設定的 `OPENAI_API_KEY`。檢查 alc 清除 `OPENAI_CUSTOM_HEADERS` 後，啟動腳本是否又加了驗證標頭。 |

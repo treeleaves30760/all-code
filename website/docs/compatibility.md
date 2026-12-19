@@ -58,6 +58,7 @@ your launch uses before rolling out a new CLI.
 | OpenCode (`opencode`) | alc checks the major version. For ordinary sessions it adds `--standalone` on 2 and later to isolate the launch environment. Version 1 rejects that flag. |
 | Kilo CLI (`kilo`) | Tested with 7.10.0 (`@kilocode/cli`). Configured via `KILO_CONFIG_CONTENT` with `KILO_NO_DAEMON=1` always set so a running Kilo daemon does not take the session and ignore the profile. |
 | Aider (`aider`) | Measured with 0.86.2 (`aider-chat`). Speaks Chat Completions and Anthropic Messages through LiteLLM. alc gives the endpoint on the command line and in a model settings file of its own, so a project's `.env`, `.aider.conf.yml` or `.aider.model.settings.yml` does not move the request; see [Aider](agents.md#aider) for what that costs. |
+| Gemini CLI (`gemini`) | Checked against 0.74.1 (`@google/gemini-cli`). Supports `google` profiles on Google's own address only; a custom `base_url` is not supported yet. Reads user, workspace and system settings and refuses to start if they select or enforce a sign-in other than `gemini-api-key`. |
 | Pi (`pi`) | Uses `models.json`, `--provider`, `--model` and, when configured, `--thinking`. On Codex, Pi must expand `$NAME` in `apiKey` and send the bearer token for `authHeader: true`. |
 | Copilot CLI (`copilot`) | Uses the `COPILOT_PROVIDER_*` and `COPILOT_MODEL` environment variables for provider keys and model selection. |
 | Goose (`goose`) | Uses `GOOSE_PROVIDER`, `GOOSE_MODEL` and the chosen provider's variables. |
