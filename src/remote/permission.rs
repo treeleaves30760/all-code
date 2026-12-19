@@ -367,7 +367,14 @@ pub(crate) fn arm_at_launch(spec: &mut LaunchSpec, requested: Option<SafetyRung>
         spec.env.insert(OsString::from(name), OsString::from(value));
     }
     if let Some((key, value)) = mode.inline_config {
-        crate::agents::opencode::set_inline_key(&mut spec.env, key, value);
+        match spec.agent {
+            crate::config::Agent::Kilo => {
+                crate::agents::kilo::set_inline_key(&mut spec.env, key, value);
+            }
+            _ => {
+                crate::agents::opencode::set_inline_key(&mut spec.env, key, value);
+            }
+        }
     }
     PermState::launched(caps, rung)
 }

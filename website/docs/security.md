@@ -172,7 +172,7 @@ and Code Assist, require the secret and pass through the same browser checks.
 | Agent using the adapter | How it presents the secret |
 | --- | --- |
 | Claude Code on a translated API profile | `apiKeyHelper` supplies the credential for `Authorization: Bearer …` or `x-api-key`. Claude Code on Codex uses the background host above. |
-| Codex CLI on a translated profile, or OpenCode, Pi, Kimi, Copilot, Goose and Qwen Code on Codex | The OpenAI-compatible client sends `Authorization: Bearer …`. |
+| Codex CLI on a translated profile, or OpenCode, Kilo, Pi, Kimi, Copilot, Goose and Qwen Code on Codex | The OpenAI-compatible client sends `Authorization: Bearer …`. |
 | Antigravity CLI (`agy`) | The first path segment in `CLOUD_CODE_URL` is the secret. Headers cannot replace it. alc strips the prefix and `Referer` before relaying to Google, preserving agy's Google bearer token. |
 
 For all agents except agy, the adapter accepts the secret in

@@ -176,6 +176,10 @@ const config = {
                 label: 'Kimi Code CLI',
                 href: 'https://github.com/MoonshotAI/kimi-code',
               },
+              {
+                label: 'Kilo CLI',
+                href: 'https://github.com/Kilo-Org/kilocode',
+              },
             ],
           },
         ],

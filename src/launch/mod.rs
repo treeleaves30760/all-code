@@ -34,6 +34,8 @@ pub(crate) use helpers::{
 };
 pub(crate) use preview::settings_preview;
 use process::agent_binary_override;
+#[cfg(test)]
+pub(crate) use process::agent_binary_override_name;
 pub(crate) use process::run_session_command;
 pub use session::execute;
 pub(crate) use session::{SessionGuards, prepare};

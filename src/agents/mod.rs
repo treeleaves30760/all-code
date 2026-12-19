@@ -4,6 +4,7 @@ pub mod claude_settings;
 pub mod codex;
 pub mod copilot;
 pub mod goose;
+pub mod kilo;
 pub mod kimi;
 pub(crate) mod metrics;
 pub mod opencode;
@@ -40,6 +41,7 @@ pub fn build(
         Agent::Qwen => qwen::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Kimi => kimi::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Agy => agy::build(spec, store, profile_name, provider, passthrough, overrides),
+        Agent::Kilo => kilo::build(spec, store, profile_name, provider, passthrough, overrides),
     }
 }
 
@@ -60,5 +62,6 @@ pub fn apply_bridge(
         Agent::Pi => pi::apply_bridge(spec, base_url, token, plan),
         Agent::Qwen => qwen::apply_bridge(spec, base_url, token, plan),
         Agent::Agy => agy::apply_bridge(spec, base_url, token, plan),
+        Agent::Kilo => kilo::apply_bridge(spec, base_url, token, plan),
     }
 }

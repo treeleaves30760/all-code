@@ -88,6 +88,7 @@ config files and bug reports.
 | Claude Code | For translated API profiles, keep the generated `--settings` and let the helper inherit `ALC_CLAUDE_BRIDGE_TOKEN`. alc overrides `apiKeyHelper`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_API_KEY` in user and project settings. You can leave those settings in place. `alc --codex claude` uses a separate background host. |
 | Codex CLI | Check `-c model_providers.alc_bridge.…` or `--config` arguments and `[model_providers.alc_bridge]` in `config.toml` for a different `env_key`, bearer token or authorization header. The generated `env_key` is `ALC_BRIDGE_API_KEY`. |
 | OpenCode | Retry without `--attach`. An existing server may lack this launch's `OPENCODE_CONFIG_CONTENT` and `ALC_BRIDGE_API_KEY`. |
+| Kilo CLI | Keep `KILO_NO_DAEMON=1`, `KILO_CONFIG_CONTENT` and `ALC_BRIDGE_API_KEY` in the agent environment. A running Kilo daemon ignores this launch's environment. |
 | Pi | Omit any `--provider` override so alc selects this session's `alc-codex-<port>`. Its `models.json` entry must reference `$ALC_BRIDGE_API_KEY_<port>` with the same port. |
 | Copilot CLI | Check whether a wrapper replaces `COPILOT_PROVIDER_API_KEY`. alc already removes inherited `COPILOT_PROVIDER_BEARER_TOKEN` and `COPILOT_PROVIDER_API_KEY_COMMAND`. |
 | Goose | Keep the launcher's `OPENAI_API_KEY`. Check for a wrapper adding an authorization header after alc clears `OPENAI_CUSTOM_HEADERS`. |

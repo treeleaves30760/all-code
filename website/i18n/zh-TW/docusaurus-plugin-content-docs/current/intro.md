@@ -110,6 +110,7 @@ MiniMax、Groq、xAI、Google，或你自己的端點。加一個旗標就能只
 [Qwen Code](./agents.md#qwen-code)
 [Kimi Code CLI](./agents.md#kimi-code-cli)
 [Antigravity CLI](./agents.md#antigravity-cli-agy)
+[Kilo CLI](./agents.md#kilo-cli)
 
 </div>
 

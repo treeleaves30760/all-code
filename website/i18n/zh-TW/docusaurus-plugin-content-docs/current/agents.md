@@ -203,6 +203,24 @@ alc kimi
 alc --moonshot kimi
 ```
 
+## Kilo CLI
+
+`kilo` —— [安裝](https://github.com/Kilo-Org/kilocode)（`npm i -g @kilocode/cli`，
+已以 7.10.0 實測）· OpenCode 的分支（fork）· 支援任何 API 相容的 provider。
+
+alc 會透過 `KILO_CONFIG_CONTENT` 把這一次執行要用的 provider、模型與金鑰交給 Kilo，
+不寫任何檔案，你自己的 Kilo 設定在其他方面照樣生效。alc 一律會設定
+`KILO_NO_DAEMON=1`：Kilo 的背景 daemon 如果正在執行，`kilo` 會直接接到那個 daemon 上，
+忽略 alc 的 profile，改用 Kilo 自己代管的預設模型回答。依 Kilo 的文件，組織的雲端設定
+與受管理的設定會在 `KILO_CONFIG_CONTENT` **之後**才套用，所以它們會蓋過 alc 的
+profile。自己傳 `-m`／`--model` 可以指定這一次執行的模型，和 OpenCode 一樣。
+`alc usage` 目前還讀不到 Kilo 的原生歷史紀錄。
+
+```sh
+alc kilo
+alc --codex kilo
+```
+
 ## Antigravity CLI (agy)
 
 `agy` —— Google 的 Antigravity CLI · 跑在它自己的 Google 登入上；它也能透過
@@ -282,6 +300,7 @@ helper 憑證，不是原始服務商金鑰。不加旗標的一般直接啟動�
 | Kimi Code CLI | alc 產生的暫存 provider 設定裡的端點，不是使用者的 config／model／provider 覆寫。 |
 | Pi | 不支援直接啟動觀測：端點存在持續共用的 `models.json`，alc 不會讓它指向短命的觀測器。 |
 | Antigravity CLI | 不支援：agy 跑在它自己的登入上。`alc --codex agy` 下 agy 在 Codex 模型上的請求，會由 alc 的橋接自動觀測；透過 `alc mcp agy` 的執行不會記錄。 |
+| Kilo CLI | 目前尚未支援直連觀測。`alc --codex kilo` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
 
 原生 OAuth／登入，以及超出這些設定位置的明確端點／helper／config／provider
 覆寫，不會被偷偷攔截；明確要求 `--metrics` 卻不安全或不支援時，會說明原因並
@@ -311,3 +330,4 @@ session，不需要停止再重啟那些 session。
 | Qwen Code | `ALC_QWEN_BIN` |
 | Kimi Code CLI | `ALC_KIMI_BIN` |
 | Antigravity CLI | `ALC_AGY_BIN` |
+| Kilo CLI | `ALC_KILO_BIN` |

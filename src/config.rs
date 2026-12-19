@@ -150,10 +150,12 @@ pub enum Agent {
     Kimi,
     /// Google's Antigravity CLI, which runs on its own Google login.
     Agy,
+    /// Kilo CLI (`@kilocode/cli`), a fork of OpenCode.
+    Kilo,
 }
 
 impl Agent {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Claude,
         Self::Codex,
         Self::Opencode,
@@ -163,6 +165,7 @@ impl Agent {
         Self::Qwen,
         Self::Kimi,
         Self::Agy,
+        Self::Kilo,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -176,6 +179,7 @@ impl Agent {
             Self::Qwen => "qwen",
             Self::Kimi => "kimi",
             Self::Agy => "agy",
+            Self::Kilo => "kilo",
         }
     }
 
@@ -184,7 +188,7 @@ impl Agent {
         match self {
             Self::Claude | Self::Pi => "anthropic",
             Self::Codex => "codex",
-            Self::Opencode | Self::Copilot | Self::Goose => "openrouter",
+            Self::Opencode | Self::Kilo | Self::Copilot | Self::Goose => "openrouter",
             Self::Qwen | Self::Kimi => "openai",
             Self::Agy => "antigravity",
         }
@@ -196,6 +200,7 @@ impl Agent {
             Self::Claude => "Claude Code needs an Anthropic-compatible endpoint",
             Self::Codex => "Codex needs the OpenAI Responses API",
             Self::Opencode => "OpenCode needs an API-compatible provider",
+            Self::Kilo => "Kilo needs an API-compatible provider",
             Self::Pi => "Pi needs an Anthropic-, OpenAI-, or OpenAI-compatible endpoint",
             Self::Copilot => "Copilot CLI needs an OpenAI- or Anthropic-compatible endpoint",
             Self::Goose => "Goose needs an OpenAI- or Anthropic-compatible endpoint",
@@ -229,8 +234,9 @@ impl std::str::FromStr for Agent {
             "qwen" | "qwen-code" => Ok(Self::Qwen),
             "kimi" | "kimi-cli" | "kimi-code" => Ok(Self::Kimi),
             "agy" | "antigravity" | "antigravity-cli" => Ok(Self::Agy),
+            "kilo" | "kilocode" | "kilo-code" => Ok(Self::Kilo),
             _ => bail!(
-                "unknown agent '{value}'; expected claude, codex, opencode, pi, copilot, goose, qwen, kimi, or agy"
+                "unknown agent '{value}'; expected claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, or kilo"
             ),
         }
     }
@@ -829,7 +835,7 @@ impl Provider {
         match agent {
             Agent::Claude => self.speaks_anthropic(),
             Agent::Codex => self.kind == ProviderKind::Ollama || self.speaks_responses(),
-            Agent::Opencode => true,
+            Agent::Opencode | Agent::Kilo => true,
             Agent::Pi | Agent::Kimi => {
                 self.speaks_chat() || self.speaks_responses() || self.speaks_anthropic()
             }
@@ -1905,6 +1911,7 @@ enabled = true
                     Agent::Goose,
                     Agent::Qwen,
                     Agent::Kimi,
+                    Agent::Kilo,
                 ],
             ),
             // openai (responses+chat): everything except claude
@@ -1918,6 +1925,7 @@ enabled = true
                     Agent::Goose,
                     Agent::Qwen,
                     Agent::Kimi,
+                    Agent::Kilo,
                 ],
             ),
             // openrouter (dual): every agent but agy

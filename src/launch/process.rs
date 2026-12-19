@@ -52,8 +52,8 @@ pub(crate) fn run_session_command(
     Ok(exit_code(status))
 }
 
-pub(super) fn agent_binary_override(agent: Agent) -> Option<OsString> {
-    let name = match agent {
+pub(crate) fn agent_binary_override_name(agent: Agent) -> &'static str {
+    match agent {
         Agent::Claude => "ALC_CLAUDE_BIN",
         Agent::Codex => "ALC_CODEX_BIN",
         Agent::Opencode => "ALC_OPENCODE_BIN",
@@ -63,8 +63,12 @@ pub(super) fn agent_binary_override(agent: Agent) -> Option<OsString> {
         Agent::Qwen => "ALC_QWEN_BIN",
         Agent::Kimi => "ALC_KIMI_BIN",
         Agent::Agy => "ALC_AGY_BIN",
-    };
-    env::var_os(name).filter(|value| !value.is_empty())
+        Agent::Kilo => "ALC_KILO_BIN",
+    }
+}
+
+pub(super) fn agent_binary_override(agent: Agent) -> Option<OsString> {
+    env::var_os(agent_binary_override_name(agent)).filter(|value| !value.is_empty())
 }
 
 pub(super) fn resolve_program(program: &OsStr, agent: Agent) -> Result<PathBuf> {

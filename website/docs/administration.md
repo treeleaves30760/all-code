@@ -232,6 +232,7 @@ For example, to give Claude Code the same PEM file, set
 | [Claude Code](https://code.claude.com/docs/en/network-config) | Supports HTTP(S) proxy variables and `NO_PROXY`. The documented automatic loopback bypass covers WebSockets. Use `NODE_EXTRA_CA_CERTS` when the agent doesn't already trust the root. |
 | [Codex](https://github.com/openai/codex/blob/main/codex-rs/http-client/src/custom_ca.rs) | Its HTTP client checks `CODEX_CA_CERTIFICATE` before `SSL_CERT_FILE`. Confirm proxy and loopback handling for the installed transport. |
 | [OpenCode](https://opencode.ai/docs/network/) | Supports HTTP(S) proxy variables and `NODE_EXTRA_CA_CERTS`. The CLI adds loopback exclusions. Configure and restart a separate background service too. |
+| [Kilo CLI](https://github.com/Kilo-Org/kilocode) | Fork of OpenCode; supports HTTP(S) proxy variables and `NODE_EXTRA_CA_CERTS`. alc always sets `KILO_NO_DAEMON=1` so the session does not attach to a separately started daemon. |
 | [Antigravity CLI (agy)](https://antigravity.google/docs/cli/reference/) | Check the CLI's login and direct Google access. The editor's proxy and CA settings aren't a verified CLI configuration. |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | The agent-directory `httpProxy` setting supplies `HTTP_PROXY` and `HTTPS_PROXY` for Pi-managed clients. Check CA trust and loopback handling for the selected provider. |
 | [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) proxy variables override `proxyUrl`. Check sandbox CA and destination rules separately. A sandbox proxy can still filter local requests. |
@@ -353,7 +354,7 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 | `ALC_PAIRMUX` | Override the pairmux executable at runtime. If the override cannot be found, the launch fails. |
 | `ALC_CLAUDE_BIN`, `ALC_CODEX_BIN`, `ALC_OPENCODE_BIN` | Override `claude`, `codex` and `opencode` respectively. |
 | `ALC_PI_BIN`, `ALC_COPILOT_BIN`, `ALC_GOOSE_BIN` | Override `pi`, `copilot` and `goose`. |
-| `ALC_QWEN_BIN`, `ALC_KIMI_BIN`, `ALC_AGY_BIN` | Override `qwen`, `kimi` and `agy`. |
+| `ALC_QWEN_BIN`, `ALC_KIMI_BIN`, `ALC_AGY_BIN`, `ALC_KILO_BIN` | Override `qwen`, `kimi`, `agy` and `kilo`. |
 | `ALC_NO_TUI` | If present, disables interactive doctor, usage and tps reports. |
 | `ALC_ASCII` | If present, selects ASCII for doctor and suppresses terminal QR drawing. |
 
@@ -381,8 +382,8 @@ bridge credentials unchanged.
 
 | Variable | Use |
 | --- | --- |
-| `ALC_PROVIDER_API_KEY` | Provider key for direct Codex, OpenCode and Pi profiles. Configure the profile's key source instead. |
-| `ALC_BRIDGE_API_KEY` | Per-session secret for bridged Codex CLI and OpenCode. |
+| `ALC_PROVIDER_API_KEY` | Provider key for direct Codex, OpenCode, Kilo and Pi profiles. Configure the profile's key source instead. |
+| `ALC_BRIDGE_API_KEY` | Per-session secret for bridged Codex CLI, OpenCode and Kilo. |
 | `ALC_BRIDGE_API_KEY_<port>` | Pi's per-session secret. The suffix is the adapter's port, matching `alc-codex-<port>` in `models.json`. |
 | `ALC_CLAUDE_BRIDGE_TOKEN` | Per-session secret read by Claude Code's `apiKeyHelper` for translated API profiles. |
 

@@ -81,6 +81,7 @@ session 金鑰或金鑰錯誤，[本機轉接器](./security.md#個別-session-�
 | Claude Code | 使用需要轉譯的 API 設定檔時，請保留 alc 產生的 `--settings`，讓輔助程式繼承 `ALC_CLAUDE_BRIDGE_TOKEN`。alc 會覆寫使用者和專案設定中的 `apiKeyHelper`、`ANTHROPIC_AUTH_TOKEN` 與 `ANTHROPIC_API_KEY`，不必刪除這些設定。`alc --codex claude` 另走背景橋接程式。 |
 | Codex CLI | 檢查 `-c model_providers.alc_bridge.…`、`--config` 參數和 `config.toml` 的 `[model_providers.alc_bridge]`，確認是否另指定了 `env_key`、Bearer 權杖或驗證標頭。alc 設定的 `env_key` 是 `ALC_BRIDGE_API_KEY`。 |
 | OpenCode | 拿掉 `--attach` 再試一次。已在執行的伺服器可能讀不到這次啟動的 `OPENCODE_CONFIG_CONTENT` 和 `ALC_BRIDGE_API_KEY`。 |
+| Kilo CLI | 保留環境中的 `KILO_NO_DAEMON=1`、`KILO_CONFIG_CONTENT` 與 `ALC_BRIDGE_API_KEY`。執行中的 Kilo daemon 會忽略這次啟動的環境變數。 |
 | Pi | 拿掉自行指定的 `--provider`，讓 alc 選用這個 session 的 `alc-codex-<port>`。`models.json` 裡的項目必須引用相同埠號的 `$ALC_BRIDGE_API_KEY_<port>`。 |
 | Copilot CLI | 檢查啟動腳本是否覆寫了 `COPILOT_PROVIDER_API_KEY`。alc 已移除繼承的 `COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。 |
 | Goose | 保留 alc 設定的 `OPENAI_API_KEY`。檢查 alc 清除 `OPENAI_CUSTOM_HEADERS` 後，啟動腳本是否又加了驗證標頭。 |

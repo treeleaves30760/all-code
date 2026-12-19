@@ -75,6 +75,10 @@
     "message": "Kimi Code CLI",
     "description": "The label of footer link with label=Kimi Code CLI linking to https://github.com/MoonshotAI/kimi-code"
   },
+  "link.item.label.Kilo CLI": {
+    "message": "Kilo CLI",
+    "description": "The label of footer link with label=Kilo CLI linking to https://github.com/Kilo-Org/kilocode"
+  },
   "copyright": {
     "message": "採用 MIT 授權 · treeleaves30760",
     "description": "The footer copyright"

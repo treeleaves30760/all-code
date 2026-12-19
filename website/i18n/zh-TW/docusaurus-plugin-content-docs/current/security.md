@@ -160,7 +160,7 @@ alc 綁定 `127.0.0.1:0`，由作業系統分配連接埠，並為每個 session
 | 使用轉接器的 agent | 如何傳送 session 金鑰 |
 | --- | --- |
 | Claude Code 使用需要轉譯的 API 設定檔 | `apiKeyHelper` 提供憑證，由 `Authorization: Bearer …` 或 `x-api-key` 傳送。使用 Codex 帳號時則走前述的背景橋接程式。 |
-| Codex CLI 使用需要轉譯的設定檔，或 OpenCode、Pi、Kimi、Copilot、Goose、Qwen Code 使用 Codex 帳號 | 相容於 OpenAI 的用戶端透過 `Authorization: Bearer …` 傳送。 |
+| Codex CLI 使用需要轉譯的設定檔，或 OpenCode、Kilo、Pi、Kimi、Copilot、Goose、Qwen Code 使用 Codex 帳號 | 相容於 OpenAI 的用戶端透過 `Authorization: Bearer …` 傳送。 |
 | Antigravity CLI（`agy`） | 金鑰放在 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。alc 轉送到 Google 前會移除這段路徑和 `Referer`，保留 agy 的 Google 存取權杖。 |
 
 除了 agy，轉接器都接受透過 `Authorization: Bearer …`、`x-api-key` 或

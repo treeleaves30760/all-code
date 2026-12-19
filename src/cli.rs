@@ -224,6 +224,8 @@ enum Command {
     Kimi(Passthrough),
     /// Launch the Antigravity CLI (agy).
     Agy(Passthrough),
+    /// Launch Kilo CLI.
+    Kilo(Passthrough),
     /// Serve an agent as an MCP tool other agents can call, over stdio.
     Mcp(McpArgs),
 }
@@ -294,7 +296,7 @@ struct ClaudeArgs {
 
 #[derive(Debug, Args)]
 struct ShareArgs {
-    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, or agy.
+    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, or kilo.
     agent: Agent,
 
     /// Arguments passed unchanged to the coding agent.
@@ -614,7 +616,7 @@ enum ConfigCommand {
     },
     /// Change an agent's default provider profile.
     SetDefault {
-        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, or agy.
+        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, or kilo.
         agent: Agent,
         /// Provider profile name.
         provider: String,
@@ -968,6 +970,14 @@ pub fn run() -> Result<u8> {
         Command::Agy(args) => run_agent(
             &store,
             Agent::Agy,
+            requested_provider.as_deref(),
+            args.args,
+            cli.dry_run,
+            sharing,
+        ),
+        Command::Kilo(args) => run_agent(
+            &store,
+            Agent::Kilo,
             requested_provider.as_deref(),
             args.args,
             cli.dry_run,

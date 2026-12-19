@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
-use crate::config::{AuthStyle, Protocol, Provider, ProviderKind, Store};
+use crate::config::{Agent, AuthStyle, Protocol, Provider, ProviderKind, Store};
 use crate::launch::{
     BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, bridge_plan, has_model_override,
     openai_style_base_url,
@@ -20,6 +20,29 @@ pub(crate) fn build(
     provider: &Provider,
     passthrough: &[OsString],
     overrides: &LaunchOverrides,
+) -> Result<()> {
+    build_with_env(
+        spec,
+        store,
+        profile_name,
+        provider,
+        passthrough,
+        overrides,
+        INLINE_CONFIG,
+        Agent::Opencode,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_with_env(
+    spec: &mut LaunchSpec,
+    store: &Store,
+    profile_name: &str,
+    provider: &Provider,
+    passthrough: &[OsString],
+    overrides: &LaunchOverrides,
+    config_env: &str,
+    agent: Agent,
 ) -> Result<()> {
     if let Some(plan) = bridge_plan(provider, overrides, BridgeApi::Responses)? {
         spec.bridge = Some(plan);
@@ -51,7 +74,7 @@ pub(crate) fn build(
         // agy's login is agy's alone; `Config::resolve` refuses it first.
         ProviderKind::Antigravity => bail!(
             "{}",
-            crate::config::agy_login_is_agy_only(profile_name, crate::config::Agent::Opencode)
+            crate::config::agy_login_is_agy_only(profile_name, agent)
         ),
     };
 
@@ -72,7 +95,7 @@ pub(crate) fn build(
 
     let model = overrides.model.as_deref().unwrap_or(&provider.model);
     let model_reference = format!("{provider_id}/{model}");
-    let mut inline = inline_document(&spec.env);
+    let mut inline = inline_document(&spec.env, config_env);
     if !has_model_override(passthrough) {
         inline["model"] = Value::String(model_reference);
     }
@@ -80,6 +103,12 @@ pub(crate) fn build(
     if needs_custom_config {
         let base_url = inline_base_url(provider)
             .with_context(|| format!("provider '{profile_name}' needs a base URL"))?;
+        // The product's own spelling, as these messages always had it.
+        let name = if agent == Agent::Kilo {
+            "Kilo"
+        } else {
+            "OpenCode"
+        };
         let package = match (provider.kind, provider.protocol) {
             // llama-server's streamed Responses events are not the ones the
             // OpenAI SDK waits for (OpenCode fails with "text part … not
@@ -90,11 +119,11 @@ pub(crate) fn build(
             (_, Protocol::OpenaiResponses | Protocol::Dual) => "@ai-sdk/openai",
             (_, Protocol::OpenaiChat) => "@ai-sdk/openai-compatible",
             (_, Protocol::CodexNative) => {
-                bail!("provider '{profile_name}' uses codex-native, which OpenCode cannot load")
+                bail!("provider '{profile_name}' uses codex-native, which {name} cannot load")
             }
-            (_, Protocol::AntigravityNative) => bail!(
-                "provider '{profile_name}' uses antigravity-native, which OpenCode cannot load"
-            ),
+            (_, Protocol::AntigravityNative) => {
+                bail!("provider '{profile_name}' uses antigravity-native, which {name} cannot load")
+            }
         };
         let mut options = Map::new();
         options.insert("baseURL".to_owned(), Value::String(base_url.to_owned()));
@@ -117,7 +146,7 @@ pub(crate) fn build(
     }
 
     spec.env.insert(
-        OsString::from("OPENCODE_CONFIG_CONTENT"),
+        OsString::from(config_env),
         OsString::from(serde_json::to_string(&inline)?),
     );
     spec.args.extend_from_slice(passthrough);
@@ -133,6 +162,16 @@ pub(crate) fn apply_bridge(
     token: &str,
     plan: &BridgePlan,
 ) -> Result<()> {
+    apply_bridge_with_env(spec, base_url, token, plan, INLINE_CONFIG)
+}
+
+pub(crate) fn apply_bridge_with_env(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+    config_env: &str,
+) -> Result<()> {
     let models: Map<String, Value> = if plan.options.is_empty() {
         let mut fallback = Map::new();
         fallback.insert(plan.model.clone(), json!({ "name": plan.model }));
@@ -147,7 +186,7 @@ pub(crate) fn apply_bridge(
     // Merged rather than replaced: a shared session's `default_agent` was
     // written here before the bridge's port was known.
     spec.set_secret_env("ALC_BRIDGE_API_KEY", token);
-    let mut inline = inline_document(&spec.env);
+    let mut inline = inline_document(&spec.env, config_env);
     if !has_model_override(&spec.args) {
         inline["model"] = Value::String(format!("alc-codex/{}", plan.model));
     }
@@ -164,7 +203,7 @@ pub(crate) fn apply_bridge(
     });
 
     spec.env.insert(
-        OsString::from("OPENCODE_CONFIG_CONTENT"),
+        OsString::from(config_env),
         OsString::from(serde_json::to_string(&inline)?),
     );
     Ok(())
@@ -209,20 +248,30 @@ pub(crate) fn inline_base_url(provider: &Provider) -> Option<String> {
 
 const INLINE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 
-/// The inline config document a spec already carries, or a fresh one.
-fn inline_document(env: &BTreeMap<OsString, OsString>) -> Value {
-    env.get(&OsString::from(INLINE_CONFIG))
+/// The inline config document a spec already carries under `config_env`, or a fresh one.
+pub(crate) fn inline_document(env: &BTreeMap<OsString, OsString>, config_env: &str) -> Value {
+    env.get(&OsString::from(config_env))
         .and_then(|text| serde_json::from_str::<Value>(&text.to_string_lossy()).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({ "$schema": "https://opencode.ai/config.json" }))
 }
 
-/// Sets one top-level key of the inline config, keeping every other key.
+/// Sets one top-level key of OpenCode's inline config, keeping every other key.
 pub(crate) fn set_inline_key(env: &mut BTreeMap<OsString, OsString>, key: &str, value: &str) {
-    let mut inline = inline_document(env);
+    set_inline_key_in(env, INLINE_CONFIG, key, value);
+}
+
+/// Sets one top-level key of the inline config under `config_env`, keeping every other key.
+pub(crate) fn set_inline_key_in(
+    env: &mut BTreeMap<OsString, OsString>,
+    config_env: &str,
+    key: &str,
+    value: &str,
+) {
+    let mut inline = inline_document(env, config_env);
     inline[key] = Value::String(value.to_owned());
     env.insert(
-        OsString::from(INLINE_CONFIG),
+        OsString::from(config_env),
         OsString::from(inline.to_string()),
     );
 }
