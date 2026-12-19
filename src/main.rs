@@ -6,6 +6,8 @@ mod bridge_host;
 mod cli;
 mod config;
 mod dashboard;
+#[cfg(unix)]
+mod detach;
 mod doctor;
 mod file_lock;
 mod launch;

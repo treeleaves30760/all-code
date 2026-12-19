@@ -1682,6 +1682,95 @@ fn concurrent_starts_produce_exactly_one_hub() {
     alc(&temp).args(["hub", "stop"]).assert().success();
 }
 
+/// Runs `alc <args>` for a caller that has one more descriptor open than the
+/// three standard ones: through a shell that hands alc descriptor 9 as a
+/// second copy of the pipe its output is read from. Returns what alc printed
+/// once that pipe reports its end - which takes every process holding either
+/// copy letting go - or `None` when the end has not come some seconds after
+/// alc itself exited.
+#[cfg(unix)]
+fn run_with_a_spare_descriptor(temp: &tempfile::TempDir, args: &[&str]) -> Option<String> {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let config = temp.path();
+    let errors = config.join("spare-descriptor.stderr");
+    let alc = Command::cargo_bin("alc").expect("alc binary");
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", r#"exec "$0" "$@" 9>&1"#])
+        .arg(alc.get_program())
+        .args(["--runtime", "legacy"])
+        .args(args)
+        .env("ALC_CONFIG_DIR", config)
+        .env("CLAUDE_CONFIG_DIR", config.join("claude-history"))
+        .env("CODEX_HOME", config.join("codex-history"))
+        .env("ALC_LITELLM_URL", "off")
+        .env("ALC_AGY_NO_KEYRING", "1")
+        .env("ALC_AGY_CREDENTIAL_FILE", config.join("agy-login"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        // To a file, so a failed start can say why without a second pipe
+        // that something could hold open.
+        .stderr(std::fs::File::create(&errors).expect("a file for alc's errors"))
+        .spawn()
+        .expect("run alc through sh");
+    let mut stdout = child.stdout.take().expect("a piped stdout");
+    // Read on a thread of its own, so a pipe that never ends is a failed
+    // assertion and not a suite that never returns. The guard each caller
+    // holds stops whatever is holding the pipe, which ends this thread too.
+    let (sender, ended) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut printed = String::new();
+        let _ = stdout.read_to_string(&mut printed);
+        let _ = sender.send(printed);
+    });
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait for alc") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("alc {args:?} did not finish in {COMMAND_TIMEOUT:?}");
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        status.success(),
+        "alc {args:?} failed: {status}\n{}",
+        std::fs::read_to_string(&errors).unwrap_or_default()
+    );
+    ended.recv_timeout(Duration::from_secs(10)).ok()
+}
+
+/// A hub outlives the command that starts it, so it must not go on holding
+/// what that command had open: a caller reading a pipe to its end would wait
+/// until the hub exits. A starting alc comes by such a descriptor by design
+/// from a shell, and by accident on macOS, where a pipe is not close-on-exec
+/// at the moment it is created - between two of the starts in the test
+/// above, that accident hung this suite.
+#[cfg(unix)]
+#[test]
+fn a_detached_hub_holds_nothing_its_starter_was_handed() {
+    let temp = tempfile::tempdir().unwrap();
+    let _hub = hub_guard(&temp);
+    ephemeral_remote(&temp);
+
+    let printed = run_with_a_spare_descriptor(&temp, &["hub", "start"]);
+    assert!(
+        printed.is_some(),
+        "`alc hub start` exited, but the pipe handed to it as descriptor 9 is still held open"
+    );
+    // The pipe ended with the hub still running, not because it went away.
+    alc(&temp)
+        .args(["hub", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("running"));
+    alc(&temp).args(["hub", "stop"]).assert().success();
+}
+
 /// A hub killed outright leaves its record behind; the next one must not
 /// report a dead pid as running.
 #[test]
@@ -3790,6 +3879,33 @@ fn the_bridge_starts_on_demand_answers_only_its_token_and_stops() {
         .assert()
         .success()
         .stdout(predicate::str::contains("not running"));
+}
+
+/// The bridge is started by Claude Code's `apiKeyHelper`, whose output Claude
+/// Code reads to its end: a bridge holding any copy of that pipe would hang
+/// the session that started it (see the hub's twin of this test).
+#[cfg(unix)]
+#[test]
+fn a_detached_bridge_holds_nothing_its_starter_was_handed() {
+    let temp = tempfile::tempdir().unwrap();
+    let codex = tempfile::tempdir().unwrap();
+    std::fs::write(codex.path().join("auth.json"), "{}").unwrap();
+    let route = write_route(&temp, &codex.path().join("auth.json"));
+    let _stop = StopTheBridge(&temp);
+
+    let printed = run_with_a_spare_descriptor(&temp, &["claude-credential", route]);
+    let printed = printed.expect(
+        "`alc claude-credential` exited, but the pipe handed to it as descriptor 9 is still \
+         held open",
+    );
+    let token = std::fs::read_to_string(temp.path().join("run").join("bridge.token")).unwrap();
+    assert_eq!(printed.trim(), token.trim());
+    // The pipe ended with the bridge still running, not because it went away.
+    alc(&temp)
+        .args(["bridge", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("running · pid"));
 }
 
 /// A route file left over from an earlier session is not a route being

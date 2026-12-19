@@ -48,6 +48,17 @@ release commits.
   with the API key already selected. Not yet: a custom `base_url` (refused),
   `--metrics`, and native history for `alc usage`.
 
+### Fixed
+
+- On macOS and Linux, the hub and the bridge no longer keep open what the
+  command that started them was handed. Their standard streams were already
+  detached, but any other descriptor `alc` had inherited - a pipe a script or
+  another program left open for it - stayed open for as long as the hub or
+  bridge ran, and a program reading that pipe to its end waited that long.
+  alc's own test suite hung this way on macOS, where a pipe is briefly
+  inheritable just after it is created. Windows already started them with
+  nothing inherited.
+
 ## [3.11.0] - 2026-12-19
 
 Three things. On macOS and Linux an update now also replaces the `alc` on your
