@@ -5,6 +5,25 @@ release commits.
 
 ## [Unreleased]
 
+### Changed
+
+- On macOS and Linux, an update now also replaces the `alc` on your `PATH`
+  (the front). It used to stay the binary the first installation put there,
+  so a fix to what the front does itself (refusing commands for a damaged
+  install, and running `alc update` and `alc doctor` for it) never reached an
+  existing install. Every update made by this release or a later one (`alc
+  update`, `update --from`, or its installer) now puts a copy of the
+  generation it activates in the front's place: staged beside it, renamed over
+  it so a command already running is not disturbed, then recorded in
+  `.alc/front.json`. Only a front that is still the copy alc recorded is
+  replaced, never by an older version, and a symbolic link is left alone. If
+  the front cannot be replaced (a read-only folder, for example) the update
+  still completes and says so in one line; the next update tries again.
+  Updating *to* this release with `alc update` does not replace the front
+  yet, because the installed alc makes the update; the update after it does,
+  and so does running this release's installer. Windows already kept its front
+  current and is unchanged.
+
 ## [3.10.1] - 2026-12-18
 
 One fix, for anyone who uses `alc remote tunnel`: a tunnel no longer keeps

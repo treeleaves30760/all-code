@@ -3,6 +3,30 @@
 The latest release is **3.10.1**. See the [changelog](CHANGELOG.md) for
 user-facing changes since 3.0.0 and [Next](#next) for planned work.
 
+## Now: the macOS and Linux front follows updates (work package 22)
+
+Merged in pull request #93, for the release after 3.10.1. On macOS and Linux the front (the
+`alc` on `PATH`) used to stay the binary the first installation put there, so a fix to what
+the front does itself never reached an existing install. Now every activation on Unix - online
+`update`, `update --from`, the installer's `__install`, and finishing a pending activation -
+also replaces the front with a copy of the generation it activates, under `publish.lock`: only
+a front that hashes to what `front.json` records and is not a symbolic link, never with a
+generation older (by version) than the front; staged in the front's own directory (mode 0755,
+flushed, hashed), one rename over it, the directory flushed, then `front.json`. A refresh
+killed after staging leaves a stray `.alc-front-*` directory that the next refresh removes;
+killed after the rename, `read_front`'s existing rule (the front is the active generation's
+copy under the old record) writes the record. A front that cannot be replaced leaves the
+activation standing, with one line saying so; the next activation tries again. Rollback
+leaves the front (the newest copy it has been). Ordinary commands are unchanged: they never
+read `front.json` or hash the front. Windows is unchanged.
+
+What it leaves: the refresh is done by the code that makes the update, so `alc update` from
+3.10.1 or earlier *to* the release with this does not refresh the front; the update after it
+does, and so does that release's installer. Asking the newly activated generation to refresh
+the front itself would close that gap. A front that is the resolved target of a symbolic link
+(a package manager's store) is the install's own front by the same rule the first install
+uses, and is replaced like any other; a read-only store fails softly.
+
 ## Release notes for work packages 16 to 21
 
 Since 3.6.0 (work package 21, pull request #92), **`alc update` can repair a damaged
@@ -146,26 +170,16 @@ What that work left unfinished, besides the list under Next:
 
 ## Next
 
-- **Let the installer refresh an older Unix front** (proposed in work package 21, to be decided
-  on its own). On macOS and Linux the front is the binary the first installation put there and
-  updates never replace it, so an install first made before the repair path stops with the bare
-  checksum error and cannot run `alc update` for a damaged install; only the installer repairs
-  it. The installer's `__install` could also replace a front whose `front.json` names an older
-  digest, with the replacement it already uses for a first install (`bootstrap_front`: a staged
-  copy renamed over the front, then `front.json`): one rename, under `publish.lock`, and Unix
-  allows renaming over a running executable, which keeps its old inode. What to decide: whether
-  only the installer does it or `update` too; that a front the user replaced on purpose is then
-  replaced again; and that Windows already keeps its front current another way (`front.rs`).
 - **Left by work package 21 (generation repair):** seen on Windows only; Linux and macOS are
   type-checked, not run (the directory rename and the exec path there are untested at run time).
   Not repaired: a damaged *front* (`stable front checksum mismatch` still stops an update or
   reinstall), an `active.json` that cannot be read (it fails closed: an unknown schema may be a
   newer alc's), and `--rollback` while the active generation is damaged (refused, with the
-  advice to repair first). On Unix the front is never relinked, so a front older than this
-  change cannot run `update` for a damaged install; the installer can. Refreshing the Unix front
-  during a repair by the installer is proposed, not built. When the front runs `update` or
-  `doctor` for a damaged install it runs its own compiled code, which may be older (on Unix, the
-  first version installed); `doctor` says so in one line, leaves out the hub and
+  advice to repair first). On Unix a front older than this change cannot run `update` for a
+  damaged install; the installer can (work package 22, under Now, makes the Unix front follow
+  updates from the release after it). When the front runs `update` or `doctor` for a damaged
+  install it runs its own compiled code, which may be older (on Unix, until an update has
+  refreshed it, the first version installed); `doctor` says so in one line, leaves out the hub and
   background-session rows (they would describe the front's runtime scope) and does not finish
   stale Claude Code default records. The version the downgrade rule (and the rule for
   finishing a pending activation) compares with is the generation's own manifest's when the

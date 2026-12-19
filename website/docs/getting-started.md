@@ -203,7 +203,9 @@ nothing runs from it. If the front cannot be replaced (a scanner holding it, for
 example), commands keep working through the second process and the replacement
 is retried a day later. A generation older than this behaviour never replaces the
 front, so after a rollback to one, commands take two processes again. macOS and
-Linux already replace the front process in place and are unchanged.
+Linux already run one process per command (the front `exec`s the generation);
+there the front file is replaced by updates instead (see below), and an ordinary
+command never reads or checks it.
 
 Every command checks the selected executable against its SHA-256 digest. The
 result is recorded in `.alc/verified.json` against the file's size, write time,
@@ -218,10 +220,27 @@ directory: one that also restores every time stamp is caught by the next full
 hash, within a day, rather than by the next command.
 
 :::note
-What follows ships in 3.6.0. In 3.5.0 and
-earlier, a damaged install stops with `generation executable checksum mismatch`;
-run the installer again to repair it.
+What follows about a damaged install ships in 3.6.0. In 3.5.0 and earlier, a
+damaged install stops with `generation executable checksum mismatch`; run the
+installer again to repair it. Replacing the front on macOS and Linux ships in
+3.11.0; in 3.10.1 and earlier the front there stays the binary the first
+installation put there.
 :::
+
+On macOS and Linux, an update made by 3.11.0 or a later release (`alc update`,
+`--from`, or its installer) replaces the front with a copy of the generation it
+activates. The update is made by the installed alc, so updating *to* 3.11.0
+with `alc update` does not replace the front yet; the next update does, and so
+does running the 3.11.0 installer. The copy is staged in the front's
+own folder and renamed over it, so a command already running from the old front
+is not disturbed, and then `.alc/front.json` is updated. Only a front that is
+still the copy `front.json` records is replaced; a front that does not match is
+refused as before (`stable front checksum mismatch`). If the `alc` on your `PATH`
+is a symbolic link, the file it points to is the front (the `.alc` folder is
+beside it) and is the one replaced; the link stays. If the front cannot be
+replaced (a read-only folder, for example), the update still completes and says
+in one line that the front was left as it was; the next update tries again. A
+rollback leaves the front as it is: it starts whichever generation is active.
 
 If the active generation is damaged (its executable changed, truncated or gone;
 its manifest gone, unreadable or disagreeing with the executable), running the
@@ -229,16 +248,18 @@ installer again repairs it on every platform. What the `alc` command itself does
 depends on its front, the `alc` file on your `PATH`:
 
 - **Windows:** the front is kept a copy of the active generation, so it has this
-  behaviour as soon as you have updated to a release that includes it. Other
+  behaviour as soon as you have updated to 3.6.0 or later. Other
   commands refuse to start and say to run `alc update` (or the installer); `alc
   update` and `alc doctor` still run, from the front. `alc update --check` reports
   the damage too, and says what `alc update` would then do.
-- **macOS and Linux:** the front is the binary the first installation put there
-  and is not replaced by updates. On an install first made with a release that
-  includes this behaviour, the front acts as on Windows. On an install first made
-  with an older release, the front is that older code: it stops with the bare
-  error (`generation executable checksum mismatch`) and cannot run `alc update`
-  for you; run the installer again, which repairs the install.
+- **macOS and Linux:** the front is replaced by each update made by 3.11.0 or
+  later (see above). An install whose front has been replaced that way once, or
+  that was first installed with 3.6.0 or later, acts as on Windows. An install
+  first made with 3.5.0 or earlier, and damaged before any update made by
+  3.11.0 or later, still has the front its first installation put there: it stops
+  with the bare error (`generation executable checksum mismatch`) and cannot run
+  `alc update` for you; run the installer again, which repairs the install and
+  replaces the front.
 
 Installing the same release (or a newer one) replaces a generation that fails its
 check with a complete, verified copy: the copy is staged beside it in full, then
