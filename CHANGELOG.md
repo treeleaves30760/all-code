@@ -5,6 +5,15 @@ release commits.
 
 ## [Unreleased]
 
+## [3.11.0] - 2026-12-19
+
+Three things. On macOS and Linux an update now also replaces the `alc` on your
+`PATH`, so a fix to what that binary does itself reaches an install that
+already exists. `alc kimi` works with Kimi Code CLI, which replaced the
+archived kimi-cli and which alc could not start until now. And `alc opencode`
+reaches an Anthropic-compatible gateway, such as a company's, with the same
+profile Claude Code uses.
+
 ### Changed
 
 - On macOS and Linux, an update now also replaces the `alc` on your `PATH`
@@ -23,6 +32,7 @@ release commits.
   yet, because the installed alc makes the update; the update after it does,
   and so does running this release's installer. Windows already kept its front
   current and is unchanged.
+
 ### Fixed
 
 - `alc kimi` works with Kimi Code CLI again. Kimi's CLI was replaced by a new
@@ -324,7 +334,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.10.1...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.11.0...HEAD
+[3.11.0]: https://github.com/treeleaves30760/all-code/compare/v3.10.1...v3.11.0
 [3.10.1]: https://github.com/treeleaves30760/all-code/compare/v3.10.0...v3.10.1
 [3.10.0]: https://github.com/treeleaves30760/all-code/compare/v3.9.1...v3.10.0
 [3.9.1]: https://github.com/treeleaves30760/all-code/compare/v3.9.0...v3.9.1

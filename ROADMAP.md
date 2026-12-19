@@ -1,11 +1,11 @@
 # Roadmap
 
-The latest release is **3.10.1**. See the [changelog](CHANGELOG.md) for
+The latest release is **3.11.0**. See the [changelog](CHANGELOG.md) for
 user-facing changes since 3.0.0 and [Next](#next) for planned work.
 
 ## Now: the macOS and Linux front follows updates (work package 22)
 
-Merged in pull request #93, for the release after 3.10.1. On macOS and Linux the front (the
+Shipped in 3.11.0 (pull request #93). On macOS and Linux the front (the
 `alc` on `PATH`) used to stay the binary the first installation put there, so a fix to what
 the front does itself never reached an existing install. Now every activation on Unix - online
 `update`, `update --from`, the installer's `__install`, and finishing a pending activation -
@@ -21,8 +21,8 @@ leaves the front (the newest copy it has been). Ordinary commands are unchanged:
 read `front.json` or hash the front. Windows is unchanged.
 
 What it leaves: the refresh is done by the code that makes the update, so `alc update` from
-3.10.1 or earlier *to* the release with this does not refresh the front; the update after it
-does, and so does that release's installer. Asking the newly activated generation to refresh
+3.10.1 or earlier *to* 3.11.0 does not refresh the front; the update after it does, and so
+does the 3.11.0 installer. Asking the newly activated generation to refresh
 the front itself would close that gap. A front that is the resolved target of a symbolic link
 (a package manager's store) is the install's own front by the same rule the first install
 uses, and is replaced like any other; a read-only store fails softly.
