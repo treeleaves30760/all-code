@@ -2,7 +2,7 @@
 id: providers
 title: Provider compatibility
 sidebar_position: 5
-description: Which LLM providers work with each of the nine coding agents, the sixteen built-in provider-kind presets and their default URLs, key envs and models.
+description: Which LLM providers work with each of the twelve coding agents, the sixteen built-in provider-kind presets and their default URLs, key envs and models.
 keywords:
   - anthropic messages api
   - openai responses api
@@ -13,7 +13,7 @@ keywords:
 
 # Provider compatibility
 
-The nine agents do not all speak the same model protocol, so alc checks the
+The twelve agents do not all speak the same model protocol, so alc checks the
 pair before launch instead of sending a request that cannot work.
 
 | Agent | Accepts | Protocol |
@@ -26,18 +26,23 @@ pair before launch instead of sending a request that cannot work.
 | Goose | OpenAI- or Anthropic-compatible | `openai-chat`, `anthropic-messages` |
 | Qwen Code | OpenAI-, Anthropic-, or Gemini-compatible | `openai-chat`, `anthropic-messages` |
 | Kimi Code CLI | OpenAI- or Anthropic-compatible | `openai-chat`, `anthropic-messages` |
+| Kilo CLI | Any API-compatible provider | any |
+| Aider | OpenAI- or Anthropic-compatible | `openai-chat`, `anthropic-messages` |
+| Gemini CLI | The Gemini API on Google's own address | a `google` profile only |
 | Antigravity CLI | Its own Google login; the Codex login or any API through alc's bridge | `antigravity-native` |
 
 Whatever an agent accepts natively, it also runs on one `codex login` through
-the [Codex bridge](./codex-to-claude.md). The Antigravity CLI runs there too,
+the [Codex bridge](./codex-to-claude.md) - except Gemini CLI, which speaks
+only the Gemini API. The Antigravity CLI runs there too,
 still signed in to Google for its own models ([On the Codex
 login](./agents.md#on-the-codex-login)). agy's own Google login is for agy
 alone; other agents can hand tasks to agy instead ([Antigravity](#antigravity)).
 
 ## Any provider, any agent
 
-A pair the table rules out still runs: alc starts its bridge in-process for the
-session and translates each turn to the provider's own wire. Claude Code on
+For Claude Code, Codex CLI and agy, a pair the table rules out still runs: alc
+starts its bridge in-process for the session and translates each turn to the
+provider's own wire. Claude Code on
 OpenAI, Groq, xAI or Gemini, Codex CLI on a Chat Completions or Anthropic-only
 provider, and agy on any provider with an API all launch this way.
 

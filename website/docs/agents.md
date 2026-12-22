@@ -3,7 +3,7 @@ id: agents
 title: Agents
 sidebar_label: Agents
 sidebar_position: 6
-description: What alc sets for each of the nine coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
+description: What alc sets for each of the twelve coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
 keywords:
   - claude code
   - codex cli
@@ -22,9 +22,10 @@ Each agent has its own idea of how a provider is configured, so alc translates
 one provider list into whatever the agent you are launching expects. This page
 is what it sets, agent by agent.
 
-One [`codex login`](./codex-to-claude.md) works with all nine agents. Codex CLI uses it directly.
+One [`codex login`](./codex-to-claude.md) works with eleven of the twelve agents: all but
+[Gemini CLI](#gemini-cli), which speaks only the Gemini API. Codex CLI uses the login directly.
 With `alc --codex <agent>`, Claude Code uses the [background
-bridge](./background-sessions.md) and the other seven agents use a
+bridge](./background-sessions.md) and the other nine agents use a
 [per-session adapter](./security.md#per-session-adapter). The [Antigravity
 CLI](#antigravity-cli-agy) keeps its Google login for its own models
 alongside the [Codex models](#on-the-codex-login). Other agents can hand

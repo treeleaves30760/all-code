@@ -462,9 +462,9 @@ session 金鑰。agy 自己的日誌可能會記下網址路徑中的金鑰，�
 
 ## `alc doctor` 檢查哪些項目
 
-`alc doctor` 會回報環境與憑證路徑、全部九個 agent 的執行檔（包括 Codex 的版本；
+`alc doctor` 會回報環境與憑證路徑、全部十二個 agent 的執行檔（包括 Codex 的版本；
 比 [alc 支援的最舊版本](#alc-supports-codex-01773-or-newer)還舊時會提出警告）、每個 provider
-profile 對照全部九個 agent 的結果、解析後的各 agent 預設值、殘留在
+profile 對照全部十二個 agent 的結果、解析後的各 agent 預設值、殘留在
 `~/.claude/settings.json` 裡被釘住的 GPT 模型、Codex 橋接的模型、推理強度、
 context window 選擇與 `codex login` 狀態，以及 Antigravity CLI：agy 執行檔、
 profile、模型清單來源、一行說明其他 agent 透過 `alc mcp agy` 把任務交給 agy，

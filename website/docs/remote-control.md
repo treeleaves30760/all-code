@@ -422,7 +422,7 @@ A page that types into a coding agent is remote code execution on your machine.
 
 ## Permission modes
 
-The nine agents disagree about what a permission mode is, what the modes are
+The twelve agents disagree about what a permission mode is, what the modes are
 called, and whether one can change after launch. The page renders what the
 agent in front of it can actually do: a dropdown where a mode can be set
 outright, the current mode as a chip with a **Cycle** button where it can

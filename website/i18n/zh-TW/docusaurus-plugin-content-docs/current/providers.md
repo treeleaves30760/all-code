@@ -2,7 +2,7 @@
 id: providers
 title: Provider 相容性
 sidebar_position: 5
-description: 九個 coding agent 各自能搭配哪些 LLM provider，以及十六種內建 provider kind 預設值的端點、金鑰環境變數與起始模型。
+description: 十二個 coding agent 各自能搭配哪些 LLM provider，以及十六種內建 provider kind 預設值的端點、金鑰環境變數與起始模型。
 keywords:
   - anthropic messages api
   - openai responses api
@@ -14,7 +14,7 @@ keywords:
 
 # Provider 相容性
 
-這九個 agent 講的模型協定並不相同，所以 alc 會在啟動前先檢查這個組合，而不是
+這十二個 agent 講的模型協定並不相同，所以 alc 會在啟動前先檢查這個組合，而不是
 把一個注定失敗的請求送出去。
 
 | Agent | 支援端點 | 協定 |
@@ -27,17 +27,20 @@ keywords:
 | Goose | OpenAI 或 Anthropic 相容端點 | `openai-chat`、`anthropic-messages` |
 | Qwen Code | OpenAI、Anthropic，或 Gemini 相容端點 | `openai-chat`、`anthropic-messages` |
 | Kimi Code CLI | OpenAI 或 Anthropic 相容端點 | `openai-chat`、`anthropic-messages` |
+| Kilo CLI | 任何 API 相容的 provider | 皆可 |
+| Aider | OpenAI 或 Anthropic 相容端點 | `openai-chat`、`anthropic-messages` |
+| Gemini CLI | Google 自己位址上的 Gemini API | 只限 `google` profile |
 | Antigravity CLI | 它自己的 Google 登入；透過 alc 橋接的 Codex 登入或任何 API | `antigravity-native` |
 
 不論一個 agent 原生支援什麼，它同樣能透過 [Codex 橋接](./codex-to-claude.md)，
-只靠一次 `codex login` 運作。Antigravity CLI 也能跑在那裡，自己的模型仍用它的
+只靠一次 `codex login` 運作；唯一的例外是 Gemini CLI，它只講 Gemini API。Antigravity CLI 也能跑在那裡，自己的模型仍用它的
 Google 登入（見[在 Codex 登入上](./agents.md#在-codex-登入上)）。agy 自己的 Google
 登入只屬於 agy；其他 agent 可以改把工作交給 agy（見 [Antigravity](#antigravity)）。
 
 ## 任何 provider 接任何 agent
 
-上表排除的組合照樣能跑：alc 會為那個 session 在行程內啟動橋接，把每一輪轉譯成
-provider 自己的協定。Claude Code 接 OpenAI、Groq、xAI 或 Gemini，Codex CLI 接只有
+對 Claude Code、Codex CLI 與 agy 來說，上表排除的組合照樣能跑：alc 會為那個
+session 在行程內啟動橋接，把每一輪轉譯成 provider 自己的協定。Claude Code 接 OpenAI、Groq、xAI 或 Gemini，Codex CLI 接只有
 Chat Completions 或只有 Anthropic 的 provider，以及 agy 接任何有 API 的 provider，
 都是這樣啟動的。
 
