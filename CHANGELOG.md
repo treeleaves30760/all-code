@@ -48,6 +48,16 @@ release commits.
   with the API key already selected. Not yet: a custom `base_url` (refused),
   `--metrics`, and native history for `alc usage`.
 
+### Changed
+
+- alc is now built with rustls 0.23.49, which prefers P-384 to X25519 for
+  key exchange. A server that prefers X25519 still gets it: of 15 addresses
+  alc connects to (the provider APIs, GitHub and its release downloads), all
+  completed a TLS 1.3 handshake with this build, 11 on X25519 and 4 on P-384.
+  The build still uses rustls's *ring* provider, which rustls now marks
+  deprecated because ring has no post-quantum key exchange; which provider
+  alc should use is open in #123.
+
 ### Fixed
 
 - On macOS and Linux, the hub and the bridge no longer keep open what the
