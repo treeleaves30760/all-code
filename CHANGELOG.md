@@ -5,6 +5,17 @@ release commits.
 
 ## [Unreleased]
 
+## [3.12.0] - 2026-12-22
+
+Three more agents start from the profiles you already have: `alc kilo`,
+`alc aider` and `alc gemini`. Each of them can end up on another provider than
+the profile names without saying so - through a background daemon, a file in
+the project directory, or a sign-in chosen in its own settings - and each
+entry below says how alc closes or refuses that, and what it costs. The hub
+and the bridge also stop holding open whatever the command that started them
+was handed, which could keep a script waiting on `alc` for as long as they
+ran.
+
 ### Added
 
 - `alc kilo` launches Kilo CLI (`@kilocode/cli`, tested with 7.10.0) on any
@@ -398,7 +409,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.11.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.12.0...HEAD
+[3.12.0]: https://github.com/treeleaves30760/all-code/compare/v3.11.0...v3.12.0
 [3.11.0]: https://github.com/treeleaves30760/all-code/compare/v3.10.1...v3.11.0
 [3.10.1]: https://github.com/treeleaves30760/all-code/compare/v3.10.0...v3.10.1
 [3.10.0]: https://github.com/treeleaves30760/all-code/compare/v3.9.1...v3.10.0
