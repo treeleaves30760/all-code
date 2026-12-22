@@ -5,6 +5,19 @@ release commits.
 
 ## [Unreleased]
 
+### Added
+
+- `alc crush` launches Charm's Crush on Chat Completions, Responses or
+  Anthropic Messages profiles, or through the Codex bridge. `ALC_CRUSH_BIN`
+  overrides the executable. alc keeps the key in `ALC_CRUSH_API_KEY` and
+  rewrites `crush/data-<hash>/crush.json` at launch, resetting both models
+  while preserving each profile's `projects.json`. It refuses `--host`,
+  `--clean` and conflicting model or provider settings in later files. The
+  script check only sees literal model commands. Direct API behavior was
+  measured with Crush 1.1.0. Windows and the end-to-end Codex bridge path
+  were not tested. Direct `--metrics` and native `alc usage` history are
+  unavailable for Crush yet.
+
 ## [3.12.0] - 2026-12-22
 
 Three more agents start from the profiles you already have: `alc kilo`,

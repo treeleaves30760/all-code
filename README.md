@@ -1,8 +1,8 @@
 # all-code (`alc`)
 
 **Run Claude Code on the Codex/ChatGPT subscription you already pay for** — and
-seven other coding agents besides, on that same login or on any provider you
-point them at. Mirror any session to a browser page and drive it from your
+use the same login for eleven other coding agents, including Crush. Choose
+a provider per agent. Mirror a session to a browser and drive it from your
 phone, and see what every login has left and what every request cost.
 
 [![CI](https://github.com/treeleaves30760/all-code/actions/workflows/ci.yml/badge.svg)](https://github.com/treeleaves30760/all-code/actions/workflows/ci.yml)
@@ -50,13 +50,14 @@ and if a session is killed before it can, the next `alc` command does it.
 ```sh
 alc --codex claude --model gpt-6-luna --effort low   # this run only
 alc --codex claude --context max                     # up to 872K; spends plan limits faster
-alc --codex opencode                                 # or pi, copilot, goose, qwen, kimi, kilo, aider
+alc --codex opencode                                 # or pi, copilot, goose, qwen, kimi, kilo, aider, crush
 alc codex                                            # Codex CLI itself, on its own login
 ```
 
-The same `codex login` drives every agent alc launches, with no second key.
-Claude Code switches models mid-session; OpenCode, Pi, Copilot CLI, Goose, Qwen
-Code, Kimi Code CLI, Kilo CLI and Aider pick one at launch.
+One `codex login` works with twelve of the thirteen agents. Gemini CLI uses
+Google's API. Claude Code and the Antigravity CLI offer a Codex model picker.
+OpenCode, Pi, Copilot CLI, Goose, Qwen Code, Kimi Code CLI, Kilo CLI, Aider
+and Crush get one Codex model at launch.
 
 alc supports Codex CLI **0.177.3 or newer** and follows Codex forward as it adds
 models, rather than keeping older releases working: `codex update` upgrades it.
@@ -77,6 +78,7 @@ alc config                 # keys and per-agent defaults live here
 alc claude                 # each agent on its configured default
 alc --openrouter codex
 alc --deepseek pi
+alc --openai crush run "Summarise this project"
 alc --ollama claude
 alc -p local-vllm opencode
 ```
@@ -103,6 +105,11 @@ from signing in with that login, so any other agent on it is refused;
 `alc claude --with-agy` lets Claude Code hand tasks to agy over MCP instead.
 Gemini CLI (`alc gemini`) runs on `google` profiles pointing at Google's own
 address.
+
+[Crush](https://treeleaves30760.github.io/all-code/agents#crush) (`alc crush`)
+uses Chat Completions, Responses or Anthropic Messages. alc keeps the key in
+`ALC_CRUSH_API_KEY` and resets both model choices at launch. Run
+`alc --dry-run crush` to check for conflicting project settings and plugins.
 
 → [Providers](https://treeleaves30760.github.io/all-code/providers) ·
 [Agents](https://treeleaves30760.github.io/all-code/agents) ·

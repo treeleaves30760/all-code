@@ -84,6 +84,7 @@ session 金鑰或金鑰錯誤，[本機轉接器](./security.md#個別-session-�
 | Kilo CLI | 保留環境中的 `KILO_NO_DAEMON=1`、`KILO_CONFIG_CONTENT` 與 `ALC_BRIDGE_API_KEY`。執行中的 Kilo daemon 會忽略這次啟動的環境變數。 |
 | Aider | 檢查專案的 `.env` 是否設定了 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY`：它會換掉設定檔的金鑰，端點就會拒絕。端點本身一律來自設定檔，不受專案檔影響；可以用 `alc --dry-run aider` 查看。 |
 | Gemini CLI | 若 Gemini 的使用者、工作區或系統設定檔選用或強制了 `gemini-api-key` 以外的登入方式，`alc gemini` 會拒絕啟動。請將 `security.auth.selectedType`（或 `enforcedType`）改為 `"gemini-api-key"`，或直接執行 `gemini`。 |
+| Crush | 在同一目錄下用相同的 `-c` 和 `-D` 旗標執行 `alc --dry-run crush`。檢查訊息指出的檔案是否指定了模型或設定了 `providers.alc`。移除衝突的設定，或直接執行 Crush。詳見 [Crush](./agents.md#crush)。 |
 | Pi | 拿掉自行指定的 `--provider`，讓 alc 選用這個 session 的 `alc-codex-<port>`。`models.json` 裡的項目必須引用相同埠號的 `$ALC_BRIDGE_API_KEY_<port>`。 |
 | Copilot CLI | 檢查啟動腳本是否覆寫了 `COPILOT_PROVIDER_API_KEY`。alc 已移除繼承的 `COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。 |
 | Goose | 保留 alc 設定的 `OPENAI_API_KEY`。檢查 alc 清除 `OPENAI_CUSTOM_HEADERS` 後，啟動腳本是否又加了驗證標頭。 |
@@ -462,9 +463,9 @@ session 金鑰。agy 自己的日誌可能會記下網址路徑中的金鑰，�
 
 ## `alc doctor` 檢查哪些項目
 
-`alc doctor` 會回報環境與憑證路徑、全部十二個 agent 的執行檔（包括 Codex 的版本；
+`alc doctor` 會回報環境與憑證路徑、全部十三個 agent 的執行檔（包括 Codex 的版本；
 比 [alc 支援的最舊版本](#alc-supports-codex-01773-or-newer)還舊時會提出警告）、每個 provider
-profile 對照全部十二個 agent 的結果、解析後的各 agent 預設值、殘留在
+profile 對照全部十三個 agent 的結果、解析後的各 agent 預設值、殘留在
 `~/.claude/settings.json` 裡被釘住的 GPT 模型、Codex 橋接的模型、推理強度、
 context window 選擇與 `codex login` 狀態，以及 Antigravity CLI：agy 執行檔、
 profile、模型清單來源、一行說明其他 agent 透過 `alc mcp agy` 把任務交給 agy，

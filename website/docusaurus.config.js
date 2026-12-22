@@ -2,8 +2,8 @@
 import {themes as prismThemes} from 'prism-react-renderer';
 
 const tagline =
-  'Claude Code on your ChatGPT plan — seven other coding agents on that plan or ' +
-  'any provider, and the Antigravity CLI on its own login, from one command.';
+  'Run Claude Code and eleven other coding agents on one Codex login. ' +
+  'Choose a provider for each of thirteen agents and control sessions from your browser.';
 
 /** @type {import('@docusaurus/types').Config} */
 const config = {
@@ -76,7 +76,7 @@ const config = {
           name: 'keywords',
           content:
             'claude code, codex cli, chatgpt subscription, opencode, pi coding agent, ' +
-            'copilot cli, goose, qwen code, kimi code cli, antigravity cli, llm provider, anthropic, ' +
+            'copilot cli, goose, qwen code, kimi code cli, antigravity cli, kilo cli, aider, gemini cli, crush, llm provider, anthropic, ' +
             'openai, openrouter, ollama, llama.cpp, vllm, usage, quota, remote control, coding agent, cli, rust',
         },
         {property: 'og:type', content: 'website'},
@@ -188,6 +188,7 @@ const config = {
                 label: 'Gemini CLI',
                 href: 'https://github.com/google-gemini/gemini-cli',
               },
+              {label: 'Crush', href: 'https://github.com/charmbracelet/crush'},
             ],
           },
         ],

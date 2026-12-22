@@ -87,6 +87,10 @@
     "message": "Gemini CLI",
     "description": "The label of footer link with label=Gemini CLI linking to https://github.com/google-gemini/gemini-cli"
   },
+  "link.item.label.Crush": {
+    "message": "Crush",
+    "description": "The label of footer link with label=Crush linking to https://github.com/charmbracelet/crush"
+  },
   "copyright": {
     "message": "採用 MIT 授權 · treeleaves30760",
     "description": "The footer copyright"

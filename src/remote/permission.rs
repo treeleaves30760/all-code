@@ -382,6 +382,9 @@ pub(crate) fn arm_at_launch(spec: &mut LaunchSpec, requested: Option<SafetyRung>
 /// True when the user's own arguments already choose a mode, in which case
 /// alc must not add a second, contradictory one.
 fn user_already_set_the_mode(caps: &AgentCaps, args: &[OsString]) -> bool {
+    if caps.agent == crate::config::Agent::Crush {
+        return crate::agents::crush::has_own_permissions(args);
+    }
     let flags: Vec<&str> = caps
         .modes
         .iter()
@@ -981,6 +984,30 @@ mod launch_tests {
         assert_eq!(spec.args.len(), 2, "alc added a contradictory flag");
         assert_eq!(state.rung, None);
         assert_eq!(state.confidence, Confidence::Assumed);
+    }
+
+    #[test]
+    fn crush_respects_short_yolo_and_never_claims_run_will_ask() {
+        for arg in [
+            "-y",
+            "-yy",
+            "-dy",
+            "--yolo",
+            "--sysadmin",
+            "--normal",
+            "run",
+        ] {
+            let mut spec = launch_spec(Agent::Crush);
+            spec.args.push(arg.into());
+            let state = arm_at_launch(&mut spec, Some(SafetyRung::Ask));
+            assert_eq!(spec.args, [arg]);
+            assert_eq!(state.rung, None);
+        }
+        let mut spec = launch_spec(Agent::Crush);
+        arm_at_launch(&mut spec, None);
+        assert!(spec.args.is_empty());
+        arm_at_launch(&mut spec, Some(SafetyRung::Ask));
+        assert_eq!(spec.args, ["--normal"]);
     }
 
     #[test]

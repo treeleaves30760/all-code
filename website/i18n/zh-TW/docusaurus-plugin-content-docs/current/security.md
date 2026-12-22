@@ -43,6 +43,7 @@ description: alc 將金鑰和用量紀錄存在哪裡，誰能連到橋接程式
 | `hub.json`、`bridge.port` | 所屬 runtime、行程與監聽位址資訊 | 位於受限的 run 目錄內，以 `0644` 為基準，受 umask 影響 |
 | `hub.log` 和 `hub.log.1` | session 啟動失敗的原因、pairmux 訊息與 `--mux` 各步驟的耗時。檔案達 512 KiB 後，下次寫入時輪替。 | 位於受限的 run 目錄內，採用一般檔案的預設權限 |
 | 各世代 run 目錄或舊版設定目錄下的 `claude/settings-*.json` | 保留給背景 session 重新啟動時使用。session 金鑰只放在 agent 的環境變數裡，但合併的 `--settings` 可能含有其他機密資料。 | `0600` |
+| `crush/data-<hash>/crush.json` | 設定檔名稱、端點、模型與 `$ALC_CRUSH_API_KEY` 這串文字。alc 每次啟動都會重寫此檔。Crush 會在同一目錄保留該設定檔專用的 `projects.json`。 | alc 寫入的檔案為 `0600` |
 
 Windows 檔案會繼承目錄的存取權限。請檢查整個目錄的存取控制清單（ACL），
 也要確認漫遊設定檔與備份政策。Windows 上的控制通道使用獨立的 `127.0.0.1` TCP
@@ -66,6 +67,7 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 | Claude Code 登入資料 | Anthropic 設定檔沒有金鑰時，alc 會讀取 `.credentials.json` 來查詢額度。macOS 上的 CLI 會先查 Claude 的鑰匙圈項目，hub 只讀檔案。查詢額度不會更新登入憑證。 |
 | Antigravity 登入資料 | Google 登入由 `agy` 管理。使用橋接時，alc 會將 agy 自有模型的請求和其他 Code Assist 呼叫連同 Google 驗證標頭送到 `daily-cloudcode-pa.googleapis.com`。只有除錯版會讀取 `ALC_CODE_ASSIST_UPSTREAM`。其他 agent 可以透過 MCP 把工作交給 `agy`。 |
 | 供應商金鑰 | 無論直接呼叫或經過轉譯，請求都會送到選定的端點。提供金鑰前先檢查 `base_url` 和 `anthropic_base_url`。本機伺服器即使平常不要求金鑰，也可能收到已設定的金鑰。Aider 專案檔的優先順序高於環境變數，因此 alc 還會用命令列參數和自己的模型設定檔指定端點，專案裡的 `.env`、`.aider.conf.yml` 或 `.aider.model.settings.yml` 都無法改變請求的去向（以 Aider 0.86.2 實測，見 [Aider](agents.md#aider)）。Gemini CLI 只接受指向 Google 自身位址的 `google` 設定檔，會將子程序環境中的 `GOOGLE_GENAI_USE_GCA`、`GOOGLE_GENAI_USE_VERTEXAI` 與 `GOOGLE_GEMINI_BASE_URL` 設為空字串避免專案的 `.env` 把它們帶回來，並在使用者、工作區或系統設定檔選用或強制了 `gemini-api-key` 以外的登入方式時拒絕啟動（已以 Gemini CLI 0.74.1 核對；除非在 Gemini 裡關閉，否則 Gemini 本身也會將使用統計傳送到 `play.googleapis.com`；見 [Gemini CLI](agents.md#gemini-cli)）。 |
+| [Crush](./agents.md#crush) | 子行程從 `ALC_CRUSH_API_KEY` 取得 API 金鑰或 session 金鑰。alc 會檢查後載入的檔案是否覆寫模型或 provider。Crush 執行的 Bash 腳本能讀取環境變數，也能動態產生文字掃描看不到的設定。請只使用可信任的專案與外掛。 |
 
 ### 對外連線
 
@@ -160,7 +162,7 @@ alc 綁定 `127.0.0.1:0`，由作業系統分配連接埠，並為每個 session
 | 使用轉接器的 agent | 如何傳送 session 金鑰 |
 | --- | --- |
 | Claude Code 使用需要轉譯的 API 設定檔 | `apiKeyHelper` 提供憑證，由 `Authorization: Bearer …` 或 `x-api-key` 傳送。使用 Codex 帳號時則走前述的背景橋接程式。 |
-| Codex CLI 使用需要轉譯的設定檔，或 OpenCode、Kilo、Pi、Kimi、Copilot、Goose、Qwen Code、Aider 使用 Codex 帳號 | 相容於 OpenAI 的用戶端透過 `Authorization: Bearer …` 傳送。 |
+| Codex CLI 使用需要轉譯的設定檔，或 OpenCode、Kilo、Pi、Kimi、Copilot、Goose、Qwen Code、Aider、Crush 使用 Codex 帳號 | 相容於 OpenAI 的用戶端透過 `Authorization: Bearer …` 傳送。 |
 | Antigravity CLI（`agy`） | 金鑰放在 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。alc 轉送到 Google 前會移除這段路徑和 `Referer`，保留 agy 的 Google 存取權杖。 |
 
 除了 agy，轉接器都接受透過 `Authorization: Bearer …`、`x-api-key` 或

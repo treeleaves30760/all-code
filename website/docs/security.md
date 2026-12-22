@@ -44,6 +44,7 @@ A runtime's **run directory** is `run/g/<shortid>/`, or `run/` for legacy.
 | `hub.json`, `bridge.port` | Owner, process and listener information | `0644` subject to umask inside the run directory |
 | `hub.log` and `hub.log.1` | Failed session starts, pairmux messages and `--mux` step times. The next write at or above 512 KiB rotates the log. | Normal file defaults inside the restricted run directory |
 | `claude/settings-*.json` in a generation's run directory or under the legacy config root | Retained for background restarts. The session secret stays in the agent's environment, but a merged user `--settings` document can include other secrets. | `0600` |
+| `crush/data-<hash>/crush.json` | Profile name, endpoint, model and the literal `$ALC_CRUSH_API_KEY`. alc rewrites this file at launch. Crush keeps its per-profile `projects.json` alongside it. | `0600` for the file alc writes |
 
 Windows uses the directory's inherited access controls. Check the ACLs and
 roaming or backup policy for the whole tree. The Windows control channel
@@ -70,6 +71,7 @@ environment variable reference for each bridged session.
 | Claude Code login | For quota on an Anthropic profile without a key, alc reads `.credentials.json`. On macOS the CLI tries Claude's Keychain entry first. The hub uses files only. Quota reads don't refresh logins. |
 | Antigravity login | `agy` owns the Google login. When bridged, alc relays agy's own model requests and other Code Assist calls to `daily-cloudcode-pa.googleapis.com` with agy's Google authorization header. Only debug builds honor `ALC_CODE_ASSIST_UPSTREAM`. Other agents can delegate work to `agy` over MCP. |
 | Provider keys | Direct or translated calls go to the selected endpoint. Check `base_url` and `anthropic_base_url` before supplying a key. A local server can receive a configured key too, even when it normally works without one. For Aider, whose project files outrank the environment, alc also gives the endpoint on the command line and in a model settings file of its own, so a `.env`, `.aider.conf.yml` or `.aider.model.settings.yml` in the project does not move the request (measured with Aider 0.86.2; see [Aider](agents.md#aider)). For Gemini CLI, alc accepts `google` profiles on Google's own address only, sets `GOOGLE_GENAI_USE_GCA`, `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_GEMINI_BASE_URL` to empty values in the child's environment so a project's `.env` cannot bring them back, and refuses to start if user, workspace or system settings select or enforce a sign-in other than `gemini-api-key` (checked against Gemini CLI 0.74.1; Gemini also sends usage statistics to `play.googleapis.com` on its own unless turned off in Gemini; see [Gemini CLI](agents.md#gemini-cli)). |
+| [Crush](./agents.md#crush) | The child receives the API key or session secret in `ALC_CRUSH_API_KEY`. alc checks later config files for model or provider overrides. Crush executes Bash scripts that can read the environment and compute settings the text scan misses. Only run it in projects and with plugins you trust. |
 
 ### Outbound connections
 
@@ -172,7 +174,7 @@ and Code Assist, require the secret and pass through the same browser checks.
 | Agent using the adapter | How it presents the secret |
 | --- | --- |
 | Claude Code on a translated API profile | `apiKeyHelper` supplies the credential for `Authorization: Bearer …` or `x-api-key`. Claude Code on Codex uses the background host above. |
-| Codex CLI on a translated profile, or OpenCode, Kilo, Pi, Kimi, Copilot, Goose, Qwen Code and Aider on Codex | The OpenAI-compatible client sends `Authorization: Bearer …`. |
+| Codex CLI on a translated profile, or OpenCode, Kilo, Pi, Kimi, Copilot, Goose, Qwen Code, Aider and Crush on Codex | The OpenAI-compatible client sends `Authorization: Bearer …`. |
 | Antigravity CLI (`agy`) | The first path segment in `CLOUD_CODE_URL` is the secret. Headers cannot replace it. alc strips the prefix and `Referer` before relaying to Google, preserving agy's Google bearer token. |
 
 For all agents except agy, the adapter accepts the secret in

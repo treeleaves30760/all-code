@@ -4,6 +4,7 @@ pub mod claude;
 pub mod claude_settings;
 pub mod codex;
 pub mod copilot;
+pub mod crush;
 pub mod gemini;
 pub mod goose;
 pub mod kilo;
@@ -32,6 +33,7 @@ pub fn build(
     match agent {
         Agent::Claude => claude::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Codex => codex::build(spec, store, profile_name, provider, passthrough, overrides),
+        Agent::Crush => crush::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Copilot => {
             copilot::build(spec, store, profile_name, provider, passthrough, overrides)
         }
@@ -60,6 +62,7 @@ pub fn apply_bridge(
         Agent::Claude => claude::apply_bridge(spec, base_url, token, plan),
         Agent::Codex => codex::apply_bridge(spec, base_url, token, plan),
         Agent::Copilot => copilot::apply_bridge(spec, base_url, token, plan),
+        Agent::Crush => crush::apply_bridge(spec, base_url, token, plan),
         Agent::Goose => goose::apply_bridge(spec, base_url, token, plan),
         Agent::Kimi => kimi::apply_bridge(spec, base_url, token, plan),
         Agent::Opencode => opencode::apply_bridge(spec, base_url, token, plan),

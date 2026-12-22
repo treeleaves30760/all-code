@@ -417,12 +417,12 @@ A page that types into a coding agent is remote code execution on your machine.
   never put a secret in one.
 - **alc never answers a clipboard read**, so a hostile file an agent prints
   cannot pull what you last copied into the model's context.
-- **alc reads no configuration from the working repository**, so a checked-in
+- **alc reads no sharing settings from the working repository**, so a checked-in
   file can never turn sharing on.
 
 ## Permission modes
 
-The twelve agents disagree about what a permission mode is, what the modes are
+The thirteen agents disagree about what a permission mode is, what the modes are
 called, and whether one can change after launch. The page renders what the
 agent in front of it can actually do: a dropdown where a mode can be set
 outright, the current mode as a chip with a **Cycle** button where it can
@@ -446,6 +446,13 @@ the most permissive setting Goose has and a mid-tier one for Claude Code.
 | kilo | `default_agent` plan\|code (inline config), `--auto` | relaunch only |
 | aider | — | not supported: Aider has no permission modes alc can map with confidence |
 | gemini | `--approval-mode plan\|default\|auto_edit\|yolo` | relaunch only |
+| crush | `--normal` (ask), `-y`/`--yolo` (auto), `--sysadmin` (full) | restart only |
+
+For interactive [Crush](./agents.md#crush), alc adds a flag only with an explicit
+`--permission` and leaves your own mode flags alone. In [Crush 1.1.0](https://github.com/charmbracelet/crush/blob/v1.1.0/internal/cmd/root.go),
+`--yolo` skips prompts but keeps the dangerous-command blocklist. `--sysadmin`
+(`-yy`) also disables that list. The non-interactive [`crush run`](https://github.com/charmbracelet/crush/blob/v1.1.0/internal/cmd/run.go)
+auto-approves tool requests, so alc leaves its mode unset on the page.
 
 alc injects a permission flag only for agents it has confirmed against a real
 `--help`; for the rest it changes nothing unless you ask with `--permission`.
@@ -727,7 +734,7 @@ A shared session with no `--permission` starts at **ask** on the six agents
 whose flags alc verified against the real program — Claude Code, Codex,
 OpenCode, Kilo CLI, and agy and Kimi Code CLI, whose own default already asks,
 so alc adds no flag to them — so a link opened on a phone is not looking at an
-autonomous agent there. Pi, Copilot CLI, Goose, Qwen Code, Aider, and Gemini CLI launch exactly
+autonomous agent there. Pi, Copilot CLI, Goose, Qwen Code, Aider, Gemini CLI and Crush launch exactly
 as they would on their own, because
 guessing an unverified flag name into argv produces a session that will not
 start rather than a tightened one; name the rung with `--permission` to have alc
@@ -740,7 +747,7 @@ See [Permission modes](#permission-modes) for confirmation deadlines and the
 limits of the ceiling.
 
 For each agent alc records whether it verified the flags against a real
-`--help`, whether the mode can be changed mid-session at all (Kimi, agy, Kilo and Gemini CLI are
+`--help`, whether the mode can be changed mid-session at all (Kimi, agy, Kilo, Gemini CLI and Crush are
 relaunch-only; Pi and Aider have no mapped permission modes and no sandbox), and whether the
 current mode was set at launch, read back off the screen, or merely assumed. The
 page shows the agent's own word beside alc's rung — `auto-edit · Accept edits`.

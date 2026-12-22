@@ -3,7 +3,7 @@ id: agents
 title: Agent
 sidebar_label: Agent
 sidebar_position: 6
-description: alc 為十二個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
+description: alc 為十三個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
 keywords:
   - claude code
   - codex cli
@@ -14,6 +14,10 @@ keywords:
   - qwen code
   - kimi code cli
   - antigravity cli
+  - kilo cli
+  - aider
+  - gemini cli
+  - crush
   - 中文
 ---
 
@@ -23,10 +27,10 @@ keywords:
 provider 清單，翻譯成你正要啟動的那個 agent 聽得懂的樣子。這一頁就是它逐一
 設定了什麼。
 
-一次 [`codex login`](./codex-to-claude.md) 就能讓十二個 agent 裡的十一個共用同一個帳號；
+一次 [`codex login`](./codex-to-claude.md) 就能讓十三個 agent 裡的十二個共用同一個帳號；
 例外是 [Gemini CLI](#gemini-cli)，它只講 Gemini API。Codex CLI 直接使用這個登入。
 執行 `alc --codex <agent>` 時，Claude Code 走[背景橋接](./background-sessions.md)，
-其餘九個 agent 使用[個別 session 的轉接器](./security.md#個別-session-的轉接器)。
+其餘十個 agent 使用[個別 session 的轉接器](./security.md#個別-session-的轉接器)。
 [Antigravity CLI](#antigravity-cli-agy) 保留自己的 Google 登入，除了原有模型，
 也能選用 [Codex 模型](#在-codex-登入上)。其他 agent 可以透過 `alc mcp agy` 把工作交給 agy。
 
@@ -296,6 +300,69 @@ Gemini CLI 只使用 Gemini API，所以 `alc gemini` 需要 `google` 設定檔�
 - 除非你在 Gemini 裡關閉，Gemini 本身會傳送使用統計到 Google（每次執行都連線到 `play.googleapis.com`）。
 - Gemini CLI 目前還沒有 `--metrics` 與 `alc usage` 的原生歷史紀錄，遠端頁面也只能透過重新啟動工作階段來設定核准模式。
 
+## Crush
+
+`crush` — [安裝 Charm 的 Crush](https://github.com/charmbracelet/crush)。
+可用支援 Chat Completions、Responses 或 Anthropic Messages 的設定檔，預設為
+`openrouter`。以下直連行為與設定載入順序以 Crush 1.1.0 實測。Codex 橋接路徑尚未
+做端對端測試，Windows 也尚未實測。
+
+```sh
+alc crush
+alc --openai crush run "整理這個專案的架構"
+alc --codex crush
+```
+
+**請求送到哪裡。** Crush 先讀取系統和全域設定。alc 保留原本的 `CRUSH_GLOBAL_CONFIG`，
+把 `CRUSH_GLOBAL_DATA` 指向 [alc 設定目錄](./configuration.md)下的
+`crush/data-<hash>/`。每次啟動時，alc 都會在這裡寫入 `crush.json`，定義 `alc`
+這個 provider，並將 `models.large` 與 `models.small` 都設為設定檔指定的模型。
+實測只設定大模型時，部分請求會送到使用者原先設定的小模型。
+
+| 設定檔 | Crush 類型 | 請求路徑 |
+| --- | --- | --- |
+| Chat Completions | `completions` | `<base>/chat/completions` |
+| Responses | `responses` | `<base>/responses` |
+| Anthropic Messages | `messages` | `<base>/v1/messages`，會先移除基底網址末尾的 `/v1` |
+| Codex 登入 | `completions` | 透過[個別 session 的轉接器](./security.md#個別-session-的轉接器)送到 `<bridge>/v1/chat/completions` |
+
+檔案裡只寫入 `$ALC_CRUSH_API_KEY` 這串文字，Crush 會從環境變數取得金鑰或橋接的
+session 金鑰。alc 設定 `CRUSH_CLIENT_SERVER=false` 並移除 `CRUSH_CLEAN`。
+`-H`／`--host` 會讓伺服器改用自己的 provider 和金鑰，`--clean` 會略過 alc 的檔案，
+因此 alc 會拒絕這些旗標。
+
+**哪些檔案能覆寫設定。** Crush 讀完全域資料，還會依序載入外掛、專案設定，最後才讀
+工作區設定。後載入的設定可能把設定檔的金鑰送到別的位址。alc 會在啟動前檢查下列
+檔案，拒絕啟動時會指出檔案和衝突的設定。
+
+- 從工作目錄（`-c`／`--cwd`）一路往上到 Git 工作樹根目錄，alc 會檢查
+  `crush.json` 和 `.crush.json` 是否設定了 `models.large`、`models.small` 或
+  `providers.alc`。不在 Git 儲存庫內或找不到 Git 時，只檢查工作目錄。`lsp` 等
+  無關的設定照常生效。
+- 在同一範圍的 `crushrc` 和 `.crushrc` 中，如果有一行以 `model large` 或
+  `model small` 開頭且後面帶有參數，alc 會拒絕啟動。全域設定目錄下的 `plugins/`
+  和最近一個 `.crush` 目錄下的 `plugins/`（找不到 `.crush` 時用專案根目錄下的
+  `.crush/plugins/`）也會檢查，範圍包括這些目錄和下一層子目錄裡的 `*.sh`，略過
+  隱藏檔案和隱藏目錄。**alc 只掃描文字**，檢查時
+  不會執行 Bash，無法得知腳本動態算出的結果。Crush 會執行這些腳本，請只使用
+  可信任的專案和外掛。
+- `<資料目錄>/crush.json` 也會做相同的 JSON 檢查。資料目錄依序採用
+  `-D`／`--data-dir`、`CRUSH_DATA_DIR`、往上到專案根目錄為止最近的 `.crush`。
+  都沒有時，採用工作目錄下的 `.crush`。相對路徑以工作目錄為準。alc 會把
+  `CRUSH_DATA_DIR` 設為已檢查的目錄，避免設定中的 `options.data_directory`
+  改指其他工作區。要換工作區可用 `-D`。
+
+如果檔案無法讀取或 JSON 無法解析，alc 也會停止。可先用 `alc --dry-run crush` 檢查。
+
+**哪些資料會保留。** 在介面上選的模型只對當次 session 有效。下次啟動時，alc 會重寫
+`crush.json`，保留旁邊的 `projects.json`，每個設定檔各有一份。對話紀錄和日誌仍在
+工作區資料目錄裡。`crush run` 後的 `-m`／`--model` 與 `--small-model` 可以選用 Crush 已設定的任何
+provider 的模型，包括 alc 的與你自己 Crush 設定裡的，alc 會原樣傳入。在這裡指定
+你自己 provider 的模型（`-m <你的 provider>/<模型>`）時，該次執行用的是那個
+provider 和它的金鑰，而不是 alc 的 profile：實測這樣執行時，所有請求都送往那個
+provider。Crush 目前尚未支援直連的
+`--metrics` 與 `alc usage` 的原生歷史紀錄。
+
 ## Antigravity CLI (agy)
 
 `agy` —— Google 的 Antigravity CLI · 跑在它自己的 Google 登入上；它也能透過
@@ -378,6 +445,7 @@ helper 憑證，不是原始服務商金鑰。不加旗標的一般直接啟動�
 | Kilo CLI | 目前尚未支援直連觀測。`alc --codex kilo` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
 | Aider | 目前尚未支援直連觀測。`alc --codex aider` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
 | Gemini CLI | 目前尚未支援。 |
+| Crush | 目前尚未支援直連觀測。`alc --codex crush` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
 
 原生 OAuth／登入，以及超出這些設定位置的明確端點／helper／config／provider
 覆寫，不會被偷偷攔截；明確要求 `--metrics` 卻不安全或不支援時，會說明原因並
@@ -410,3 +478,4 @@ session，不需要停止再重啟那些 session。
 | Kilo CLI | `ALC_KILO_BIN` |
 | Aider | `ALC_AIDER_BIN` |
 | Gemini CLI | `ALC_GEMINI_BIN` |
+| Crush | `ALC_CRUSH_BIN` |
