@@ -214,6 +214,7 @@ Agent 也可能直接連到供應商、登入服務和工具。alc 會保留 `SS
 | [Aider](https://aider.chat/docs/config/options.html) | Python／LiteLLM 用戶端；支援 HTTP(S) 代理伺服器變數與 `SSL_CERT_FILE`／`REQUESTS_CA_BUNDLE`。 |
 | [Gemini CLI](https://github.com/google-gemini/gemini-cli) | Node 用戶端；支援 HTTP(S) 代理伺服器變數與 `NODE_EXTRA_CA_CERTS`。`alc gemini` 只支援指向 Google 自身位址的 `google` 設定檔，並將子程序環境中的 `GOOGLE_GENAI_USE_GCA`、`GOOGLE_GENAI_USE_VERTEXAI` 與 `GOOGLE_GEMINI_BASE_URL` 設為空字串，避免專案的 `.env` 把它們帶回來。除非在 Gemini 裡關閉，否則 Gemini 本身會將使用統計傳送到 Google（`play.googleapis.com`）。 |
 | [Crush](./agents.md#crush) | alc 設定 `CRUSH_CLIENT_SERVER=false`，讓本機行程使用啟動時的環境。請確認這個行程的代理伺服器與 CA 設定。 |
+| [OpenHands CLI](./agents.md#openhands-cli) | 啟動時也會連到 GitHub。LiteLLM 從 `raw.githubusercontent.com` 下載價格表，OpenHands 用 `git clone` 取得公開的技能。實測阻擋這些連線後，程式會記錄錯誤並繼續啟動，LiteLLM 改用內附的價格表。 |
 | [Antigravity CLI（agy）](https://antigravity.google/docs/cli/reference/) | 請確認 CLI 能登入並直接連到 Google。編輯器的代理伺服器和 CA 設定是否適用於 CLI，尚未確認。 |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | agent 目錄中的 `httpProxy` 設定會替 Pi 管理的用戶端設定 `HTTP_PROXY` 和 `HTTPS_PROXY`。請依供應商確認 CA 信任與 loopback 行為。 |
 | [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) 代理伺服器變數優先於 `proxyUrl`。需另行確認沙箱的 CA 和目的地規則，沙箱代理伺服器仍可能過濾本機請求。 |
@@ -279,7 +280,8 @@ PowerShell 與 uv 也各有自己的代理伺服器和信任設定。
 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent` 下的 `models.json`。若 session 結束時
 Pi 的預設供應商仍是這次橋接用的供應商，alc 會還原 `settings.json` 裡的預設供應商和模型。
 Kimi Code CLI 透過 `KIMI_MODEL_*` 環境變數在該次執行時設定端點，不會更動
-`~/.kimi-code/config.toml`。
+`~/.kimi-code/config.toml`。OpenHands CLI 會繼續使用 `~/.openhands` 或你指定的
+`OPENHANDS_PERSISTENCE_DIR`。alc 不會搬移這個目錄，也不會更動已儲存的 `agent_settings.json`。
 
 ```sh
 alc --config-dir "$HOME/private/alc" config path
@@ -323,6 +325,7 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 | `ALC_CLAUDE_BIN`、`ALC_CODEX_BIN`、`ALC_OPENCODE_BIN` | 依序指定 `claude`、`codex` 和 `opencode` 的執行檔。 |
 | `ALC_PI_BIN`、`ALC_COPILOT_BIN`、`ALC_GOOSE_BIN` | 依序指定 `pi`、`copilot` 和 `goose` 的執行檔。 |
 | `ALC_QWEN_BIN`、`ALC_KIMI_BIN`、`ALC_AGY_BIN`、`ALC_KILO_BIN`、`ALC_AIDER_BIN`、`ALC_GEMINI_BIN`、`ALC_CRUSH_BIN` | 依序指定 `qwen`、`kimi`、`agy`、`kilo`、`aider`、`gemini` 和 `crush` 的執行檔。 |
+| `ALC_OPENHANDS_BIN` | 指定 `openhands` 的執行檔。 |
 | `ALC_NO_TUI` | 只要有設定，doctor、usage 和 tps 就不開啟互動式報表。 |
 | `ALC_ASCII` | 只要有設定，doctor 就會採用 ASCII，終端機也不會繪製 QR Code。 |
 
@@ -349,6 +352,7 @@ alc 會從共享的 agent（包括 `--mux`）和通道程式的環境中移除�
 | `ALC_PROVIDER_API_KEY` | Codex、OpenCode、Kilo 和 Pi 直連供應商時使用的金鑰。請在設定檔指定金鑰來源。 |
 | `ALC_BRIDGE_API_KEY` | Codex CLI、OpenCode 和 Kilo 使用橋接時的 session 專屬金鑰。 |
 | `ALC_CRUSH_API_KEY` | Crush 直連時使用的供應商金鑰，或透過 Codex 橋接時使用的 session 金鑰。 |
+| `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL` | 啟動 OpenHands CLI 時，alc 會搭配 `--override-with-envs` 設定這三個變數。子行程會收到設定檔的金鑰或橋接的 session 金鑰（免驗證時使用 `alc`）、基底網址和含前綴的模型 ID。 |
 | `ALC_BRIDGE_API_KEY_<port>` | Pi 的 session 專屬金鑰。尾端是轉接器的埠號，對應 `models.json` 裡的 `alc-codex-<port>`。 |
 | `ALC_CLAUDE_BRIDGE_TOKEN` | Claude Code 使用需要轉譯的 API 設定檔時，由 `apiKeyHelper` 讀取的 session 專屬金鑰。 |
 

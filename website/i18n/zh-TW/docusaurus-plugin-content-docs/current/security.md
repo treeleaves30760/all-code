@@ -68,6 +68,7 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 | Antigravity 登入資料 | Google 登入由 `agy` 管理。使用橋接時，alc 會將 agy 自有模型的請求和其他 Code Assist 呼叫連同 Google 驗證標頭送到 `daily-cloudcode-pa.googleapis.com`。只有除錯版會讀取 `ALC_CODE_ASSIST_UPSTREAM`。其他 agent 可以透過 MCP 把工作交給 `agy`。 |
 | 供應商金鑰 | 無論直接呼叫或經過轉譯，請求都會送到選定的端點。提供金鑰前先檢查 `base_url` 和 `anthropic_base_url`。本機伺服器即使平常不要求金鑰，也可能收到已設定的金鑰。Aider 專案檔的優先順序高於環境變數，因此 alc 還會用命令列參數和自己的模型設定檔指定端點，專案裡的 `.env`、`.aider.conf.yml` 或 `.aider.model.settings.yml` 都無法改變請求的去向（以 Aider 0.86.2 實測，見 [Aider](agents.md#aider)）。Gemini CLI 只接受指向 Google 自身位址的 `google` 設定檔，會將子程序環境中的 `GOOGLE_GENAI_USE_GCA`、`GOOGLE_GENAI_USE_VERTEXAI` 與 `GOOGLE_GEMINI_BASE_URL` 設為空字串避免專案的 `.env` 把它們帶回來，並在使用者、工作區或系統設定檔選用或強制了 `gemini-api-key` 以外的登入方式時拒絕啟動（已以 Gemini CLI 0.74.1 核對；除非在 Gemini 裡關閉，否則 Gemini 本身也會將使用統計傳送到 `play.googleapis.com`；見 [Gemini CLI](agents.md#gemini-cli)）。 |
 | [Crush](./agents.md#crush) | 子行程從 `ALC_CRUSH_API_KEY` 取得 API 金鑰或 session 金鑰。alc 會檢查後載入的檔案是否覆寫模型或 provider。Crush 執行的 Bash 腳本能讀取環境變數，也能動態產生文字掃描看不到的設定。請只使用可信任的專案與外掛。 |
+| [OpenHands CLI](./agents.md#openhands-cli) | 子行程會收到 `--override-with-envs`、`LLM_MODEL`、`LLM_BASE_URL` 和 `LLM_API_KEY`。金鑰是設定檔的金鑰、橋接的 session 金鑰或佔位值 `alc`。alc 不會寫入任何 OpenHands 檔案。對話狀態會記錄模型和網址，並遮蔽金鑰。先前儲存的標頭仍會生效。依 SDK 原始碼，備援模型會從它自己儲存的設定載入，使用該設定的金鑰和位址（未經實測）。 |
 
 ### 對外連線
 
@@ -97,6 +98,7 @@ Ollama、vLLM 和自訂設定檔沒有預設的金鑰環境變數。檢查探測
 | 登入帳號的額度 | `chatgpt.com/backend-api/wham/usage`、`api.anthropic.com/api/oauth/usage` |
 | API 金鑰的額度或餘額 | `openrouter.ai/api/v1/key`、`api.deepseek.com/user/balance`、`api.moonshot.ai/v1/users/me/balance`、`www.minimax.io/v1/token_plan/remains`、`api.z.ai/api/monitor/usage/quota/limit` |
 | 下載 | 從 `api.github.com` 查詢發行資訊，經 `github.com` 與重新導向的下載位址取得發行檔案。安裝腳本和 LiteLLM 價目表來自 `raw.githubusercontent.com`，遠端網頁套件來自 `codeload.github.com`。 |
+| OpenHands CLI 啟動時 | LiteLLM 會向 `raw.githubusercontent.com` 下載價格表。OpenHands 會從 GitHub 複製公開的技能儲存庫。這兩項連線都與模型請求分開。 |
 
 查詢額度會把各自的憑證送到供應商固定的端點。一次可能查詢多個已啟用的設定檔，
 在網頁開啟「用量」分頁時也一樣。`alc usage --offline` 會略過線上查詢。
@@ -162,7 +164,7 @@ alc 綁定 `127.0.0.1:0`，由作業系統分配連接埠，並為每個 session
 | 使用轉接器的 agent | 如何傳送 session 金鑰 |
 | --- | --- |
 | Claude Code 使用需要轉譯的 API 設定檔 | `apiKeyHelper` 提供憑證，由 `Authorization: Bearer …` 或 `x-api-key` 傳送。使用 Codex 帳號時則走前述的背景橋接程式。 |
-| Codex CLI 使用需要轉譯的設定檔，或 OpenCode、Kilo、Pi、Kimi、Copilot、Goose、Qwen Code、Aider、Crush 使用 Codex 帳號 | 相容於 OpenAI 的用戶端透過 `Authorization: Bearer …` 傳送。 |
+| Codex CLI 使用需要轉譯的設定檔，或 OpenCode、Kilo、Pi、Kimi、Copilot、Goose、Qwen Code、Aider、Crush、OpenHands CLI 使用 Codex 帳號 | 相容於 OpenAI 的用戶端透過 `Authorization: Bearer …` 傳送。 |
 | Antigravity CLI（`agy`） | 金鑰放在 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。alc 轉送到 Google 前會移除這段路徑和 `Referer`，保留 agy 的 Google 存取權杖。 |
 
 除了 agy，轉接器都接受透過 `Authorization: Bearer …`、`x-api-key` 或

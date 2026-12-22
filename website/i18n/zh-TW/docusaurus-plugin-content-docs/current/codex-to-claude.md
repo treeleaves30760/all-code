@@ -3,7 +3,7 @@ id: codex-to-claude
 title: Codex 橋接
 sidebar_label: Codex 橋接
 sidebar_position: 3
-description: 一次 codex login，透過內建橋接就能讓 Claude Code 和另外十個 coding agent 共用同一個帳號 —— Claude Code 與 Antigravity CLI 有 session 內的 GPT 模型選單，其他 agent 則是每個 session 用一個橋接過的模型。
+description: 一次 codex login，透過內建橋接就能讓 Claude Code 和另外十一個 coding agent 共用同一個帳號 —— Claude Code 與 Antigravity CLI 有 session 內的 GPT 模型選單，其他 agent 則是每個 session 用一個橋接過的模型。
 keywords:
   - claude code with gpt
   - codex subscription
@@ -22,9 +22,9 @@ keywords:
 
 # Codex 橋接
 
-十三個 agent 裡有十二個能共用一次 `codex login`。Gemini CLI 使用 Google 的 API。Codex CLI 直接使用
+十四個 agent 裡有十三個能共用一次 `codex login`。Gemini CLI 使用 Google 的 API。Codex CLI 直接使用
 這個登入。執行 `alc --codex <agent>` 時，Claude Code 會連到背景橋接程式，
-其餘十個 agent 的每個 session 都有自己的 loopback 轉接器。Antigravity CLI
+其餘十一個 agent 的每個 session 都有自己的 loopback 轉接器。Antigravity CLI
 自己的模型仍用它自己的 Google 登入，再在旁邊多出 Codex 的模型（見[在 Codex
 登入上](./agents.md#在-codex-登入上)）。那個 Google 登入仍只屬於 agy，其他
 agent 都不能跑在上面（見 [Antigravity](./providers.md#antigravity)）。
@@ -32,7 +32,7 @@ agent 都不能跑在上面（見 [Antigravity](./providers.md#antigravity)）�
 ```sh
 codex login
 alc --codex claude
-alc --codex opencode      # or pi, copilot, goose, qwen, kimi, kilo, aider, crush
+alc --codex opencode      # or pi, copilot, goose, qwen, kimi, kilo, aider, crush, openhands
 alc --codex agy           # the Codex models in agy's own /model picker
 ```
 
@@ -41,6 +41,7 @@ alc --codex agy           # the Codex models in agy's own /model picker
 | Claude Code | Anthropic Messages | `/model` 選單，session 中途也能換 |
 | OpenCode、Kilo CLI、Pi、Kimi Code CLI | OpenAI Responses | 一個模型，啟動時選定 |
 | Copilot CLI、Goose、Qwen Code、Aider、[Crush](./agents.md#crush) | OpenAI Chat Completions | 一個模型，啟動時選定 |
+| [OpenHands CLI](./agents.md#openhands-cli) | OpenHands 依模型名稱選擇 Chat Completions 或 Responses | 一個模型，啟動時選定 |
 | Antigravity CLI | 它自己的 Code Assist API，與它的 Google 模型並列 | `/model` 選單，session 中途也能換 |
 
 Claude Code 與 Antigravity CLI 能在 session 中途切換，因為它們每次請求都會指明
@@ -288,6 +289,11 @@ Copilot CLI、Goose、Qwen Code、Aider 和 Crush 使用 OpenAI Chat Completions
 `COPILOT_PROVIDER_API_KEY` 把 session 金鑰傳給 Copilot，透過 `OPENAI_API_KEY`
 傳給 Goose、Qwen 和 Aider，並透過 `ALC_CRUSH_API_KEY` 傳給 [Crush](./agents.md#crush)。
 Crush 的橋接路徑尚未做端對端測試。
+
+[OpenHands CLI](./agents.md#openhands-cli) 會收到 `LLM_MODEL=openai/<model>`、
+`LLM_BASE_URL=<bridge>/v1`，並從 `LLM_API_KEY` 取得 session 金鑰。
+同一個連接埠同時提供 `/v1/chat/completions` 和 `/v1/responses`，
+OpenHands 可以選用其中任一種 API。這條路徑尚未做端對端測試。
 
 ## 上游參考
 

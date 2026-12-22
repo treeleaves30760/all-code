@@ -92,12 +92,34 @@ config files and bug reports.
 | Aider | Check whether a `.env` in the project sets `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`: it replaces the profile's key, and the endpoint then refuses it. The endpoint itself comes from the profile whatever the project's files say; `alc --dry-run aider` shows it. |
 | Gemini CLI | `alc gemini` refuses to start if Gemini's user, workspace or system settings select or enforce a sign-in other than `gemini-api-key`. Set `security.auth.selectedType` (or `enforcedType`) to `"gemini-api-key"` or run `gemini` directly. |
 | Crush | Run `alc --dry-run crush` in the same directory with the same `-c` and `-D` flags. Check the named file for a model selection or a `providers.alc` entry. Remove the conflict or launch Crush directly. See [Crush](./agents.md#crush). |
+| [OpenHands CLI](./agents.md#openhands-cli) | Run `alc --dry-run openhands`. Keep `--override-with-envs` and all three `LLM_` variables. Check saved extra headers and fallback models, which can still use their own credentials. |
 | Pi | Omit any `--provider` override so alc selects this session's `alc-codex-<port>`. Its `models.json` entry must reference `$ALC_BRIDGE_API_KEY_<port>` with the same port. |
 | Copilot CLI | Check whether a wrapper replaces `COPILOT_PROVIDER_API_KEY`. alc already removes inherited `COPILOT_PROVIDER_BEARER_TOKEN` and `COPILOT_PROVIDER_API_KEY_COMMAND`. |
 | Goose | Keep the launcher's `OPENAI_API_KEY`. Check for a wrapper adding an authorization header after alc clears `OPENAI_CUSTOM_HEADERS`. |
 | Qwen Code | Drop a custom `--auth-type` so alc can select `openai` and supply the session's `OPENAI_API_KEY`. |
 | Kimi Code CLI | Omit `-m`/`--model` (it picks an alias from `~/.kimi-code/config.toml` and bypasses the alc profile) and make sure you are running Kimi Code CLI (`@moonshot-ai/kimi-code`), not the archived `kimi-cli`. |
 | Antigravity CLI (`agy`) | Preserve the first path segment of `CLOUD_CODE_URL`. A header cannot replace it. Redact the path before sharing agy's logs. |
+
+## OpenHands CLI
+
+**Missing `authlib`.** On 2026-12-22, a fresh macOS install of OpenHands CLI
+1.16.0 with `uv tool install openhands --python 3.12` failed at startup with
+`ModuleNotFoundError: No module named 'authlib'`. This install worked.
+
+```sh
+uv tool install openhands --python 3.12 --with authlib
+```
+
+**A failed request with exit status 0.** OpenHands CLI 1.16.0 returned 0 in
+`--headless` mode even when the model endpoint returned HTTP 400. Check the
+output for a model error before treating a scripted run as successful.
+
+**The endpoint rejects the API.** OpenHands picks Chat Completions or Responses
+from the `openai/` model name. For example, `o3` used `/chat/completions` and
+`GPT-5.2` used `/responses`. If your endpoint only serves the other API, you
+get its error. Check `LLM_MODEL` and `LLM_BASE_URL` in `alc --dry-run openhands`
+and choose a compatible model and endpoint. Changing the profile between
+`openai-chat` and `openai-responses` cannot force OpenHands to switch APIs.
 
 ## `Codex credentials were not found`
 
@@ -514,9 +536,9 @@ may contain it in a URL path, so redact that path before sharing logs.
 
 ## What `alc doctor` checks
 
-`alc doctor` reports the environment and credential paths, all thirteen agent
+`alc doctor` reports the environment and credential paths, all fourteen agent
 binaries (with Codex's version, and a warning when it is older than the
-[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all thirteen agents, the resolved
+[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all fourteen agents, the resolved
 per-agent defaults, a leftover GPT model pinned in `~/.claude/settings.json`,
 the Codex bridge's model, effort, context choice and `codex login` state, and
 the Antigravity CLI: agy's binary, the profile, the model source, a line on how

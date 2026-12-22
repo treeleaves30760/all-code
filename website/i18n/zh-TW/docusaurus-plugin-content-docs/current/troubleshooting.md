@@ -85,12 +85,33 @@ session 金鑰或金鑰錯誤，[本機轉接器](./security.md#個別-session-�
 | Aider | 檢查專案的 `.env` 是否設定了 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY`：它會換掉設定檔的金鑰，端點就會拒絕。端點本身一律來自設定檔，不受專案檔影響；可以用 `alc --dry-run aider` 查看。 |
 | Gemini CLI | 若 Gemini 的使用者、工作區或系統設定檔選用或強制了 `gemini-api-key` 以外的登入方式，`alc gemini` 會拒絕啟動。請將 `security.auth.selectedType`（或 `enforcedType`）改為 `"gemini-api-key"`，或直接執行 `gemini`。 |
 | Crush | 在同一目錄下用相同的 `-c` 和 `-D` 旗標執行 `alc --dry-run crush`。檢查訊息指出的檔案是否指定了模型或設定了 `providers.alc`。移除衝突的設定，或直接執行 Crush。詳見 [Crush](./agents.md#crush)。 |
+| [OpenHands CLI](./agents.md#openhands-cli) | 執行 `alc --dry-run openhands`，保留 `--override-with-envs` 和三個 `LLM_` 環境變數。請檢查已儲存的額外標頭和備援模型，備援模型仍會使用自己的憑證。 |
 | Pi | 拿掉自行指定的 `--provider`，讓 alc 選用這個 session 的 `alc-codex-<port>`。`models.json` 裡的項目必須引用相同埠號的 `$ALC_BRIDGE_API_KEY_<port>`。 |
 | Copilot CLI | 檢查啟動腳本是否覆寫了 `COPILOT_PROVIDER_API_KEY`。alc 已移除繼承的 `COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。 |
 | Goose | 保留 alc 設定的 `OPENAI_API_KEY`。檢查 alc 清除 `OPENAI_CUSTOM_HEADERS` 後，啟動腳本是否又加了驗證標頭。 |
 | Qwen Code | 拿掉自行指定的 `--auth-type`，讓 alc 選用 `openai` 並傳入該 session 的 `OPENAI_API_KEY`。 |
 | Kimi Code CLI | 拿掉 `-m`／`--model`（這會改選 `~/.kimi-code/config.toml` 裡的別名並繞過 alc profile），並確認安裝的是 Kimi Code CLI（`@moonshot-ai/kimi-code`），而非已封存的 `kimi-cli`。 |
 | Antigravity CLI（`agy`） | 保留 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。分享 agy 的日誌前，請先遮蔽這段路徑。 |
+
+## OpenHands CLI
+
+**找不到 `authlib`。** 2026-12-22 在 macOS 上以 `uv tool install openhands --python 3.12`
+全新安裝 OpenHands CLI 1.16.0 後，啟動時出現
+`ModuleNotFoundError: No module named 'authlib'`。實測改用以下指令安裝後即可啟動。
+
+```sh
+uv tool install openhands --python 3.12 --with authlib
+```
+
+**請求失敗，結束狀態碼卻是 0。** 實測模型端點回傳 HTTP 400 時，OpenHands CLI 1.16.0
+在 `--headless` 模式下仍以狀態碼 0 結束。自動化腳本判斷執行結果時，也要檢查輸出中
+是否有模型錯誤。
+
+**端點不支援選用的 API。** OpenHands 會依 `openai/` 後面的模型名稱選擇 Chat Completions
+或 Responses。實測 `o3` 走 `/chat/completions`，`GPT-5.2` 走 `/responses`。
+若端點只支援另一種 API，就會顯示端點回傳的錯誤。請用 `alc --dry-run openhands`
+檢查 `LLM_MODEL` 和 `LLM_BASE_URL`，選擇彼此相容的模型和端點。只在設定檔中切換
+`openai-chat` 和 `openai-responses`，無法強制 OpenHands 改用另一種 API。
 
 ## `Codex credentials were not found`
 
@@ -463,9 +484,9 @@ session 金鑰。agy 自己的日誌可能會記下網址路徑中的金鑰，�
 
 ## `alc doctor` 檢查哪些項目
 
-`alc doctor` 會回報環境與憑證路徑、全部十三個 agent 的執行檔（包括 Codex 的版本；
+`alc doctor` 會回報環境與憑證路徑、全部十四個 agent 的執行檔（包括 Codex 的版本；
 比 [alc 支援的最舊版本](#alc-supports-codex-01773-or-newer)還舊時會提出警告）、每個 provider
-profile 對照全部十三個 agent 的結果、解析後的各 agent 預設值、殘留在
+profile 對照全部十四個 agent 的結果、解析後的各 agent 預設值、殘留在
 `~/.claude/settings.json` 裡被釘住的 GPT 模型、Codex 橋接的模型、推理強度、
 context window 選擇與 `codex login` 狀態，以及 Antigravity CLI：agy 執行檔、
 profile、模型清單來源、一行說明其他 agent 透過 `alc mcp agy` 把任務交給 agy，

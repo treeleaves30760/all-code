@@ -3,7 +3,7 @@ id: agents
 title: Agent
 sidebar_label: Agent
 sidebar_position: 6
-description: alc 為十三個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
+description: alc 為十四個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
 keywords:
   - claude code
   - codex cli
@@ -18,6 +18,7 @@ keywords:
   - aider
   - gemini cli
   - crush
+  - openhands cli
   - 中文
 ---
 
@@ -27,10 +28,10 @@ keywords:
 provider 清單，翻譯成你正要啟動的那個 agent 聽得懂的樣子。這一頁就是它逐一
 設定了什麼。
 
-一次 [`codex login`](./codex-to-claude.md) 就能讓十三個 agent 裡的十二個共用同一個帳號；
+一次 [`codex login`](./codex-to-claude.md) 就能讓十四個 agent 裡的十三個共用同一個帳號；
 例外是 [Gemini CLI](#gemini-cli)，它只講 Gemini API。Codex CLI 直接使用這個登入。
 執行 `alc --codex <agent>` 時，Claude Code 走[背景橋接](./background-sessions.md)，
-其餘十個 agent 使用[個別 session 的轉接器](./security.md#個別-session-的轉接器)。
+其餘十一個 agent 使用[個別 session 的轉接器](./security.md#個別-session-的轉接器)。
 [Antigravity CLI](#antigravity-cli-agy) 保留自己的 Google 登入，除了原有模型，
 也能選用 [Codex 模型](#在-codex-登入上)。其他 agent 可以透過 `alc mcp agy` 把工作交給 agy。
 
@@ -363,6 +364,54 @@ provider 和它的金鑰，而不是 alc 的 profile：實測這樣執行時，�
 provider。Crush 目前尚未支援直連的
 `--metrics` 與 `alc usage` 的原生歷史紀錄。
 
+## OpenHands CLI
+
+`openhands` —— [OpenHands CLI](https://github.com/OpenHands/OpenHands-CLI)。
+預設使用 `openrouter` 設定檔。若啟動時找不到 `authlib` 模組，請參閱[安裝說明](./troubleshooting.md#openhands-cli)。
+
+```sh
+alc openhands
+alc --openai openhands -t "說明這個專案的測試方式"
+alc --codex openhands --resume saved-id
+```
+
+`openhands` 後面的 `-t` 用來指定任務內容。若要使用 alc 的 `-t`（`--mux`），請放在 agent 名稱前面。
+
+alc 會把 `--override-with-envs` 放在第一個參數，並為子行程設定三個非空白的環境變數，
+續接對話時也一樣。每個變數只會覆寫一個欄位。若省略位址，設定檔的金鑰可能會送到
+先前儲存的位址。若金鑰或模型留空，OpenHands 就會沿用先前儲存的值。
+
+| 環境變數 | 值 |
+| --- | --- |
+| `LLM_API_KEY` | 設定檔的金鑰、免驗證伺服器用的 `alc`，或 Codex 橋接的 session 金鑰 |
+| `LLM_BASE_URL` | 相容於 OpenAI 的基底網址（通常以 `/v1` 結尾）、移除結尾 `/v1` 的 Anthropic 基底網址，或 `<bridge>/v1` |
+| `LLM_MODEL` | Chat Completions、Responses 和 Codex 使用 `openai/<model>`，Messages 使用 `anthropic/<model>` |
+
+**OpenHands 會依模型名稱選擇 OpenAI API，alc 無法指定。** 使用 `openai/` 前綴時，
+`gpt-5-codex`、`GPT-5.2` 和 `gpt-6.3-astra` 走 Responses，`o3`、`lab-model`
+和 `vendor/some-model` 走 Chat Completions。若端點不支援 OpenHands 選用的 API，
+請求就會失敗，並顯示該端點回傳的錯誤。[Codex 橋接](./codex-to-claude.md) 兩種都支援。
+使用 `anthropic/` 前綴時，即使模型名為 `gpt-5-lab`，也會走 `/v1/messages`。
+
+**已儲存的設定。** 覆寫值只在記憶體中生效。alc 不會更動 `~/.openhands` 或
+`OPENHANDS_PERSISTENCE_DIR`。OpenHands 不會把覆寫值存回 `agent_settings.json`。
+對話狀態檔 `base_state.json` 會記錄模型和網址，金鑰則會遮蔽。其他已儲存的設定仍然生效，
+包括額外的 HTTP 標頭和備援模型。依 SDK 1.21.0 的原始碼，備援模型會從它自己儲存的
+設定載入，使用該設定的金鑰和網址；這一點未經實測。
+
+alc 會拒絕 `acp`（忽略覆寫值）、`web`（重新啟動時未帶入旗標）、`serve`（使用另一套設定的
+Docker 伺服器）和 `cloud`（連到 OpenHands Cloud）。請直接執行這些子指令。
+`mcp`、`view`、`login` 和 `logout` 則會原樣傳給 OpenHands。
+
+啟動時，LiteLLM 會從 `raw.githubusercontent.com` 下載價格表，OpenHands 會從 GitHub
+複製公開的技能儲存庫。實測封鎖 GitHub 後，兩者都會記錄錯誤，程式仍會繼續啟動，
+LiteLLM 會改用內附的價格表。**使用 `--headless` 時，即使模型請求失敗，結束狀態碼
+仍是 0。** 請檢查輸出內容。
+
+實測環境為 macOS、OpenHands CLI 1.16.0、SDK 1.21.0 和 LiteLLM 1.114.2。未測試 Windows，
+也未對 Codex 橋接做端對端測試。未在長對話中測試上下文壓縮器與 `--llm-approve` 風險分析器，
+也未測試在覆寫值生效時從設定畫面儲存設定。
+
 ## Antigravity CLI (agy)
 
 `agy` —— Google 的 Antigravity CLI · 跑在它自己的 Google 登入上；它也能透過
@@ -446,6 +495,7 @@ helper 憑證，不是原始服務商金鑰。不加旗標的一般直接啟動�
 | Aider | 目前尚未支援直連觀測。`alc --codex aider` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
 | Gemini CLI | 目前尚未支援。 |
 | Crush | 目前尚未支援直連觀測。`alc --codex crush` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
+| OpenHands CLI | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex openhands` 的 Codex 請求會由橋接自動觀測。 |
 
 原生 OAuth／登入，以及超出這些設定位置的明確端點／helper／config／provider
 覆寫，不會被偷偷攔截；明確要求 `--metrics` 卻不安全或不支援時，會說明原因並
@@ -479,3 +529,4 @@ session，不需要停止再重啟那些 session。
 | Aider | `ALC_AIDER_BIN` |
 | Gemini CLI | `ALC_GEMINI_BIN` |
 | Crush | `ALC_CRUSH_BIN` |
+| OpenHands CLI | `ALC_OPENHANDS_BIN` |

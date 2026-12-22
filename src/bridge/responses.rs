@@ -1,4 +1,5 @@
-//! `POST /v1/responses` — opencode, pi, kimi.
+//! `POST /v1/responses` — OpenCode, Kilo, Pi, Kimi and OpenHands CLI
+//! when it chooses Responses.
 //!
 //! The thin surface. Its clients already speak the OpenAI Responses API, which
 //! is the API chatgpt.com's Codex endpoint answers, so there is almost nothing
@@ -13,8 +14,8 @@
 //! * `store` must be `false` and `input` must be a list. Both captured, both
 //!   400s: `{"detail":"Store must be set to false"}` and
 //!   `{"detail":"Input must be a list"}`. Neither client was wrong about the
-//!   public API, and relaying those two verdicts would leave three of alc's
-//!   eight agents unable to complete a turn over a spelling.
+//!   public API, and relaying those two verdicts would prevent clients
+//!   using those spellings from completing a turn.
 //! * a dozen ordinary Responses parameters are refused outright, one per
 //!   request, as `{"detail":"Unsupported parameter: <name>"}` —
 //!   [`REFUSED_PARAMETERS`] is the measured list. OpenCode sends

@@ -11,6 +11,7 @@ pub mod kilo;
 pub mod kimi;
 pub(crate) mod metrics;
 pub mod opencode;
+pub mod openhands;
 pub mod pi;
 pub mod qwen;
 
@@ -40,6 +41,9 @@ pub fn build(
         Agent::Opencode => {
             opencode::build(spec, store, profile_name, provider, passthrough, overrides)
         }
+        Agent::Openhands => {
+            openhands::build(spec, store, profile_name, provider, passthrough, overrides)
+        }
         Agent::Pi => pi::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Goose => goose::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Qwen => qwen::build(spec, store, profile_name, provider, passthrough, overrides),
@@ -66,6 +70,7 @@ pub fn apply_bridge(
         Agent::Goose => goose::apply_bridge(spec, base_url, token, plan),
         Agent::Kimi => kimi::apply_bridge(spec, base_url, token, plan),
         Agent::Opencode => opencode::apply_bridge(spec, base_url, token, plan),
+        Agent::Openhands => openhands::apply_bridge(spec, base_url, token, plan),
         Agent::Pi => pi::apply_bridge(spec, base_url, token, plan),
         Agent::Qwen => qwen::apply_bridge(spec, base_url, token, plan),
         Agent::Agy => agy::apply_bridge(spec, base_url, token, plan),

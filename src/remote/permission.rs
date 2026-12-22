@@ -356,10 +356,12 @@ pub(crate) fn arm_at_launch(spec: &mut LaunchSpec, requested: Option<SafetyRung>
     // After `agents` when that is the subcommand: there the flag is agent
     // view's default for the sessions it dispatches, and in front of it the
     // flag is not agent view's at all.
-    let at = usize::from(
-        spec.agent == crate::config::Agent::Claude
-            && spec.args.first().is_some_and(|first| first == "agents"),
-    );
+    // OpenHands always receives its environment override first.
+    let at = usize::from(spec.args.first().is_some_and(|first| match spec.agent {
+        crate::config::Agent::Claude => first == "agents",
+        crate::config::Agent::Openhands => first == crate::agents::openhands::OVERRIDE,
+        _ => false,
+    }));
     for (offset, argument) in mode.cli.iter().enumerate() {
         spec.args.insert(at + offset, OsString::from(*argument));
     }
@@ -384,6 +386,9 @@ pub(crate) fn arm_at_launch(spec: &mut LaunchSpec, requested: Option<SafetyRung>
 fn user_already_set_the_mode(caps: &AgentCaps, args: &[OsString]) -> bool {
     if caps.agent == crate::config::Agent::Crush {
         return crate::agents::crush::has_own_permissions(args);
+    }
+    if caps.agent == crate::config::Agent::Openhands {
+        return crate::agents::openhands::has_own_permissions(args);
     }
     let flags: Vec<&str> = caps
         .modes
@@ -984,6 +989,52 @@ mod launch_tests {
         assert_eq!(spec.args.len(), 2, "alc added a contradictory flag");
         assert_eq!(state.rung, None);
         assert_eq!(state.confidence, Confidence::Assumed);
+    }
+
+    #[test]
+    fn openhands_respects_user_approval_flags_and_headless_mode() {
+        for flag in [
+            "--always-approve",
+            "--yolo",
+            "--llm-approve",
+            "--headless",
+            "--al",
+            "--yo",
+            "--ll",
+            "--head",
+        ] {
+            let mut spec = launch_spec(Agent::Openhands);
+            spec.args = ["--override-with-envs", flag, "-t", "task"]
+                .map(OsString::from)
+                .into();
+            for requested in [SafetyRung::Ask, SafetyRung::Auto] {
+                let state = arm_at_launch(&mut spec, Some(requested));
+                assert_eq!(state.rung, None, "{flag}");
+                assert_eq!(spec.args, ["--override-with-envs", flag, "-t", "task"]);
+            }
+        }
+    }
+
+    #[test]
+    fn openhands_only_adds_an_explicit_approval_flag_after_the_override() {
+        let mut spec = launch_spec(Agent::Openhands);
+        spec.args.push("--override-with-envs".into());
+        assert_eq!(arm_at_launch(&mut spec, None).rung, None);
+        let ask = arm_at_launch(&mut spec, Some(SafetyRung::Ask));
+        assert_eq!(ask.rung, Some(SafetyRung::Ask));
+        assert_eq!(ask.confidence, Confidence::Launched);
+        assert_eq!(spec.args, ["--override-with-envs"]);
+        for (rung, flag) in [
+            (SafetyRung::Auto, "--llm-approve"),
+            (SafetyRung::Full, "--always-approve"),
+        ] {
+            spec.args = ["--override-with-envs", "-t", "acp"]
+                .map(OsString::from)
+                .into();
+            let state = arm_at_launch(&mut spec, Some(rung));
+            assert_eq!(state.rung, Some(rung));
+            assert_eq!(spec.args, ["--override-with-envs", flag, "-t", "acp"]);
+        }
     }
 
     #[test]

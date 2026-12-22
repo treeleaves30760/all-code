@@ -1,4 +1,5 @@
-//! `POST /v1/chat/completions` — copilot, goose, qwen.
+//! `POST /v1/chat/completions` — Copilot, Goose, Qwen, Aider, Crush and
+//! OpenHands CLI when it chooses Chat Completions.
 //!
 //! Chat Completions is a narrower API than the one upstream speaks, so this
 //! surface translates in both directions and always streams upstream: the

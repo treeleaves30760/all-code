@@ -1,6 +1,6 @@
 //! What each coding agent can be told about permissions, and how.
 //!
-//! This is the crux of driving thirteen agents through one control. They do not
+//! This is the crux of driving fourteen agents through one control. They do not
 //! agree on what a permission mode is, what the modes are called, whether
 //! one can be changed mid-session, or even whether the concept exists - so
 //! the page cannot show one dropdown and hope. It shows whatever this table
@@ -639,6 +639,35 @@ const CRUSH_MODES: &[NativeMode] = &[
     },
 ];
 
+// OpenHands CLI 1.16.0 asks by default. Its classifier still asks for
+// high-risk actions. Only always-approve removes the gate entirely.
+const OPENHANDS_MODES: &[NativeMode] = &[
+    NativeMode {
+        label: "default",
+        cli: &[],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Ask,
+        escalation: false,
+    },
+    NativeMode {
+        label: "llm-approve",
+        cli: &["--llm-approve"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Auto,
+        escalation: false,
+    },
+    NativeMode {
+        label: "always-approve",
+        cli: &["--always-approve"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Full,
+        escalation: true,
+    },
+];
+
 /// Ordered as `Agent::ALL`, and a test asserts that.
 pub(crate) const CAPS: [AgentCaps; Agent::ALL.len()] = [
     AgentCaps {
@@ -849,6 +878,17 @@ pub(crate) const CAPS: [AgentCaps; Agent::ALL.len()] = [
         probe: &[],
         mobile_hint: None,
     },
+    AgentCaps {
+        agent: Agent::Openhands,
+        sandboxed: true,
+        flags_verified: false,
+        set_verified: false,
+        axes: &["approval"],
+        modes: OPENHANDS_MODES,
+        set: SetMethod::RelaunchOnly,
+        probe: &[],
+        mobile_hint: None,
+    },
 ];
 
 pub(crate) fn caps(agent: Agent) -> &'static AgentCaps {
@@ -959,6 +999,7 @@ mod tests {
             Agent::Aider,
             Agent::Gemini,
             Agent::Crush,
+            Agent::Openhands,
         ] {
             assert!(!caps(agent).flags_verified, "{agent} claims verification");
         }
@@ -1059,6 +1100,24 @@ mod tests {
                 ("auto-approve", &["--auto"][..], None, SafetyRung::Auto),
             ]
         );
+    }
+
+    #[test]
+    fn openhands_modes_are_restart_only_and_ask_is_the_default() {
+        let row = caps(Agent::Openhands);
+        assert!(!row.flags_verified && !row.set_verified && row.probe.is_empty());
+        assert!(matches!(row.set, SetMethod::RelaunchOnly));
+        assert_eq!(
+            row.rungs(),
+            [SafetyRung::Ask, SafetyRung::Auto, SafetyRung::Full]
+        );
+        assert!(row.mode(SafetyRung::Ask).unwrap().cli.is_empty());
+        let classifier = row.mode(SafetyRung::Auto).unwrap();
+        assert_eq!(classifier.cli, ["--llm-approve"]);
+        assert!(!classifier.escalation);
+        let always = row.mode(SafetyRung::Full).unwrap();
+        assert_eq!(always.cli, ["--always-approve"]);
+        assert!(always.escalation);
     }
 
     #[test]
