@@ -388,7 +388,7 @@ alc --no-share claude        # opt one launch out
 
 ## 權限模式
 
-這十三個 agent 對「權限模式是什麼」、「那些模式叫什麼名字」、「啟動之後還能不能
+這十四個 agent 對「權限模式是什麼」、「那些模式叫什麼名字」、「啟動之後還能不能
 改」，看法都不一樣。頁面畫出來的，是眼前這個 agent 真正做得到的事：可以直接
 指定模式的給下拉選單；只能循環切換的，顯示目前模式的小標籤加一顆「循環」按鈕
 （點一下標籤會展開循環的順序）；啟動後就不能改、或根本沒有這個概念的 agent，
@@ -411,6 +411,13 @@ alc --no-share claude        # opt one launch out
 | aider | — | 不支援：Aider 沒有可供 alc 明確對應的權限模式 |
 | gemini | `--approval-mode plan\|default\|auto_edit\|yolo` | 只能重新啟動 |
 | crush | `--normal`（ask）、`-y`／`--yolo`（auto）、`--sysadmin`（full） | 只能重新啟動 |
+| openhands | 預設（ask）、`--llm-approve`（auto）、`--always-approve`／`--yolo`（full） | 只能重新啟動 |
+
+[OpenHands CLI](./agents.md#openhands-cli) 預設每次執行動作前都會詢問。由於沒有旗標
+能強制啟用這個模式，`--permission ask` 不會加入任何旗標。`--llm-approve` 只會在
+模型將動作判定為高風險時詢問。`--always-approve`、`--yolo` 和 `--headless`
+會核准所有動作，`--headless` 需要搭配 `-t` 或 `-f`。若你自行指定上述四個旗標中的任一個，
+alc 不會再加入權限旗標，網頁也不會標示目前的模式。變更模式必須重新啟動。遠端操作尚未實測。
 
 以互動模式執行 [Crush](./agents.md#crush) 時，只有明確指定 `--permission`，alc 才會加入
 旗標。若你已指定模式，alc 會保留原本的旗標。[Crush 1.1.0](https://github.com/charmbracelet/crush/blob/v1.1.0/internal/cmd/root.go)
@@ -664,7 +671,7 @@ alc 有五個層級，越後面越鬆：`plan`（只讀、只規劃，什麼都�
 沒有指定 `--permission` 的共享 session，在那六個 alc 拿真正的程式驗證過旗標的
 agent 上 —— Claude Code、Codex、OpenCode、Kilo CLI，以及 agy 和 Kimi Code CLI（這兩個
 自己的預設就會先問，所以 alc 不替它們加旗標）—— 會從 **ask** 開始，所以在手機上打開的
-連結，看到的不會是一個自行其是的 agent。Pi、Copilot CLI、Goose、Qwen Code、Aider、Gemini CLI 與 Crush 則完全照
+連結，看到的不會是一個自行其是的 agent。Pi、Copilot CLI、Goose、Qwen Code、Aider、Gemini CLI、Crush 與 OpenHands CLI 則完全照
 它們自己的預設啟動：
 把一個沒驗證過的旗標名稱猜進 argv，換來的不是更緊的 session，而是一個根本起不來的
 session。你還是可以用 `--permission` 指名層級，alc 就會照文件把旗標傳過去 —— Pi 與 Aider
@@ -675,7 +682,7 @@ session。你還是可以用 `--permission` 指名層級，alc 就會照文件�
 確認的期限和上限適用的範圍，請見[權限模式](#權限模式)。
 
 alc 為每個 agent 都記下：旗標有沒有拿真正的 `--help` 驗證過、模式到底能不能在
-session 中途改（Kimi、agy、Kilo、Gemini CLI 與 Crush 只能重啟換；Pi 與 Aider 沒有對應的權限模式，也沒有沙箱），以及目前的
+session 中途改（Kimi、agy、Kilo、Gemini CLI、Crush 與 OpenHands CLI 只能重啟換；Pi 與 Aider 沒有對應的權限模式，也沒有沙箱），以及目前的
 模式是啟動時設定的、從畫面上讀回來的，還是只是假設的。頁面會把 agent 自己的說法
 擺在 alc 的層級旁邊（`auto-edit · Accept edits`）。一個被共享的 `alc --codex claude`，
 跑的是和沒被共享的那一個同一個背景橋接。

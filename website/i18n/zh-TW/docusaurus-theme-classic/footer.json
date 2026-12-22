@@ -91,6 +91,10 @@
     "message": "Crush",
     "description": "The label of footer link with label=Crush linking to https://github.com/charmbracelet/crush"
   },
+  "link.item.label.OpenHands CLI": {
+    "message": "OpenHands CLI",
+    "description": "The label of footer link with label=OpenHands CLI linking to https://github.com/OpenHands/OpenHands-CLI"
+  },
   "copyright": {
     "message": "採用 MIT 授權 · treeleaves30760",
     "description": "The footer copyright"

@@ -232,6 +232,8 @@ enum Command {
     Gemini(Passthrough),
     /// Launch Crush.
     Crush(Passthrough),
+    /// Launch OpenHands CLI.
+    Openhands(Passthrough),
     /// Serve an agent as an MCP tool other agents can call, over stdio.
     Mcp(McpArgs),
 }
@@ -302,7 +304,7 @@ struct ClaudeArgs {
 
 #[derive(Debug, Args)]
 struct ShareArgs {
-    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, or crush.
+    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, or openhands.
     agent: Agent,
 
     /// Arguments passed unchanged to the coding agent.
@@ -622,7 +624,7 @@ enum ConfigCommand {
     },
     /// Change an agent's default provider profile.
     SetDefault {
-        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, or crush.
+        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, or openhands.
         agent: Agent,
         /// Provider profile name.
         provider: String,
@@ -723,7 +725,7 @@ struct KeyArgs {
 }
 
 pub fn run() -> Result<u8> {
-    let cli = Cli::parse_from(short_no_tui(std::env::args_os().collect()));
+    let cli = Cli::parse_from(normalize_short_flags(std::env::args_os().collect()));
     // Decided on what clap parsed, not on dispatch's scan of the raw words:
     // a front whose installed copy is damaged runs only these two.
     crate::runtime::refuse_while_damaged(matches!(
@@ -1013,6 +1015,14 @@ pub fn run() -> Result<u8> {
             cli.dry_run,
             sharing,
         ),
+        Command::Openhands(args) => run_agent(
+            &store,
+            Agent::Openhands,
+            requested_provider.as_deref(),
+            args.args,
+            cli.dry_run,
+            sharing,
+        ),
     }
 }
 
@@ -1027,24 +1037,53 @@ const VALUED_GLOBALS: [&str; 6] = [
     "--config-dir",
 ];
 
-/// Spells `-nt` as `--no-tui` for `alc usage` and `alc tps`. Clap has no
-/// two-letter short flags, and anywhere else `-nt` may be an agent's own
-/// argument, so only those two subcommands get it, and only before `--`.
-fn short_no_tui(mut args: Vec<OsString>) -> Vec<OsString> {
+/// Resolve short flags whose meaning depends on the command. Anything
+/// after an explicit `--` already belongs to the agent.
+fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
     let mut index = 1;
+    let mut share = false;
     let command = loop {
         let Some(arg) = args.get(index).and_then(|arg| arg.to_str()) else {
             return args;
         };
-        if VALUED_GLOBALS.contains(&arg) {
+        if arg == "--" {
+            return args;
+        } else if VALUED_GLOBALS.contains(&arg) {
             index += 2;
+        } else if arg == "share" && !share {
+            share = true;
+            index += 1;
         } else if arg.starts_with('-') {
             index += 1;
         } else {
             break arg;
         }
     };
-    if !matches!(command, "usage" | "tps") {
+    // Clap would take OpenHands' -t for alc's global --mux shortcut.
+    if command == "openhands" {
+        if let Some(offset) = args[index + 1..]
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .position(|arg| arg.as_encoded_bytes().starts_with(b"-t"))
+        {
+            let at = index + 1 + offset;
+            // Once a passthrough argument has appeared, clap preserves
+            // even a literal `--`. Only insert one while it still parses
+            // global flags (e.g. `alc openhands --openai -t task`).
+            if offset == 0
+                || Cli::try_parse_from(&args[..at]).is_ok_and(|cli| match cli.command {
+                    Command::Openhands(opts) => opts.args.is_empty(),
+                    Command::Share(opts) => opts.args.is_empty(),
+                    _ => false,
+                })
+            {
+                args.insert(at, "--".into());
+            }
+        }
+        return args;
+    }
+    // Clap has no two-letter short flags.
+    if share || !matches!(command, "usage" | "tps") {
         return args;
     }
     for arg in &mut args[index + 1..] {
@@ -1150,6 +1189,11 @@ fn reject_swallowed_flags(args: &[OsString], agent: Agent, escaped: bool) -> Res
             continue;
         };
         let name = text.split('=').next().unwrap_or(text);
+        // After `openhands`, -t supplies task text. The mux shortcut
+        // belongs before the agent name.
+        if agent == Agent::Openhands && name == "-t" {
+            continue;
+        }
         if ALC_OWNED_FLAGS.contains(&name) {
             bail!(
                 "`{name}` is alc's own flag but it came after the agent's arguments, \
@@ -2120,6 +2164,34 @@ mod tests {
     use super::*;
     use crate::config::ContextChoice;
 
+    #[test]
+    fn openhands_task_shortcut_belongs_to_the_agent_after_its_name() {
+        for (args, mux, expected) in [
+            ("alc openhands -t acp", false, "-t acp"),
+            ("alc -t openhands -t acp", true, "-t acp"),
+            ("alc share openhands -t acp", false, "-t acp"),
+            ("alc openhands --openai -t acp", false, "-t acp"),
+            (
+                "alc openhands --headless -t acp",
+                false,
+                "--headless -t acp",
+            ),
+            ("alc openhands -- -t acp", false, "-t acp"),
+        ] {
+            let args = args.split_whitespace().map(OsString::from).collect();
+            let cli = Cli::try_parse_from(normalize_short_flags(args)).unwrap();
+            assert_eq!(cli.mux, mux);
+            let task = match cli.command {
+                Command::Openhands(args) => args.args,
+                Command::Share(args) => args.args,
+                _ => unreachable!(),
+            };
+            assert_eq!(task, expected.split_whitespace().collect::<Vec<_>>());
+            reject_swallowed_flags(&task, Agent::Openhands, false).unwrap();
+            assert!(reject_swallowed_flags(&task, Agent::Crush, false).is_err());
+        }
+    }
+
     /// `--with-agy` hands Claude Code alc's canonical path, which on Windows
     /// is verbatim; `cmd` cannot start a program by that name, so the config
     /// spells it the way the apiKeyHelper does.
@@ -2414,7 +2486,7 @@ mod tests {
     #[test]
     fn dash_nt_means_no_tui_only_for_usage_and_tps() {
         let rewrite = |args: &[&str]| -> Vec<String> {
-            short_no_tui(args.iter().map(OsString::from).collect())
+            normalize_short_flags(args.iter().map(OsString::from).collect())
                 .into_iter()
                 .map(|arg| arg.into_string().unwrap())
                 .collect()
@@ -2446,7 +2518,7 @@ mod tests {
             ["alc", "usage", "--", "-nt"]
         );
 
-        let cli = Cli::try_parse_from(short_no_tui(
+        let cli = Cli::try_parse_from(normalize_short_flags(
             ["alc", "usage", "-nt"].map(OsString::from).to_vec(),
         ))
         .unwrap();

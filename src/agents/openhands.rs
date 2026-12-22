@@ -1,0 +1,359 @@
+use std::ffi::OsString;
+
+use anyhow::{Context, Result, bail, ensure};
+
+use crate::config::{ApiWire, AuthStyle, Provider, Store};
+use crate::launch::{
+    BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, bridge_plan, key_or_error,
+    openai_style_base_url,
+};
+
+pub(crate) const OVERRIDE: &str = "--override-with-envs";
+
+pub(crate) fn build(
+    spec: &mut LaunchSpec,
+    store: &Store,
+    profile_name: &str,
+    provider: &Provider,
+    passthrough: &[OsString],
+    overrides: &LaunchOverrides,
+) -> Result<()> {
+    if let Some(command @ ("acp" | "serve" | "web" | "cloud")) = options(passthrough).command {
+        bail!(
+            "OpenHands CLI `{command}` would not use the alc profile, so run `openhands {command}` directly"
+        );
+    }
+    spec.args.push(OVERRIDE.into());
+    spec.args.extend_from_slice(passthrough);
+
+    let plan = bridge_plan(provider, overrides, BridgeApi::Chat)?;
+    let model = plan
+        .as_ref()
+        .map(|p| p.model.as_str())
+        .or(overrides.model.as_deref())
+        .unwrap_or(&provider.model);
+    // Each non-empty override replaces only its own saved field. Missing
+    // even one could pair the profile's key with a saved address or vice versa.
+    ensure!(
+        !model.trim().is_empty(),
+        "OpenHands CLI needs a model for provider '{profile_name}'. Set one with `alc config upsert {profile_name} --model <id>`"
+    );
+    if plan.is_some() {
+        // The session supplies all three overrides together in apply_bridge.
+        spec.bridge = plan;
+        return Ok(());
+    }
+
+    let wire = provider
+        .api_wire()
+        .with_context(|| format!("OpenHands CLI needs a base URL for provider '{profile_name}'"))?;
+    let (prefix, base) = match wire {
+        // OpenHands chooses Chat or Responses from the model name.
+        ApiWire::Chat | ApiWire::Responses => (
+            "openai",
+            openai_style_base_url(provider).context("missing OpenAI base URL")?,
+        ),
+        ApiWire::Messages => {
+            // LiteLLM appends /v1/messages itself.
+            let base = provider
+                .effective_anthropic_base_url()
+                .context("missing Anthropic base URL")?
+                .trim_end_matches('/');
+            (
+                "anthropic",
+                base.strip_suffix("/v1").unwrap_or(base).to_owned(),
+            )
+        }
+    };
+    let key = if provider.auth == AuthStyle::None {
+        "alc".to_owned()
+    } else {
+        key_or_error(
+            profile_name,
+            provider,
+            store.credentials.key_for(profile_name, provider),
+        )?
+    };
+    set_connection(spec, format!("{prefix}/{model}"), base, key)
+}
+
+pub(crate) fn apply_bridge(
+    spec: &mut LaunchSpec,
+    base_url: &str,
+    token: &str,
+    plan: &BridgePlan,
+) -> Result<()> {
+    // The Chat bridge also serves /v1/responses on this listener.
+    set_connection(
+        spec,
+        format!("openai/{}", plan.model),
+        format!("{base_url}/v1"),
+        token.to_owned(),
+    )
+}
+
+fn set_connection(spec: &mut LaunchSpec, model: String, base: String, key: String) -> Result<()> {
+    ensure!(
+        !base.trim().is_empty(),
+        "OpenHands CLI needs a non-empty base URL"
+    );
+    ensure!(
+        !key.trim().is_empty(),
+        "OpenHands CLI needs a non-empty API key"
+    );
+    spec.env.insert("LLM_MODEL".into(), model.into());
+    spec.env.insert("LLM_BASE_URL".into(), base.into());
+    spec.set_secret_env("LLM_API_KEY", key);
+    Ok(())
+}
+
+#[derive(Default)]
+struct Options<'a> {
+    command: Option<&'a str>,
+    own_permissions: bool,
+}
+
+/// OpenHands CLI 1.16.0 accepts unique long-option prefixes. Only task,
+/// file and resume consume a following word. Stop at the subcommand so
+/// its arguments cannot be mistaken for top-level options.
+fn options(args: &[OsString]) -> Options<'_> {
+    let mut options = Options::default();
+    let mut args = args.iter().peekable();
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy();
+        if !text.starts_with('-') {
+            options.command = arg.to_str();
+            break;
+        }
+        let (flag, attached) = match text.split_once('=') {
+            Some((name, _)) => (name, true),
+            None => (text.as_ref(), false),
+        };
+        let matches_long = |name: &str| flag.len() > 2 && name.starts_with(flag);
+        if matches!(flag, "-t" | "-f") || matches_long("--task") || matches_long("--file") {
+            if !attached {
+                args.next();
+            }
+        } else if matches_long("--resume") {
+            if !attached {
+                args.next_if(|next| !next.as_encoded_bytes().starts_with(b"-"));
+            }
+        } else if ["--always-approve", "--yolo", "--llm-approve", "--headless"]
+            .into_iter()
+            .any(matches_long)
+        {
+            options.own_permissions = true;
+        }
+    }
+    options
+}
+
+pub(crate) fn has_own_permissions(args: &[OsString]) -> bool {
+    options(args).own_permissions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Agent, Config, Credentials, Protocol, ProviderKind, ReasoningEffort};
+    use crate::launch;
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    fn store(root: &Path, mut provider: Provider) -> Store {
+        let mut config = Config::default();
+        provider.api_key_env = None;
+        config.providers.insert("lab".into(), provider);
+        Store {
+            dir: root.join("unwritten"),
+            config,
+            credentials: Credentials::default(),
+        }
+    }
+
+    fn launch_lab(
+        store: &Store,
+        args: &[OsString],
+        overrides: &LaunchOverrides,
+    ) -> Result<LaunchSpec> {
+        launch::build(store, Agent::Openhands, Some("lab"), args, overrides)
+    }
+
+    fn assert_connection(spec: &LaunchSpec, model: &str, base: &str, key: &str) {
+        assert_eq!(spec.env.len(), 3);
+        assert_eq!(spec.env[OsStr::new("LLM_MODEL")], model);
+        assert_eq!(spec.env[OsStr::new("LLM_BASE_URL")], base);
+        assert_eq!(spec.env[OsStr::new("LLM_API_KEY")], key);
+        assert!(spec.secret_env.contains(OsStr::new("LLM_API_KEY")));
+        assert!(spec.redacted_command().contains("LLM_API_KEY=<redacted>"));
+        if key != "alc" {
+            assert!(!spec.redacted_command().contains(key));
+            assert!(
+                !spec
+                    .args
+                    .iter()
+                    .any(|arg| arg.to_string_lossy().contains(key))
+            );
+        }
+        assert!(spec.env_remove.is_empty());
+        assert!(spec.file_setup.is_empty());
+        assert_eq!(spec.args[0], "--override-with-envs");
+    }
+
+    #[test]
+    fn all_wires_override_the_entire_connection_and_preserve_the_task() {
+        let root = tempfile::tempdir().unwrap();
+        let key = "sk-openhands-secret";
+        let args = ["--resume", "abc", "-t", "acp"].map(OsString::from);
+        for (protocol, model, expected, base) in [
+            (
+                Protocol::OpenaiChat,
+                "vendor/some-model",
+                "openai/vendor/some-model",
+                "https://lab.example/v1",
+            ),
+            (
+                Protocol::OpenaiResponses,
+                "GPT-5.2",
+                "openai/GPT-5.2",
+                "https://lab.example/v1",
+            ),
+            (
+                Protocol::Dual,
+                "lab-model",
+                "openai/lab-model",
+                "https://lab.example/v1",
+            ),
+            (
+                Protocol::AnthropicMessages,
+                "gpt-5-lab",
+                "anthropic/gpt-5-lab",
+                "https://lab.example/messages",
+            ),
+        ] {
+            let mut provider = Provider::for_kind(ProviderKind::Custom);
+            provider.model = model.into();
+            provider.protocol = protocol;
+            provider.auth = AuthStyle::Bearer;
+            provider.base_url = Some("https://lab.example/v1/".into());
+            provider.anthropic_base_url = Some("https://lab.example/messages/v1/".into());
+            let mut store = store(root.path(), provider);
+            store.credentials.api_keys.insert("lab".into(), key.into());
+            let spec = launch_lab(&store, &args, &LaunchOverrides::default()).unwrap();
+            assert_connection(&spec, expected, base, key);
+            assert_eq!(spec.args[1..], args);
+            assert!(!store.dir.exists());
+        }
+    }
+
+    #[test]
+    fn keyless_profiles_replace_saved_keys_and_local_servers_get_an_openai_base() {
+        let root = tempfile::tempdir().unwrap();
+        let mut local = Provider::for_kind(ProviderKind::Ollama);
+        local.base_url = Some("http://127.0.0.1:9/".into());
+        let mut store = store(root.path(), local);
+        let overrides = LaunchOverrides {
+            model: Some("o3".into()),
+            ..LaunchOverrides::default()
+        };
+        for key in ["alc", "sk-supplied-for-local"] {
+            if key != "alc" {
+                store.credentials.api_keys.insert("lab".into(), key.into());
+            }
+            let spec = launch_lab(&store, &[], &overrides).unwrap();
+            assert_connection(&spec, "openai/o3", "http://127.0.0.1:9/v1", key);
+        }
+        assert_eq!("openhands".parse::<Agent>().unwrap(), Agent::Openhands);
+        assert_eq!(Agent::Openhands.default_provider(), "openrouter");
+        assert_eq!(
+            launch::agent_binary_override_name(Agent::Openhands),
+            "ALC_OPENHANDS_BIN"
+        );
+    }
+
+    #[test]
+    fn partial_connections_are_refused_before_launch() {
+        let root = tempfile::tempdir().unwrap();
+        let mut provider = Provider::for_kind(ProviderKind::Openai);
+        provider.model = "  ".into();
+        let mut store = store(root.path(), provider);
+        let err = launch_lab(&store, &[], &LaunchOverrides::default()).unwrap_err();
+        assert!(err.to_string().contains("needs a model"));
+        let overrides = LaunchOverrides {
+            model: Some("lab-model".into()),
+            ..LaunchOverrides::default()
+        };
+        let err = launch_lab(&store, &[], &overrides).unwrap_err();
+        assert!(err.to_string().contains("no API key"));
+        store
+            .credentials
+            .api_keys
+            .insert("lab".into(), "sk-lab".into());
+        for url in [None, Some("/".into())] {
+            store.config.providers.get_mut("lab").unwrap().base_url = url;
+            let err = launch_lab(&store, &[], &overrides).unwrap_err();
+            assert!(err.to_string().contains("base URL"), "{err}");
+        }
+    }
+
+    #[test]
+    fn codex_supplies_the_chat_bridge_and_its_secret_without_a_file() {
+        let root = tempfile::tempdir().unwrap();
+        let mut provider = Provider::for_kind(ProviderKind::Codex);
+        provider.codex_home = Some(root.path().to_string_lossy().into_owned());
+        let store = store(root.path(), provider);
+        let overrides = LaunchOverrides {
+            model: Some("gpt-6.3-astra".into()),
+            reasoning_effort: Some(ReasoningEffort::Medium),
+            ..LaunchOverrides::default()
+        };
+        let empty = LaunchOverrides {
+            model: Some(String::new()),
+            ..overrides.clone()
+        };
+        let err = launch_lab(&store, &[], &empty).unwrap_err();
+        assert!(err.to_string().contains("needs a model"));
+        let mut spec = launch_lab(&store, &[], &overrides).unwrap();
+        let plan = spec.bridge.clone().unwrap();
+        assert_eq!(plan.api, BridgeApi::Chat);
+        assert!(spec.env.is_empty());
+        crate::agents::apply_bridge(&mut spec, "http://127.0.0.1:9", "session-secret", &plan)
+            .unwrap();
+        assert_connection(
+            &spec,
+            "openai/gpt-6.3-astra",
+            "http://127.0.0.1:9/v1",
+            "session-secret",
+        );
+        assert_eq!(spec.args, ["--override-with-envs"]);
+        assert!(!store.dir.exists());
+    }
+
+    #[test]
+    fn the_first_positional_word_follows_task_file_and_optional_resume_values() {
+        for args in [
+            &["-t", "acp", "serve"][..],
+            &["--ta=acp", "serve"],
+            &["--task", "cloud", "serve"],
+            &["-f", "web", "serve"],
+            &["--fi", "cloud", "serve"],
+            &["--file=acp", "serve"],
+            &["--resume", "cloud", "serve"],
+            &["--res", "--last", "serve"],
+            &["--r=abc", "serve"],
+            &["--vers", "serve"],
+        ] {
+            let args = args.iter().map(OsString::from).collect::<Vec<_>>();
+            assert_eq!(options(&args).command, Some("serve"), "{args:?}");
+        }
+        for args in [
+            &["-t", "acp"][..],
+            &["--resume", "cloud"],
+            &["--re"],
+            &["--file", "serve"],
+        ] {
+            let args = args.iter().map(OsString::from).collect::<Vec<_>>();
+            assert!(options(&args).command.is_none(), "{args:?}");
+        }
+    }
+}

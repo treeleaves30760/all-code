@@ -1,7 +1,7 @@
 # all-code (`alc`)
 
 **Run Claude Code on the Codex/ChatGPT subscription you already pay for** — and
-use the same login for eleven other coding agents, including Crush. Choose
+use the same login for twelve other coding agents, including Crush and OpenHands CLI. Choose
 a provider per agent. Mirror a session to a browser and drive it from your
 phone, and see what every login has left and what every request cost.
 
@@ -50,14 +50,14 @@ and if a session is killed before it can, the next `alc` command does it.
 ```sh
 alc --codex claude --model gpt-6-luna --effort low   # this run only
 alc --codex claude --context max                     # up to 872K; spends plan limits faster
-alc --codex opencode                                 # or pi, copilot, goose, qwen, kimi, kilo, aider, crush
+alc --codex opencode                                 # or pi, copilot, goose, qwen, kimi, kilo, aider, crush, openhands
 alc codex                                            # Codex CLI itself, on its own login
 ```
 
-One `codex login` works with twelve of the thirteen agents. Gemini CLI uses
+One `codex login` works with thirteen of the fourteen agents. Gemini CLI uses
 Google's API. Claude Code and the Antigravity CLI offer a Codex model picker.
-OpenCode, Pi, Copilot CLI, Goose, Qwen Code, Kimi Code CLI, Kilo CLI, Aider
-and Crush get one Codex model at launch.
+OpenCode, Pi, Copilot CLI, Goose, Qwen Code, Kimi Code CLI, Kilo CLI, Aider,
+Crush and OpenHands CLI get one Codex model at launch.
 
 alc supports Codex CLI **0.177.3 or newer** and follows Codex forward as it adds
 models, rather than keeping older releases working: `codex update` upgrades it.
@@ -79,6 +79,7 @@ alc claude                 # each agent on its configured default
 alc --openrouter codex
 alc --deepseek pi
 alc --openai crush run "Summarise this project"
+alc --openai openhands -t "Explain the test suite"
 alc --ollama claude
 alc -p local-vllm opencode
 ```
@@ -110,6 +111,11 @@ address.
 uses Chat Completions, Responses or Anthropic Messages. alc keeps the key in
 `ALC_CRUSH_API_KEY` and resets both model choices at launch. Run
 `alc --dry-run crush` to check for conflicting project settings and plugins.
+
+[OpenHands CLI](https://treeleaves30760.github.io/all-code/agents#openhands-cli)
+(`alc openhands`) gets the profile's model, address and key in memory.
+Your saved settings stay in place. For OpenAI-compatible profiles, OpenHands
+chooses Chat Completions or Responses from the model name.
 
 → [Providers](https://treeleaves30760.github.io/all-code/providers) ·
 [Agents](https://treeleaves30760.github.io/all-code/agents) ·

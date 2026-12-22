@@ -17,6 +17,13 @@ release commits.
   measured with Crush 1.1.0. Windows and the end-to-end Codex bridge path
   were not tested. Direct `--metrics` and native `alc usage` history are
   unavailable for Crush yet.
+- `alc openhands` launches OpenHands CLI with the profile's model, base URL
+  and key in the child environment. The overrides apply in memory. OpenHands
+  chooses Chat Completions or Responses by model name for OpenAI-compatible
+  connections. Anthropic Messages and the Codex bridge are also supported.
+  alc refuses `acp`, `serve`, `web` and `cloud` because they bypass the profile.
+  Use `ALC_OPENHANDS_BIN` to select the executable. Direct `--metrics` and
+  native `alc usage` history are unavailable. [#53](https://github.com/treeleaves30760/all-code/issues/53)
 
 ## [3.12.0] - 2026-12-22
 

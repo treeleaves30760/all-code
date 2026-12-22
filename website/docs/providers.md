@@ -2,7 +2,7 @@
 id: providers
 title: Provider compatibility
 sidebar_position: 5
-description: Which LLM providers work with each of the thirteen coding agents, the sixteen built-in provider-kind presets and their default URLs, key envs and models.
+description: Which LLM providers work with each of the fourteen coding agents, the sixteen built-in provider-kind presets and their default URLs, key envs and models.
 keywords:
   - anthropic messages api
   - openai responses api
@@ -13,7 +13,7 @@ keywords:
 
 # Provider compatibility
 
-The thirteen agents do not all speak the same model protocol, so alc checks the
+The fourteen agents do not all speak the same model protocol, so alc checks the
 pair before launch instead of sending a request that cannot work.
 
 | Agent | Accepts | Protocol |
@@ -30,6 +30,7 @@ pair before launch instead of sending a request that cannot work.
 | Aider | OpenAI- or Anthropic-compatible | `openai-chat`, `anthropic-messages` |
 | Gemini CLI | The Gemini API on Google's own address | a `google` profile only |
 | [Crush](./agents.md#crush) | Chat Completions, Responses or Anthropic Messages | `openai-chat`, `openai-responses`, `anthropic-messages`, `dual` |
+| [OpenHands CLI](./agents.md#openhands-cli) | Chat Completions, Responses or Anthropic Messages. OpenHands chooses between the two OpenAI APIs by model name. | `openai-chat`, `openai-responses`, `anthropic-messages`, `dual` |
 | Antigravity CLI | Its own Google login; the Codex login or any API through alc's bridge | `antigravity-native` |
 
 Whatever an agent accepts natively, it also runs on one `codex login` through
@@ -343,14 +344,13 @@ fallback's profile, provider and model — the account that actually paid for it
 — and its row in `usage.jsonl` names the launched profile as `failover_from`.
 The refused request is a failed row under the launched profile.
 
-**Where it works.** Every session that runs through alc's bridge: Claude Code
-on a `codex` profile (through the background bridge) or on a profile with no
-Anthropic endpoint; OpenCode, Pi, Kimi, Copilot, Goose and Qwen on a `codex`
-profile; Codex CLI on a profile with no Responses API; agy on a `codex` or API
-profile. An agent that talks to its provider natively — Claude Code on
-`anthropic` or any Anthropic-compatible endpoint, Codex CLI on `codex`,
-OpenCode on an API profile — has no bridge in between, and the profile's
-`fallback` list is not used for it.
+**Where it works.** alc applies `fallback` to sessions that use its bridge.
+This includes Claude Code, OpenCode, Pi, Kimi, Copilot, Goose, Qwen, Kilo,
+Aider, Crush, OpenHands CLI and agy on a `codex` profile. It also includes
+Claude Code on a profile without an Anthropic endpoint, Codex CLI on a profile
+without a Responses API and agy on an API profile. Direct connections skip
+alc's `fallback` list. OpenHands can still use fallback models saved in
+[its own settings](./agents.md#openhands-cli).
 
 **Keys.** A fallback's key is read the way that profile's key is always read,
 but by the process running the bridge: your shell for an ordinary launch, the

@@ -7,8 +7,8 @@
 //! detached `alc bridge serve` per configuration directory: loopback only, a
 //! port chosen once and kept, a token on every model request, started on
 //! demand by a launch or by the `apiKeyHelper` inside any session, and gone
-//! after an hour with nothing to do. The other seven agents have no background
-//! mode and keep their in-process adapter.
+//! after an hour with nothing to do. Other agents using an alc adapter
+//! on a Codex profile keep it in the session process.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;

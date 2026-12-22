@@ -2940,8 +2940,20 @@ fn doctor_lists_every_agent() {
     let assert = alc(&temp).args(["doctor"]).assert();
     let output = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
     for agent in [
-        "claude", "codex", "opencode", "pi", "copilot", "goose", "qwen", "kimi", "agy", "kilo",
-        "aider", "gemini", "crush",
+        "claude",
+        "codex",
+        "opencode",
+        "pi",
+        "copilot",
+        "goose",
+        "qwen",
+        "kimi",
+        "agy",
+        "kilo",
+        "aider",
+        "gemini",
+        "crush",
+        "openhands",
     ] {
         assert!(output.contains(agent), "{agent} missing from doctor output");
     }
@@ -5523,4 +5535,215 @@ printf '%s' "$CRUSH_GLOBAL_DATA"
     assert_eq!(launch(), dir);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), first);
     assert_eq!(std::fs::read_to_string(&projects).unwrap(), "keep me");
+}
+
+fn openhands_cli(temp: &tempfile::TempDir) -> Command {
+    let mut cmd = alc(temp);
+    cmd.current_dir(temp.path())
+        .env("HOME", temp.path())
+        .env("USERPROFILE", temp.path())
+        .env("OPENHANDS_PERSISTENCE_DIR", temp.path().join("saved"))
+        .env("OPENAI_API_KEY", "sk-openhands-cli-secret")
+        .env("LLM_API_KEY", "stale-key")
+        .env("LLM_BASE_URL", "https://wrong.example")
+        .env("LLM_MODEL", "stale-model")
+        .env_remove("ALC_OPENHANDS_BIN");
+    cmd
+}
+
+fn openhands_preview(temp: &tempfile::TempDir) -> Command {
+    let mut cmd = openhands_cli(temp);
+    cmd.args(["--openai", "--dry-run", "openhands"]);
+    cmd
+}
+
+#[test]
+fn openhands_dry_run_replaces_all_three_fields_and_redacts_the_key() {
+    let temp = tempfile::tempdir().unwrap();
+    for (protocol, model, base) in [
+        ("openai-chat", "openai/vendor/lab", "https://lab.example/v1"),
+        (
+            "openai-responses",
+            "openai/vendor/lab",
+            "https://lab.example/v1",
+        ),
+        (
+            "anthropic-messages",
+            "anthropic/vendor/lab",
+            "https://lab.example",
+        ),
+    ] {
+        openhands_cli(&temp)
+            .args([
+                "config",
+                "upsert",
+                "lab",
+                "--kind",
+                "custom",
+                "--protocol",
+                protocol,
+                "--base-url",
+                "https://lab.example/v1/",
+                "--model",
+                "vendor/lab",
+                "--api-key-env",
+                "OPENAI_API_KEY",
+            ])
+            .assert()
+            .success();
+        openhands_cli(&temp)
+            .args(["-p", "lab", "--dry-run", "openhands", "-t", "acp"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("agent: openhands"))
+            .stdout(predicate::str::contains("LLM_API_KEY=<redacted>"))
+            .stdout(predicate::str::contains(format!("LLM_MODEL={model} ")))
+            .stdout(predicate::str::contains(format!("LLM_BASE_URL={base} ")))
+            .stdout(predicate::str::contains(
+                "openhands --override-with-envs -t acp",
+            ))
+            .stdout(predicate::str::contains("sk-openhands-cli-secret").not())
+            .stdout(predicate::str::contains("wrong.example").not())
+            .stdout(predicate::str::contains("stale-").not());
+    }
+    openhands_cli(&temp)
+        .args(["--codex", "--dry-run", "openhands"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("adapter: built in (alc native)"))
+        .stdout(predicate::str::contains("openhands --override-with-envs"));
+    openhands_cli(&temp)
+        .args(["--openai", "--metrics", "--dry-run", "openhands"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "unavailable for OpenHands CLI yet",
+        ));
+    assert!(!temp.path().join("openhands").exists());
+    assert!(!temp.path().join("saved").exists());
+}
+
+#[test]
+fn openhands_refuses_only_the_subcommands_that_bypass_the_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    for (args, command) in [
+        (&["acp"][..], "acp"),
+        (&["-t", "acp", "serve"], "serve"),
+        (&["--task=cloud", "web"], "web"),
+        (&["--resume", "saved-id", "cloud"], "cloud"),
+        (&["--ta", "web", "acp"], "acp"),
+        (&["--res", "--last", "serve"], "serve"),
+        (&["--re=abc", "-f", "cloud", "web"], "web"),
+        (&["--fi=web", "cloud"], "cloud"),
+    ] {
+        openhands_preview(&temp)
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("would not use the alc profile"))
+            .stderr(predicate::str::contains(format!("openhands {command}")))
+            .stderr(predicate::str::contains("directly"));
+    }
+    for args in [
+        &["mcp", "list"][..],
+        &["view"],
+        &["login"],
+        &["logout"],
+        &["-t", "acp"],
+        &["--task=serve"],
+        &["--resume", "web"],
+        &["--last", "mcp", "cloud"],
+    ] {
+        openhands_preview(&temp)
+            .args(args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(format!(
+                "openhands --override-with-envs {}",
+                args.join(" ")
+            )));
+    }
+}
+
+#[test]
+fn openhands_shared_preview_keeps_the_override_first_and_respects_headless() {
+    let temp = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (&["-t", "acp"][..], "--llm-approve -t acp"),
+        (&["--headless", "-t", "acp"], "--headless -t acp"),
+        (&["--yolo"], "--yolo"),
+    ] {
+        openhands_cli(&temp)
+            .args([
+                "--openai",
+                "--share",
+                "--dry-run",
+                "--permission",
+                "auto",
+                "openhands",
+            ])
+            .args(args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(format!(
+                "openhands --override-with-envs {expected}"
+            )))
+            .stdout(predicate::str::contains("sk-openhands-cli-secret").not());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn openhands_stand_in_receives_the_connection_and_original_arguments_without_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    openhands_cli(&temp)
+        .args(["config", "upsert", "openai", "--model", "vendor/some-model"])
+        .assert()
+        .success();
+    let saved = temp.path().join("saved/agent_settings.json");
+    std::fs::create_dir(saved.parent().unwrap()).unwrap();
+    let original = r#"{"model":"saved-model","base_url":"https://wrong.example"}"#;
+    std::fs::write(&saved, original).unwrap();
+    let stub = temp.path().join("inspect-session");
+    std::fs::write(
+        &stub,
+        r#"#!/bin/sh
+set -eu
+test "$LLM_BASE_URL" = "https://api.openai.com/v1"
+test "$LLM_API_KEY" = "$OPENAI_API_KEY"
+test "$LLM_MODEL" = "openai/vendor/some-model"
+test "$OPENHANDS_PERSISTENCE_DIR" = "$ALC_CONFIG_DIR/saved"
+test "$#" = 6
+test "$1" = "--override-with-envs"
+test "$2" = "--resume"
+test "$3" = "saved-id"
+test "$4" = "--headless"
+test "$5" = "-t"
+test "$6" = "a task with spaces"
+echo inspected
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    openhands_cli(&temp)
+        .env("ALC_OPENHANDS_BIN", &stub)
+        .args([
+            "--no-share",
+            "--openai",
+            "openhands",
+            "--resume",
+            "saved-id",
+            "--headless",
+            "-t",
+            "a task with spaces",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("inspected"))
+        .stdout(predicate::str::contains("sk-openhands-cli-secret").not());
+    assert!(!temp.path().join("openhands").exists());
+    assert_eq!(std::fs::read_to_string(saved).unwrap(), original);
+    assert!(!temp.path().join(".openhands").exists());
 }

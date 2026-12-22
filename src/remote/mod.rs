@@ -4,11 +4,11 @@
 //!
 //! # Why a terminal, and not each agent's own protocol
 //!
-//! alc launches eight coding agents across thirteen provider kinds. Only
+//! alc launches fourteen coding agents across its provider kinds. Only
 //! some of them expose a machine-readable control channel, and the ones that
 //! do disagree about everything: transport, session identity, and what an
 //! approval even is. Half of them offer nothing usable at all. The terminal
-//! is the one substrate all eight share, so that is the floor this is built
+//! is the one substrate all of them share, so that is the floor this is built
 //! on, and a session works the same whichever agent and whichever provider
 //! it runs. Per-agent structured channels layer over it later; nothing here
 //! depends on them.

@@ -236,6 +236,7 @@ For example, to give Claude Code the same PEM file, set
 | [Aider](https://aider.chat/docs/config/options.html) | Python/LiteLLM client; supports HTTP(S) proxy variables and `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE`. |
 | [Gemini CLI](https://github.com/google-gemini/gemini-cli) | Node client; supports HTTP(S) proxy variables and `NODE_EXTRA_CA_CERTS`. `alc gemini` supports `google` profiles on Google's own address only and sets `GOOGLE_GENAI_USE_GCA`, `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_GEMINI_BASE_URL` to empty values in the child's environment so a project's `.env` cannot bring them back. Gemini sends usage statistics to Google (`play.googleapis.com`) on its own unless turned off in Gemini. |
 | [Crush](./agents.md#crush) | alc sets `CRUSH_CLIENT_SERVER=false` so the local process gets the launch environment. Check proxy and CA settings for that process. |
+| [OpenHands CLI](./agents.md#openhands-cli) | Startup also contacts GitHub. LiteLLM fetches prices from `raw.githubusercontent.com` and OpenHands runs `git clone` for public skills. When these requests were blocked, startup continued with log messages and bundled prices. |
 | [Antigravity CLI (agy)](https://antigravity.google/docs/cli/reference/) | Check the CLI's login and direct Google access. The editor's proxy and CA settings aren't a verified CLI configuration. |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | The agent-directory `httpProxy` setting supplies `HTTP_PROXY` and `HTTPS_PROXY` for Pi-managed clients. Check CA trust and loopback handling for the selected provider. |
 | [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) proxy variables override `proxyUrl`. Check sandbox CA and destination rules separately. A sandbox proxy can still filter local requests. |
@@ -310,7 +311,9 @@ independent. alc updates Pi's `models.json` under `PI_CODING_AGENT_DIR` or
 `~/.pi/agent`. When a bridged session ends, alc restores the previous defaults
 in `settings.json` if the session's provider is still the default. Kimi Code
 CLI is configured for the run through `KIMI_MODEL_*` environment variables and
-leaves `~/.kimi-code/config.toml` untouched.
+leaves `~/.kimi-code/config.toml` untouched. OpenHands CLI keeps using
+`~/.openhands` or your `OPENHANDS_PERSISTENCE_DIR`. alc changes neither
+the directory nor the saved `agent_settings.json`.
 
 ```sh
 alc --config-dir "$HOME/private/alc" config path
@@ -358,6 +361,7 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 | `ALC_CLAUDE_BIN`, `ALC_CODEX_BIN`, `ALC_OPENCODE_BIN` | Override `claude`, `codex` and `opencode` respectively. |
 | `ALC_PI_BIN`, `ALC_COPILOT_BIN`, `ALC_GOOSE_BIN` | Override `pi`, `copilot` and `goose`. |
 | `ALC_QWEN_BIN`, `ALC_KIMI_BIN`, `ALC_AGY_BIN`, `ALC_KILO_BIN`, `ALC_AIDER_BIN`, `ALC_GEMINI_BIN`, `ALC_CRUSH_BIN` | Override `qwen`, `kimi`, `agy`, `kilo`, `aider`, `gemini` and `crush`. |
+| `ALC_OPENHANDS_BIN` | Override the `openhands` executable. |
 | `ALC_NO_TUI` | If present, disables interactive doctor, usage and tps reports. |
 | `ALC_ASCII` | If present, selects ASCII for doctor and suppresses terminal QR drawing. |
 
@@ -388,6 +392,7 @@ bridge credentials unchanged.
 | `ALC_PROVIDER_API_KEY` | Provider key for direct Codex, OpenCode, Kilo and Pi profiles. Configure the profile's key source instead. |
 | `ALC_BRIDGE_API_KEY` | Per-session secret for bridged Codex CLI, OpenCode and Kilo. |
 | `ALC_CRUSH_API_KEY` | Provider key for direct Crush launches or the session secret for the Codex bridge. |
+| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | alc sets all three with `--override-with-envs` for OpenHands CLI. The child receives the profile key or bridge secret (`alc` for a keyless profile), base URL and prefixed model ID. |
 | `ALC_BRIDGE_API_KEY_<port>` | Pi's per-session secret. The suffix is the adapter's port, matching `alc-codex-<port>` in `models.json`. |
 | `ALC_CLAUDE_BRIDGE_TOKEN` | Per-session secret read by Claude Code's `apiKeyHelper` for translated API profiles. |
 

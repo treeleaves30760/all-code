@@ -3,7 +3,7 @@ id: agents
 title: Agents
 sidebar_label: Agents
 sidebar_position: 6
-description: What alc sets for each of the thirteen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
+description: What alc sets for each of the fourteen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
 keywords:
   - claude code
   - codex cli
@@ -18,6 +18,7 @@ keywords:
   - aider
   - gemini cli
   - crush
+  - openhands cli
 ---
 
 # Agents
@@ -26,10 +27,10 @@ Each agent has its own idea of how a provider is configured, so alc translates
 one provider list into whatever the agent you are launching expects. This page
 is what it sets, agent by agent.
 
-One [`codex login`](./codex-to-claude.md) works with twelve of the thirteen agents.
+One [`codex login`](./codex-to-claude.md) works with thirteen of the fourteen agents.
 [Gemini CLI](#gemini-cli) speaks only the Gemini API. Codex CLI uses the login directly.
 With `alc --codex <agent>`, Claude Code uses the [background
-bridge](./background-sessions.md) and the other ten agents use a
+bridge](./background-sessions.md) and the other eleven agents use a
 [per-session adapter](./security.md#per-session-adapter). The [Antigravity
 CLI](#antigravity-cli-agy) keeps its Google login for its own models
 alongside the [Codex models](#on-the-codex-login). Other agents can hand
@@ -389,6 +390,61 @@ passes them through unchanged. Naming a model of your own provider there
 alc profile: measured, all requests of such a run went to that provider. Direct
 `--metrics` and native `alc usage` history are unavailable for Crush yet.
 
+## OpenHands CLI
+
+`openhands` — [OpenHands CLI](https://github.com/OpenHands/OpenHands-CLI).
+The default profile is `openrouter`. See the [install notes](./troubleshooting.md#openhands-cli)
+if startup fails with a missing `authlib` module.
+
+```sh
+alc openhands
+alc --openai openhands -t "Explain the test suite"
+alc --codex openhands --resume saved-id
+```
+
+After `openhands`, `-t` supplies task text. Put alc's `-t` (`--mux`) before
+the agent name.
+
+alc puts `--override-with-envs` first and sets three non-empty variables for
+the child, including when resuming a conversation. Each replaces just one saved
+field. Omitting the URL could send your profile's key to the saved address.
+An empty key or model would leave the saved one in use.
+
+| Variable | Value |
+| --- | --- |
+| `LLM_API_KEY` | The profile key, `alc` for a server without authentication, or the Codex bridge session secret |
+| `LLM_BASE_URL` | The OpenAI-compatible base (usually ending in `/v1`), the Anthropic base without a trailing `/v1`, or `<bridge>/v1` |
+| `LLM_MODEL` | `openai/<model>` for Chat Completions, Responses and Codex, or `anthropic/<model>` for Messages |
+
+**OpenHands chooses the OpenAI API from the model name.** alc cannot force it.
+With `openai/`, `gpt-5-codex`, `GPT-5.2` and `gpt-6.3-astra` used Responses.
+`o3`, `lab-model` and `vendor/some-model` used Chat Completions. If the endpoint
+doesn't serve the API OpenHands picks, the request fails with that endpoint's
+error. The [Codex bridge](./codex-to-claude.md) serves both. With `anthropic/`,
+even `gpt-5-lab` used `/v1/messages`.
+
+**Saved settings.** The overrides apply in memory. alc leaves `~/.openhands`
+and `OPENHANDS_PERSISTENCE_DIR` alone. OpenHands does not save the overrides
+to `agent_settings.json`. Conversation state (`base_state.json`) records the
+model and URL with the key masked. Other saved settings still apply, including
+extra headers and fallback models. By the SDK 1.21.0 source, a fallback model
+is loaded from its own saved profile, with that profile's key and URL. This
+was not tested.
+
+alc refuses `acp` (ignores the overrides), `web` (restarts without the flag),
+`serve` (a Docker server with separate settings) and `cloud` (OpenHands Cloud).
+Run those directly. `mcp`, `view`, `login` and `logout` pass through.
+
+At startup LiteLLM fetches prices from `raw.githubusercontent.com` and
+OpenHands clones public skills from GitHub. With GitHub blocked, both logged
+errors and startup continued using bundled prices. **`--headless` returned
+exit status 0 even when the model request failed.** Check the output.
+
+Measured on macOS with OpenHands CLI 1.16.0, SDK 1.21.0 and LiteLLM 1.114.2.
+Windows was not tested. The Codex bridge was not tested end to end. The
+condenser and `--llm-approve` analyser were not tested on a long conversation.
+Saving from the settings screen while overrides were active was not tested.
+
 ## Antigravity CLI (agy)
 
 `agy` — Google's Antigravity CLI · runs on its own Google login, and on the
@@ -480,6 +536,7 @@ automatically. Native Codex CLI login traffic is not bridge traffic.
 | Aider | Unavailable for direct launches yet. Codex turns under `alc --codex aider` are observed by alc's bridge automatically. |
 | Gemini CLI | Unavailable for Gemini CLI yet. |
 | Crush | Unavailable for direct launches yet. Codex turns under `alc --codex crush` are observed by alc's bridge automatically. |
+| OpenHands CLI | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex openhands`. |
 
 Native OAuth/login and explicit endpoint/helper/config/provider overrides
 outside these seams are not silently intercepted; explicit `--metrics` fails
@@ -516,3 +573,4 @@ Point any agent at a specific binary instead of resolving it from `PATH`:
 | Aider | `ALC_AIDER_BIN` |
 | Gemini CLI | `ALC_GEMINI_BIN` |
 | Crush | `ALC_CRUSH_BIN` |
+| OpenHands CLI | `ALC_OPENHANDS_BIN` |

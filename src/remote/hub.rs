@@ -481,7 +481,7 @@ impl Hub {
 
         let agent = spec.agent.parse::<Agent>()?;
         // The hub creates processes, so it refuses to create anything that
-        // is not one of the eight agents alc knows - a compromised browser
+        // is not one of the agents alc knows - a compromised browser
         // token cannot reach this socket, but defence in depth is cheap here
         // and the alternative is an arbitrary-execution primitive.
         //
@@ -669,6 +669,7 @@ fn binary_override(agent: Agent) -> &'static str {
         Agent::Aider => "ALC_AIDER_BIN",
         Agent::Gemini => "ALC_GEMINI_BIN",
         Agent::Crush => "ALC_CRUSH_BIN",
+        Agent::Openhands => "ALC_OPENHANDS_BIN",
     }
 }
 
@@ -2144,6 +2145,7 @@ mod allowlist_tests {
             assert!(accepted(r"C:\tools\aider.exe", Agent::Aider, &[]));
             assert!(accepted(r"C:\tools\gemini.exe", Agent::Gemini, &[]));
             assert!(accepted(r"C:\tools\crush.exe", Agent::Crush, &[]));
+            assert!(accepted(r"C:\tools\openhands.exe", Agent::Openhands, &[]));
         }
         #[cfg(not(windows))]
         {
@@ -2153,6 +2155,7 @@ mod allowlist_tests {
             assert!(accepted("/opt/bin/aider", Agent::Aider, &[]));
             assert!(accepted("/opt/bin/gemini", Agent::Gemini, &[]));
             assert!(accepted("/opt/bin/crush", Agent::Crush, &[]));
+            assert!(accepted("/opt/bin/openhands", Agent::Openhands, &[]));
         }
     }
 
