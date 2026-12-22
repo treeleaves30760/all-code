@@ -2,7 +2,7 @@
 id: providers
 title: Provider 相容性
 sidebar_position: 5
-description: 十二個 coding agent 各自能搭配哪些 LLM provider，以及十六種內建 provider kind 預設值的端點、金鑰環境變數與起始模型。
+description: 十三個 coding agent 各自能搭配哪些 LLM provider，以及十六種內建 provider kind 預設值的端點、金鑰環境變數與起始模型。
 keywords:
   - anthropic messages api
   - openai responses api
@@ -14,7 +14,7 @@ keywords:
 
 # Provider 相容性
 
-這十二個 agent 講的模型協定並不相同，所以 alc 會在啟動前先檢查這個組合，而不是
+這十三個 agent 講的模型協定並不相同，所以 alc 會在啟動前先檢查這個組合，而不是
 把一個注定失敗的請求送出去。
 
 | Agent | 支援端點 | 協定 |
@@ -30,6 +30,7 @@ keywords:
 | Kilo CLI | 任何 API 相容的 provider | 皆可 |
 | Aider | OpenAI 或 Anthropic 相容端點 | `openai-chat`、`anthropic-messages` |
 | Gemini CLI | Google 自己位址上的 Gemini API | 只限 `google` profile |
+| [Crush](./agents.md#crush) | Chat Completions、Responses 或 Anthropic Messages | `openai-chat`、`openai-responses`、`anthropic-messages`、`dual` |
 | Antigravity CLI | 它自己的 Google 登入；透過 alc 橋接的 Codex 登入或任何 API | `antigravity-native` |
 
 不論一個 agent 原生支援什麼，它同樣能透過 [Codex 橋接](./codex-to-claude.md)，

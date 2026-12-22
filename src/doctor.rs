@@ -656,7 +656,10 @@ fn codex_bridge(
     heading(theme, "Codex bridge");
     outln!(
         "{INDENT}{}",
-        theme.paint(Tone::Dim, "serves every agent through one `codex login`")
+        theme.paint(
+            Tone::Dim,
+            "one `codex login` serves every agent except Gemini CLI"
+        )
     );
     let catalog = ModelCatalog::load(&store.dir);
     let mut rows = Vec::new();
@@ -1753,6 +1756,7 @@ pub(crate) fn binary_for(agent: Agent) -> std::ffi::OsString {
         Agent::Kilo => "ALC_KILO_BIN",
         Agent::Aider => "ALC_AIDER_BIN",
         Agent::Gemini => "ALC_GEMINI_BIN",
+        Agent::Crush => "ALC_CRUSH_BIN",
     };
     env::var_os(override_name).unwrap_or_else(|| agent.as_str().into())
 }

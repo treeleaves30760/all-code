@@ -1,7 +1,7 @@
 # all-code (`alc`)
 
-**用你已經在付錢的 Codex／ChatGPT 訂閱跑 Claude Code** —— 另外七個 coding
-agent 也一樣，用同一個登入，或是你指給它們的任何一家 provider。任何 session
+**用你已經在付錢的 Codex／ChatGPT 訂閱跑 Claude Code**，同一次登入還能讓
+包括 Crush 在內的另外十一個 coding agent 使用。每個 agent 都能選擇自己的 provider。任何 session
 都能鏡像到網頁，從手機操作；每個登入還剩多少、每個請求花了多少，也都看得到。
 
 [![CI](https://github.com/treeleaves30760/all-code/actions/workflows/ci.yml/badge.svg)](https://github.com/treeleaves30760/all-code/actions/workflows/ci.yml)
@@ -49,13 +49,13 @@ session 來不及放回去就被砍掉，你下一次執行的 `alc` 指令也�
 ```sh
 alc --codex claude --model gpt-6-luna --effort low   # 只有這一次
 alc --codex claude --context max                     # 最大 872K；消耗方案額度較快
-alc --codex opencode                                 # 或 pi、copilot、goose、qwen、kimi、kilo、aider
+alc --codex opencode                                 # 或 pi、copilot、goose、qwen、kimi、kilo、aider、crush
 alc codex                                            # Codex CLI 本身，用它自己的登入
 ```
 
-同一次 `codex login` 就能驅動 alc 啟動的每個 agent，不用第二把金鑰。Claude
-Code 可以在 session 進行中換模型；OpenCode、Pi、Copilot CLI、Goose、Qwen Code、
-Kimi Code CLI、Kilo CLI 與 Aider 則在啟動時選定一個。
+十三個 agent 中，有十二個可以共用一次 `codex login`。Gemini CLI 使用 Google 的
+API。Claude Code 與 Antigravity CLI 有 Codex 模型選單，OpenCode、Pi、Copilot CLI、
+Goose、Qwen Code、Kimi Code CLI、Kilo CLI、Aider 與 Crush 則在啟動時取得一個 Codex 模型。
 
 alc 支援 Codex CLI **0.177.3 以上**的版本，並隨 Codex 為新模型更新而跟進，不為
 舊版保留相容；升級只要 `codex update`。已安裝的 Codex 比這個版本舊時，
@@ -75,6 +75,7 @@ alc config                 # 金鑰與各 agent 的預設值都在這裡
 alc claude                 # 每個 agent 用它設定好的預設值
 alc --openrouter codex
 alc --deepseek pi
+alc --openai crush run "整理這個專案的架構"
 alc --ollama claude
 alc -p local-vllm opencode
 ```
@@ -99,6 +100,11 @@ Google 的 Antigravity CLI 以它自己的身分執行：`alc agy` 用它自己�
 所以其他 agent 用它都會被拒絕；`alc claude --with-agy` 則讓 Claude Code 透過
 MCP 把任務交給 agy。Gemini CLI（`alc gemini`）則在指向 Google 自身位址的 `google`
 profile 上執行。
+
+[Crush](https://treeleaves30760.github.io/all-code/zh-TW/agents#crush)（`alc crush`）
+支援 Chat Completions、Responses 與 Anthropic Messages。alc 把金鑰放在
+`ALC_CRUSH_API_KEY`，每次啟動都會重設大小模型。可先用 `alc --dry-run crush`
+檢查專案設定和外掛是否衝突。
 
 → [Provider](https://treeleaves30760.github.io/all-code/zh-TW/providers) ·
 [Agent](https://treeleaves30760.github.io/all-code/zh-TW/agents) ·

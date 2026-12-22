@@ -91,6 +91,7 @@ config files and bug reports.
 | Kilo CLI | Keep `KILO_NO_DAEMON=1`, `KILO_CONFIG_CONTENT` and `ALC_BRIDGE_API_KEY` in the agent environment. A running Kilo daemon ignores this launch's environment. |
 | Aider | Check whether a `.env` in the project sets `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`: it replaces the profile's key, and the endpoint then refuses it. The endpoint itself comes from the profile whatever the project's files say; `alc --dry-run aider` shows it. |
 | Gemini CLI | `alc gemini` refuses to start if Gemini's user, workspace or system settings select or enforce a sign-in other than `gemini-api-key`. Set `security.auth.selectedType` (or `enforcedType`) to `"gemini-api-key"` or run `gemini` directly. |
+| Crush | Run `alc --dry-run crush` in the same directory with the same `-c` and `-D` flags. Check the named file for a model selection or a `providers.alc` entry. Remove the conflict or launch Crush directly. See [Crush](./agents.md#crush). |
 | Pi | Omit any `--provider` override so alc selects this session's `alc-codex-<port>`. Its `models.json` entry must reference `$ALC_BRIDGE_API_KEY_<port>` with the same port. |
 | Copilot CLI | Check whether a wrapper replaces `COPILOT_PROVIDER_API_KEY`. alc already removes inherited `COPILOT_PROVIDER_BEARER_TOKEN` and `COPILOT_PROVIDER_API_KEY_COMMAND`. |
 | Goose | Keep the launcher's `OPENAI_API_KEY`. Check for a wrapper adding an authorization header after alc clears `OPENAI_CUSTOM_HEADERS`. |
@@ -513,9 +514,9 @@ may contain it in a URL path, so redact that path before sharing logs.
 
 ## What `alc doctor` checks
 
-`alc doctor` reports the environment and credential paths, all twelve agent
+`alc doctor` reports the environment and credential paths, all thirteen agent
 binaries (with Codex's version, and a warning when it is older than the
-[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all twelve agents, the resolved
+[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all thirteen agents, the resolved
 per-agent defaults, a leftover GPT model pinned in `~/.claude/settings.json`,
 the Codex bridge's model, effort, context choice and `codex login` state, and
 the Antigravity CLI: agy's binary, the profile, the model source, a line on how

@@ -3,7 +3,7 @@ id: codex-to-claude
 title: Codex bridge
 sidebar_label: Codex bridge
 sidebar_position: 3
-description: One codex login reaches Claude Code and eight other coding agents through the bundled bridge — Claude Code and the Antigravity CLI with an in-session GPT model picker, and the others through one bridged model per session.
+description: One codex login reaches Claude Code and ten other coding agents through the bundled bridge — Claude Code and the Antigravity CLI with an in-session GPT model picker, and the others through one bridged model per session.
 keywords:
   - claude code with gpt
   - codex subscription
@@ -21,9 +21,10 @@ keywords:
 
 # Codex bridge
 
-One `codex login` serves every agent alc launches. Codex CLI uses it directly.
+One `codex login` serves twelve of the thirteen agents. Gemini CLI uses Google's
+API. Codex CLI uses the login directly.
 With `alc --codex <agent>`, Claude Code connects to a background host and the
-other seven agents each get a per-session loopback adapter. The Antigravity CLI
+other ten agents each get a per-session loopback adapter. The Antigravity CLI
 keeps its own Google login for its own models and gains the Codex models next to
 them ([On the Codex login](./agents.md#on-the-codex-login)). That Google login
 stays agy's alone; no other agent runs on it
@@ -32,15 +33,15 @@ stays agy's alone; no other agent runs on it
 ```sh
 codex login
 alc --codex claude
-alc --codex opencode      # or pi, copilot, goose, qwen, kimi
+alc --codex opencode      # or pi, copilot, goose, qwen, kimi, kilo, aider, crush
 alc --codex agy           # the Codex models in agy's own /model picker
 ```
 
 | Agent | What the bridge serves it | How it picks a model |
 | --- | --- | --- |
 | Claude Code | Anthropic Messages | `/model` picker, mid-session |
-| OpenCode, Pi, Kimi Code CLI | OpenAI Responses | one model, chosen at launch |
-| Copilot CLI, Goose, Qwen Code | OpenAI Chat Completions | one model, chosen at launch |
+| OpenCode, Kilo CLI, Pi, Kimi Code CLI | OpenAI Responses | one model, chosen at launch |
+| Copilot CLI, Goose, Qwen Code, Aider, [Crush](./agents.md#crush) | OpenAI Chat Completions | one model, chosen at launch |
 | Antigravity CLI | Its own Code Assist API, beside its Google models | `/model` picker, mid-session |
 
 Claude Code and the Antigravity CLI can switch mid-session, because they name
@@ -303,16 +304,16 @@ selectable entry. The Default row follows the alc default.
 
 ## How the other agents are wired
 
-OpenCode, Pi and Kimi Code CLI use OpenAI Responses. OpenCode's inline
-`alc-codex` provider reads `ALC_BRIDGE_API_KEY`. Pi's `models.json` has one
+OpenCode, Kilo CLI, Pi and Kimi Code CLI use OpenAI Responses. The inline
+`alc-codex` provider in OpenCode and Kilo reads `ALC_BRIDGE_API_KEY`. Pi's `models.json` has one
 `alc-codex-<port>` provider per session, each referencing its own
 `$ALC_BRIDGE_API_KEY_<port>`. Kimi reads the secret from the temporary
 `KIMI_MODEL_API_KEY` environment variable.
 
-Copilot CLI, Goose and Qwen Code use OpenAI Chat Completions. alc supplies
-the session secret in `COPILOT_PROVIDER_API_KEY` for Copilot and
-`OPENAI_API_KEY` for Goose and Qwen. See the [agent guide](./agents.md)
-for the individual settings.
+Copilot CLI, Goose, Qwen Code, Aider and Crush use OpenAI Chat Completions.
+alc supplies the session secret in `COPILOT_PROVIDER_API_KEY` for Copilot,
+`OPENAI_API_KEY` for Goose, Qwen and Aider, and `ALC_CRUSH_API_KEY` for
+[Crush](./agents.md#crush). The Crush bridge path has not been tested end to end.
 
 ## Upstream references
 

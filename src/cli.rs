@@ -230,6 +230,8 @@ enum Command {
     Aider(Passthrough),
     /// Launch Gemini CLI.
     Gemini(Passthrough),
+    /// Launch Crush.
+    Crush(Passthrough),
     /// Serve an agent as an MCP tool other agents can call, over stdio.
     Mcp(McpArgs),
 }
@@ -300,7 +302,7 @@ struct ClaudeArgs {
 
 #[derive(Debug, Args)]
 struct ShareArgs {
-    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, or gemini.
+    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, or crush.
     agent: Agent,
 
     /// Arguments passed unchanged to the coding agent.
@@ -620,7 +622,7 @@ enum ConfigCommand {
     },
     /// Change an agent's default provider profile.
     SetDefault {
-        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, or gemini.
+        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, or crush.
         agent: Agent,
         /// Provider profile name.
         provider: String,
@@ -998,6 +1000,14 @@ pub fn run() -> Result<u8> {
         Command::Gemini(args) => run_agent(
             &store,
             Agent::Gemini,
+            requested_provider.as_deref(),
+            args.args,
+            cli.dry_run,
+            sharing,
+        ),
+        Command::Crush(args) => run_agent(
+            &store,
+            Agent::Crush,
             requested_provider.as_deref(),
             args.args,
             cli.dry_run,

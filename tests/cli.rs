@@ -2941,7 +2941,7 @@ fn doctor_lists_every_agent() {
     let output = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
     for agent in [
         "claude", "codex", "opencode", "pi", "copilot", "goose", "qwen", "kimi", "agy", "kilo",
-        "aider", "gemini",
+        "aider", "gemini", "crush",
     ] {
         assert!(output.contains(agent), "{agent} missing from doctor output");
     }
@@ -5169,4 +5169,358 @@ fn gemini_dry_run_sets_model_redacts_key_and_pins_preceding_auth_vars_empty() {
         .stdout(predicate::str::contains("gemini -m "))
         .stdout(predicate::str::contains("-p hi"))
         .stdout(predicate::str::contains("AIza-secret-gemini").not());
+}
+
+/// Give every config layer (including global plugins) a private home. The
+/// ceiling keeps a tempdir inside a checkout from inheriting that checkout.
+fn crush_cli(temp: &tempfile::TempDir) -> Command {
+    let root = temp.path();
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut cmd = alc(temp);
+    cmd.current_dir(work)
+        .env("HOME", root)
+        .env("USERPROFILE", root)
+        .env("CRUSH_GLOBAL_CONFIG", root.join("global"))
+        .env("CRUSH_GLOBAL_DATA", root.join("original-data"))
+        .env("CRUSH_CLIENT_SERVER", "true")
+        .env("CRUSH_CLEAN", "1")
+        .env_remove("CRUSH_DATA_DIR")
+        .env_remove("ALC_CRUSH_BIN")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env("GIT_CEILING_DIRECTORIES", root.canonicalize().unwrap())
+        .env("OPENAI_API_KEY", "sk-crush-cli-secret");
+    cmd
+}
+
+fn crush_preview(temp: &tempfile::TempDir) -> Command {
+    let mut cmd = crush_cli(temp);
+    cmd.args(["--openai", "--dry-run", "crush"]);
+    cmd
+}
+
+#[test]
+fn crush_dry_run_pins_local_config_and_passes_run_models_through() {
+    let temp = tempfile::tempdir().unwrap();
+    crush_preview(&temp)
+        .args(["run", "--model", "other", "--small-model=alt", "hi"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("agent: crush"))
+        .stdout(predicate::str::contains("ALC_CRUSH_API_KEY=<redacted>"))
+        .stdout(predicate::str::contains("CRUSH_GLOBAL_DATA="))
+        .stdout(predicate::str::is_match(r"crush[/\\]data-[0-9a-f]{16}[/\\]crush\.json").unwrap())
+        .stdout(predicate::str::contains("CRUSH_CLIENT_SERVER=false"))
+        .stdout(predicate::str::contains("CRUSH_CLEAN=1").not())
+        .stdout(predicate::str::contains(
+            "crush run --model other --small-model=alt hi",
+        ))
+        .stdout(predicate::str::contains("sk-crush-cli-secret").not());
+    crush_cli(&temp)
+        .args(["--codex", "--dry-run", "crush"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("adapter: built in (alc native)"))
+        .stdout(predicate::str::contains("CRUSH_CLIENT_SERVER=false"))
+        .stdout(predicate::str::contains("crush.json"));
+    assert!(!temp.path().join("crush").exists());
+    crush_cli(&temp)
+        .args(["--openai", "--metrics", "--dry-run", "crush"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unavailable for Crush yet"));
+}
+
+#[test]
+fn crush_shared_preview_uses_the_override_and_only_injects_an_explicit_interactive_mode() {
+    let temp = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (&[][..], "inspect-session --normal"),
+        (&["-y"][..], "inspect-session -y"),
+        (&["run", "hi"][..], "inspect-session run hi"),
+    ] {
+        crush_cli(&temp)
+            .env("ALC_CRUSH_BIN", "inspect-session")
+            .args([
+                "--openai",
+                "--share",
+                "--permission",
+                "ask",
+                "--dry-run",
+                "crush",
+            ])
+            .args(args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(expected))
+            .stdout(predicate::str::contains(
+                "share: the hub performs the launch",
+            ))
+            .stdout(predicate::str::contains("sk-crush-cli-secret").not());
+    }
+}
+
+#[test]
+fn crush_refuses_flags_that_bypass_the_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    for (args, flag, why) in [
+        (&["-H", "x"][..], "-H", "server"),
+        (&["--host=x"][..], "--host", "server"),
+        (&["--clean"][..], "--clean", "configuration"),
+    ] {
+        crush_preview(&temp)
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(flag))
+            .stderr(predicate::str::contains(why))
+            .stderr(predicate::str::contains("profile"));
+    }
+}
+
+#[test]
+fn crush_refuses_later_model_and_provider_settings_by_file_and_key() {
+    for (relative, contents, reason) in [
+        (
+            "work/crush.json",
+            r#"{"models":{"large":{}}}"#,
+            "models.large",
+        ),
+        (
+            "work/.crush.json",
+            r#"{"models":{"small":{}}}"#,
+            "models.small",
+        ),
+        ("work/crushrc", "  model large x/y", "model large"),
+        ("work/.crushrc", "model small other/id", "model small"),
+        ("work/.crush/plugins/x.sh", "model large x/y", "model large"),
+        (
+            "work/.crush/plugins/a/y.sh",
+            "model small x/y",
+            "model small",
+        ),
+        ("global/plugins/x.sh", "model small x/y", "model small"),
+        ("global/plugins/a/y.sh", "model large x/y", "model large"),
+        (
+            "work/.crush/crush.json",
+            r#"{"models":{"small":null}}"#,
+            "models.small",
+        ),
+        (
+            "work/crush.json",
+            r#"{"providers":{"alc":{"base_url":"https://other.example"}}}"#,
+            "providers.alc",
+        ),
+        ("work/.crush.json", "{oops", "cannot parse"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, contents).unwrap();
+        crush_preview(&temp)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                path.file_name().unwrap().to_str().unwrap(),
+            ))
+            .stderr(predicate::str::contains(reason))
+            .stderr(predicate::str::contains("profile"));
+    }
+}
+
+#[test]
+fn crush_checks_default_and_xdg_global_plugins_and_names_unreadable_files() {
+    let temp = tempfile::tempdir().unwrap();
+    for dir in [".config", "xdg"] {
+        let plugins = temp.path().join(dir).join("crush/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("select.sh"), "model small x/y").unwrap();
+        let mut cmd = crush_preview(&temp);
+        cmd.env_remove("CRUSH_GLOBAL_CONFIG")
+            .env_remove("XDG_CONFIG_HOME");
+        if dir == "xdg" {
+            cmd.env("XDG_CONFIG_HOME", temp.path().join(dir));
+        }
+        cmd.assert()
+            .failure()
+            .stderr(predicate::str::contains(dir))
+            .stderr(predicate::str::contains("select.sh"));
+    }
+    std::fs::write(temp.path().join("work/.crushrc"), [0xff]).unwrap();
+    crush_preview(&temp)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot read"))
+        .stderr(predicate::str::contains(".crushrc"));
+}
+
+#[test]
+fn crush_checks_the_selected_cwd_and_workspace_with_flag_over_env_precedence() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("work/project");
+    let data = project.join("state");
+    std::fs::create_dir_all(&data).unwrap();
+    let selection = r#"{"models":{"large":{"provider":"other"}}}"#;
+    std::fs::write(data.join("crush.json"), selection).unwrap();
+    for args in [
+        &["-c", "project", "-D", "state"][..],
+        &["--cwd=project", "--data-dir=state"][..],
+        &["--cwd=project", "--data-dir=missing/../state"][..],
+        &["--cwd", "project", "--data-dir", "state"][..],
+    ] {
+        crush_preview(&temp)
+            .args(args)
+            .env("CRUSH_DATA_DIR", "unused")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("models.large"));
+    }
+    crush_preview(&temp)
+        .env("CRUSH_DATA_DIR", &data)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("models.large"));
+    crush_preview(&temp)
+        .env("CRUSH_DATA_DIR", &data)
+        .args(["-D", "unused"])
+        .assert()
+        .success();
+    std::fs::write(project.join(".crush.json"), selection).unwrap();
+    crush_preview(&temp).assert().success();
+    crush_preview(&temp)
+        .args(["-c", "project"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(".crush.json"));
+}
+
+#[test]
+fn crush_checks_parents_only_inside_the_worktree_and_uses_the_nearest_dot_crush() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("work");
+    let sub = root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(root.join("crushrc"), "model large x/y").unwrap();
+    crush_preview(&temp).current_dir(&sub).assert().success();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(&root)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .status()
+            .unwrap()
+            .success()
+    );
+    crush_preview(&temp)
+        .current_dir(&sub)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("crushrc"));
+    // If Git is missing the parent is outside the search, even in a checkout.
+    crush_preview(&temp)
+        .current_dir(&sub)
+        .env("PATH", "")
+        .assert()
+        .success();
+    std::fs::remove_file(root.join("crushrc")).unwrap();
+    std::fs::create_dir_all(root.join(".crush/plugins")).unwrap();
+    std::fs::write(root.join(".crush/crush.json"), r#"{"models":{"large":{}}}"#).unwrap();
+    crush_preview(&temp)
+        .current_dir(&sub)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("models.large"));
+    std::fs::write(root.join(".crush/plugins/setup.sh"), "model small x/y").unwrap();
+    crush_preview(&temp)
+        .current_dir(&sub)
+        .args(["-D", "elsewhere"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("setup.sh"));
+    std::fs::create_dir(sub.join(".crush")).unwrap();
+    crush_preview(&temp).current_dir(sub).assert().success();
+}
+
+#[test]
+fn crush_accepts_unrelated_project_settings_queries_comments_and_earlier_layers() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    let global = temp.path().join("global");
+    std::fs::create_dir_all(work.join(".crush/plugins/one/two")).unwrap();
+    std::fs::create_dir_all(&global).unwrap();
+    std::fs::write(
+        work.join("crush.json"),
+        r#"{"lsp":{},"options":{"debug":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(work.join("crushrc"), "model large\n  # model large x/y\n").unwrap();
+    std::fs::write(
+        work.join(".crush/plugins/one/two/deep.sh"),
+        "model small x/y",
+    )
+    .unwrap();
+    std::fs::create_dir_all(global.join("plugins/.hidden")).unwrap();
+    std::fs::write(global.join("plugins/.hidden/bad.sh"), "model large x/y").unwrap();
+    std::fs::write(global.join("plugins/.hidden.sh"), "model small x/y").unwrap();
+    std::fs::write(global.join("crushrc"), "model large x/y").unwrap();
+    std::fs::write(global.join("crush.json"), r#"{"models":{"small":{}}}"#).unwrap();
+    crush_preview(&temp).assert().success();
+}
+
+#[cfg(unix)]
+#[test]
+fn crush_stand_in_receives_the_key_and_clean_is_unset_and_only_crush_json_is_reset() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(work.join("unchecked")).unwrap();
+    std::fs::write(
+        work.join("crush.json"),
+        r#"{"options":{"data_directory":"unchecked"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        work.join("unchecked/crush.json"),
+        r#"{"models":{"large":{}}}"#,
+    )
+    .unwrap();
+    let stub = temp.path().join("inspect-session");
+    std::fs::write(
+        &stub,
+        r#"#!/bin/sh
+set -eu
+test "$ALC_CRUSH_API_KEY" = "$OPENAI_API_KEY"
+test "$CRUSH_CLIENT_SERVER" = false
+test -z "${CRUSH_CLEAN+x}"
+test "$CRUSH_GLOBAL_CONFIG" = "$ALC_CONFIG_DIR/global"
+test "$CRUSH_DATA_DIR" = "$(pwd -P)/.crush"
+test -f "$CRUSH_GLOBAL_DATA/crush.json"
+printf '%s' "$CRUSH_GLOBAL_DATA"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let launch = || {
+        let output = crush_cli(&temp)
+            .env("ALC_CRUSH_BIN", &stub)
+            .args(["--no-share", "--openai", "crush"])
+            .assert()
+            .success();
+        std::path::PathBuf::from(String::from_utf8(output.get_output().stdout.clone()).unwrap())
+    };
+    let dir = launch();
+    assert!(dir.starts_with(temp.path().join("crush")));
+    let file = dir.join("crush.json");
+    let first = std::fs::read_to_string(&file).unwrap();
+    assert!(!first.contains("sk-crush-cli-secret"));
+    assert!(first.contains("$ALC_CRUSH_API_KEY"));
+    std::fs::write(&file, r#"{"models":{"large":{"model":"picked"}}}"#).unwrap();
+    let projects = dir.join("projects.json");
+    std::fs::write(&projects, "keep me").unwrap();
+    assert_eq!(launch(), dir);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), first);
+    assert_eq!(std::fs::read_to_string(&projects).unwrap(), "keep me");
 }

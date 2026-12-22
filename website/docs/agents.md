@@ -3,7 +3,7 @@ id: agents
 title: Agents
 sidebar_label: Agents
 sidebar_position: 6
-description: What alc sets for each of the twelve coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
+description: What alc sets for each of the thirteen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
 keywords:
   - claude code
   - codex cli
@@ -14,6 +14,10 @@ keywords:
   - qwen code
   - kimi code cli
   - antigravity cli
+  - kilo cli
+  - aider
+  - gemini cli
+  - crush
 ---
 
 # Agents
@@ -22,10 +26,10 @@ Each agent has its own idea of how a provider is configured, so alc translates
 one provider list into whatever the agent you are launching expects. This page
 is what it sets, agent by agent.
 
-One [`codex login`](./codex-to-claude.md) works with eleven of the twelve agents: all but
-[Gemini CLI](#gemini-cli), which speaks only the Gemini API. Codex CLI uses the login directly.
+One [`codex login`](./codex-to-claude.md) works with twelve of the thirteen agents.
+[Gemini CLI](#gemini-cli) speaks only the Gemini API. Codex CLI uses the login directly.
 With `alc --codex <agent>`, Claude Code uses the [background
-bridge](./background-sessions.md) and the other nine agents use a
+bridge](./background-sessions.md) and the other ten agents use a
 [per-session adapter](./security.md#per-session-adapter). The [Antigravity
 CLI](#antigravity-cli-agy) keeps its Google login for its own models
 alongside the [Codex models](#on-the-codex-login). Other agents can hand
@@ -315,6 +319,76 @@ What this costs and what is left:
 - Gemini sends usage statistics to Google on its own (`play.googleapis.com` was contacted in every run) unless you turn that off in Gemini.
 - `--metrics` and native `alc usage` history are not available for Gemini CLI yet, and the remote page can only set the approval mode by restarting the session.
 
+## Crush
+
+`crush` — [install Charm's Crush](https://github.com/charmbracelet/crush).
+Use a Chat Completions, Responses or Anthropic Messages profile. The default
+is `openrouter`. The direct connections and configuration order below were
+measured with Crush 1.1.0. The Codex bridge path was not tested end to end,
+and Windows was not tested.
+
+```sh
+alc crush
+alc --openai crush run "Summarise this project"
+alc --codex crush
+```
+
+**Where requests go.** Crush reads system and global settings first. alc leaves
+`CRUSH_GLOBAL_CONFIG` alone and sets `CRUSH_GLOBAL_DATA` to
+`crush/data-<hash>/` under [alc's config directory](./configuration.md).
+On every launch alc writes `crush.json` there. It defines the `alc` provider
+and sets both `models.large` and `models.small` to the profile's model.
+Setting just the large model let some requests go to the user's small model.
+
+| Profile | Crush type | Request |
+| --- | --- | --- |
+| Chat Completions | `completions` | `<base>/chat/completions` |
+| Responses | `responses` | `<base>/responses` |
+| Anthropic Messages | `messages` | `<base>/v1/messages`, with any trailing `/v1` removed from the base |
+| Codex login | `completions` | `<bridge>/v1/chat/completions` through the [session adapter](./security.md#per-session-adapter) |
+
+The file contains the literal `$ALC_CRUSH_API_KEY`. Crush reads the key or
+bridge session secret from the environment. alc sets `CRUSH_CLIENT_SERVER=false`
+and unsets `CRUSH_CLEAN`. It refuses `-H`/`--host` because a server uses its
+own provider and key, and `--clean` because it skips alc's file.
+
+**What can override the file.** Crush loads plugins, project settings and
+finally the workspace file after global data. A later setting can send the
+profile's key to another address. alc checks these files before launch and
+names the file and setting if it stops.
+
+- From the working directory (`-c`/`--cwd`) up to the Git worktree root,
+  alc checks `crush.json` and `.crush.json` for `models.large`, `models.small`
+  or `providers.alc`. Outside a repository or without Git, it checks just
+  the working directory. Unrelated settings such as `lsp` still apply.
+- In `crushrc` and `.crushrc` along that same path, alc refuses a line starting
+  with `model large` or `model small` followed by an argument. It also scans
+  `*.sh` in the global config's `plugins/` and in `plugins/` under the nearest
+  `.crush` directory (or `<project root>/.crush`). Both scans go one directory
+  deep and skip hidden files and directories.
+  **This is a text scan.** alc never runs Bash to check a file and cannot
+  see what a script computes. Crush runs the scripts, so use trusted projects
+  and plugins.
+- The same JSON checks apply to `<data dir>/crush.json`. alc uses `-D`/`--data-dir`,
+  then `CRUSH_DATA_DIR`, then the nearest `.crush` up to the project root,
+  falling back to `.crush` in the working directory. Relative paths start at
+  the working directory. alc sets `CRUSH_DATA_DIR` to the directory it checked,
+  so a config's `options.data_directory` cannot redirect the session. Use
+  `-D` to choose a different workspace.
+
+alc also stops if it cannot read a file or parse its JSON. Use
+`alc --dry-run crush` to check before launching.
+
+**What persists.** A model picked in the UI lasts for that session only.
+The next launch rewrites `crush.json` and keeps `projects.json` beside it,
+separately for each profile. Sessions and logs stay in the workspace data
+directory. After `crush run`, `-m`/`--model` and `--small-model` pick from every provider
+Crush has configured, alc's and any in your own Crush settings, and alc
+passes them through unchanged. Naming a model of your own provider there
+(`-m <your provider>/<model>`) runs on that provider and its key, not on the
+alc profile: measured, all requests of such a run went to that provider. Direct
+`--metrics` and native `alc usage` history are unavailable for Crush yet.
+
 ## Antigravity CLI (agy)
 
 `agy` — Google's Antigravity CLI · runs on its own Google login, and on the
@@ -405,6 +479,7 @@ automatically. Native Codex CLI login traffic is not bridge traffic.
 | Kilo CLI | Unavailable for direct launches yet. Codex turns under `alc --codex kilo` are observed by alc's bridge automatically. |
 | Aider | Unavailable for direct launches yet. Codex turns under `alc --codex aider` are observed by alc's bridge automatically. |
 | Gemini CLI | Unavailable for Gemini CLI yet. |
+| Crush | Unavailable for direct launches yet. Codex turns under `alc --codex crush` are observed by alc's bridge automatically. |
 
 Native OAuth/login and explicit endpoint/helper/config/provider overrides
 outside these seams are not silently intercepted; explicit `--metrics` fails
@@ -440,3 +515,4 @@ Point any agent at a specific binary instead of resolving it from `PATH`:
 | Kilo CLI | `ALC_KILO_BIN` |
 | Aider | `ALC_AIDER_BIN` |
 | Gemini CLI | `ALC_GEMINI_BIN` |
+| Crush | `ALC_CRUSH_BIN` |

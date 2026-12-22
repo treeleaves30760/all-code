@@ -4,7 +4,7 @@ slug: /
 title: all-code (alc)
 sidebar_label: Overview
 sidebar_position: 1
-description: Run Claude Code on the Codex/ChatGPT subscription you already pay for, seven other coding agents on that login or any provider, and the Antigravity CLI on its own Google login, which other agents can hand tasks to, from one command.
+description: Run Claude Code and eleven other coding agents on one Codex login. Choose a provider for each of thirteen agents, mirror sessions to a browser and track usage.
 keywords:
   - claude code
   - codex cli
@@ -16,6 +16,10 @@ keywords:
   - qwen code
   - kimi code cli
   - antigravity cli
+  - kilo cli
+  - aider
+  - gemini cli
+  - crush
   - llm provider
   - coding agent
 hide_title: true
@@ -30,7 +34,7 @@ pagination_prev: null
 
 <h1 className="alc-hero__title">Claude Code on your <em>ChatGPT plan</em>.</h1>
 
-<p className="alc-hero__lead">One <code>codex login</code> serves Claude Code and seven other coding agents on that subscription, or on any provider you point them at — and Google's Antigravity CLI runs on its own login, with other agents able to hand it tasks over MCP.</p>
+<p className="alc-hero__lead">One <code>codex login</code> serves Claude Code and eleven other coding agents, including Crush. Choose a provider for each of the thirteen agents and control sessions from your browser.</p>
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/treeleaves30760/all-code/main/install.sh | sh
@@ -116,6 +120,7 @@ On a terminal both open interactive views.
 [Kilo CLI](./agents.md#kilo-cli)
 [Aider](./agents.md#aider)
 [Gemini CLI](./agents.md#gemini-cli)
+[Crush](./agents.md#crush)
 
 </div>
 

@@ -213,6 +213,7 @@ Agent 也可能直接連到供應商、登入服務和工具。alc 會保留 `SS
 | [Kilo CLI](https://github.com/Kilo-Org/kilocode) | OpenCode 分支；支援 HTTP(S) 代理伺服器變數與 `NODE_EXTRA_CA_CERTS`。alc 一律設定 `KILO_NO_DAEMON=1`，避免附掛到另外啟動的背景 daemon。 |
 | [Aider](https://aider.chat/docs/config/options.html) | Python／LiteLLM 用戶端；支援 HTTP(S) 代理伺服器變數與 `SSL_CERT_FILE`／`REQUESTS_CA_BUNDLE`。 |
 | [Gemini CLI](https://github.com/google-gemini/gemini-cli) | Node 用戶端；支援 HTTP(S) 代理伺服器變數與 `NODE_EXTRA_CA_CERTS`。`alc gemini` 只支援指向 Google 自身位址的 `google` 設定檔，並將子程序環境中的 `GOOGLE_GENAI_USE_GCA`、`GOOGLE_GENAI_USE_VERTEXAI` 與 `GOOGLE_GEMINI_BASE_URL` 設為空字串，避免專案的 `.env` 把它們帶回來。除非在 Gemini 裡關閉，否則 Gemini 本身會將使用統計傳送到 Google（`play.googleapis.com`）。 |
+| [Crush](./agents.md#crush) | alc 設定 `CRUSH_CLIENT_SERVER=false`，讓本機行程使用啟動時的環境。請確認這個行程的代理伺服器與 CA 設定。 |
 | [Antigravity CLI（agy）](https://antigravity.google/docs/cli/reference/) | 請確認 CLI 能登入並直接連到 Google。編輯器的代理伺服器和 CA 設定是否適用於 CLI，尚未確認。 |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | agent 目錄中的 `httpProxy` 設定會替 Pi 管理的用戶端設定 `HTTP_PROXY` 和 `HTTPS_PROXY`。請依供應商確認 CA 信任與 loopback 行為。 |
 | [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) 代理伺服器變數優先於 `proxyUrl`。需另行確認沙箱的 CA 和目的地規則，沙箱代理伺服器仍可能過濾本機請求。 |
@@ -321,7 +322,7 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 | `ALC_PAIRMUX` | 指定執行時使用的 pairmux 執行檔。若找不到指定的程式，啟動就會失敗。 |
 | `ALC_CLAUDE_BIN`、`ALC_CODEX_BIN`、`ALC_OPENCODE_BIN` | 依序指定 `claude`、`codex` 和 `opencode` 的執行檔。 |
 | `ALC_PI_BIN`、`ALC_COPILOT_BIN`、`ALC_GOOSE_BIN` | 依序指定 `pi`、`copilot` 和 `goose` 的執行檔。 |
-| `ALC_QWEN_BIN`、`ALC_KIMI_BIN`、`ALC_AGY_BIN`、`ALC_KILO_BIN`、`ALC_AIDER_BIN`、`ALC_GEMINI_BIN` | 依序指定 `qwen`、`kimi`、`agy`、`kilo`、`aider` 和 `gemini` 的執行檔。 |
+| `ALC_QWEN_BIN`、`ALC_KIMI_BIN`、`ALC_AGY_BIN`、`ALC_KILO_BIN`、`ALC_AIDER_BIN`、`ALC_GEMINI_BIN`、`ALC_CRUSH_BIN` | 依序指定 `qwen`、`kimi`、`agy`、`kilo`、`aider`、`gemini` 和 `crush` 的執行檔。 |
 | `ALC_NO_TUI` | 只要有設定，doctor、usage 和 tps 就不開啟互動式報表。 |
 | `ALC_ASCII` | 只要有設定，doctor 就會採用 ASCII，終端機也不會繪製 QR Code。 |
 
@@ -347,6 +348,7 @@ alc 會從共享的 agent（包括 `--mux`）和通道程式的環境中移除�
 | --- | --- |
 | `ALC_PROVIDER_API_KEY` | Codex、OpenCode、Kilo 和 Pi 直連供應商時使用的金鑰。請在設定檔指定金鑰來源。 |
 | `ALC_BRIDGE_API_KEY` | Codex CLI、OpenCode 和 Kilo 使用橋接時的 session 專屬金鑰。 |
+| `ALC_CRUSH_API_KEY` | Crush 直連時使用的供應商金鑰，或透過 Codex 橋接時使用的 session 金鑰。 |
 | `ALC_BRIDGE_API_KEY_<port>` | Pi 的 session 專屬金鑰。尾端是轉接器的埠號，對應 `models.json` 裡的 `alc-codex-<port>`。 |
 | `ALC_CLAUDE_BRIDGE_TOKEN` | Claude Code 使用需要轉譯的 API 設定檔時，由 `apiKeyHelper` 讀取的 session 專屬金鑰。 |
 

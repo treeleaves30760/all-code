@@ -55,6 +55,7 @@ PATH 上第一個找到的 pairmux。若有設定 `ALC_PAIRMUX`，也要確認�
 | Kilo CLI（`kilo`） | 已以 7.10.0（`@kilocode/cli`）實測。透過 `KILO_CONFIG_CONTENT` 設定，並一律設定 `KILO_NO_DAEMON=1`，避免執行中的 Kilo daemon 接手 session 而忽略設定檔。 |
 | Aider（`aider`） | 以 0.86.2（`aider-chat`）實測。透過 LiteLLM 支援 Chat Completions 與 Anthropic Messages。alc 會用命令列參數和自己的模型設定檔指定端點，專案的 `.env`、`.aider.conf.yml` 或 `.aider.model.settings.yml` 都無法改變請求的去向；代價見 [Aider](agents.md#aider)。 |
 | Gemini CLI（`gemini`） | 已以 0.74.1（`@google/gemini-cli`）核對。僅支援指向 Google 自身位址的 `google` 設定檔；目前尚未支援自訂 `base_url`。啟動前會讀取使用者、工作區與系統設定檔，若選用或強制了 `gemini-api-key` 以外的登入方式就會拒絕啟動。 |
+| Crush（`crush`） | 以 1.1.0 實測 API 直連與設定載入順序。尚未測試 Windows，也未對 Codex 橋接路徑做端對端測試。啟動前的檢查請見 [Crush](./agents.md#crush)。 |
 | Pi（`pi`） | 使用 `models.json`、`--provider`、`--model`，設定推理強度時還會用 `--thinking`。使用 Codex 帳號時，Pi 必須能把 `apiKey` 裡的 `$NAME` 展開為環境變數的值，並在 `authHeader: true` 時送出 Bearer 權杖。 |
 | Copilot CLI（`copilot`） | 透過 `COPILOT_PROVIDER_*` 和 `COPILOT_MODEL` 環境變數傳入 provider 金鑰並選擇模型。 |
 | Goose（`goose`） | 使用 `GOOSE_PROVIDER`、`GOOSE_MODEL` 和對應 provider 的環境變數。 |

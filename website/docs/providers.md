@@ -2,7 +2,7 @@
 id: providers
 title: Provider compatibility
 sidebar_position: 5
-description: Which LLM providers work with each of the twelve coding agents, the sixteen built-in provider-kind presets and their default URLs, key envs and models.
+description: Which LLM providers work with each of the thirteen coding agents, the sixteen built-in provider-kind presets and their default URLs, key envs and models.
 keywords:
   - anthropic messages api
   - openai responses api
@@ -13,7 +13,7 @@ keywords:
 
 # Provider compatibility
 
-The twelve agents do not all speak the same model protocol, so alc checks the
+The thirteen agents do not all speak the same model protocol, so alc checks the
 pair before launch instead of sending a request that cannot work.
 
 | Agent | Accepts | Protocol |
@@ -29,6 +29,7 @@ pair before launch instead of sending a request that cannot work.
 | Kilo CLI | Any API-compatible provider | any |
 | Aider | OpenAI- or Anthropic-compatible | `openai-chat`, `anthropic-messages` |
 | Gemini CLI | The Gemini API on Google's own address | a `google` profile only |
+| [Crush](./agents.md#crush) | Chat Completions, Responses or Anthropic Messages | `openai-chat`, `openai-responses`, `anthropic-messages`, `dual` |
 | Antigravity CLI | Its own Google login; the Codex login or any API through alc's bridge | `antigravity-native` |
 
 Whatever an agent accepts natively, it also runs on one `codex login` through

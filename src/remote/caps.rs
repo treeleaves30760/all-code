@@ -1,6 +1,6 @@
 //! What each coding agent can be told about permissions, and how.
 //!
-//! This is the crux of driving twelve agents through one control. They do not
+//! This is the crux of driving thirteen agents through one control. They do not
 //! agree on what a permission mode is, what the modes are called, whether
 //! one can be changed mid-session, or even whether the concept exists - so
 //! the page cannot show one dropdown and hope. It shows whatever this table
@@ -610,8 +610,37 @@ const GEMINI_MODES: &[NativeMode] = &[
     },
 ];
 
-/// The twelve rows. Ordered as `Agent::ALL`, and a test asserts that.
-pub(crate) const CAPS: [AgentCaps; 12] = [
+// Crush 1.1.0 (internal/cmd/root.go). Yolo still blocks dangerous commands.
+// Sysadmin lifts that block too. Both skip permission prompts.
+const CRUSH_MODES: &[NativeMode] = &[
+    NativeMode {
+        label: "normal",
+        cli: &["--normal"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Ask,
+        escalation: false,
+    },
+    NativeMode {
+        label: "yolo",
+        cli: &["--yolo"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Auto,
+        escalation: true,
+    },
+    NativeMode {
+        label: "sysadmin",
+        cli: &["--sysadmin"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Full,
+        escalation: true,
+    },
+];
+
+/// Ordered as `Agent::ALL`, and a test asserts that.
+pub(crate) const CAPS: [AgentCaps; Agent::ALL.len()] = [
     AgentCaps {
         agent: Agent::Claude,
         sandboxed: true,
@@ -808,6 +837,18 @@ pub(crate) const CAPS: [AgentCaps; 12] = [
         probe: &[],
         mobile_hint: None,
     },
+    AgentCaps {
+        agent: Agent::Crush,
+        sandboxed: true,
+        // No live verification. Only an explicit rung adds a launch flag.
+        flags_verified: false,
+        set_verified: false,
+        axes: &["mode"],
+        modes: CRUSH_MODES,
+        set: SetMethod::RelaunchOnly,
+        probe: &[],
+        mobile_hint: None,
+    },
 ];
 
 pub(crate) fn caps(agent: Agent) -> &'static AgentCaps {
@@ -909,8 +950,7 @@ mod tests {
     #[test]
     fn an_agent_with_no_verified_flags_is_never_treated_as_confirmed() {
         // alc injects a permission flag at launch only for verified rows.
-        // These four come from documentation, and a wrong flag name in argv
-        // is a session that will not start.
+        // A wrong flag name in argv is a session that will not start.
         for agent in [
             Agent::Pi,
             Agent::Copilot,
@@ -918,6 +958,7 @@ mod tests {
             Agent::Qwen,
             Agent::Aider,
             Agent::Gemini,
+            Agent::Crush,
         ] {
             assert!(!caps(agent).flags_verified, "{agent} claims verification");
         }
@@ -1018,6 +1059,22 @@ mod tests {
                 ("auto-approve", &["--auto"][..], None, SafetyRung::Auto),
             ]
         );
+    }
+
+    #[test]
+    fn crush_modes_are_restart_only_and_skipping_prompts_needs_confirmation() {
+        let row = caps(Agent::Crush);
+        assert!(!row.flags_verified && !row.set_verified && row.probe.is_empty());
+        assert!(matches!(row.set, SetMethod::RelaunchOnly));
+        for (rung, flag, escalation) in [
+            (SafetyRung::Ask, "--normal", false),
+            (SafetyRung::Auto, "--yolo", true),
+            (SafetyRung::Full, "--sysadmin", true),
+        ] {
+            let mode = row.mode(rung).unwrap();
+            assert_eq!(mode.cli, [flag]);
+            assert_eq!(mode.escalation, escalation);
+        }
     }
 
     #[test]
