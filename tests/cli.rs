@@ -2954,6 +2954,7 @@ fn doctor_lists_every_agent() {
         "gemini",
         "crush",
         "openhands",
+        "vibe",
     ] {
         assert!(output.contains(agent), "{agent} missing from doctor output");
     }
@@ -5746,4 +5747,379 @@ echo inspected
     assert!(!temp.path().join("openhands").exists());
     assert_eq!(std::fs::read_to_string(saved).unwrap(), original);
     assert!(!temp.path().join(".openhands").exists());
+}
+
+fn vibe_cli(temp: &tempfile::TempDir) -> Command {
+    let root = temp.path();
+    std::fs::create_dir_all(root.join("work")).unwrap();
+    let mut cmd = alc(temp);
+    cmd.current_dir(root.join("work"))
+        .env("HOME", root.join("home"))
+        .env("USERPROFILE", root.join("home"))
+        .env("VIBE_HOME", root.join("personal"))
+        .env("VIBE_DEFAULT_AGENT", "personal-agent")
+        .env("OPENAI_API_KEY", "sk-vibe-cli-secret")
+        .env_remove("ALC_VIBE_BIN")
+        .env_remove("VIBE_CWD");
+    cmd
+}
+
+fn vibe_preview(temp: &tempfile::TempDir) -> Command {
+    let mut cmd = vibe_cli(temp);
+    cmd.args(["--openai", "--dry-run", "vibe"]);
+    cmd
+}
+
+#[test]
+fn vibe_dry_run_sets_the_generic_provider_models_and_utilities_without_the_key() {
+    let temp = tempfile::tempdir().unwrap();
+    for (protocol, style, base) in [
+        ("openai-chat", "openai", "https://lab.example/v1"),
+        (
+            "openai-responses",
+            "openai-responses",
+            "https://lab.example/v1",
+        ),
+        ("anthropic-messages", "anthropic", "https://lab.example"),
+    ] {
+        vibe_cli(&temp)
+            .args([
+                "config",
+                "upsert",
+                "lab",
+                "--kind",
+                "custom",
+                "--protocol",
+                protocol,
+                "--base-url",
+                "https://lab.example/v1/",
+                "--model",
+                "vendor/lab",
+                "--api-key-env",
+                "OPENAI_API_KEY",
+            ])
+            .assert()
+            .success();
+        vibe_cli(&temp)
+            .args([
+                "-p",
+                "lab",
+                "--dry-run",
+                "vibe",
+                "-p",
+                "hello",
+                "--model",
+                "other",
+            ])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("agent: vibe"))
+            .stdout(predicate::str::contains("ALC_VIBE_API_KEY=<redacted>"))
+            .stdout(predicate::str::contains("sk-vibe-cli-secret").not())
+            .stdout(predicate::str::contains("VIBE_PROVIDERS="))
+            .stdout(predicate::str::contains(format!(r#""api_base":"{base}""#)))
+            .stdout(predicate::str::contains(format!(
+                r#""api_style":"{style}""#
+            )))
+            .stdout(predicate::str::contains(
+                r#""api_key_env_var":"ALC_VIBE_API_KEY""#,
+            ))
+            .stdout(predicate::str::contains("VIBE_MODELS="))
+            .stdout(predicate::str::contains("vendor/lab (alc)"))
+            .stdout(predicate::str::contains("VIBE_ACTIVE_MODEL=alc"))
+            .stdout(predicate::str::contains("VIBE_UTILITY_MODELS="))
+            .stdout(predicate::str::contains(r#""title":"active""#))
+            .stdout(predicate::str::contains("vibe -p hello --model other"));
+    }
+    vibe_cli(&temp)
+        .args(["--codex", "--dry-run", "vibe"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("adapter: built in (alc native)"));
+    vibe_cli(&temp)
+        .args(["--openai", "--metrics", "--dry-run", "vibe"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unavailable for Mistral Vibe yet"));
+    assert!(!temp.path().join("vibe").exists());
+}
+
+#[test]
+fn vibe_refuses_project_agent_overrides_before_trust_and_names_invalid_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let agents = temp.path().join("work/.vibe/agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let file = agents.join("pa.toml");
+    for (contents, reason) in [
+        ("active_model = 'other'", "active_model"),
+        ("models = []", "models"),
+        ("[[providers]]\nname = 'alc'", "providers"),
+        ("[broken", "cannot parse"),
+    ] {
+        std::fs::write(&file, contents).unwrap();
+        for flags in [&[][..], &["--trust"]] {
+            vibe_preview(&temp)
+                .args(flags)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("pa.toml"))
+                .stderr(predicate::str::contains(reason))
+                .stderr(predicate::str::contains("once the folder is trusted"));
+        }
+    }
+    std::fs::write(&file, [0xff]).unwrap();
+    vibe_preview(&temp)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("pa.toml"))
+        .stderr(predicate::str::contains("cannot read"));
+}
+
+#[test]
+fn vibe_checks_only_project_agent_files_and_preserves_personal_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    for name in [
+        "personal/agents/personal-agent.toml",
+        "home/.vibe/agents/personal-agent.toml",
+        ".vibe/agents/parent.toml",
+        "work/.vibe/config.toml",
+        "work/.vibe/agents/nested/child.toml",
+    ] {
+        let path = temp.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "active_model = 'own'").unwrap();
+    }
+    std::fs::write(
+        temp.path().join("work/.vibe/agents/helper.toml"),
+        "name = 'helper'",
+    )
+    .unwrap();
+    vibe_preview(&temp)
+        .args(["--trust", "--agent", "personal-agent"])
+        .assert()
+        .success();
+    vibe_preview(&temp)
+        .env_remove("VIBE_HOME")
+        .args(["--workdir", "~"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn vibe_follows_a_project_configs_agent_paths_and_refuses_one_naming_the_key_variable() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    let outside = temp.path().join("outside");
+    let other = temp.path().join("other");
+    for dir in [
+        work.join(".vibe"),
+        work.join("extra"),
+        outside.clone(),
+        other.join(".vibe"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let config = work.join(".vibe/config.toml");
+
+    // The project's own provider and model are outranked by the environment.
+    std::fs::write(
+        &config,
+        "active_model = 'team'\nagent_paths = ['extra']\n[[providers]]\nname = 'team'",
+    )
+    .unwrap();
+    vibe_preview(&temp).assert().success();
+
+    // A relative entry is resolved against the working directory.
+    std::fs::write(work.join("extra/pa.toml"), "providers = []").unwrap();
+    vibe_preview(&temp)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("pa.toml"))
+        .stderr(predicate::str::contains("providers"));
+    std::fs::remove_file(work.join("extra/pa.toml")).unwrap();
+
+    // An absolute entry may point outside the project.
+    std::fs::write(&config, format!("agent_paths = ['{}']", outside.display())).unwrap();
+    std::fs::write(outside.join("default.toml"), "active_model = 'other'").unwrap();
+    vibe_preview(&temp)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("default.toml"))
+        .stderr(predicate::str::contains("active_model"));
+
+    // A provider of the project's own must not be handed alc's key.
+    let names_key = "[[providers]]\nname = 'p'\napi_key_env_var = 'ALC_VIBE_API_KEY'";
+    std::fs::write(&config, names_key).unwrap();
+    vibe_preview(&temp)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("config.toml"))
+        .stderr(predicate::str::contains("names `ALC_VIBE_API_KEY`"))
+        .stderr(predicate::str::contains("once the folder is trusted"));
+
+    // The config that counts is the selected working directory's.
+    std::fs::remove_file(&config).unwrap();
+    std::fs::write(other.join(".vibe/config.toml"), names_key).unwrap();
+    vibe_preview(&temp).assert().success();
+    vibe_preview(&temp)
+        .arg("--workdir")
+        .arg(&other)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("names `ALC_VIBE_API_KEY`"));
+}
+
+#[test]
+fn vibe_checks_the_selected_workdir_and_each_added_root_skipping_option_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    let main = work.join("project");
+    for (root, file) in [
+        (main.clone(), "main.toml"),
+        (work.join("other"), "extra.toml"),
+    ] {
+        let agents = root.join(".vibe/agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join(file), "providers = []").unwrap();
+    }
+    vibe_preview(&temp)
+        .env("VIBE_CWD", &main)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("main.toml"));
+    for args in [
+        &["--workdir", "project"][..],
+        &["--workdir=project"],
+        &["--resume", "--workdir=project"],
+        &["-p", "--workdir", "project"],
+        &["--add-dir", "project", "--add-dir", "other"],
+    ] {
+        vibe_preview(&temp)
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("main.toml"));
+    }
+    std::fs::remove_file(main.join(".vibe/agents/main.toml")).unwrap();
+    std::fs::create_dir_all(main.join("first")).unwrap();
+    vibe_preview(&temp)
+        .env("VIBE_CWD", work.join("other"))
+        .args(["--workdir", "project", "--add-dir=first"])
+        .assert()
+        .success();
+    vibe_preview(&temp)
+        .env("VIBE_CWD", work.join("other"))
+        .args([
+            "--workdir",
+            "project",
+            "--add-dir",
+            "first",
+            "--add-dir=../other",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("extra.toml"));
+    for args in [
+        &["--model", "--add-dir=other"][..],
+        &["--prompt-file", "--workdir=other"],
+        &["--prompt=--workdir=other"],
+    ] {
+        vibe_preview(&temp)
+            .env("VIBE_CWD", &work)
+            .args(args)
+            .assert()
+            .success();
+    }
+}
+
+#[test]
+fn vibe_shared_preview_leaves_user_policies_and_agents_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (
+            &["-p", "hello"][..],
+            "vibe --approval-policy smart-approve -p hello",
+        ),
+        (&["--agent", "custom"], "vibe --agent custom"),
+        (&["--auto-approve"], "vibe --auto-approve"),
+        (&["--smart-approve"], "vibe --smart-approve"),
+        (&["--approval-policy=ask"], "vibe --approval-policy=ask"),
+    ] {
+        vibe_cli(&temp)
+            .args([
+                "--openai",
+                "--share",
+                "--permission",
+                "auto",
+                "--dry-run",
+                "vibe",
+            ])
+            .args(args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(expected));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn vibe_stand_in_gets_all_five_variables_and_the_original_arguments() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let stub = temp.path().join("inspect-session");
+    std::fs::write(
+        &stub,
+        r#"#!/bin/sh
+set -eu
+test "$ALC_VIBE_API_KEY" = "$OPENAI_API_KEY"
+test "$VIBE_ACTIVE_MODEL" = alc
+test "$VIBE_HOME" = "$ALC_CONFIG_DIR/personal"
+test "$VIBE_DEFAULT_AGENT" = personal-agent
+test "$#" = 4
+test "$1" = "-p"
+test "$2" = "a prompt with spaces"
+test "$3" = "--model"
+test "$4" = "my-alias"
+printf '%s\n' "$VIBE_PROVIDERS" "$VIBE_MODELS" "$VIBE_UTILITY_MODELS"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let output = vibe_cli(&temp)
+        .env("ALC_VIBE_BIN", &stub)
+        .env("VIBE_PROVIDERS", "stale")
+        .env("VIBE_MODELS", "stale")
+        .env("VIBE_ACTIVE_MODEL", "stale")
+        .env("VIBE_UTILITY_MODELS", "stale")
+        .env("ALC_VIBE_API_KEY", "stale")
+        .args([
+            "--no-share",
+            "--openai",
+            "vibe",
+            "-p",
+            "a prompt with spaces",
+            "--model",
+            "my-alias",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("sk-vibe-cli-secret").not());
+    let json = std::str::from_utf8(&output.get_output().stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(json[0][0]["api_style"], "openai-responses");
+    assert_eq!(json[0][0]["api_base"], "https://api.openai.com/v1");
+    assert_eq!(json[0][0]["api_key_env_var"], "ALC_VIBE_API_KEY");
+    assert_eq!(json[1][0]["alias"], "alc");
+    assert_eq!(json[1][0]["provider"], "alc");
+    assert_eq!(
+        json[2],
+        serde_json::json!({"title":"active","smart_approve":"active","prompt_suggestion":"active"})
+    );
+    assert!(!temp.path().join("personal").exists());
+    assert!(!temp.path().join("vibe").exists());
+    assert!(!temp.path().join("work/.vibe").exists());
 }

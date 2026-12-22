@@ -1,6 +1,6 @@
 //! What each coding agent can be told about permissions, and how.
 //!
-//! This is the crux of driving fourteen agents through one control. They do not
+//! This is the crux of driving fifteen agents through one control. They do not
 //! agree on what a permission mode is, what the modes are called, whether
 //! one can be changed mid-session, or even whether the concept exists - so
 //! the page cannot show one dropdown and hope. It shows whatever this table
@@ -668,6 +668,42 @@ const OPENHANDS_MODES: &[NativeMode] = &[
     },
 ];
 
+// Mistral Vibe 3.2.7. Smart approval still asks about risky calls.
+const VIBE_MODES: &[NativeMode] = &[
+    NativeMode {
+        label: "ask",
+        cli: &["--approval-policy", "ask"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Ask,
+        escalation: false,
+    },
+    NativeMode {
+        label: "accept-edits",
+        cli: &["--approval-policy", "accept-edits"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::AutoEdit,
+        escalation: false,
+    },
+    NativeMode {
+        label: "smart-approve",
+        cli: &["--approval-policy", "smart-approve"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Auto,
+        escalation: false,
+    },
+    NativeMode {
+        label: "auto-approve",
+        cli: &["--approval-policy", "auto-approve"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Full,
+        escalation: true,
+    },
+];
+
 /// Ordered as `Agent::ALL`, and a test asserts that.
 pub(crate) const CAPS: [AgentCaps; Agent::ALL.len()] = [
     AgentCaps {
@@ -889,6 +925,17 @@ pub(crate) const CAPS: [AgentCaps; Agent::ALL.len()] = [
         probe: &[],
         mobile_hint: None,
     },
+    AgentCaps {
+        agent: Agent::Vibe,
+        sandboxed: true,
+        flags_verified: false,
+        set_verified: false,
+        axes: &["approval-policy"],
+        modes: VIBE_MODES,
+        set: SetMethod::RelaunchOnly,
+        probe: &[],
+        mobile_hint: None,
+    },
 ];
 
 pub(crate) fn caps(agent: Agent) -> &'static AgentCaps {
@@ -1000,6 +1047,7 @@ mod tests {
             Agent::Gemini,
             Agent::Crush,
             Agent::Openhands,
+            Agent::Vibe,
         ] {
             assert!(!caps(agent).flags_verified, "{agent} claims verification");
         }
@@ -1100,6 +1148,24 @@ mod tests {
                 ("auto-approve", &["--auto"][..], None, SafetyRung::Auto),
             ]
         );
+    }
+
+    #[test]
+    fn vibe_modes_are_restart_only_and_only_auto_approve_removes_the_gate() {
+        let row = caps(Agent::Vibe);
+        assert!(!row.flags_verified && !row.set_verified && row.probe.is_empty());
+        assert!(matches!(row.set, SetMethod::RelaunchOnly));
+        assert!(row.mode(SafetyRung::Plan).is_none());
+        for (rung, policy, escalation) in [
+            (SafetyRung::Ask, "ask", false),
+            (SafetyRung::AutoEdit, "accept-edits", false),
+            (SafetyRung::Auto, "smart-approve", false),
+            (SafetyRung::Full, "auto-approve", true),
+        ] {
+            let mode = row.mode(rung).unwrap();
+            assert_eq!(mode.cli, ["--approval-policy", policy]);
+            assert_eq!(mode.escalation, escalation);
+        }
     }
 
     #[test]

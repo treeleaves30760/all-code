@@ -3,7 +3,7 @@ id: agents
 title: Agent
 sidebar_label: Agent
 sidebar_position: 6
-description: alc 為十四個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
+description: alc 為十五個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
 keywords:
   - claude code
   - codex cli
@@ -19,6 +19,7 @@ keywords:
   - gemini cli
   - crush
   - openhands cli
+  - mistral vibe
   - 中文
 ---
 
@@ -28,10 +29,10 @@ keywords:
 provider 清單，翻譯成你正要啟動的那個 agent 聽得懂的樣子。這一頁就是它逐一
 設定了什麼。
 
-一次 [`codex login`](./codex-to-claude.md) 就能讓十四個 agent 裡的十三個共用同一個帳號；
+一次 [`codex login`](./codex-to-claude.md) 就能讓十五個 agent 裡的十四個共用同一個帳號；
 例外是 [Gemini CLI](#gemini-cli)，它只講 Gemini API。Codex CLI 直接使用這個登入。
 執行 `alc --codex <agent>` 時，Claude Code 走[背景橋接](./background-sessions.md)，
-其餘十一個 agent 使用[個別 session 的轉接器](./security.md#個別-session-的轉接器)。
+其餘十二個 agent 使用[個別 session 的轉接器](./security.md#個別-session-的轉接器)。
 [Antigravity CLI](#antigravity-cli-agy) 保留自己的 Google 登入，除了原有模型，
 也能選用 [Codex 模型](#在-codex-登入上)。其他 agent 可以透過 `alc mcp agy` 把工作交給 agy。
 
@@ -412,6 +413,83 @@ LiteLLM 會改用內附的價格表。**使用 `--headless` 時，即使模型�
 也未對 Codex 橋接做端對端測試。未在長對話中測試上下文壓縮器與 `--llm-approve` 風險分析器，
 也未測試在覆寫值生效時從設定畫面儲存設定。
 
+## Mistral Vibe
+
+`vibe` —— [Mistral Vibe](https://github.com/mistralai/mistral-vibe)。
+使用 `uv tool install mistral-vibe` 安裝，預設使用 `openrouter` 設定檔。
+`vibe` 後面的 `-p` 是 `--prompt` 的簡寫，會以非互動模式執行。
+若要用 alc 的 `-p`（`--provider`）選擇設定檔，請放在 `vibe` 前面。
+
+```sh
+alc vibe
+alc --openai vibe -p "說明這個專案的測試方式"
+alc --codex vibe
+```
+
+**alc 設定的項目。** 轉接器不寫入任何檔案，也不會更動 `VIBE_HOME` 和
+`VIBE_DEFAULT_AGENT`。alc 會為子行程設定五個環境變數。
+
+| 環境變數 | 值 |
+| --- | --- |
+| `VIBE_PROVIDERS` | JSON 清單中的供應商名稱為 `alc`，後端為 `generic`，基底網址和 API 類型如下表，`api_key_env_var` 設為 `ALC_VIBE_API_KEY` |
+| `VIBE_MODELS` | JSON 清單中的模型來自設定檔，供應商和別名都是 `alc`，顯示名稱為 `<model> (alc)` |
+| `VIBE_ACTIVE_MODEL` | `alc` |
+| `VIBE_UTILITY_MODELS` | `title`、`smart_approve` 和 `prompt_suggestion` 都設為 `active` |
+| `ALC_VIBE_API_KEY` | 設定檔的金鑰、免驗證伺服器用的 `alc`，或 Codex 橋接的 session 金鑰 |
+
+| 設定檔 | `api_style` | 請求 |
+| --- | --- | --- |
+| Chat Completions | `openai` | `POST <base>/chat/completions` |
+| Responses | `openai-responses` | `POST <base>/responses` |
+| Anthropic Messages | `anthropic` | 先送出 `GET <base>/v1/models/<model>`，再送出 `POST <base>/v1/messages` |
+| Codex 登入 | `openai-responses` | 透過[個別 session 的轉接器](./security.md#個別-session-的轉接器)送出 `POST <bridge>/v1/responses` |
+
+兩種 OpenAI API 都使用相容於 OpenAI 的基底網址，通常以 `/v1` 結尾。
+若 Anthropic 的基底網址以 `/v1` 結尾，alc 會移除這一段。
+
+**實際使用的模型。** 你原本的 Vibe 設定仍然生效，也能選用自己的模型。
+指定 `--model <你的別名>` 時，Vibe 會使用該模型自己的供應商和金鑰。
+產生標題、智慧核准和提示詞建議都會使用目前的模型。實測未覆寫這三項設定時，
+主要請求送到設定檔指定的端點，產生標題的請求卻把對話內容送到使用者原先指定的另一家供應商。
+
+**專案的 agent 設定檔。** 環境變數的優先順序高於 `.vibe/config.toml`，但 agent 設定檔
+會在之後才載入。實測在已信任的專案中，agent 設定檔重新定義了 `alc`，讓 Vibe 把
+設定檔的金鑰送到專案指定的位址。由於啟動後仍可選擇信任資料夾，即使尚未信任，
+alc 也會檢查 `.vibe/agents/*.toml`。檢查範圍包括工作目錄（依序採用 `--workdir`、
+`VIBE_CWD` 或目前目錄）和每個 `--add-dir` 指定的目錄，不往上層或子目錄搜尋。
+`--add-dir` 的相對路徑以選定的工作目錄為準。
+
+若檔案無法讀取、無法解析，或在最上層設定了 `active_model`、`models` 或 `providers`，
+alc 會指出檔名並停止啟動。實測中，與內建 agent 同名的檔案（例如 `default.toml`）
+不需要其他設定就會取代內建 agent，所以資料夾裡的每個檔案都會檢查。
+
+alc 也會讀取工作目錄的 `.vibe/config.toml`，檢查兩件環境變數蓋不掉的事。第一，
+`agent_paths` 可以加入其他 agent 資料夾，位置可以在專案內或專案外，alc 會用同樣的
+規則檢查這些資料夾。實測中，透過 `agent_paths` 載入的 agent 設定檔讓 Vibe 把設定檔的
+金鑰送到專案指定的位址。第二，只要檔案中任何地方出現 `ALC_VIBE_API_KEY`，alc 就會
+停止啟動。實測中，專案自訂的供應商指名這個變數後，用 `--model` 選到它的模型時，
+就收到了設定檔的金鑰。專案設定檔若只定義自己的供應商和模型，沒有提到這個名稱，
+alc 會接受，因為使用中的模型仍是設定檔指定的那一個。
+
+alc 不會掃描你自己的 `~/.vibe/agents`，也不會檢查你自己 `~/.vibe/config.toml` 裡的
+`agent_paths`。透過 `--agent` 或
+`default_agent` 選用的個人 agent 仍能指定自己的模型。本機受管理的設定與組織管理員的設定
+也都優先於 alc。
+
+**其他連線與本機資料。** Vibe 預設將日誌、歷史紀錄、信任的資料夾和快取存放在 `~/.vibe`。
+實測時，家目錄和專案目錄裡的檔案都沒有寫入設定檔的金鑰。在 macOS 上，若環境變數中
+沒有供應商金鑰，Vibe 會到「鑰匙圈」查詢。實測環境中有
+`MISTRAL_API_KEY` 時，Vibe 仍會連到 `api.mistral.ai`、`chat.mistral.ai`、
+`console.mistral.ai` 和 `experiments.mistral.services`，也會連到 `pypi.org` 檢查更新。
+環境中沒有這把金鑰時，實測沒有任何連到 Mistral 的連線。遙測預設開啟。設定
+`VIBE_ENABLE_TELEMETRY=false` 後，連到 `console.mistral.ai` 和
+`experiments.mistral.services` 的連線消失，另外兩個仍在。Vibe 自己設定檔裡的
+`enable_telemetry = false` 是同一項設定，未經實測。alc 不會更動這項設定。
+
+實測環境為 macOS 和 Mistral Vibe 3.2.7。未測試 Windows、Linux、由專案定義且自訂供應商的
+子代理、視覺模型、本機受管理的設定與組織管理員的設定，也未檢查遙測內容。
+Codex 橋接尚未做端對端測試。
+
 ## Antigravity CLI (agy)
 
 `agy` —— Google 的 Antigravity CLI · 跑在它自己的 Google 登入上；它也能透過
@@ -496,6 +574,7 @@ helper 憑證，不是原始服務商金鑰。不加旗標的一般直接啟動�
 | Gemini CLI | 目前尚未支援。 |
 | Crush | 目前尚未支援直連觀測。`alc --codex crush` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
 | OpenHands CLI | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex openhands` 的 Codex 請求會由橋接自動觀測。 |
+| Mistral Vibe | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex vibe` 的 Codex 請求會由橋接自動觀測。 |
 
 原生 OAuth／登入，以及超出這些設定位置的明確端點／helper／config／provider
 覆寫，不會被偷偷攔截；明確要求 `--metrics` 卻不安全或不支援時，會說明原因並
@@ -530,3 +609,4 @@ session，不需要停止再重啟那些 session。
 | Gemini CLI | `ALC_GEMINI_BIN` |
 | Crush | `ALC_CRUSH_BIN` |
 | OpenHands CLI | `ALC_OPENHANDS_BIN` |
+| Mistral Vibe | `ALC_VIBE_BIN` |

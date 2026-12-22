@@ -670,6 +670,7 @@ fn binary_override(agent: Agent) -> &'static str {
         Agent::Gemini => "ALC_GEMINI_BIN",
         Agent::Crush => "ALC_CRUSH_BIN",
         Agent::Openhands => "ALC_OPENHANDS_BIN",
+        Agent::Vibe => "ALC_VIBE_BIN",
     }
 }
 
@@ -2146,6 +2147,7 @@ mod allowlist_tests {
             assert!(accepted(r"C:\tools\gemini.exe", Agent::Gemini, &[]));
             assert!(accepted(r"C:\tools\crush.exe", Agent::Crush, &[]));
             assert!(accepted(r"C:\tools\openhands.exe", Agent::Openhands, &[]));
+            assert!(accepted(r"C:\tools\vibe.exe", Agent::Vibe, &[]));
         }
         #[cfg(not(windows))]
         {
@@ -2156,6 +2158,7 @@ mod allowlist_tests {
             assert!(accepted("/opt/bin/gemini", Agent::Gemini, &[]));
             assert!(accepted("/opt/bin/crush", Agent::Crush, &[]));
             assert!(accepted("/opt/bin/openhands", Agent::Openhands, &[]));
+            assert!(accepted("/opt/bin/vibe", Agent::Vibe, &[]));
         }
     }
 

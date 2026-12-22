@@ -234,6 +234,8 @@ enum Command {
     Crush(Passthrough),
     /// Launch OpenHands CLI.
     Openhands(Passthrough),
+    /// Launch Mistral Vibe.
+    Vibe(Passthrough),
     /// Serve an agent as an MCP tool other agents can call, over stdio.
     Mcp(McpArgs),
 }
@@ -304,7 +306,7 @@ struct ClaudeArgs {
 
 #[derive(Debug, Args)]
 struct ShareArgs {
-    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, or openhands.
+    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, or vibe.
     agent: Agent,
 
     /// Arguments passed unchanged to the coding agent.
@@ -624,7 +626,7 @@ enum ConfigCommand {
     },
     /// Change an agent's default provider profile.
     SetDefault {
-        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, or openhands.
+        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, or vibe.
         agent: Agent,
         /// Provider profile name.
         provider: String,
@@ -1023,6 +1025,14 @@ pub fn run() -> Result<u8> {
             cli.dry_run,
             sharing,
         ),
+        Command::Vibe(args) => run_agent(
+            &store,
+            Agent::Vibe,
+            requested_provider.as_deref(),
+            args.args,
+            cli.dry_run,
+            sharing,
+        ),
     }
 }
 
@@ -1059,12 +1069,18 @@ fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
             break arg;
         }
     };
-    // Clap would take OpenHands' -t for alc's global --mux shortcut.
-    if command == "openhands" {
+    // OpenHands uses alc's -t (--mux) for tasks. Vibe uses alc's -p
+    // (--provider) for prompts. Keep either shortcut with its agent.
+    let shortcut = match command {
+        "openhands" => Some(b"-t"),
+        "vibe" => Some(b"-p"),
+        _ => None,
+    };
+    if let Some(shortcut) = shortcut {
         if let Some(offset) = args[index + 1..]
             .iter()
             .take_while(|arg| *arg != "--")
-            .position(|arg| arg.as_encoded_bytes().starts_with(b"-t"))
+            .position(|arg| arg.as_encoded_bytes().starts_with(shortcut))
         {
             let at = index + 1 + offset;
             // Once a passthrough argument has appeared, clap preserves
@@ -1072,7 +1088,7 @@ fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
             // global flags (e.g. `alc openhands --openai -t task`).
             if offset == 0
                 || Cli::try_parse_from(&args[..at]).is_ok_and(|cli| match cli.command {
-                    Command::Openhands(opts) => opts.args.is_empty(),
+                    Command::Openhands(opts) | Command::Vibe(opts) => opts.args.is_empty(),
                     Command::Share(opts) => opts.args.is_empty(),
                     _ => false,
                 })
@@ -2163,6 +2179,28 @@ fn non_empty(value: String) -> Option<String> {
 mod tests {
     use super::*;
     use crate::config::ContextChoice;
+
+    #[test]
+    fn vibe_prompt_after_the_agent_is_not_alcs_provider_shortcut() {
+        for (args, provider, expected) in [
+            ("alc vibe -p", None, "-p"),
+            ("alc -p lab vibe -p hello", Some("lab"), "-p hello"),
+            ("alc share vibe -p hello", None, "-p hello"),
+            ("alc vibe --openai -p hello", None, "-p hello"),
+            ("alc vibe --trust -p hello", None, "--trust -p hello"),
+            ("alc vibe -- -p hello", None, "-p hello"),
+        ] {
+            let args = args.split_whitespace().map(OsString::from).collect();
+            let cli = Cli::try_parse_from(normalize_short_flags(args)).unwrap();
+            assert_eq!(cli.provider.as_deref(), provider);
+            let prompt = match cli.command {
+                Command::Vibe(args) => args.args,
+                Command::Share(args) => args.args,
+                _ => unreachable!(),
+            };
+            assert_eq!(prompt, expected.split_whitespace().collect::<Vec<_>>());
+        }
+    }
 
     #[test]
     fn openhands_task_shortcut_belongs_to_the_agent_after_its_name() {

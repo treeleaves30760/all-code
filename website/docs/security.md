@@ -73,6 +73,7 @@ environment variable reference for each bridged session.
 | Provider keys | Direct or translated calls go to the selected endpoint. Check `base_url` and `anthropic_base_url` before supplying a key. A local server can receive a configured key too, even when it normally works without one. For Aider, whose project files outrank the environment, alc also gives the endpoint on the command line and in a model settings file of its own, so a `.env`, `.aider.conf.yml` or `.aider.model.settings.yml` in the project does not move the request (measured with Aider 0.86.2; see [Aider](agents.md#aider)). For Gemini CLI, alc accepts `google` profiles on Google's own address only, sets `GOOGLE_GENAI_USE_GCA`, `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_GEMINI_BASE_URL` to empty values in the child's environment so a project's `.env` cannot bring them back, and refuses to start if user, workspace or system settings select or enforce a sign-in other than `gemini-api-key` (checked against Gemini CLI 0.74.1; Gemini also sends usage statistics to `play.googleapis.com` on its own unless turned off in Gemini; see [Gemini CLI](agents.md#gemini-cli)). |
 | [Crush](./agents.md#crush) | The child receives the API key or session secret in `ALC_CRUSH_API_KEY`. alc checks later config files for model or provider overrides. Crush executes Bash scripts that can read the environment and compute settings the text scan misses. Only run it in projects and with plugins you trust. |
 | [OpenHands CLI](./agents.md#openhands-cli) | The child receives `--override-with-envs`, `LLM_MODEL`, `LLM_BASE_URL` and `LLM_API_KEY`. The key is the profile key, the bridge session secret or the placeholder `alc`. alc writes no OpenHands file. Conversation state stores the model and URL with the key masked. Saved headers still apply. By the SDK source, fallback models are loaded from their own saved profiles, with those keys and addresses (not tested). |
+| [Mistral Vibe](./agents.md#mistral-vibe) | The child receives `VIBE_PROVIDERS`, `VIBE_MODELS`, `VIBE_ACTIVE_MODEL` and `VIBE_UTILITY_MODELS`. The fifth variable, `ALC_VIBE_API_KEY`, carries the profile key, bridge session secret or placeholder `alc`. The JSON contains only the variable name. alc writes no Vibe file. A trusted project agent can redirect the key, so alc checks project agent files even before trust is granted. Personal agents, managed settings and organisation policies can still override the connection. |
 
 ### Outbound connections
 
@@ -103,6 +104,7 @@ following services when reviewing access for probes and downloads.
 | Key quota or balance | `openrouter.ai/api/v1/key`, `api.deepseek.com/user/balance`, `api.moonshot.ai/v1/users/me/balance`, `www.minimax.io/v1/token_plan/remains`, `api.z.ai/api/monitor/usage/quota/limit` |
 | Downloads | `api.github.com` for release metadata, `github.com` and release asset redirects for downloads, `raw.githubusercontent.com` for installer scripts and LiteLLM prices, `codeload.github.com` for remote page packages |
 | OpenHands CLI startup | LiteLLM requests its price table from `raw.githubusercontent.com`. OpenHands clones public skills from GitHub. Both requests are separate from model traffic. |
+| Mistral Vibe | With `MISTRAL_API_KEY` set, Vibe also tried to reach `api.mistral.ai`, `chat.mistral.ai`, `console.mistral.ai` and `experiments.mistral.services`, and checked `pypi.org` for updates. Telemetry is on by default. Its contents were not tested. |
 
 Quota checks use fixed vendor endpoints with the corresponding credential.
 They can cover several enabled profiles, including when someone opens the
@@ -176,7 +178,7 @@ and Code Assist, require the secret and pass through the same browser checks.
 | Agent using the adapter | How it presents the secret |
 | --- | --- |
 | Claude Code on a translated API profile | `apiKeyHelper` supplies the credential for `Authorization: Bearer …` or `x-api-key`. Claude Code on Codex uses the background host above. |
-| Codex CLI on a translated profile, or OpenCode, Kilo, Pi, Kimi, Copilot, Goose, Qwen Code, Aider, Crush and OpenHands CLI on Codex | The OpenAI-compatible client sends `Authorization: Bearer …`. |
+| Codex CLI on a translated profile, or OpenCode, Kilo, Pi, Kimi, Copilot, Goose, Qwen Code, Aider, Crush, OpenHands CLI and Mistral Vibe on Codex | The OpenAI-compatible client sends `Authorization: Bearer …`. |
 | Antigravity CLI (`agy`) | The first path segment in `CLOUD_CODE_URL` is the secret. Headers cannot replace it. alc strips the prefix and `Referer` before relaying to Google, preserving agy's Google bearer token. |
 
 For all agents except agy, the adapter accepts the secret in

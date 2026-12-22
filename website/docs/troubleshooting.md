@@ -93,12 +93,32 @@ config files and bug reports.
 | Gemini CLI | `alc gemini` refuses to start if Gemini's user, workspace or system settings select or enforce a sign-in other than `gemini-api-key`. Set `security.auth.selectedType` (or `enforcedType`) to `"gemini-api-key"` or run `gemini` directly. |
 | Crush | Run `alc --dry-run crush` in the same directory with the same `-c` and `-D` flags. Check the named file for a model selection or a `providers.alc` entry. Remove the conflict or launch Crush directly. See [Crush](./agents.md#crush). |
 | [OpenHands CLI](./agents.md#openhands-cli) | Run `alc --dry-run openhands`. Keep `--override-with-envs` and all three `LLM_` variables. Check saved extra headers and fallback models, which can still use their own credentials. |
+| [Mistral Vibe](./agents.md#mistral-vibe) | Run `alc --dry-run vibe` with the same `--workdir` and `--add-dir` options. Check `VIBE_ACTIVE_MODEL=alc` and the API style in `VIBE_PROVIDERS`. A `--model` alias or a personal agent can select a different provider. |
 | Pi | Omit any `--provider` override so alc selects this session's `alc-codex-<port>`. Its `models.json` entry must reference `$ALC_BRIDGE_API_KEY_<port>` with the same port. |
 | Copilot CLI | Check whether a wrapper replaces `COPILOT_PROVIDER_API_KEY`. alc already removes inherited `COPILOT_PROVIDER_BEARER_TOKEN` and `COPILOT_PROVIDER_API_KEY_COMMAND`. |
 | Goose | Keep the launcher's `OPENAI_API_KEY`. Check for a wrapper adding an authorization header after alc clears `OPENAI_CUSTOM_HEADERS`. |
 | Qwen Code | Drop a custom `--auth-type` so alc can select `openai` and supply the session's `OPENAI_API_KEY`. |
 | Kimi Code CLI | Omit `-m`/`--model` (it picks an alias from `~/.kimi-code/config.toml` and bypasses the alc profile) and make sure you are running Kimi Code CLI (`@moonshot-ai/kimi-code`), not the archived `kimi-cli`. |
 | Antigravity CLI (`agy`) | Preserve the first path segment of `CLOUD_CODE_URL`. A header cannot replace it. Redact the path before sharing agy's logs. |
+
+## Mistral Vibe
+
+**alc names a project agent file.** Check the indicated `.vibe/agents/*.toml`
+file in the working directory or an added directory. Fix read or TOML errors,
+or remove the top-level `active_model`, `models` or `providers` setting if the
+agent should use the profile. The file can also sit in a folder that the
+project's `.vibe/config.toml` lists under `agent_paths`. Omitting `--trust`
+does not skip the check. Vibe can load the file if you trust the folder
+during the session.
+
+**alc says `.vibe/config.toml` names `ALC_VIBE_API_KEY`.** A provider defined
+in the project would receive the profile's key. Remove that name from the
+project's config, or give the project's provider a key variable of its own.
+
+**The request fails.** Vibe 3.2.7 returned 2 for a failed model request, 1
+for a configuration error and 0 on success. Check that the endpoint serves
+the selected API. The Responses style is `openai-responses`. For Anthropic,
+expect a model lookup at `/v1/models/<model>` before `/v1/messages`.
 
 ## OpenHands CLI
 
@@ -536,9 +556,9 @@ may contain it in a URL path, so redact that path before sharing logs.
 
 ## What `alc doctor` checks
 
-`alc doctor` reports the environment and credential paths, all fourteen agent
+`alc doctor` reports the environment and credential paths, all fifteen agent
 binaries (with Codex's version, and a warning when it is older than the
-[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all fourteen agents, the resolved
+[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all fifteen agents, the resolved
 per-agent defaults, a leftover GPT model pinned in `~/.claude/settings.json`,
 the Codex bridge's model, effort, context choice and `codex login` state, and
 the Antigravity CLI: agy's binary, the profile, the model source, a line on how

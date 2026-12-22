@@ -2,7 +2,7 @@
 id: providers
 title: Provider 相容性
 sidebar_position: 5
-description: 十四個 coding agent 各自能搭配哪些 LLM provider，以及十六種內建 provider kind 預設值的端點、金鑰環境變數與起始模型。
+description: 十五個 coding agent 各自能搭配哪些 LLM provider，以及十六種內建 provider kind 預設值的端點、金鑰環境變數與起始模型。
 keywords:
   - anthropic messages api
   - openai responses api
@@ -14,7 +14,7 @@ keywords:
 
 # Provider 相容性
 
-這十四個 agent 講的模型協定並不相同，所以 alc 會在啟動前先檢查這個組合，而不是
+這十五個 agent 講的模型協定並不相同，所以 alc 會在啟動前先檢查這個組合，而不是
 把一個注定失敗的請求送出去。
 
 | Agent | 支援端點 | 協定 |
@@ -32,6 +32,7 @@ keywords:
 | Gemini CLI | Google 自己位址上的 Gemini API | 只限 `google` profile |
 | [Crush](./agents.md#crush) | Chat Completions、Responses 或 Anthropic Messages | `openai-chat`、`openai-responses`、`anthropic-messages`、`dual` |
 | [OpenHands CLI](./agents.md#openhands-cli) | Chat Completions、Responses 或 Anthropic Messages。OpenHands 會依模型名稱選擇兩種 OpenAI API 之一。 | `openai-chat`、`openai-responses`、`anthropic-messages`、`dual` |
+| [Mistral Vibe](./agents.md#mistral-vibe) | Chat Completions、Responses 或 Anthropic Messages | `openai-chat`、`openai-responses`、`anthropic-messages`、`dual` |
 | Antigravity CLI | 它自己的 Google 登入；透過 alc 橋接的 Codex 登入或任何 API | `antigravity-native` |
 
 不論一個 agent 原生支援什麼，它同樣能透過 [Codex 橋接](./codex-to-claude.md)，
@@ -315,7 +316,7 @@ failover  codex -> openrouter since 12 min ago · codex refused for quota: rate_
 啟動的 profile。被拒絕的那次請求，則是記在原 profile 名下的一筆失敗紀錄。
 
 **適用範圍。** alc 會在經過橋接的 session 套用 `fallback`，包括使用 `codex` 設定檔的
-Claude Code、OpenCode、Pi、Kimi、Copilot、Goose、Qwen、Kilo、Aider、Crush、OpenHands CLI 和 agy。
+Claude Code、OpenCode、Pi、Kimi、Copilot、Goose、Qwen、Kilo、Aider、Crush、OpenHands CLI、Mistral Vibe 和 agy。
 Claude Code 使用沒有 Anthropic 端點的設定檔、Codex CLI 使用沒有 Responses API 的設定檔，
 以及 agy 使用 API 設定檔時也適用。直連時不會套用 alc 的 `fallback` 清單。
 OpenHands 仍可使用[本身設定](./agents.md#openhands-cli)中儲存的備援模型。

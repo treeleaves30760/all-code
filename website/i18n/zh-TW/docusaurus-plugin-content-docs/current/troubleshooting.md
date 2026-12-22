@@ -86,12 +86,28 @@ session 金鑰或金鑰錯誤，[本機轉接器](./security.md#個別-session-�
 | Gemini CLI | 若 Gemini 的使用者、工作區或系統設定檔選用或強制了 `gemini-api-key` 以外的登入方式，`alc gemini` 會拒絕啟動。請將 `security.auth.selectedType`（或 `enforcedType`）改為 `"gemini-api-key"`，或直接執行 `gemini`。 |
 | Crush | 在同一目錄下用相同的 `-c` 和 `-D` 旗標執行 `alc --dry-run crush`。檢查訊息指出的檔案是否指定了模型或設定了 `providers.alc`。移除衝突的設定，或直接執行 Crush。詳見 [Crush](./agents.md#crush)。 |
 | [OpenHands CLI](./agents.md#openhands-cli) | 執行 `alc --dry-run openhands`，保留 `--override-with-envs` 和三個 `LLM_` 環境變數。請檢查已儲存的額外標頭和備援模型，備援模型仍會使用自己的憑證。 |
+| [Mistral Vibe](./agents.md#mistral-vibe) | 用相同的 `--workdir` 和 `--add-dir` 選項執行 `alc --dry-run vibe`。確認 `VIBE_ACTIVE_MODEL=alc`，並查看 `VIBE_PROVIDERS` 裡的 API 格式。`--model` 指定的別名或個人 agent 可能選用不同的供應商。 |
 | Pi | 拿掉自行指定的 `--provider`，讓 alc 選用這個 session 的 `alc-codex-<port>`。`models.json` 裡的項目必須引用相同埠號的 `$ALC_BRIDGE_API_KEY_<port>`。 |
 | Copilot CLI | 檢查啟動腳本是否覆寫了 `COPILOT_PROVIDER_API_KEY`。alc 已移除繼承的 `COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。 |
 | Goose | 保留 alc 設定的 `OPENAI_API_KEY`。檢查 alc 清除 `OPENAI_CUSTOM_HEADERS` 後，啟動腳本是否又加了驗證標頭。 |
 | Qwen Code | 拿掉自行指定的 `--auth-type`，讓 alc 選用 `openai` 並傳入該 session 的 `OPENAI_API_KEY`。 |
 | Kimi Code CLI | 拿掉 `-m`／`--model`（這會改選 `~/.kimi-code/config.toml` 裡的別名並繞過 alc profile），並確認安裝的是 Kimi Code CLI（`@moonshot-ai/kimi-code`），而非已封存的 `kimi-cli`。 |
 | Antigravity CLI（`agy`） | 保留 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。分享 agy 的日誌前，請先遮蔽這段路徑。 |
+
+## Mistral Vibe
+
+**alc 指出專案的 agent 檔案有問題。** 請檢查訊息指出的 `.vibe/agents/*.toml`，
+檔案可能在工作目錄或額外加入的目錄中。請修正讀取或 TOML 格式錯誤。若要讓 agent
+使用設定檔指定的模型與供應商，請移除最上層的 `active_model`、`models` 或 `providers`。
+檔案也可能位於專案的 `.vibe/config.toml` 用 `agent_paths` 列出的資料夾。
+拿掉 `--trust` 也不會略過檢查，因為在 session 途中選擇信任資料夾後，Vibe 就能載入檔案。
+
+**alc 指出 `.vibe/config.toml` 提到 `ALC_VIBE_API_KEY`。** 專案自訂的供應商會因此
+收到設定檔的金鑰。請從專案的設定檔移除這個名稱，或讓專案的供應商改用自己的金鑰變數。
+
+**請求失敗。** 實測 Vibe 3.2.7 在模型請求失敗時回傳結束狀態碼 2，設定錯誤時回傳 1，
+成功時回傳 0。請確認端點支援選用的 API。Responses 的格式名稱是 `openai-responses`。
+使用 Anthropic 時，Vibe 會先向 `/v1/models/<model>` 查詢模型，再送出 `/v1/messages` 請求。
 
 ## OpenHands CLI
 
@@ -484,9 +500,9 @@ session 金鑰。agy 自己的日誌可能會記下網址路徑中的金鑰，�
 
 ## `alc doctor` 檢查哪些項目
 
-`alc doctor` 會回報環境與憑證路徑、全部十四個 agent 的執行檔（包括 Codex 的版本；
+`alc doctor` 會回報環境與憑證路徑、全部十五個 agent 的執行檔（包括 Codex 的版本；
 比 [alc 支援的最舊版本](#alc-supports-codex-01773-or-newer)還舊時會提出警告）、每個 provider
-profile 對照全部十四個 agent 的結果、解析後的各 agent 預設值、殘留在
+profile 對照全部十五個 agent 的結果、解析後的各 agent 預設值、殘留在
 `~/.claude/settings.json` 裡被釘住的 GPT 模型、Codex 橋接的模型、推理強度、
 context window 選擇與 `codex login` 狀態，以及 Antigravity CLI：agy 執行檔、
 profile、模型清單來源、一行說明其他 agent 透過 `alc mcp agy` 把任務交給 agy，

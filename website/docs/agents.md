@@ -3,7 +3,7 @@ id: agents
 title: Agents
 sidebar_label: Agents
 sidebar_position: 6
-description: What alc sets for each of the fourteen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
+description: What alc sets for each of the fifteen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
 keywords:
   - claude code
   - codex cli
@@ -19,6 +19,7 @@ keywords:
   - gemini cli
   - crush
   - openhands cli
+  - mistral vibe
 ---
 
 # Agents
@@ -27,10 +28,10 @@ Each agent has its own idea of how a provider is configured, so alc translates
 one provider list into whatever the agent you are launching expects. This page
 is what it sets, agent by agent.
 
-One [`codex login`](./codex-to-claude.md) works with thirteen of the fourteen agents.
+One [`codex login`](./codex-to-claude.md) works with fourteen of the fifteen agents.
 [Gemini CLI](#gemini-cli) speaks only the Gemini API. Codex CLI uses the login directly.
 With `alc --codex <agent>`, Claude Code uses the [background
-bridge](./background-sessions.md) and the other eleven agents use a
+bridge](./background-sessions.md) and the other twelve agents use a
 [per-session adapter](./security.md#per-session-adapter). The [Antigravity
 CLI](#antigravity-cli-agy) keeps its Google login for its own models
 alongside the [Codex models](#on-the-codex-login). Other agents can hand
@@ -445,6 +446,91 @@ Windows was not tested. The Codex bridge was not tested end to end. The
 condenser and `--llm-approve` analyser were not tested on a long conversation.
 Saving from the settings screen while overrides were active was not tested.
 
+## Mistral Vibe
+
+`vibe` — [Mistral Vibe](https://github.com/mistralai/mistral-vibe).
+Install it with `uv tool install mistral-vibe`. The default profile is
+`openrouter`. After `vibe`, `-p` means `--prompt` for a headless run.
+Put alc's `-p` (`--provider`) before `vibe`.
+
+```sh
+alc vibe
+alc --openai vibe -p "Explain the test suite"
+alc --codex vibe
+```
+
+**What alc sets.** The adapter writes no files. It leaves `VIBE_HOME` and
+`VIBE_DEFAULT_AGENT` alone and sets five variables in the child process.
+
+| Variable | Value |
+| --- | --- |
+| `VIBE_PROVIDERS` | A JSON list with a provider named `alc`, the `generic` backend, the API base and style below, and `api_key_env_var` set to `ALC_VIBE_API_KEY` |
+| `VIBE_MODELS` | A JSON list with the profile's model on provider `alc`, alias `alc` and display name `<model> (alc)` |
+| `VIBE_ACTIVE_MODEL` | `alc` |
+| `VIBE_UTILITY_MODELS` | `title`, `smart_approve` and `prompt_suggestion` all set to `active` |
+| `ALC_VIBE_API_KEY` | The profile key, `alc` for a keyless server, or the Codex bridge session secret |
+
+| Profile | `api_style` | Requests |
+| --- | --- | --- |
+| Chat Completions | `openai` | `POST <base>/chat/completions` |
+| Responses | `openai-responses` | `POST <base>/responses` |
+| Anthropic Messages | `anthropic` | `GET <base>/v1/models/<model>`, then `POST <base>/v1/messages` |
+| Codex login | `openai-responses` | `POST <bridge>/v1/responses` through the [session adapter](./security.md#per-session-adapter) |
+
+The two OpenAI styles use the OpenAI-compatible base, usually ending in
+`/v1`. alc strips a trailing `/v1` from the Anthropic base.
+
+**Which model runs.** Your Vibe settings and models remain available.
+`--model <your alias>` uses that model's own provider and key. The three
+helpers follow the active model. In a test without the utility override,
+the main turn went to the profile but a title request sent the conversation
+text to a different provider selected in the user's settings.
+
+**Project agents.** The environment overrides `.vibe/config.toml`. Agent files
+load later. In a trusted project, an agent file that redefined `alc` sent
+the profile's key to the project's address. You can grant trust after startup,
+so alc checks `.vibe/agents/*.toml` even in untrusted folders. It checks the
+working directory (`--workdir`, then `VIBE_CWD`, then the current directory)
+and every `--add-dir`, without searching parents or subdirectories. Relative
+added directories start at the selected working directory.
+
+alc names the file and stops if it cannot read or parse it, or if it sets
+`active_model`, `models` or `providers` at the top level. An agent file named
+after a built-in agent, such as `default.toml`, replaced that agent in testing
+without any other setting, so every file in the folder is checked.
+
+alc also reads the working directory's `.vibe/config.toml`, for two things the
+environment does not override. Its `agent_paths` adds agent folders, inside
+or outside the project, and alc checks those the same way. In testing, an
+agent file reached through `agent_paths` sent the profile's key to the
+project's address. And alc stops if the file names `ALC_VIBE_API_KEY`
+anywhere. A provider of the project's own that named this variable received
+the profile's key once its model was selected with `--model`. A project
+config that defines its own providers and models without that name is
+accepted, because the active model stays on the profile.
+
+alc does not scan your own `~/.vibe/agents` or the `agent_paths` in your own
+`~/.vibe/config.toml`. A personal agent selected by `--agent` or
+`default_agent` can still choose its own model. Managed and organisation
+admin settings also take precedence over alc.
+
+**Other connections and state.** Vibe keeps its logs, history, trusted folders
+and caches under `~/.vibe` by default. In testing, no file in the home or
+project directory contained the profile key. On macOS Vibe checks Keychain
+for a provider key when its variable is missing. With `MISTRAL_API_KEY`
+present, Vibe still contacted `api.mistral.ai`, `chat.mistral.ai`,
+`console.mistral.ai` and `experiments.mistral.services`, and checked
+`pypi.org` for updates. Without that key in the environment, a run made no
+connection to Mistral. Telemetry is on by default. With
+`VIBE_ENABLE_TELEMETRY=false`, the connections to `console.mistral.ai` and
+`experiments.mistral.services` stopped and the other two remained.
+`enable_telemetry = false` in Vibe's own config is the same setting and was
+not tested. alc leaves this setting alone.
+
+Measured with Mistral Vibe 3.2.7 on macOS. Windows, Linux, project subagents
+with their own providers, vision models, managed and admin settings, and the
+contents of telemetry were not tested. The Codex bridge was not tested end to end.
+
 ## Antigravity CLI (agy)
 
 `agy` — Google's Antigravity CLI · runs on its own Google login, and on the
@@ -537,6 +623,7 @@ automatically. Native Codex CLI login traffic is not bridge traffic.
 | Gemini CLI | Unavailable for Gemini CLI yet. |
 | Crush | Unavailable for direct launches yet. Codex turns under `alc --codex crush` are observed by alc's bridge automatically. |
 | OpenHands CLI | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex openhands`. |
+| Mistral Vibe | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex vibe`. |
 
 Native OAuth/login and explicit endpoint/helper/config/provider overrides
 outside these seams are not silently intercepted; explicit `--metrics` fails
@@ -574,3 +661,4 @@ Point any agent at a specific binary instead of resolving it from `PATH`:
 | Gemini CLI | `ALC_GEMINI_BIN` |
 | Crush | `ALC_CRUSH_BIN` |
 | OpenHands CLI | `ALC_OPENHANDS_BIN` |
+| Mistral Vibe | `ALC_VIBE_BIN` |
