@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{NoProxy, Proxy, Url, blocking};
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use rustls::{ClientConfig, RootCertStore};
 
@@ -23,6 +24,19 @@ const SYSTEM_CA_HINT: &str = "TLS certificate has an unknown issuer, and this ma
 
 type Lookup<'a> = dyn Fn(&str) -> Option<OsString> + 'a;
 type SystemLoader<'a> = dyn Fn() -> Result<Arc<SystemRoots>> + 'a;
+
+/// The crypto provider behind every TLS configuration alc builds, named
+/// here so the choice is made in one place and not by whichever provider
+/// the process happens to have installed.
+///
+/// rustls 0.23.48 deprecates its ring provider because ring has no
+/// post-quantum key exchange. ring is still the only provider in this build
+/// (`Cargo.lock` holds no other), so this allows that one deprecation.
+/// Whether to move the whole binary to another provider is issue #123.
+#[allow(deprecated)]
+fn crypto_provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
 
 // Environment names lose Windows' case-insensitive lookup when the
 // launching shell sends the hub a map. Prefer exact launch overrides.
@@ -376,25 +390,27 @@ impl Network {
         roots
     }
 
-    fn tls(&self) -> ClientConfig {
-        let mut tls = ClientConfig::builder()
+    fn tls(&self) -> Result<ClientConfig> {
+        let mut tls = ClientConfig::builder_with_provider(crypto_provider())
+            .with_safe_default_protocol_versions()
+            .context("the TLS provider has no cipher suite for TLS 1.2 or TLS 1.3")?
             .with_root_certificates(self.roots())
             .with_no_client_auth();
         // A preconfigured client skips reqwest's normal HTTP/1.1 negotiation.
         tls.alpn_protocols = vec![b"http/1.1".to_vec()];
-        tls
+        Ok(tls)
     }
 
-    fn builder(&self) -> reqwest::ClientBuilder {
+    fn builder(&self) -> Result<reqwest::ClientBuilder> {
         // Turn off automatic discovery even with no active rules: it would
         // otherwise re-read the hub's environment and lose our exclusions.
         let mut builder = reqwest::Client::builder()
-            .use_preconfigured_tls(self.tls())
+            .use_preconfigured_tls(self.tls()?)
             .no_proxy();
         for proxy in &self.proxies.rules {
             builder = builder.proxy(proxy.clone());
         }
-        builder
+        Ok(builder)
     }
 
     pub(crate) fn blocking(
@@ -409,7 +425,7 @@ impl Network {
         };
         // Keep the total deadline on the async request as well as the blocking
         // wait. A peer dribbling bytes must not extend a download indefinitely.
-        let builder = self.builder().redirect(policy).timeout(timeout);
+        let builder = self.builder()?.redirect(policy).timeout(timeout);
         let mut builder = blocking::ClientBuilder::from(builder).timeout(timeout);
         if let Some(connect) = connect {
             builder = builder.connect_timeout(connect);
@@ -422,7 +438,7 @@ impl Network {
         configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
     ) -> Result<Http> {
         Ok(Http {
-            client: configure(self.builder()).build()?,
+            client: configure(self.builder()?).build()?,
             trust: self.root_trust(),
         })
     }

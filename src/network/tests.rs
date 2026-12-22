@@ -374,7 +374,9 @@ fn authority_named(ca_name: &[u8; 4]) -> (String, Arc<ServerConfig>) {
     let der = certificate(&ca, &ca, true, ca_name);
     let base64 = base64::engine::general_purpose::STANDARD.encode(der);
     let pem = format!("-----BEGIN CERTIFICATE-----\n{base64}\n-----END CERTIFICATE-----\n");
-    let server = ServerConfig::builder()
+    let server = ServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(
             vec![certificate(&ca, &leaf, false, ca_name)],
@@ -387,7 +389,7 @@ fn authority_named(ca_name: &[u8; 4]) -> (String, Arc<ServerConfig>) {
 // Exchange the actual TLS records in memory so this runs even where a
 // sandbox denies bind(2). Both HTTP client types use this same ClientConfig.
 fn request(network: &Network, server: Arc<ServerConfig>, host: &'static str) -> Result<String> {
-    let mut client = ClientConnection::new(Arc::new(network.tls()), host.try_into()?)?;
+    let mut client = ClientConnection::new(Arc::new(network.tls()?), host.try_into()?)?;
     let mut server = ServerConnection::new(server)?;
     let mut wire = Vec::new();
     client
@@ -619,7 +621,7 @@ fn request_routing_obeys_schemes_fallback_and_both_exclusion_lists() {
         );
 
         // Blocking clients must be created and dropped outside the async context.
-        let client = blocking::ClientBuilder::from(configure(network.builder()))
+        let client = blocking::ClientBuilder::from(configure(network.builder().unwrap()))
             .timeout(timeout)
             .build()
             .unwrap();
