@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use crate::config::{Agent, AuthStyle, Provider, ProviderKind, Store};
 use crate::launch::{
-    BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, anthropic_shaped, bridge_plan,
-    has_model_override, has_option, home_dir, key_or_error, prepend_args,
+    BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, anthropic_shaped, bridge_plan, has_option,
+    home_dir, key_or_error, prepend_args,
 };
 
 /// Qwen Code (the `qwen` binary) is driven through its own `--auth-type`
@@ -112,7 +112,7 @@ pub(crate) fn build(
         .get(OsStr::new(key_variable))
         .map(|value| value.to_string_lossy().into_owned());
     check_own(model, key_variable, key.as_deref())?;
-    if !has_model_override(passthrough) {
+    if user_models(passthrough).is_empty() {
         spec.args.push(OsString::from("--model"));
         spec.args.push(OsString::from(model));
     }
@@ -135,14 +135,19 @@ fn own_dir() -> Option<PathBuf> {
         None => None,
     };
     Some(match (rest, home) {
-        (Some(rest), Some(home)) => home.join(rest),
+        // Qwen treats either separator, repeated or mixed, as one.
+        (Some(rest), Some(home)) => rest
+            .split(['/', '\\'])
+            .filter(|part| !part.is_empty())
+            .fold(home, |path, part| path.join(part)),
         _ => PathBuf::from(&value),
     })
 }
 
-/// The model ids Qwen can start on: the one the user names after `--model`
-/// or `-m`, and otherwise the one alc passes. Nothing after `--` is an option.
-fn launch_models(args: &[OsString], default: &str) -> Vec<String> {
+/// The models the user names for Qwen: after `--model` or `-m`, and
+/// before `--`, where options end. One reading decides both whether alc
+/// adds its own `--model` and which entries are checked.
+fn user_models(args: &[OsString]) -> Vec<String> {
     let args: Vec<_> = args
         .iter()
         .map(|arg| arg.to_string_lossy())
@@ -159,6 +164,12 @@ fn launch_models(args: &[OsString], default: &str) -> Vec<String> {
             models.push(value.to_owned());
         }
     }
+    models
+}
+
+/// The model ids Qwen can start on: the user's, and otherwise the one alc passes.
+fn launch_models(args: &[OsString], default: &str) -> Vec<String> {
+    let mut models = user_models(args);
     if models.is_empty() {
         models.push(default.to_owned());
     }
@@ -291,7 +302,7 @@ pub(crate) fn apply_bridge(
     if !has_option(&spec.args, "--auth-type", "--auth-type") {
         prepend_args(spec, &["--auth-type", "openai"]);
     }
-    if !has_model_override(&spec.args) {
+    if user_models(&spec.args).is_empty() {
         prepend_args(spec, &["--model", &plan.model]);
     }
     spec.env.insert(
@@ -416,6 +427,12 @@ mod tests {
 
     fn models(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_model_after_the_end_of_options_is_not_the_users_choice() {
+        let args: Vec<OsString> = ["--", "--model", "a"].iter().map(OsString::from).collect();
+        assert!(user_models(&args).is_empty());
     }
 
     #[test]
