@@ -238,6 +238,8 @@ enum Command {
     Vibe(Passthrough),
     /// Launch Cline CLI.
     Cline(Passthrough),
+    /// Launch Hermes Agent.
+    Hermes(Passthrough),
     /// Serve an agent as an MCP tool other agents can call, over stdio.
     Mcp(McpArgs),
 }
@@ -308,7 +310,7 @@ struct ClaudeArgs {
 
 #[derive(Debug, Args)]
 struct ShareArgs {
-    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, or cline.
+    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, cline, or hermes.
     agent: Agent,
 
     /// Arguments passed unchanged to the coding agent.
@@ -628,7 +630,7 @@ enum ConfigCommand {
     },
     /// Change an agent's default provider profile.
     SetDefault {
-        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, or cline.
+        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, cline, or hermes.
         agent: Agent,
         /// Provider profile name.
         provider: String,
@@ -1043,6 +1045,14 @@ pub fn run() -> Result<u8> {
             cli.dry_run,
             sharing,
         ),
+        Command::Hermes(args) => run_agent(
+            &store,
+            Agent::Hermes,
+            requested_provider.as_deref(),
+            args.args,
+            cli.dry_run,
+            sharing,
+        ),
     }
 }
 
@@ -1080,13 +1090,12 @@ fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
         }
     };
     // After the agent name, OpenHands uses -t for tasks, Vibe uses -p
-    // for prompts, and Cline uses both for timeout and plan. The long
-    // --provider stays alc's own for every agent while clap still parses
-    // global flags.
+    // for prompts, and Cline and Hermes use both. The long --provider
+    // stays alc's own for every agent while clap still parses global flags.
     let shortcuts: &[&[u8]] = match command {
         "openhands" => &[b"-t"],
         "vibe" => &[b"-p"],
-        "cline" => &[b"-p", b"-t"],
+        "cline" | "hermes" => &[b"-p", b"-t"],
         _ => &[],
     };
     if !shortcuts.is_empty() {
@@ -1104,9 +1113,10 @@ fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
             // global flags (e.g. `alc openhands --openai -t task`).
             if offset == 0
                 || Cli::try_parse_from(&args[..at]).is_ok_and(|cli| match cli.command {
-                    Command::Openhands(opts) | Command::Vibe(opts) | Command::Cline(opts) => {
-                        opts.args.is_empty()
-                    }
+                    Command::Openhands(opts)
+                    | Command::Vibe(opts)
+                    | Command::Cline(opts)
+                    | Command::Hermes(opts) => opts.args.is_empty(),
                     Command::Share(opts) => opts.args.is_empty(),
                     _ => false,
                 })
@@ -1223,9 +1233,9 @@ fn reject_swallowed_flags(args: &[OsString], agent: Agent, escaped: bool) -> Res
             continue;
         };
         let name = text.split('=').next().unwrap_or(text);
-        // OpenHands and Cline own -t after their names. Cline's -p
-        // also belongs to it, and is not in ALC_OWNED_FLAGS.
-        if matches!(agent, Agent::Openhands | Agent::Cline) && name == "-t" {
+        // These agents own -t after their names. The colliding -p
+        // shortcut is absent from ALC_OWNED_FLAGS.
+        if matches!(agent, Agent::Openhands | Agent::Cline | Agent::Hermes) && name == "-t" {
             continue;
         }
         if ALC_OWNED_FLAGS.contains(&name) {
@@ -1734,7 +1744,7 @@ fn run_spec(
                     path,
                     cleanup: false,
                     ..
-                } if spec.agent == Agent::Cline => {
+                } if matches!(spec.agent, Agent::Cline | Agent::Hermes) => {
                     println!(
                         "setup: would rewrite {} at launch and keep it after exit",
                         path.display()
@@ -2207,6 +2217,56 @@ fn non_empty(value: String) -> Option<String> {
 mod tests {
     use super::*;
     use crate::config::ContextChoice;
+
+    #[test]
+    fn hermes_owns_profile_and_toolsets_but_only_gets_provider_after_its_arguments_begin() {
+        for (args, provider, mux, expected) in [
+            (
+                "alc -p lab -t share hermes -t tools",
+                Some("lab"),
+                true,
+                "-t tools",
+            ),
+            (
+                "alc --provider lab hermes -p other",
+                Some("lab"),
+                false,
+                "-p other",
+            ),
+            ("alc share hermes --provider=lab", Some("lab"), false, ""),
+            ("alc hermes --provider lab", Some("lab"), false, ""),
+            (
+                "alc hermes chat --provider other",
+                None,
+                false,
+                "chat --provider other",
+            ),
+            (
+                "alc hermes -z x --provider other",
+                None,
+                false,
+                "-z x --provider other",
+            ),
+            (
+                "alc hermes chat -t tools -q hi",
+                None,
+                false,
+                "chat -t tools -q hi",
+            ),
+        ] {
+            let args = args.split_whitespace().map(OsString::from).collect();
+            let cli = Cli::try_parse_from(normalize_short_flags(args)).unwrap();
+            assert_eq!(cli.provider.as_deref(), provider);
+            assert_eq!(cli.mux, mux);
+            let passed = match cli.command {
+                Command::Hermes(args) => args.args,
+                Command::Share(args) => args.args,
+                _ => unreachable!(),
+            };
+            assert_eq!(passed, expected.split_whitespace().collect::<Vec<_>>());
+            reject_swallowed_flags(&passed, Agent::Hermes, false).unwrap();
+        }
+    }
 
     #[test]
     fn cline_owns_plan_timeout_and_provider_after_the_agent_name() {

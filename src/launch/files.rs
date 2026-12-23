@@ -16,6 +16,9 @@ use crate::config::{Agent, atomic_write};
 /// paths written by earlier entries in this same call, so its `Drop` removes
 /// those partials instead of orphaning them.
 pub(super) fn process_file_setup(spec: &LaunchSpec) -> Result<CleanupFiles> {
+    if spec.agent == Agent::Hermes {
+        crate::agents::hermes::prepare(spec)?;
+    }
     let mut guard = CleanupFiles::default();
     for entry in &spec.file_setup {
         match entry {

@@ -8,6 +8,7 @@ pub mod copilot;
 pub mod crush;
 pub mod gemini;
 pub mod goose;
+pub mod hermes;
 pub mod kilo;
 pub mod kimi;
 pub(crate) mod metrics;
@@ -26,14 +27,18 @@ use sha2::{Digest, Sha256};
 use crate::config::{Agent, Provider, Store};
 use crate::launch::{BridgePlan, LaunchOverrides, LaunchSpec};
 
-/// Keep state separate even for profiles with the same endpoint. The
-/// absolute path survives a change of working directory in the hub.
-fn profile_data_dir(config_dir: &Path, agent: Agent, profile: &str) -> Result<PathBuf> {
-    let hash: String = Sha256::digest(profile.as_bytes())
+fn profile_hash(profile: &str) -> String {
+    Sha256::digest(profile.as_bytes())
         .iter()
         .take(8)
         .map(|byte| format!("{byte:02x}"))
-        .collect();
+        .collect()
+}
+
+/// Keep state separate even for profiles with the same endpoint. The
+/// absolute path survives a change of working directory in the hub.
+fn profile_data_dir(config_dir: &Path, agent: Agent, profile: &str) -> Result<PathBuf> {
+    let hash = profile_hash(profile);
     Ok(std::path::absolute(config_dir)?
         .join(agent.as_str())
         .join(format!("data-{hash}")))
@@ -51,6 +56,7 @@ pub fn build(
     match agent {
         Agent::Claude => claude::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Cline => cline::build(spec, store, profile_name, provider, passthrough, overrides),
+        Agent::Hermes => hermes::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Codex => codex::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Crush => crush::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Copilot => {
@@ -84,6 +90,7 @@ pub fn apply_bridge(
     match spec.agent {
         Agent::Claude => claude::apply_bridge(spec, base_url, token, plan),
         Agent::Cline => cline::apply_bridge(spec, base_url, token, plan),
+        Agent::Hermes => anyhow::bail!("{}", Agent::Hermes.requirement()),
         Agent::Codex => codex::apply_bridge(spec, base_url, token, plan),
         Agent::Copilot => copilot::apply_bridge(spec, base_url, token, plan),
         Agent::Crush => crush::apply_bridge(spec, base_url, token, plan),

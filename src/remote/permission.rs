@@ -390,6 +390,7 @@ fn user_already_set_the_mode(caps: &AgentCaps, args: &[OsString]) -> bool {
         Agent::Openhands => return crate::agents::openhands::has_own_permissions(args),
         Agent::Vibe => return crate::agents::vibe::has_own_permissions(args),
         Agent::Cline => return crate::agents::cline::has_own_permissions(args),
+        Agent::Hermes => return crate::agents::hermes::has_own_permissions(args),
         _ => {}
     }
     let flags: Vec<&str> = caps
@@ -991,6 +992,25 @@ mod launch_tests {
         assert_eq!(spec.args.len(), 2, "alc added a contradictory flag");
         assert_eq!(state.rung, None);
         assert_eq!(state.confidence, Confidence::Assumed);
+    }
+
+    #[test]
+    fn hermes_puts_yolo_first_and_respects_the_users_own_choice() {
+        let mut spec = launch_spec(Agent::Hermes);
+        spec.args = ["chat", "-q", "--yolo"].map(OsString::from).into();
+        let original = spec.args.clone();
+        assert_eq!(arm_at_launch(&mut spec, None), PermState::unknown());
+        let state = arm_at_launch(&mut spec, Some(SafetyRung::Ask));
+        assert_eq!(state.rung, Some(SafetyRung::Ask));
+        assert_eq!(spec.args, original);
+        let state = arm_at_launch(&mut spec, Some(SafetyRung::Full));
+        assert_eq!(state.rung, Some(SafetyRung::Full));
+        assert_eq!(spec.args, ["--yolo", "chat", "-q", "--yolo"]);
+        assert_eq!(
+            arm_at_launch(&mut spec, Some(SafetyRung::Ask)),
+            PermState::unknown()
+        );
+        assert_eq!(spec.args, ["--yolo", "chat", "-q", "--yolo"]);
     }
 
     #[test]

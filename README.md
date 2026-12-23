@@ -54,8 +54,10 @@ alc --codex opencode                                 # or pi, copilot, goose, qw
 alc codex                                            # Codex CLI itself, on its own login
 ```
 
-One `codex login` works with fifteen of the sixteen agents. Gemini CLI uses
-Google's API. Claude Code and the Antigravity CLI offer a Codex model picker.
+One `codex login` works with fifteen of the seventeen agents. Gemini CLI uses
+Google's API. Hermes Agent needs a profile with its own address because its
+background process outlives the Codex bridge.
+Claude Code and the Antigravity CLI offer a Codex model picker.
 OpenCode, Pi, Copilot CLI, Goose, Qwen Code, Kimi Code CLI, Kilo CLI, Aider,
 Crush, OpenHands CLI, Mistral Vibe and Cline CLI get one Codex model at launch.
 
@@ -82,6 +84,7 @@ alc --openai crush run "Summarise this project"
 alc --openai openhands -t "Explain the test suite"
 alc --openai vibe -p "Explain the test suite"
 alc --openai cline -i --auto-approve false
+alc --openai hermes
 alc --ollama claude
 alc -p local-vllm opencode
 ```
@@ -128,6 +131,11 @@ suggestion requests on the active model.
 (`alc cline`) gets a private data directory per profile so the shared Cline
 daemon cannot mix connections. `alc cline history` lists that profile's runs.
 Cline approves all actions by default. Use `--auto-approve false` to opt out.
+
+[Hermes Agent](https://treeleaves30760.github.io/all-code/agents#hermes-agent)
+(`alc hermes`) gets a separate home and gateway per profile. After changing
+the key or address, close that profile's sessions and run
+`alc --provider <profile> hermes gateway stop` before starting another.
 
 → [Providers](https://treeleaves30760.github.io/all-code/providers) ·
 [Agents](https://treeleaves30760.github.io/all-code/agents) ·

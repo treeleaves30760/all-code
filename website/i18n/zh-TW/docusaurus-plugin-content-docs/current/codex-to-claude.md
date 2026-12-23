@@ -22,7 +22,9 @@ keywords:
 
 # Codex 橋接
 
-十六個 agent 裡有十五個能共用一次 `codex login`。Gemini CLI 使用 Google 的 API。Codex CLI 直接使用
+十七個 agent 裡有十五個能共用一次 `codex login`。Gemini CLI 使用 Google 的 API。
+[Hermes Agent](./agents.md#hermes-agent) 的背景閘道在 session 結束後仍會執行，
+會保留橋接原本的位址和金鑰。請為 Hermes 選用有自己位址的設定檔。Codex CLI 直接使用
 這個登入。執行 `alc --codex <agent>` 時，Claude Code 會連到背景橋接程式，
 其餘十三個 agent 的每個 session 都有自己的 loopback 轉接器。Antigravity CLI
 自己的模型仍用它自己的 Google 登入，再在旁邊多出 Codex 的模型（見[在 Codex

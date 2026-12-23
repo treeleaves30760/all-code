@@ -239,6 +239,7 @@ For example, to give Claude Code the same PEM file, set
 | [OpenHands CLI](./agents.md#openhands-cli) | Startup also contacts GitHub. LiteLLM fetches prices from `raw.githubusercontent.com` and OpenHands runs `git clone` for public skills. When these requests were blocked, startup continued with log messages and bundled prices. |
 | [Mistral Vibe](./agents.md#mistral-vibe) | With `MISTRAL_API_KEY` present, Vibe tried to reach Mistral services and `pypi.org` even on another provider. See [outbound connections](./security.md) before restricting access. Set `VIBE_ENABLE_TELEMETRY=false` to disable telemetry. |
 | [Cline CLI](./agents.md#cline-cli) | Allow for connections to `data.cline.bot` and, in the interactive screen, `api.cline.bot` and `models.dev`. In testing, `CLINE_TELEMETRY_DISABLED=1` did not stop them. |
+| [Hermes Agent](./agents.md#hermes-agent) | A fresh home contacted `api.github.com`, `github.com`, `hermes-agent.nousresearch.com` and `hermes-assets.nousresearch.com`. The interactive screen also fetched catalogues from `models.dev` and `raw.githubusercontent.com`. With provider keys in the environment it also listed models at `api.openai.com` and `api.anthropic.com`. Anthropic Messages needs the optional `anthropic` package. Hermes may try to install it. |
 | [Antigravity CLI (agy)](https://antigravity.google/docs/cli/reference/) | Check the CLI's login and direct Google access. The editor's proxy and CA settings aren't a verified CLI configuration. |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | The agent-directory `httpProxy` setting supplies `HTTP_PROXY` and `HTTPS_PROXY` for Pi-managed clients. Check CA trust and loopback handling for the selected provider. |
 | [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) proxy variables override `proxyUrl`. Check sandbox CA and destination rules separately. A sandbox proxy can still filter local requests. |
@@ -325,6 +326,13 @@ Cline CLI keeps per-profile history, sessions, settings and logs under
 retention policy. alc passes `--data-dir` and leaves `CLINE_TRUST_WORKSPACE`
 alone. Cline still reads trusted folders from the user's `~/.cline`.
 
+Each Hermes profile has two directories under the alc config directory.
+Hermes stores memory, skills, sessions and settings in `hermes/data-<hash>/`.
+alc rewrites `hermes/managed-<hash>/config.yaml` for each session. Include
+both in your retention policy. If your organization manages Hermes through
+`HERMES_MANAGED_DIR` or a Unix `/etc/hermes` directory, run `hermes` directly.
+alc refuses to replace that policy.
+
 ```sh
 alc --config-dir "$HOME/private/alc" config path
 ```
@@ -374,6 +382,7 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 | `ALC_OPENHANDS_BIN` | Override the `openhands` executable. |
 | `ALC_VIBE_BIN` | Override the `vibe` executable. |
 | `ALC_CLINE_BIN` | Override the `cline` executable. |
+| `ALC_HERMES_BIN` | Override the `hermes` executable. |
 | `ALC_NO_TUI` | If present, disables interactive doctor, usage and tps reports. |
 | `ALC_ASCII` | If present, selects ASCII for doctor and suppresses terminal QR drawing. |
 
@@ -408,6 +417,8 @@ bridge credentials unchanged.
 | `VIBE_PROVIDERS`, `VIBE_MODELS`, `VIBE_ACTIVE_MODEL`, `VIBE_UTILITY_MODELS` | alc defines the provider and model, selects the `alc` alias and routes title, smart approval and prompt suggestion requests to the active model. |
 | `ALC_VIBE_API_KEY` | Mistral Vibe reads the profile key or Codex bridge secret from this variable. For a keyless profile the value is `alc`. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | For Cline CLI, alc sets the variable for the selected API to the profile key or `alc` for a keyless profile. On Codex, `OPENAI_API_KEY` holds the bridge session secret. For `alc cline history` alc also sets `CLINE_DATA_DIR`, `CLINE_DB_DATA_DIR` and `CLINE_SESSION_DATA_DIR` to the profile's data directory. |
+| `HERMES_HOME`, `HERMES_MANAGED_DIR` | alc replaces the inherited home and sets the managed directory. A nonempty inherited `HERMES_MANAGED_DIR` blocks launch. |
+| `ALC_HERMES_KEY_<hash>` | Session launches with authentication pass the key here. The 16 uppercase hex digits come from the first eight bytes of SHA-256 over the base URL, a newline and the key. |
 | `ALC_BRIDGE_API_KEY_<port>` | Pi's per-session secret. The suffix is the adapter's port, matching `alc-codex-<port>` in `models.json`. |
 | `ALC_CLAUDE_BRIDGE_TOKEN` | Per-session secret read by Claude Code's `apiKeyHelper` for translated API profiles. |
 

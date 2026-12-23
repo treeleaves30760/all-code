@@ -3,7 +3,7 @@ id: agents
 title: Agents
 sidebar_label: Agents
 sidebar_position: 6
-description: What alc sets for each of the sixteen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
+description: What alc sets for each of the seventeen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
 keywords:
   - claude code
   - codex cli
@@ -21,6 +21,7 @@ keywords:
   - openhands cli
   - mistral vibe
   - cline cli
+  - hermes agent
 ---
 
 # Agents
@@ -29,8 +30,9 @@ Each agent has its own idea of how a provider is configured, so alc translates
 one provider list into whatever the agent you are launching expects. This page
 is what it sets, agent by agent.
 
-One [`codex login`](./codex-to-claude.md) works with fifteen of the sixteen agents.
-[Gemini CLI](#gemini-cli) speaks only the Gemini API. Codex CLI uses the login directly.
+One [`codex login`](./codex-to-claude.md) works with fifteen of the seventeen agents.
+[Gemini CLI](#gemini-cli) speaks only the Gemini API. [Hermes Agent](#hermes-agent)
+keeps a gateway running after the Codex bridge closes. Codex CLI uses the login directly.
 With `alc --codex <agent>`, Claude Code uses the [background
 bridge](./background-sessions.md) and the other thirteen agents use a
 [per-session adapter](./security.md#per-session-adapter). The [Antigravity
@@ -618,6 +620,108 @@ Measured with Cline CLI 3.0.77 on macOS. Windows, Linux, resuming with `--id`,
 changing the model or provider in the screen were not tested. The Codex
 bridge was not tested end to end.
 
+## Hermes Agent
+
+Use [Nous Research's installer](https://hermes-agent.nousresearch.com/docs/getting-started/installation)
+for `hermes`. Hermes Agent is unavailable as an installable package on PyPI
+or npm. The default profile is `openrouter`. A fresh home needs no setup.
+
+```sh
+alc hermes
+alc --openai hermes chat -q "Explain the tests"
+alc -p lab hermes -z "Summarise this project"
+alc -p lab hermes sessions list
+```
+
+**Why a private home.** Hermes starts or joins a background gateway for
+each home. The model follows the session, but the gateway supplies the
+address and key. In testing with a shared home, starting plain `hermes chat`
+first sent the next session's alc model to the user's address with the
+user's key. In the reverse order, plain `hermes chat` sent the user's model
+to the alc profile's address with the profile's key. Separate homes kept
+the two connections apart in both orders.
+
+alc sets `HERMES_HOME` to `hermes/data-<hash>/` under its config directory,
+replacing any inherited value. Each profile has its own memory, skills,
+sessions and settings, separate from `~/.hermes`. Hermes writes this state.
+The first interactive run asks “Help improve Hermes?” once, with “No thanks”
+selected by default. The first run also contacted `api.github.com`, `github.com`,
+`hermes-agent.nousresearch.com` and `hermes-assets.nousresearch.com`. The
+interactive screen also fetched catalogues from `models.dev` and
+`raw.githubusercontent.com`. The catalogue requests carried no key.
+
+**How alc selects the provider.** alc sets `HERMES_MANAGED_DIR` to the
+sibling `hermes/managed-<hash>/`. Before each session it rewrites and keeps
+`config.yaml` there as JSON, which is valid YAML. Hermes merges these
+settings over the home's configuration one field at a time. In this
+environment `hermes config show` lists the fields and reports “Some settings
+are managed by your administrator (`<dir>`) and cannot be changed.” alc refuses to replace an
+existing nonempty `HERMES_MANAGED_DIR` or a Unix `/etc/hermes` directory.
+
+| Profile API | Transport for provider `alc` | Request with a typical base |
+| --- | --- | --- |
+| Chat Completions | `chat_completions` | `POST /v1/chat/completions` |
+| Responses | `codex_responses` | `POST /v1/responses` |
+| Anthropic Messages | `anthropic_messages` | `POST /v1/messages` |
+
+The first two use the profile's OpenAI-style base. Hermes accepts the
+Anthropic base with or without `/v1` and may try to install its optional
+`anthropic` package if missing. Hermes probes the endpoint with the same
+key before chatting. alc also sets `model.base_url` and clears `model.api_key`
+so probes cannot pick up an old address and key from the home. `-m` changes
+the model at the same address.
+
+**Changing a key or address.** The file names a variable such as
+`ALC_HERMES_KEY_0123456789ABCDEF`. Only the environment carries the key.
+The suffix depends on both the address and key so a surviving gateway
+cannot use the old variable at a new address. A keyless profile omits
+`key_env` and the variable. Hermes sent `no-key-required` in testing.
+
+If `gateway.pid` exists and the saved layer differs, alc stops before
+overwriting it. Close other `alc hermes` sessions on that profile, then run
+`alc --provider <profile> hermes gateway stop` and retry. `gateway stop`,
+`gateway status` and `sessions` use the same directories without checking
+or rewriting the layer. The Codex login is unavailable because the gateway
+outlives the bridge and would keep its per-session address and secret.
+
+**Arguments.** Put alc's `-p` (`--provider`) and `-t` (`--mux`) before
+`hermes`. After it, `-t` selects toolsets and `-p` means `--profile`, which
+alc refuses because a Hermes profile selects another home and gateway.
+Hermes looks for that flag before it parses anything else, so alc refuses
+`-p` and `--profile` anywhere before a literal `--`, even where another
+option would take it as its value.
+`alc hermes --provider lab` still selects alc's `lab` profile. Once Hermes
+arguments begin, as in `alc hermes chat --provider other`, alc refuses
+`--provider`, `--base-url` and `--api-key` to keep the profile's connection.
+alc also refuses `--ignore-user-config` and `--safe-mode` because their
+behavior with the layer was not verified. Run `hermes` directly for these
+options and for commands other than `chat`, `sessions`, `gateway stop` and
+`gateway status`.
+
+**Other logins and keys.** By default Hermes borrows the Claude Code and
+Codex logins on the machine. In testing without the setting below, its
+interactive screen looked up the Claude Code login in the macOS Keychain
+and on disk and sent it to `api.anthropic.com` to list models. Hermes's
+source also notes that refreshing a borrowed login can sign the other tool
+out. alc therefore writes `auth.adopt_external_logins: false` into the
+managed settings. With it, the same run made no Keychain lookup and no
+request to Anthropic, and `/model` listed only `alc`. Hermes's source can
+also read saved Qwen and `gh` logins. These were not tested.
+
+alc leaves the provider keys in your own environment alone. With
+`OPENAI_API_KEY` and `ANTHROPIC_API_KEY` set, the interactive screen asked
+`api.openai.com` and `api.anthropic.com` for their model lists with those
+keys at start, and `/model` offered both providers. Chat requests still went
+only to the profile's address with the profile's key. A follow-up request
+that the address refused with 402 was not retried at another provider.
+Unset those variables for a session that must not reach another provider.
+
+Measured with Hermes Agent 1.0.8 on macOS. Windows, Linux, an installation
+made by the Hermes installer, `--tui`, resume, `--yolo`, `--safe-mode`,
+long sessions with compression or memory review, and the Codex bridge
+were not tested. `--ignore-user-config` produced no output in 60 seconds
+and could not be verified.
+
 ## Antigravity CLI (agy)
 
 `agy` — Google's Antigravity CLI · runs on its own Google login, and on the
@@ -712,6 +816,7 @@ automatically. Native Codex CLI login traffic is not bridge traffic.
 | OpenHands CLI | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex openhands`. |
 | Mistral Vibe | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex vibe`. |
 | Cline CLI | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex cline`. |
+| Hermes Agent | Direct `--metrics` and native `alc usage` history are unavailable. |
 
 Native OAuth/login and explicit endpoint/helper/config/provider overrides
 outside these seams are not silently intercepted; explicit `--metrics` fails
@@ -751,3 +856,4 @@ Point any agent at a specific binary instead of resolving it from `PATH`:
 | OpenHands CLI | `ALC_OPENHANDS_BIN` |
 | Mistral Vibe | `ALC_VIBE_BIN` |
 | Cline CLI | `ALC_CLINE_BIN` |
+| Hermes Agent | `ALC_HERMES_BIN` |

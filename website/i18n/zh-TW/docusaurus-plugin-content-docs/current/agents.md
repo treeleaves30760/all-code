@@ -3,7 +3,7 @@ id: agents
 title: Agent
 sidebar_label: Agent
 sidebar_position: 6
-description: alc 為十六個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
+description: alc 為十七個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
 keywords:
   - claude code
   - codex cli
@@ -21,6 +21,7 @@ keywords:
   - openhands cli
   - mistral vibe
   - cline cli
+  - hermes agent
   - 中文
 ---
 
@@ -30,8 +31,9 @@ keywords:
 provider 清單，翻譯成你正要啟動的那個 agent 聽得懂的樣子。這一頁就是它逐一
 設定了什麼。
 
-一次 [`codex login`](./codex-to-claude.md) 就能讓十六個 agent 裡的十五個共用同一個帳號；
-例外是 [Gemini CLI](#gemini-cli)，它只講 Gemini API。Codex CLI 直接使用這個登入。
+一次 [`codex login`](./codex-to-claude.md) 就能讓十七個 agent 裡的十五個共用同一個帳號。
+[Gemini CLI](#gemini-cli) 只支援 Gemini API，[Hermes Agent](#hermes-agent) 的閘道
+則在 Codex 橋接結束後仍會執行。Codex CLI 直接使用這個登入。
 執行 `alc --codex <agent>` 時，Claude Code 走[背景橋接](./background-sessions.md)，
 其餘十三個 agent 使用[個別 session 的轉接器](./security.md#個別-session-的轉接器)。
 [Antigravity CLI](#antigravity-cli-agy) 保留自己的 Google 登入，除了原有模型，
@@ -568,6 +570,92 @@ alc 下次啟動時會還原成設定檔指定的模型。
 session、`--acp`、`--kanban`、`connect`、`schedule`、`local`、`hub`、MCP 伺服器，
 以及在互動畫面中切換模型或供應商。Codex 橋接尚未做端對端測試。
 
+## Hermes Agent
+
+請用 [Nous Research 的官方安裝程式](https://hermes-agent.nousresearch.com/docs/getting-started/installation)
+安裝 `hermes`。PyPI 和 npm 都沒有可直接安裝的 Hermes Agent 套件。
+預設使用 `openrouter` 設定檔。第一次使用新的家目錄時不必另外執行設定程序。
+
+```sh
+alc hermes
+alc --openai hermes chat -q "說明測試方式"
+alc -p lab hermes -z "整理這個專案的架構"
+alc -p lab hermes sessions list
+```
+
+**為什麼要用獨立的家目錄。** 每個 Hermes 家目錄共用一個背景閘道。
+每次啟動可以選擇模型，但位址和金鑰由閘道提供。實測共用家目錄時，若先直接執行
+`hermes chat`，下一次透過 alc 啟動時，會用使用者自己的位址和金鑰請求 alc
+設定檔指定的模型。反過來先透過 alc 啟動，再直接執行 `hermes chat`，則會用 alc
+設定檔的位址和金鑰請求使用者自己的模型。分開家目錄後，兩種啟動順序都能各自連到正確的位址。
+
+alc 會將 `HERMES_HOME` 設為 alc 設定目錄下的 `hermes/data-<hash>/`，
+取代繼承的值。每個設定檔的記憶、技能、session 和設定都由 Hermes 另行儲存，
+與 `~/.hermes` 分開。第一次進入互動畫面時，Hermes 會詢問一次「Help improve Hermes?」，
+預設選擇「No thanks」。首次執行也會連到 `api.github.com`、`github.com`、
+`hermes-agent.nousresearch.com` 和 `hermes-assets.nousresearch.com`。
+互動畫面還會從 `models.dev` 和 `raw.githubusercontent.com` 下載目錄資料，
+這些目錄請求不帶金鑰。
+
+**alc 如何指定供應商。** alc 會將 `HERMES_MANAGED_DIR` 設為同一層的
+`hermes/managed-<hash>/`，每次啟動 session 前重寫其中的 `config.yaml`，
+結束後保留。檔案使用 JSON 格式，也是有效的 YAML。Hermes 會逐欄套用這些設定，
+覆寫家目錄中的對應欄位。在這個環境執行 `hermes config show`，會看到部分設定由
+系統管理員管理、無法修改的提示及欄位清單。若 `HERMES_MANAGED_DIR` 已有非空值，
+或 Unix 上已有 `/etc/hermes` 目錄，alc 會拒絕啟動，以免取代既有的管理設定。
+
+| 設定檔的 API | `alc` 供應商的 `transport` | 使用常見基底網址時的請求 |
+| --- | --- | --- |
+| Chat Completions | `chat_completions` | `POST /v1/chat/completions` |
+| Responses | `codex_responses` | `POST /v1/responses` |
+| Anthropic Messages | `anthropic_messages` | `POST /v1/messages` |
+
+前兩種使用設定檔的 OpenAI 格式基底網址。Anthropic 基底網址結尾有無 `/v1` 都可以。
+若缺少選用的 `anthropic` 套件，Hermes 可能會嘗試安裝。Hermes 在對話前會用相同
+的金鑰探測端點。alc 也會指定 `model.base_url` 並清空 `model.api_key`，
+避免探測時沿用家目錄中原有的位址和金鑰。`-m` 可在相同位址改用其他模型。
+
+**變更金鑰或位址。** 檔案只記錄變數名稱，例如 `ALC_HERMES_KEY_0123456789ABCDEF`，
+金鑰只透過環境變數傳遞。名稱的尾碼由位址和金鑰共同決定，避免仍在執行的閘道把
+舊金鑰送到新位址。免驗證的設定檔會省略 `key_env` 和該變數，實測 Hermes 送出
+的是 `no-key-required`。
+
+若 `gateway.pid` 存在且原有的管理設定檔內容不同，alc 會在覆寫前停止。
+請關閉使用同一設定檔的其他 `alc hermes` session，執行
+`alc --provider <profile> hermes gateway stop` 後再試。`gateway stop`、
+`gateway status` 和 `sessions` 使用相同的目錄，不檢查也不重寫管理設定檔。
+閘道在橋接結束後仍會執行，並保留該次 session 的位址和金鑰，因此無法使用 Codex 登入。
+
+**引數。** alc 的 `-p`（`--provider`）和 `-t`（`--mux`）要放在 `hermes` 前面。
+放在後面時，`-t` 用來選擇工具集，`-p` 則代表 `--profile`。Hermes 的設定檔會
+切換到另一個家目錄和閘道，因此 alc 會拒絕這個選項。Hermes 會在解析其他引數
+之前先找這個旗標，所以在 `--` 之前，不論 `-p` 或 `--profile` 出現在哪裡，
+即使位於其他選項的值的位置，alc 都會拒絕。`alc hermes --provider lab`
+仍會選用 alc 的 `lab` 設定檔。從第一個 Hermes 引數開始，例如
+`alc hermes chat --provider other`，alc 會拒絕 `--provider`、`--base-url` 和
+`--api-key`，以保留設定檔指定的連線。由於尚未驗證 `--ignore-user-config` 和
+`--safe-mode` 能否搭配管理設定使用，alc 也會拒絕這兩個選項。如需這些選項，或要使用 `chat`、`sessions`、
+`gateway stop` 和 `gateway status` 以外的子指令，請直接執行 `hermes`。
+
+**其他登入資料與金鑰。** Hermes 預設會借用電腦上 Claude Code 和 Codex 的
+登入資料。未加下述設定時實測，互動畫面會從 macOS 鑰匙圈和檔案查找 Claude Code
+的登入資料，並送到 `api.anthropic.com` 查詢模型清單。Hermes 原始碼也註明，
+更新借來的登入資料可能讓原本的工具被登出。因此 alc 會在管理設定中寫入
+`auth.adopt_external_logins: false`。加上後重測，Hermes 沒有查找鑰匙圈，
+也沒有向 Anthropic 送出請求，`/model` 只列出 `alc`。從原始碼可見，Hermes
+還可以讀取 Qwen 和 `gh` 儲存的登入資料，這部分未測試。
+
+alc 不會移除您環境中的供應商金鑰。設有 `OPENAI_API_KEY` 和 `ANTHROPIC_API_KEY`
+時，互動畫面啟動時會用這些金鑰向 `api.openai.com` 和 `api.anthropic.com`
+查詢模型清單，`/model` 也會列出這兩個供應商。對話請求仍只送到設定檔的位址，
+並使用設定檔的金鑰。該位址以 402 拒絕後續請求時，Hermes 沒有改送其他供應商。
+若 session 不能連到其他供應商，請先取消這些環境變數。
+
+實測環境為 macOS 和 Hermes Agent 1.0.8。未測試 Windows、Linux、使用 Hermes
+官方安裝程式安裝的版本、`--tui`、接續 session、`--yolo`、`--safe-mode`、
+長時間對話中的壓縮與記憶檢閱，以及 Codex 橋接。`--ignore-user-config`
+在 60 秒內沒有輸出，未能驗證。
+
 ## Antigravity CLI (agy)
 
 `agy` —— Google 的 Antigravity CLI · 跑在它自己的 Google 登入上；它也能透過
@@ -654,6 +742,7 @@ helper 憑證，不是原始服務商金鑰。不加旗標的一般直接啟動�
 | OpenHands CLI | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex openhands` 的 Codex 請求會由橋接自動觀測。 |
 | Mistral Vibe | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex vibe` 的 Codex 請求會由橋接自動觀測。 |
 | Cline CLI | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex cline` 的 Codex 請求會由橋接自動觀測。 |
+| Hermes Agent | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。 |
 
 原生 OAuth／登入，以及超出這些設定位置的明確端點／helper／config／provider
 覆寫，不會被偷偷攔截；明確要求 `--metrics` 卻不安全或不支援時，會說明原因並
@@ -690,3 +779,4 @@ session，不需要停止再重啟那些 session。
 | OpenHands CLI | `ALC_OPENHANDS_BIN` |
 | Mistral Vibe | `ALC_VIBE_BIN` |
 | Cline CLI | `ALC_CLINE_BIN` |
+| Hermes Agent | `ALC_HERMES_BIN` |

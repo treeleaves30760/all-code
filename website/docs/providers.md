@@ -2,7 +2,7 @@
 id: providers
 title: Provider compatibility
 sidebar_position: 5
-description: Which LLM providers work with each of the sixteen coding agents, the sixteen built-in provider-kind presets and their default URLs, key envs and models.
+description: Which LLM providers work with each of the seventeen coding agents, the sixteen built-in provider-kind presets and their default URLs, key envs and models.
 keywords:
   - anthropic messages api
   - openai responses api
@@ -13,7 +13,7 @@ keywords:
 
 # Provider compatibility
 
-The sixteen agents do not all speak the same model protocol, so alc checks the
+The seventeen agents do not all speak the same model protocol, so alc checks the
 pair before launch instead of sending a request that cannot work.
 
 | Agent | Accepts | Protocol |
@@ -33,11 +33,13 @@ pair before launch instead of sending a request that cannot work.
 | [OpenHands CLI](./agents.md#openhands-cli) | Chat Completions, Responses or Anthropic Messages. OpenHands chooses between the two OpenAI APIs by model name. | `openai-chat`, `openai-responses`, `anthropic-messages`, `dual` |
 | [Mistral Vibe](./agents.md#mistral-vibe) | Chat Completions, Responses or Anthropic Messages | `openai-chat`, `openai-responses`, `anthropic-messages`, `dual` |
 | [Cline CLI](./agents.md#cline-cli) | Chat Completions, Responses or Anthropic Messages | `openai-chat`, `openai-responses`, `anthropic-messages`, `dual` |
+| [Hermes Agent](./agents.md#hermes-agent) | Chat Completions, Responses or Anthropic Messages | `openai-chat`, `openai-responses`, `anthropic-messages`, `dual` |
 | Antigravity CLI | Its own Google login; the Codex login or any API through alc's bridge | `antigravity-native` |
 
 Whatever an agent accepts natively, it also runs on one `codex login` through
-the [Codex bridge](./codex-to-claude.md) - except Gemini CLI, which speaks
-only the Gemini API. The Antigravity CLI runs there too,
+the [Codex bridge](./codex-to-claude.md) with two exceptions. Gemini CLI speaks
+only the Gemini API. Hermes Agent needs a profile with its own address because
+its gateway outlives the bridge. The Antigravity CLI runs there too,
 still signed in to Google for its own models ([On the Codex
 login](./agents.md#on-the-codex-login)). agy's own Google login is for agy
 alone; other agents can hand tasks to agy instead ([Antigravity](#antigravity)).
