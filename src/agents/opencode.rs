@@ -328,7 +328,7 @@ fn wants_private_server(args: &[OsString]) -> bool {
 /// `opencode v2.2.7` -> 2. None when the binary does not answer promptly
 /// with something that reads as a version.
 fn major_version(program: &Path) -> Option<u64> {
-    let (_, output, _) = super::version_output(program, Duration::from_secs(5))?;
+    let (_, output, _) = super::version_output(program, Duration::from_secs(5), None, false)?;
     parse_major(&output)
 }
 

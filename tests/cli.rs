@@ -3056,6 +3056,12 @@ fn pi_stand_in_gets_the_key_only_in_its_environment_and_the_matching_reference()
         // Pi before 0.77.0 prints its version on stderr.
         ("echo 0.74.2 >&2", None, bare),
         ("echo 'a notice' >&2; echo 1.11.0", None, modern),
+        // A version manager's notice on stdout must not hide old Pi's answer.
+        (
+            "echo 'Now using node v20.19.0 (npm v10.8.2)'; echo 0.74.2 >&2",
+            None,
+            bare,
+        ),
         ("echo 1.11.0", None, modern),
         ("echo 'Pi v0.76.9'", None, bare),
         ("echo 0.74.2; exit 1", None, modern),

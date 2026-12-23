@@ -130,7 +130,7 @@ alc 會把一筆 `alc-<profile>` 項目合併進
 `$PI_CODING_AGENT_DIR/models.json`（預設為 `~/.pi/agent/models.json`），並
 傳入 `--provider`、`--model`，以及有設定 effort 時的 `--thinking`。
 
-這筆項目的 `apiKey` 只寫存放金鑰的環境變數名稱，不會寫入金鑰本身。
+設定檔有金鑰時，這筆項目的 `apiKey` 只寫存放金鑰的環境變數名稱，不會寫入金鑰本身。
 Pi 0.77.0 以上的版本用 `$NAME` 引用環境變數，舊版則直接用變數名稱 `NAME`。
 alc 每次啟動時會檢查已安裝的 Pi 版本，寫入該版本看得懂的格式。無法判斷版本時，
 alc 會寫 `$NAME`。如果 Node.js 版本低於 22.19.0，npm 會安裝 Pi 0.74.2。

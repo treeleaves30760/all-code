@@ -234,7 +234,7 @@ pub(crate) fn prepare(
     if spec.agent == Agent::Pi {
         // Finalize both direct and bridged entries before the cleanup guard
         // captures the exact JSON that it will compare on exit.
-        agents::pi::finish_for_binary(&mut spec, &program);
+        agents::pi::finish_for_binary(&mut spec, &program, shared_cwd);
     }
     // Held until the child exits so a failed launch still cleans up.
     let cleanup = process_file_setup(&spec)?;

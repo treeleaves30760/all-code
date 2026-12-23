@@ -55,27 +55,45 @@ impl KeyStyle {
 /// Checked at each launch, so a dry run never starts a wrapper or a version
 /// manager. Nothing is remembered between launches: a hub outlives an
 /// upgrade of Pi, and a stale answer would send the wrong form.
-pub(crate) fn finish_for_binary(spec: &mut LaunchSpec, program: &Path) {
+///
+/// `cwd` is the session's directory when a hub launches it. A version
+/// manager's shim chooses Pi by directory, so the question has to be asked
+/// where the session will run.
+pub(crate) fn finish_for_binary(spec: &mut LaunchSpec, program: &Path, cwd: Option<&Path>) {
     if cfg!(test) || spec.secret_env.is_empty() {
         return;
     }
     let version = package_version(program).or_else(|| {
-        let (status, stdout, stderr) = super::version_output(program, Duration::from_secs(2))?;
+        let (status, stdout, stderr) =
+            super::version_output(program, Duration::from_secs(2), cwd, true)?;
         if !status.success() {
             return None;
         }
-        printed_version(&stdout).or_else(|| printed_version(&stderr))
+        printed_version(&stdout, &stderr)
     });
     KeyStyle::for_version(version.as_deref()).apply(spec);
 }
 
-/// The last word that reads as a version. Pi 1.x prints `1.11.0` on stdout.
-/// Pi before 0.77.0 prints it on stderr, and a version manager may print
-/// a notice of its own around it.
-fn printed_version(text: &str) -> Option<String> {
-    text.split_whitespace()
-        .rev()
-        .find(|word| Version::parse(word.strip_prefix('v').unwrap_or(word)).is_ok())
+/// Pi's version in what `pi --version` printed. Pi 1.x prints `1.11.0` on
+/// stdout. Pi before 0.77.0 prints it on stderr. Either way it stands alone
+/// on its line, while a version manager's notice (`Now using node
+/// v20.19.0`) has other words around its version. So a line that is only
+/// a version wins, on either stream. Failing that, the last word that
+/// reads as one, since notices come before the program's own output.
+fn printed_version(stdout: &str, stderr: &str) -> Option<String> {
+    fn reads(word: &str) -> bool {
+        Version::parse(word.strip_prefix('v').unwrap_or(word)).is_ok()
+    }
+    fn alone(text: &str) -> Option<&str> {
+        text.lines().rev().map(str::trim).find(|line| reads(line))
+    }
+    fn word(text: &str) -> Option<&str> {
+        text.split_whitespace().rev().find(|word| reads(word))
+    }
+    alone(stdout)
+        .or_else(|| alone(stderr))
+        .or_else(|| word(stdout))
+        .or_else(|| word(stderr))
         .map(str::to_owned)
 }
 
@@ -422,19 +440,39 @@ mod tests {
     }
 
     #[test]
-    fn pi_printed_version_is_the_last_word_that_reads_as_one() {
-        for (text, expected) in [
-            ("1.11.0\n", Some("1.11.0")),
-            ("Pi v0.76.9\n", Some("v0.76.9")),
+    fn pi_printed_version_prefers_a_line_that_is_only_a_version() {
+        for (stdout, stderr, expected) in [
+            ("1.11.0\n", "", Some("1.11.0")),
+            ("", "0.74.2\n", Some("0.74.2")),
+            ("Pi v0.76.9\n", "", Some("v0.76.9")),
             (
                 "0.74.2\nwarning: a newer release is available\n",
+                "",
                 Some("0.74.2"),
             ),
-            ("node 22.18.0 is old\n0.74.2\n", Some("0.74.2")),
-            ("", None),
-            ("no version here\n", None),
+            ("node 22.18.0 is old\n0.74.2\n", "", Some("0.74.2")),
+            // nvm's notice on stdout, old Pi's answer on stderr.
+            (
+                "Now using node v20.19.0 (npm v10.8.2)\n",
+                "0.74.2\n",
+                Some("0.74.2"),
+            ),
+            // The same notice on stderr, new Pi's answer on stdout.
+            (
+                "1.11.0\n",
+                "Now using node v24.24.0 (npm v11.0.0)\n",
+                Some("1.11.0"),
+            ),
+            // Nothing stands alone: the last word that reads as a version.
+            ("mise 2026.1.0 runs Pi v0.76.9\n", "", Some("v0.76.9")),
+            ("", "", None),
+            ("no version here\n", "nor here\n", None),
         ] {
-            assert_eq!(printed_version(text).as_deref(), expected, "{text:?}");
+            assert_eq!(
+                printed_version(stdout, stderr).as_deref(),
+                expected,
+                "{stdout:?} {stderr:?}"
+            );
         }
     }
 

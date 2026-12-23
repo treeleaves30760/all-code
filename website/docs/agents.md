@@ -137,8 +137,8 @@ alc merges an `alc-<profile>` entry into
 `$PI_CODING_AGENT_DIR/models.json` (default `~/.pi/agent/models.json`) and
 passes `--provider`, `--model` and, with an effort configured, `--thinking`.
 
-The entry's `apiKey` names the environment variable that holds the key.
-The key itself is never written. Pi 0.77.0 and later read that reference
+For a profile with a key, the entry's `apiKey` names the environment
+variable that holds the key. The key itself is never written. Pi 0.77.0 and later read that reference
 as `$NAME`. Earlier versions read the bare `NAME`. alc checks the installed
 Pi version at launch and writes the form that version reads. If alc cannot
 tell the version, it writes `$NAME`. On Node.js older than 22.19.0, npm
