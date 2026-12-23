@@ -566,7 +566,8 @@ alc 下次啟動時會還原成設定檔指定的模型。
 讀取資料夾信任設定。alc 不會更動 `~/.cline`，也不會設定 `CLINE_TRUST_WORKSPACE`。
 尚未信任的資料夾可能讓[單次任務無法執行](./troubleshooting.md#cline-cli)。
 實測每次執行都會連到 `data.cline.bot`，互動畫面還會連到 `api.cline.bot` 和
-`models.dev`。設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止這些連線。
+`models.dev`。Cline CLI 還會直接連到 `otel.cline.bot`，不經過代理伺服器變數指定的
+代理。設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止以上任何一項連線。
 
 實測環境為 macOS 和 Cline CLI 3.0.77。未測試 Windows、Linux、用 `--id` 接續
 session、`--acp`、`--kanban`、`connect`、`schedule`、`local`、`hub`、MCP 伺服器，

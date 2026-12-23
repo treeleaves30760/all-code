@@ -104,10 +104,24 @@ Ollama、vLLM 和自訂設定檔沒有預設的金鑰環境變數。檢查探測
 | 登入帳號的額度 | `chatgpt.com/backend-api/wham/usage`、`api.anthropic.com/api/oauth/usage` |
 | API 金鑰的額度或餘額 | `openrouter.ai/api/v1/key`、`api.deepseek.com/user/balance`、`api.moonshot.ai/v1/users/me/balance`、`www.minimax.io/v1/token_plan/remains`、`api.z.ai/api/monitor/usage/quota/limit` |
 | 下載 | 從 `api.github.com` 查詢發行資訊，經 `github.com` 與重新導向的下載位址取得發行檔案。安裝腳本和 LiteLLM 價目表來自 `raw.githubusercontent.com`，遠端網頁套件來自 `codeload.github.com`。 |
-| OpenHands CLI 啟動時 | LiteLLM 會向 `raw.githubusercontent.com` 下載價格表。OpenHands 會從 GitHub 複製公開的技能儲存庫。這兩項連線都與模型請求分開。 |
+| OpenHands CLI 啟動時 | LiteLLM 會向 `raw.githubusercontent.com` 下載價格表。OpenHands 會從 GitHub 複製公開的技能儲存庫，並向 `pypi.org` 查詢最新版本。這些連線都與模型請求分開。 |
 | Mistral Vibe | 設有 `MISTRAL_API_KEY` 時，Vibe 也會嘗試連到 `api.mistral.ai`、`chat.mistral.ai`、`console.mistral.ai`、`experiments.mistral.services`，並向 `pypi.org` 檢查更新。預設會啟用遙測，未測試傳送的內容。 |
-| Cline CLI | 實測每次執行都會連到 `data.cline.bot`，互動畫面也會連到 `api.cline.bot` 和 `models.dev`。設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止這些連線。 |
+| Cline CLI | 實測每次執行都會連到 `data.cline.bot`，互動畫面也會連到 `api.cline.bot` 和 `models.dev`。Cline CLI 還會直接連到 `otel.cline.bot`，不經過代理伺服器變數指定的代理。設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止以上任何一項連線。 |
 | Hermes Agent | 首次執行時會連到 `api.github.com`、`github.com`、`hermes-agent.nousresearch.com` 和 `hermes-assets.nousresearch.com`。互動畫面還會從 `models.dev` 和 `raw.githubusercontent.com` 下載目錄資料。第一次進入互動畫面時會詢問是否分享資料。 |
+| Claude Code | 實測 2.1.352 搭配自訂的 Anthropic 格式設定檔時，會連到 `api.anthropic.com`，下載一份伺服器清單並上傳使用事件。上傳的請求沒有授權標頭，內容也不含提示文字、設定檔的位址和模型名稱。 |
+| Codex CLI | 實測 0.177.3 會把指標送到 `ab.chatgpt.com`，從 `github.com` 下載公開的 `openai/plugins` 儲存庫，並嘗試連到 `api.github.com`。 |
+| OpenCode | 實測 2.4.5 會從 `models.opencode.ai` 下載模型目錄。 |
+| Crush | 實測 1.1.0 會從 `catwalk.charm.land` 和 `hyper.charm.land` 下載供應商目錄，向 `api.github.com` 查詢最新版本，並把使用事件送到 `data.charm.land`。事件內容包含作業系統、終端機和模型名稱，不含提示文字和設定檔的位址。 |
+| Aider | 實測 0.86.2 會向 `pypi.org` 查詢最新版本，並從 `raw.githubusercontent.com` 下載 LiteLLM 價格表。 |
+
+以上各 agent 的資料來自 macOS 上的短時間執行。Claude Code、Codex CLI、OpenCode、
+Crush、Cline CLI、Aider、OpenHands CLI 和 Mistral Vibe 各做了一次非互動執行，並用
+測試用的代理伺服器讀取 agent 送出的 HTTPS 請求。送往這些主機的請求都不含設定檔的
+API 金鑰，金鑰只送到設定檔的位址。每次執行都在沙箱中進行，沙箱會拒絕直接連往
+網際網路的連線，因此不經過代理伺服器的請求也會被發現。只有 Cline CLI 有這樣的
+連線，對象是 `otel.cline.bot`，代理伺服器無法讀取其內容。Hermes Agent 下載目錄
+資料的請求也不含金鑰。較長的 session、互動畫面和其他版本沒有用這種方式檢查，
+其餘 agent 則完全沒有檢查。
 
 查詢額度會把各自的憑證送到供應商固定的端點。一次可能查詢多個已啟用的設定檔，
 在網頁開啟「用量」分頁時也一樣。`alc usage --offline` 會略過線上查詢。
