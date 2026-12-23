@@ -576,14 +576,18 @@ mod tests {
         let home = temp.path().join("home");
         let project = temp.path().join("project");
         let check = || check_locations(&home, [project.clone()], "alc-test.json");
-        for folder in [home.join("models"), project.join(".junie/models")] {
+        // Build the path the way the check does: Windows prints `\`, not `/`.
+        for folder in [home.join("models"), project.join(".junie").join("models")] {
             fs::create_dir_all(&folder).unwrap();
             fs::write(folder.join("other.json"), "other").unwrap();
             check().unwrap();
             let file = folder.join("alc-test.json");
-            fs::write(&file, "private").unwrap();
+            fs::write(&file, "shadow-file-body").unwrap();
             let err = check().unwrap_err().to_string();
-            assert!(err.contains(&file.display().to_string()) && !err.contains("private"));
+            assert!(
+                err.contains(&file.display().to_string()) && !err.contains("shadow-file-body"),
+                "{err}"
+            );
             fs::remove_file(file).unwrap();
         }
         let bad = temp.path().join("unreadable");
