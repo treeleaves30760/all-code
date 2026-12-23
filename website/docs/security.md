@@ -108,10 +108,23 @@ following services when reviewing access for probes and downloads.
 | Login quota | `chatgpt.com/backend-api/wham/usage`, `api.anthropic.com/api/oauth/usage` |
 | Key quota or balance | `openrouter.ai/api/v1/key`, `api.deepseek.com/user/balance`, `api.moonshot.ai/v1/users/me/balance`, `www.minimax.io/v1/token_plan/remains`, `api.z.ai/api/monitor/usage/quota/limit` |
 | Downloads | `api.github.com` for release metadata, `github.com` and release asset redirects for downloads, `raw.githubusercontent.com` for installer scripts and LiteLLM prices, `codeload.github.com` for remote page packages |
-| OpenHands CLI startup | LiteLLM requests its price table from `raw.githubusercontent.com`. OpenHands clones public skills from GitHub. Both requests are separate from model traffic. |
+| OpenHands CLI startup | LiteLLM requests its price table from `raw.githubusercontent.com`. OpenHands clones public skills from GitHub and asks `pypi.org` for the latest version. These requests are separate from model traffic. |
 | Mistral Vibe | With `MISTRAL_API_KEY` set, Vibe also tried to reach `api.mistral.ai`, `chat.mistral.ai`, `console.mistral.ai` and `experiments.mistral.services`, and checked `pypi.org` for updates. Telemetry is on by default. Its contents were not tested. |
 | Cline CLI | Every measured run contacted `data.cline.bot`. The interactive screen also contacted `api.cline.bot` and `models.dev`. Setting `CLINE_TELEMETRY_DISABLED=1` did not stop these connections. |
 | Hermes Agent | The first run contacted `api.github.com`, `github.com`, `hermes-agent.nousresearch.com` and `hermes-assets.nousresearch.com`. The interactive screen also fetched catalogues from `models.dev` and `raw.githubusercontent.com`. The first interactive run asks whether to share data. |
+| Claude Code | A measured run of 2.1.352 on a custom Anthropic-format profile contacted `api.anthropic.com`. It fetched a server list and uploaded usage events. The upload had no authorization header. The prompt, the profile's address and the model name were not in it. |
+| Codex CLI | Measured runs of 0.177.3 sent metrics to `ab.chatgpt.com`, fetched the public `openai/plugins` repository from `github.com` and tried to reach `api.github.com`. |
+| OpenCode | A measured run of 2.4.5 fetched a model catalogue from `models.opencode.ai`. |
+| Crush | A measured run of 1.1.0 fetched provider catalogues from `catwalk.charm.land` and `hyper.charm.land`, asked `api.github.com` for the latest release, and sent usage events to `data.charm.land`. The events named the operating system, the terminal and the model. The prompt and the profile's address were not in them. |
+| Aider | A measured run of 0.86.2 asked `pypi.org` for the latest version and fetched the LiteLLM price table from `raw.githubusercontent.com`. |
+
+The agent rows come from short runs on macOS. For Claude Code, Codex CLI,
+OpenCode, Crush, Cline CLI, Aider, OpenHands CLI and Mistral Vibe, a test
+proxy read the agent's HTTPS requests during one non-interactive run. The
+profile's API key was in none of the requests to these hosts. It went only
+to the profile's address. Hermes Agent's catalogue requests carried no key
+either. Longer sessions, the interactive screens and other versions were not
+checked this way, and the other agents were not checked at all.
 
 Quota checks use fixed vendor endpoints with the corresponding credential.
 They can cover several enabled profiles, including when someone opens the
