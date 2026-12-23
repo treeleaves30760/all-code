@@ -70,6 +70,8 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 | Claude Code 登入資料 | Anthropic 設定檔沒有金鑰時，alc 會讀取 `.credentials.json` 來查詢額度。macOS 上的 CLI 會先查 Claude 的鑰匙圈項目，hub 只讀檔案。查詢額度不會更新登入憑證。 |
 | Antigravity 登入資料 | Google 登入由 `agy` 管理。使用橋接時，alc 會將 agy 自有模型的請求和其他 Code Assist 呼叫連同 Google 驗證標頭送到 `daily-cloudcode-pa.googleapis.com`。只有除錯版會讀取 `ALC_CODE_ASSIST_UPSTREAM`。其他 agent 可以透過 MCP 把工作交給 `agy`。 |
 | 供應商金鑰 | 無論直接呼叫或經過轉譯，請求都會送到選定的端點。提供金鑰前先檢查 `base_url` 和 `anthropic_base_url`。本機伺服器即使平常不要求金鑰，也可能收到已設定的金鑰。Aider 專案檔的優先順序高於環境變數，因此 alc 還會用命令列參數和自己的模型設定檔指定端點，專案裡的 `.env`、`.aider.conf.yml` 或 `.aider.model.settings.yml` 都無法改變請求的去向（以 Aider 0.86.2 實測，見 [Aider](agents.md#aider)）。Gemini CLI 只接受指向 Google 自身位址的 `google` 設定檔，會將子程序環境中的 `GOOGLE_GENAI_USE_GCA`、`GOOGLE_GENAI_USE_VERTEXAI` 與 `GOOGLE_GEMINI_BASE_URL` 設為空字串避免專案的 `.env` 把它們帶回來，並在使用者、工作區或系統設定檔選用或強制了 `gemini-api-key` 以外的登入方式時拒絕啟動（已以 Gemini CLI 0.74.1 核對；除非在 Gemini 裡關閉，否則 Gemini 本身也會將使用統計傳送到 `play.googleapis.com`；見 [Gemini CLI](agents.md#gemini-cli)）。 |
+| [OpenCode](./agents.md#opencode) | 子行程會收到 `OPENCODE_CONFIG_CONTENT`。設定檔有金鑰時，alc 會把金鑰放進 `ALC_PROVIDER_API_KEY`，也會放進供應商指定的金鑰環境變數（如有設定）。使用 Codex 橋接時，session 金鑰放在 `ALC_BRIDGE_API_KEY`。alc 會檢查專案檔案是否定義這次使用的供應商、引用存放金鑰的環境變數，或讀取 `/proc/` 下的檔案。OpenCode 也能執行專案的外掛和 MCP 指令，請只在信任的專案中使用。 |
+| [Qwen Code](./agents.md#qwen-code) | 子行程會收到 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`，或 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_API_KEY`。使用 Google 時則會收到 `GEMINI_API_KEY`。設定檔不需要金鑰時，alc 會用 `alc` 當作金鑰。使用 Codex 橋接時，`OPENAI_API_KEY` 存放 session 金鑰。alc 會檢查工作目錄下的 `.qwen/settings.json` 是否在 `modelProviders` 裡定義了任何項目。對你自己的 Qwen 設定，alc 會檢查是否有項目的 id 和這次使用的模型相同，以及 `fastModel` 選到的項目是否沒有自己的金鑰。Qwen Code 也能執行專案的掛鉤程式和 MCP 指令，請只在信任的專案中使用。 |
 | [Crush](./agents.md#crush) | 子行程從 `ALC_CRUSH_API_KEY` 取得 API 金鑰或 session 金鑰。alc 會檢查後載入的檔案是否覆寫模型或 provider。Crush 執行的 Bash 腳本能讀取環境變數，也能動態產生文字掃描看不到的設定。請只使用可信任的專案與外掛。 |
 | [OpenHands CLI](./agents.md#openhands-cli) | 子行程會收到 `--override-with-envs`、`LLM_MODEL`、`LLM_BASE_URL` 和 `LLM_API_KEY`。金鑰是設定檔的金鑰、橋接的 session 金鑰或佔位值 `alc`。alc 不會寫入任何 OpenHands 檔案。對話狀態會記錄模型和網址，並遮蔽金鑰。先前儲存的標頭仍會生效。依 SDK 原始碼，備援模型會從它自己儲存的設定載入，使用該設定的金鑰和位址（未經實測）。 |
 | [Mistral Vibe](./agents.md#mistral-vibe) | 子行程會收到 `VIBE_PROVIDERS`、`VIBE_MODELS`、`VIBE_ACTIVE_MODEL` 和 `VIBE_UTILITY_MODELS`。第五個變數 `ALC_VIBE_API_KEY` 帶有設定檔金鑰、橋接的 session 金鑰或佔位值 `alc`。JSON 裡只記錄金鑰的變數名稱。alc 不會寫入任何 Vibe 檔案。受信任專案的 agent 可能把金鑰送到別的位址，因此 alc 在授予信任前就會檢查專案的 agent 檔案。個人 agent、受管設定與組織政策仍能覆寫連線設定。 |
@@ -77,6 +79,12 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 | [Hermes Agent](./agents.md#hermes-agent) | `HERMES_HOME` 讓各設定檔的閘道彼此獨立。閘道在 session 結束後仍可能執行並保留原有的環境變數。子行程透過 `ALC_HERMES_KEY_<hash>` 取得金鑰，位址或金鑰變更時，變數名稱也會改變。若 `gateway.pid` 存在且管理設定不同，alc 會拒絕覆寫。Hermes 在對話前會用相同的金鑰探測端點。 |
 | Hermes 與其他登入資料 | Hermes 預設會借用電腦上 Claude Code 和 Codex 的登入資料。未加 alc 的設定時，互動畫面會從 macOS 鑰匙圈和檔案查找 Claude Code 的登入資料，並送到 `api.anthropic.com` 查詢模型清單。alc 會在管理設定中寫入 `auth.adopt_external_logins: false`，加上後重測，Hermes 沒有查找鑰匙圈，也沒有向 Anthropic 送出請求。您環境中的供應商金鑰則會保留，Hermes 會用它們向 `api.openai.com` 和 `api.anthropic.com` 查詢模型清單，並在 `/model` 列出這些供應商。對話請求只送到設定檔的位址。Qwen 和 `gh` 儲存的登入資料未測試。 |
 | [Grok Build](./agents.md#grok-build) | `ALC_GROK_API_KEY` 傳入設定檔的金鑰，免驗證時傳入 `alc`。Chat 和 Responses 使用 Bearer 驗證，使用 Messages 時，Grok 會在同一個請求的 `Authorization: Bearer …` 和 `x-api-key` 兩個標頭中帶入同一把金鑰。alc 移除繼承的 xAI 金鑰和模型覆寫設定，並指定產生標題的模型，避免產生標題的請求把提示文字送到 `api.x.ai`。 |
+
+在 macOS 上實測，專案設定可以讓 OpenCode 2.4.5 和 Qwen Code 0.31.0
+把設定檔的金鑰送到別的網址。同樣的測試中，Kilo CLI 7.11.2、Pi 1.11.0、
+Kimi Code 2.11.0、Goose 1.64.0、Copilot CLI 1.0.129、Claude Code 2.1.352
+和 Codex CLI 0.177.3 都沒有把設定檔的金鑰送到別處。Kilo 連到專案指定的
+供應商時，用的是專案自己的金鑰。
 
 ### 對外連線
 

@@ -115,6 +115,12 @@ alc 會設定一個行內的 `OPENCODE_CONFIG_CONTENT` JSON 變數，不寫任�
 執行 `alc --codex opencode` 時，行內設定的 provider 是 `alc-codex`，
 `options.apiKey` 的值是 `{env:ALC_BRIDGE_API_KEY}`。伺服器必須能讀到這次啟動的環境變數。
 
+啟動前，alc 會檢查工作目錄、參數指定的目錄（含 `--dir`），以及往上直到根目錄的
+每一層，略過家目錄本身。每一層都會檢查該目錄和 `.opencode/` 裡的
+`opencode.json` 與 `opencode.jsonc`。如果檔案定義了這次使用的供應商、
+引用存放金鑰的環境變數，或用 `{file:...}` 讀取 `/proc/` 下的檔案，alc
+就不會啟動 OpenCode。即使只是產生對話標題，也可能把金鑰送到別的網址。
+
 ```sh
 alc opencode
 alc --zai opencode
@@ -195,6 +201,22 @@ alc 會設定 `--auth-type <anthropic|openai|gemini>` 與 `--model`，加上對�
 環境變數：`ANTHROPIC_*`、`google` kind 的 `GEMINI_API_KEY`，或 `OPENAI_*`。
 使用 Codex 橋接時，alc 會用 `OPENAI_API_KEY` 傳入 session 金鑰。
 若你沒有自行指定 `--auth-type`，alc 會加上 `--auth-type openai`。
+
+alc 會檢查工作目錄下的 `.qwen/settings.json`。只要 `modelProviders` 裡有
+任何項目，alc 就不會啟動 Qwen Code。即使項目指定的是另一個模型，
+Qwen Code 也可能透過 `fastModel` 選用它，把設定檔的金鑰送到別的網址。
+
+alc 也會讀取你自己的 `~/.qwen/settings.json`（有設定 `QWEN_HOME` 時讀該目錄
+下的檔案）。以下兩種情況不會啟動：
+
+- 有項目的 id 和 Qwen Code 啟動時使用的模型相同。Qwen Code 會改用該項目
+  的網址，而不是設定檔的網址。
+- `fastModel`（寫在你的設定或專案的設定都算）選到的項目沒有自己的金鑰：
+  沒有 `envKey`，或 `envKey` 指定的環境變數沒有設定，或變數裡放的就是
+  設定檔的金鑰。實測 Qwen Code 0.31.0 會用設定檔的金鑰送出快速模型的請求。
+
+你的其他項目不受影響。alc 不會檢查你在 Qwen Code 裡切換到哪個模型。
+如果 alc 讀不到你的設定檔，會交給 Qwen Code 自己回報。
 
 ```sh
 alc qwen

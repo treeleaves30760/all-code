@@ -122,6 +122,13 @@ For `alc --codex opencode`, the inline provider is `alc-codex` and
 `options.apiKey` is `{env:ALC_BRIDGE_API_KEY}`. The server needs the
 environment of this launch.
 
+Before launch, alc checks `opencode.json` and `opencode.jsonc` both directly
+and under `.opencode/` in the working folder, each directory passed as an
+argument (including `--dir`) and their parents up to the filesystem root.
+It skips your home folder itself. It stops if a file defines the selected
+provider, references a variable carrying this launch's key or reads from
+`/proc/` with `{file:...}`. Even a title request can send the key elsewhere.
+
 ```sh
 alc opencode
 alc --zai opencode
@@ -205,6 +212,25 @@ alc sets `--auth-type <anthropic|openai|gemini>` and `--model`, plus the
 matching environment: `ANTHROPIC_*`, `GEMINI_API_KEY` for the `google` kind,
 or `OPENAI_*`. On the Codex bridge, alc supplies `OPENAI_API_KEY` and
 selects `--auth-type openai` unless you pass your own `--auth-type`.
+
+alc checks `.qwen/settings.json` in the working folder. If `modelProviders`
+contains any entries, alc stops. Even an entry for a different model can
+send the profile's key to another address when Qwen Code selects it through
+`fastModel`.
+
+alc also reads your own `~/.qwen/settings.json`, or the one under
+`QWEN_HOME`. It stops in two cases:
+
+- An entry has the same id as the model Qwen Code starts on. Qwen Code
+  would use that entry's address instead of the profile's.
+- `fastModel`, in your settings or the project's, selects an entry that has
+  no key of its own. That is an entry without `envKey`, or one whose
+  variable is not set or holds the profile's key. Qwen Code 0.31.0 then
+  sent the profile's key with the fast-model requests.
+
+Your other entries stay as they are. alc does not check which model you
+switch to inside Qwen Code. If alc cannot read your settings file, it
+leaves the report to Qwen Code.
 
 ```sh
 alc qwen

@@ -20,16 +20,114 @@ pub mod qwen;
 pub mod vibe;
 
 use std::ffi::OsString;
-use std::io::{Read, Seek};
+use std::fs;
+use std::io::{ErrorKind, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::config::{Agent, Provider, Store};
 use crate::launch::{BridgePlan, LaunchOverrides, LaunchSpec};
+
+/// Strips `//` line comments and `/* */` block comments outside JSON double-quoted
+/// strings, preserving `//` and `/*` sequences inside string literals.
+/// OpenCode also accepts a final comma in an object or array.
+fn strip_json_comments(input: &str, trailing_commas: bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            continue;
+        }
+
+        if ch == '/' {
+            match chars.peek() {
+                Some('/') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if next == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some('*') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '*' && chars.peek() == Some(&'/') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+
+        if trailing_commas
+            && matches!(ch, '}' | ']')
+            && let Some(before) = out.trim_end().strip_suffix(',')
+            && !before.trim_end().ends_with(['{', '['])
+        {
+            out.truncate(before.len());
+        }
+        out.push(ch);
+    }
+
+    out
+}
+
+/// Qwen Code and OpenCode read project settings before a request. Keep the
+/// stripped text for OpenCode's substitutions. A parse error can quote file
+/// contents, so report only the file name and the reason we cannot check it.
+fn read_project_settings(path: &Path, agent: Agent) -> Result<Option<(Value, String)>> {
+    let error = |reason: &str| {
+        anyhow!(
+            "cannot check {} because {reason}. Fix the file or run `{}` directly.",
+            path.display(),
+            agent.as_str()
+        )
+    };
+    match fs::metadata(path) {
+        Err(err) if err.kind() == ErrorKind::NotFound && !path.is_symlink() => return Ok(None),
+        Err(_) => return Err(error("alc cannot read it")),
+        Ok(meta) if !meta.is_file() => return Err(error("it is not a regular file")),
+        Ok(_) => {}
+    }
+    let raw = fs::read_to_string(path).map_err(|_| error("alc cannot read it"))?;
+    // A line comment must not hide the next setting on CR-only lines.
+    let raw = if raw.contains('\r') {
+        raw.replace('\r', "\n")
+    } else {
+        raw
+    };
+    let text = strip_json_comments(&raw, agent == Agent::Opencode);
+    let settings = serde_json::from_str(&text).map_err(|_| error("alc cannot parse it as JSON"))?;
+    Ok(Some((settings, text)))
+}
 
 /// What `<program> --version` printed, as (status, stdout, stderr).
 ///
