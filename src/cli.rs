@@ -240,6 +240,8 @@ enum Command {
     Cline(Passthrough),
     /// Launch Hermes Agent.
     Hermes(Passthrough),
+    /// Launch Grok Build.
+    Grok(Passthrough),
     /// Serve an agent as an MCP tool other agents can call, over stdio.
     Mcp(McpArgs),
 }
@@ -310,7 +312,7 @@ struct ClaudeArgs {
 
 #[derive(Debug, Args)]
 struct ShareArgs {
-    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, cline, or hermes.
+    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, cline, hermes, or grok.
     agent: Agent,
 
     /// Arguments passed unchanged to the coding agent.
@@ -630,7 +632,7 @@ enum ConfigCommand {
     },
     /// Change an agent's default provider profile.
     SetDefault {
-        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, cline, or hermes.
+        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, cline, hermes, or grok.
         agent: Agent,
         /// Provider profile name.
         provider: String,
@@ -1053,6 +1055,14 @@ pub fn run() -> Result<u8> {
             cli.dry_run,
             sharing,
         ),
+        Command::Grok(args) => run_agent(
+            &store,
+            Agent::Grok,
+            requested_provider.as_deref(),
+            args.args,
+            cli.dry_run,
+            sharing,
+        ),
     }
 }
 
@@ -1090,12 +1100,12 @@ fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
         }
     };
     // After the agent name, OpenHands uses -t for tasks, Vibe uses -p
-    // for prompts, and Cline and Hermes use both. The long --provider
+    // for prompts, and Cline, Hermes and Grok own both. The long --provider
     // stays alc's own for every agent while clap still parses global flags.
     let shortcuts: &[&[u8]] = match command {
         "openhands" => &[b"-t"],
         "vibe" => &[b"-p"],
-        "cline" | "hermes" => &[b"-p", b"-t"],
+        "cline" | "hermes" | "grok" => &[b"-p", b"-t"],
         _ => &[],
     };
     if !shortcuts.is_empty() {
@@ -1116,7 +1126,8 @@ fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
                     Command::Openhands(opts)
                     | Command::Vibe(opts)
                     | Command::Cline(opts)
-                    | Command::Hermes(opts) => opts.args.is_empty(),
+                    | Command::Hermes(opts)
+                    | Command::Grok(opts) => opts.args.is_empty(),
                     Command::Share(opts) => opts.args.is_empty(),
                     _ => false,
                 })
@@ -1235,7 +1246,11 @@ fn reject_swallowed_flags(args: &[OsString], agent: Agent, escaped: bool) -> Res
         let name = text.split('=').next().unwrap_or(text);
         // These agents own -t after their names. The colliding -p
         // shortcut is absent from ALC_OWNED_FLAGS.
-        if matches!(agent, Agent::Openhands | Agent::Cline | Agent::Hermes) && name == "-t" {
+        if matches!(
+            agent,
+            Agent::Openhands | Agent::Cline | Agent::Hermes | Agent::Grok
+        ) && name == "-t"
+        {
             continue;
         }
         if ALC_OWNED_FLAGS.contains(&name) {
@@ -1735,8 +1750,22 @@ fn run_spec(
                 );
             }
         }
+        if spec.agent == Agent::Grok {
+            for name in &spec.env_remove {
+                println!("unset: {}", name.to_string_lossy());
+            }
+        }
         for entry in &spec.file_setup {
             match entry {
+                launch::FileSetup::GrokConfig { path, model } => {
+                    if let Some(model) = model {
+                        println!(
+                            "setup: would update {} at launch and keep it after exit",
+                            path.display()
+                        );
+                        println!("settings: {}", crate::agents::grok::preview(model)?);
+                    }
+                }
                 launch::FileSetup::UpsertJson { path, key, .. } => {
                     println!("setup: would update {} ({key})", path.display());
                 }
@@ -2217,6 +2246,33 @@ fn non_empty(value: String) -> Option<String> {
 mod tests {
     use super::*;
     use crate::config::ContextChoice;
+
+    #[test]
+    fn grok_takes_both_shortcuts_but_the_long_provider_stays_global() {
+        for (args, provider, mux, expected) in [
+            ("alc grok -p hi", None, false, "-p hi"),
+            ("alc grok --provider lab", Some("lab"), false, ""),
+            ("alc grok --provider lab -p hi", Some("lab"), false, "-p hi"),
+            (
+                "alc -p lab -t share grok -t -p hi",
+                Some("lab"),
+                true,
+                "-t -p hi",
+            ),
+        ] {
+            let args = args.split_whitespace().map(OsString::from).collect();
+            let cli = Cli::try_parse_from(normalize_short_flags(args)).unwrap();
+            assert_eq!(cli.provider.as_deref(), provider);
+            assert_eq!(cli.mux, mux);
+            let passed = match cli.command {
+                Command::Grok(args) => args.args,
+                Command::Share(args) => args.args,
+                _ => unreachable!(),
+            };
+            assert_eq!(passed, expected.split_whitespace().collect::<Vec<_>>());
+            reject_swallowed_flags(&passed, Agent::Grok, false).unwrap();
+        }
+    }
 
     #[test]
     fn hermes_owns_profile_and_toolsets_but_only_gets_provider_after_its_arguments_begin() {

@@ -340,12 +340,13 @@ fn render(raw: &str) -> String {
 pub(crate) fn arm_at_launch(spec: &mut LaunchSpec, requested: Option<SafetyRung>) -> PermState {
     let caps = caps(spec.agent);
     // Claude's agent view takes its mode after `agents`. Keep OpenHands'
-    // override and Cline's isolated directory ahead of all other flags.
+    // override, Cline's isolated directory and Grok's model before other flags.
     // Only the remaining arguments can contain the user's own mode.
     let at = match (spec.agent, spec.args.as_slice()) {
         (Agent::Claude, [first, ..]) if first == "agents" => 1,
         (Agent::Openhands, [first, ..]) if first == crate::agents::openhands::OVERRIDE => 1,
         (Agent::Cline, [first, _, ..]) if first == crate::agents::cline::DATA_DIR => 2,
+        (Agent::Grok, [first, model, ..]) if first == "-m" && model == "alc" => 2,
         _ => 0,
     };
     if user_already_set_the_mode(caps, &spec.args[at..]) {
@@ -391,6 +392,7 @@ fn user_already_set_the_mode(caps: &AgentCaps, args: &[OsString]) -> bool {
         Agent::Vibe => return crate::agents::vibe::has_own_permissions(args),
         Agent::Cline => return crate::agents::cline::has_own_permissions(args),
         Agent::Hermes => return crate::agents::hermes::has_own_permissions(args),
+        Agent::Grok => return crate::agents::grok::has_own_permissions(args),
         _ => {}
     }
     let flags: Vec<&str> = caps
@@ -992,6 +994,33 @@ mod launch_tests {
         assert_eq!(spec.args.len(), 2, "alc added a contradictory flag");
         assert_eq!(state.rung, None);
         assert_eq!(state.confidence, Confidence::Assumed);
+    }
+
+    #[test]
+    fn grok_preserves_native_permissions_and_only_adds_an_explicit_mode() {
+        let mut spec = launch_spec(Agent::Grok);
+        spec.args = ["-m", "alc", "-p", "hi"].map(OsString::from).into();
+        assert_eq!(arm_at_launch(&mut spec, None), PermState::unknown());
+        assert_eq!(spec.args, ["-m", "alc", "-p", "hi"]);
+        let state = arm_at_launch(&mut spec, Some(SafetyRung::Ask));
+        assert_eq!(state.rung, Some(SafetyRung::Ask));
+        assert_eq!(
+            spec.args,
+            ["-m", "alc", "--permission-mode", "default", "-p", "hi"]
+        );
+        for flag in [
+            "--permission-mode=dontAsk",
+            "--always-approve",
+            "--yolo",
+            "--no-plan",
+        ] {
+            spec.args = ["-m", "alc", flag].map(OsString::from).into();
+            assert_eq!(
+                arm_at_launch(&mut spec, Some(SafetyRung::Full)),
+                PermState::unknown()
+            );
+            assert_eq!(spec.args, ["-m", "alc", flag]);
+        }
     }
 
     #[test]

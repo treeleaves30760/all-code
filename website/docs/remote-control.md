@@ -422,7 +422,7 @@ A page that types into a coding agent is remote code execution on your machine.
 
 ## Permission modes
 
-The seventeen agents disagree about what a permission mode is, what the modes are
+The eighteen agents disagree about what a permission mode is, what the modes are
 called, and whether one can change after launch. The page renders what the
 agent in front of it can actually do: a dropdown where a mode can be set
 outright, the current mode as a chip with a **Cycle** button where it can
@@ -451,6 +451,13 @@ the most permissive setting Goose has and a mid-tier one for Claude Code.
 | vibe | `--approval-policy` with `ask` (ask), `accept-edits` (auto-edit), `smart-approve` (auto) or `auto-approve` (full) | restart only |
 | cline | `--plan` (plan), `--auto-approve false` (ask), `--auto-approve true` (full) | restart only |
 | hermes | `ask` (no flag), `--yolo` (full) | restart only |
+| grok | `--permission-mode` with `plan`, `default`, `acceptEdits`, `auto` or `bypassPermissions` (full) | restart only, unverified |
+
+[Grok Build](./agents.md#grok-build) keeps its own settings unless you choose
+a mode. `bypassPermissions` is an escalation. If you pass `--permission-mode`,
+`--always-approve` (also called `--yolo` in Grok's manual) or `--no-plan`,
+alc adds no permission flag and leaves the mode unset on the page.
+Live remote control was not tested.
 
 [Hermes Agent](./agents.md#hermes-agent) gets no extra argument for `ask`.
 For full access alc puts `--yolo` first. This is an escalation. If you supply
@@ -766,7 +773,7 @@ A shared session with no `--permission` starts at **ask** on the six agents
 whose flags alc verified against the real program — Claude Code, Codex,
 OpenCode, Kilo CLI, and agy and Kimi Code CLI, whose own default already asks,
 so alc adds no flag to them — so a link opened on a phone is not looking at an
-autonomous agent there. Pi, Copilot CLI, Goose, Qwen Code, Aider, Gemini CLI, Crush, OpenHands CLI, Mistral Vibe, Cline CLI and Hermes Agent launch exactly
+autonomous agent there. Pi, Copilot CLI, Goose, Qwen Code, Aider, Gemini CLI, Crush, OpenHands CLI, Mistral Vibe, Cline CLI, Hermes Agent and Grok Build launch exactly
 as they would on their own, because
 guessing an unverified flag name into argv produces a session that will not
 start rather than a tightened one; name the rung with `--permission` to have alc
@@ -779,7 +786,7 @@ See [Permission modes](#permission-modes) for confirmation deadlines and the
 limits of the ceiling.
 
 For each agent alc records whether it verified the flags against a real
-`--help`, whether the mode can be changed mid-session at all (Kimi, agy, Kilo, Gemini CLI, Crush, OpenHands CLI, Mistral Vibe, Cline CLI and Hermes Agent are
+`--help`, whether the mode can be changed mid-session at all (Kimi, agy, Kilo, Gemini CLI, Crush, OpenHands CLI, Mistral Vibe, Cline CLI, Hermes Agent and Grok Build are
 relaunch-only; Pi and Aider have no mapped permission modes and no sandbox), and whether the
 current mode was set at launch, read back off the screen, or merely assumed. The
 page shows the agent's own word beside alc's rung — `auto-edit · Accept edits`.

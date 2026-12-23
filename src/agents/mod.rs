@@ -8,6 +8,7 @@ pub mod copilot;
 pub mod crush;
 pub mod gemini;
 pub mod goose;
+pub mod grok;
 pub mod hermes;
 pub mod kilo;
 pub mod kimi;
@@ -44,6 +45,26 @@ fn profile_data_dir(config_dir: &Path, agent: Agent, profile: &str) -> Result<Pa
         .join(format!("data-{hash}")))
 }
 
+/// System management locations are fixed in a shipped binary. Integration
+/// tests point debug builds at an isolated directory instead.
+fn system_path(default: &str, _test_var: &str) -> Option<PathBuf> {
+    if !cfg!(unix) || cfg!(test) {
+        return None;
+    }
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os(_test_var) {
+        return Some(path.into());
+    }
+    Some(default.into())
+}
+
+/// Report the option name alone. An attached value may be a credential.
+fn refuse_flag(agent: Agent, flag: &str, reason: &str) -> Result<()> {
+    anyhow::bail!(
+        "cannot pass `{flag}` through `alc {agent}` because {reason}. Run `{agent}` directly to use it"
+    )
+}
+
 pub fn build(
     agent: Agent,
     spec: &mut LaunchSpec,
@@ -57,6 +78,7 @@ pub fn build(
         Agent::Claude => claude::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Cline => cline::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Hermes => hermes::build(spec, store, profile_name, provider, passthrough, overrides),
+        Agent::Grok => grok::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Codex => codex::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Crush => crush::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Copilot => {
@@ -90,7 +112,7 @@ pub fn apply_bridge(
     match spec.agent {
         Agent::Claude => claude::apply_bridge(spec, base_url, token, plan),
         Agent::Cline => cline::apply_bridge(spec, base_url, token, plan),
-        Agent::Hermes => anyhow::bail!("{}", Agent::Hermes.requirement()),
+        Agent::Hermes | Agent::Grok => anyhow::bail!("{}", spec.agent.requirement()),
         Agent::Codex => codex::apply_bridge(spec, base_url, token, plan),
         Agent::Copilot => copilot::apply_bridge(spec, base_url, token, plan),
         Agent::Crush => crush::apply_bridge(spec, base_url, token, plan),

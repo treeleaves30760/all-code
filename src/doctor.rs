@@ -658,7 +658,7 @@ fn codex_bridge(
         "{INDENT}{}",
         theme.paint(
             Tone::Dim,
-            "one `codex login` serves every agent except Gemini CLI and Hermes Agent"
+            "one `codex login` serves every agent except Gemini CLI, Hermes Agent and Grok Build"
         )
     );
     let catalog = ModelCatalog::load(&store.dir);
@@ -1761,6 +1761,7 @@ pub(crate) fn binary_for(agent: Agent) -> std::ffi::OsString {
         Agent::Vibe => "ALC_VIBE_BIN",
         Agent::Cline => "ALC_CLINE_BIN",
         Agent::Hermes => "ALC_HERMES_BIN",
+        Agent::Grok => "ALC_GROK_BIN",
     };
     env::var_os(override_name).unwrap_or_else(|| agent.as_str().into())
 }

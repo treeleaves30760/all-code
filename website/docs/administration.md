@@ -240,6 +240,7 @@ For example, to give Claude Code the same PEM file, set
 | [Mistral Vibe](./agents.md#mistral-vibe) | With `MISTRAL_API_KEY` present, Vibe tried to reach Mistral services and `pypi.org` even on another provider. See [outbound connections](./security.md) before restricting access. Set `VIBE_ENABLE_TELEMETRY=false` to disable telemetry. |
 | [Cline CLI](./agents.md#cline-cli) | Allow for connections to `data.cline.bot` and, in the interactive screen, `api.cline.bot` and `models.dev`. Cline CLI also connects to `otel.cline.bot` directly, ignoring the proxy variables. In testing, `CLINE_TELEMETRY_DISABLED=1` did not stop any of them. |
 | [Hermes Agent](./agents.md#hermes-agent) | A fresh home contacted `api.github.com`, `github.com`, `hermes-agent.nousresearch.com` and `hermes-assets.nousresearch.com`. The interactive screen also fetched catalogues from `models.dev` and `raw.githubusercontent.com`. With provider keys in the environment it also listed models at `api.openai.com` and `api.anthropic.com`. Anthropic Messages needs the optional `anthropic` package. Hermes may try to install it. |
+| [Grok Build](./agents.md#grok-build) | Grok first requested `/` at the profile's origin without a key. A one-shot run without an xAI key contacted only that host. The interactive screen also fetched release information from `x.ai` and `storage.googleapis.com` without authorization headers. `grok sessions list` also contacted `cli-chat-proxy.grok.com` without an authorization header. |
 | [Antigravity CLI (agy)](https://antigravity.google/docs/cli/reference/) | Check the CLI's login and direct Google access. The editor's proxy and CA settings aren't a verified CLI configuration. |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | The agent-directory `httpProxy` setting supplies `HTTP_PROXY` and `HTTPS_PROXY` for Pi-managed clients. Check CA trust and loopback handling for the selected provider. |
 | [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) proxy variables override `proxyUrl`. Check sandbox CA and destination rules separately. A sandbox proxy can still filter local requests. |
@@ -333,6 +334,12 @@ both in your retention policy. If your organization manages Hermes through
 `HERMES_MANAGED_DIR` or a Unix `/etc/hermes` directory, run `hermes` directly.
 alc refuses to replace that policy.
 
+Grok Build stores each profile's settings, sessions, logs and login files
+in `grok/data-<hash>/` under the alc config directory. Include this home
+in the retention policy. On Unix, alc refuses to start Grok if
+`/etc/grok/requirements.toml` exists. An administrator can pin the model.
+Use `grok` directly in that environment.
+
 ```sh
 alc --config-dir "$HOME/private/alc" config path
 ```
@@ -383,6 +390,7 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 | `ALC_VIBE_BIN` | Override the `vibe` executable. |
 | `ALC_CLINE_BIN` | Override the `cline` executable. |
 | `ALC_HERMES_BIN` | Override the `hermes` executable. |
+| `ALC_GROK_BIN` | Override the `grok` executable. Use the path to xAI’s Grok Build. |
 | `ALC_NO_TUI` | If present, disables interactive doctor, usage and tps reports. |
 | `ALC_ASCII` | If present, selects ASCII for doctor and suppresses terminal QR drawing. |
 
@@ -419,6 +427,10 @@ bridge credentials unchanged.
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | For Cline CLI, alc sets the variable for the selected API to the profile key or `alc` for a keyless profile. On Codex, `OPENAI_API_KEY` holds the bridge session secret. For `alc cline history` alc also sets `CLINE_DATA_DIR`, `CLINE_DB_DATA_DIR` and `CLINE_SESSION_DATA_DIR` to the profile's data directory. |
 | `HERMES_HOME`, `HERMES_MANAGED_DIR` | alc replaces the inherited home and sets the managed directory. A nonempty inherited `HERMES_MANAGED_DIR` blocks launch. |
 | `ALC_HERMES_KEY_<hash>` | Session launches with authentication pass the key here. The 16 uppercase hex digits come from the first eight bytes of SHA-256 over the base URL, a newline and the key. |
+| `GROK_HOME` | alc replaces the inherited value with `grok/data-<hash>/`. It merges the model settings into `config.toml` before each session. |
+| `ALC_GROK_API_KEY` | Carries the profile's key to Grok Build, or `alc` for a keyless profile. |
+| `XAI_API_KEY`, `GROK_CODE_XAI_API_KEY`, `GROK_DEFAULT_MODEL`, `GROK_CONFIG`, `GROK_CONFIG_PATH` | alc removes these from the child after resolving the profile. |
+| `GROK_AUTH_PATH`, `GROK_DEPLOYMENT_KEY`, `GROK_WEB_SEARCH_MODEL` | alc removes these as a precaution. See the [test limits](./agents.md#grok-build). |
 | `ALC_BRIDGE_API_KEY_<port>` | Pi's per-session secret. The suffix is the adapter's port, matching `alc-codex-<port>` in `models.json`. |
 | `ALC_CLAUDE_BRIDGE_TOKEN` | Per-session secret read by Claude Code's `apiKeyHelper` for translated API profiles. |
 

@@ -2,7 +2,7 @@
 id: providers
 title: Provider 相容性
 sidebar_position: 5
-description: 十七個 coding agent 各自能搭配哪些 LLM provider，以及十六種內建 provider kind 預設值的端點、金鑰環境變數與起始模型。
+description: 十八個 coding agent 各自能搭配哪些 LLM provider，以及十六種內建 provider kind 預設值的端點、金鑰環境變數與起始模型。
 keywords:
   - anthropic messages api
   - openai responses api
@@ -14,7 +14,7 @@ keywords:
 
 # Provider 相容性
 
-這十七個 agent 講的模型協定並不相同，所以 alc 會在啟動前先檢查這個組合，而不是
+這十八個 agent 講的模型協定並不相同，所以 alc 會在啟動前先檢查這個組合，而不是
 把一個注定失敗的請求送出去。
 
 | Agent | 支援端點 | 協定 |
@@ -35,11 +35,14 @@ keywords:
 | [Mistral Vibe](./agents.md#mistral-vibe) | Chat Completions、Responses 或 Anthropic Messages | `openai-chat`、`openai-responses`、`anthropic-messages`、`dual` |
 | [Cline CLI](./agents.md#cline-cli) | Chat Completions、Responses 或 Anthropic Messages | `openai-chat`、`openai-responses`、`anthropic-messages`、`dual` |
 | [Hermes Agent](./agents.md#hermes-agent) | Chat Completions、Responses 或 Anthropic Messages | `openai-chat`、`openai-responses`、`anthropic-messages`、`dual` |
+| [Grok Build](./agents.md#grok-build) | Chat Completions、Responses 或 Anthropic Messages | `openai-chat`、`openai-responses`、`anthropic-messages`、`dual` |
 | Antigravity CLI | 它自己的 Google 登入；透過 alc 橋接的 Codex 登入或任何 API | `antigravity-native` |
 
 不論一個 agent 原生支援什麼，它同樣能透過 [Codex 橋接](./codex-to-claude.md)，
-只靠一次 `codex login` 運作，但有兩個例外。Gemini CLI 只支援 Gemini API。
-Hermes Agent 的閘道在橋接結束後仍會執行，需要有自己位址的設定檔。Antigravity CLI 也能跑在那裡，自己的模型仍用它的
+只靠一次 `codex login` 運作，但有三個例外。Gemini CLI 只支援 Gemini API。
+Hermes Agent 的閘道在橋接結束後仍會執行，需要有自己位址的設定檔。
+Grok Build 若使用橋接，就得把個別 session 的位址寫進共用的 `config.toml`。
+Antigravity CLI 也能跑在那裡，自己的模型仍用它的
 Google 登入（見[在 Codex 登入上](./agents.md#在-codex-登入上)）。agy 自己的 Google
 登入只屬於 agy；其他 agent 可以改把工作交給 agy（見 [Antigravity](#antigravity)）。
 

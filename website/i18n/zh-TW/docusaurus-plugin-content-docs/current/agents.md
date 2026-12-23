@@ -3,7 +3,7 @@ id: agents
 title: Agent
 sidebar_label: Agent
 sidebar_position: 6
-description: alc 為十七個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
+description: alc 為十八個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
 keywords:
   - claude code
   - codex cli
@@ -22,6 +22,7 @@ keywords:
   - mistral vibe
   - cline cli
   - hermes agent
+  - grok build
   - 中文
 ---
 
@@ -31,9 +32,10 @@ keywords:
 provider 清單，翻譯成你正要啟動的那個 agent 聽得懂的樣子。這一頁就是它逐一
 設定了什麼。
 
-一次 [`codex login`](./codex-to-claude.md) 就能讓十七個 agent 裡的十五個共用同一個帳號。
+一次 [`codex login`](./codex-to-claude.md) 就能讓十八個 agent 裡的十五個共用同一個帳號。
 [Gemini CLI](#gemini-cli) 只支援 Gemini API，[Hermes Agent](#hermes-agent) 的閘道
-則在 Codex 橋接結束後仍會執行。Codex CLI 直接使用這個登入。
+則在 Codex 橋接結束後仍會執行。[Grok Build](#grok-build) 若使用橋接，
+就得把個別 session 的位址寫進共用的 `config.toml`。Codex CLI 直接使用這個登入。
 執行 `alc --codex <agent>` 時，Claude Code 走[背景橋接](./background-sessions.md)，
 其餘十三個 agent 使用[個別 session 的轉接器](./security.md#個別-session-的轉接器)。
 [Antigravity CLI](#antigravity-cli-agy) 保留自己的 Google 登入，除了原有模型，
@@ -664,6 +666,96 @@ alc 不會移除您環境中的供應商金鑰。設有 `OPENAI_API_KEY` 和 `AN
 長時間對話中的壓縮與記憶檢閱，以及 Codex 橋接。`--ignore-user-config`
 在 60 秒內沒有輸出，未能驗證。
 
+## Grok Build
+
+請使用 [xAI 的 Grok Build](https://x.ai/cli)。npm 套件 `@vibe-kit/grok-cli`
+也會安裝名為 `grok` 的程式。`alc doctor` 只會依名稱尋找執行檔。若兩者都已安裝，
+請將 `ALC_GROK_BIN` 設為 xAI 執行檔的路徑。
+
+```sh
+alc grok
+alc --openai grok -p "說明這個專案"
+alc grok --provider lab --prompt-file question.txt
+alc -p lab grok sessions
+```
+
+**獨立的家目錄。** alc 將 `GROK_HOME` 設為 alc 設定目錄下的
+`grok/data-<hash>/`。每個設定檔各自存放設定、session、日誌和登入檔案。
+實測不必登入，也沒有動到 `~/.grok`。單次請求結束後沒有背景程式繼續執行。
+請選用有自己位址的設定檔。若使用 Codex 登入，就得把個別 session 的橋接位址
+寫進同一設定檔下所有 session 共用的 `config.toml`。
+
+每次啟動 session 前，alc 會讀取這個檔案，取代整個 `[model.alc]` 表格，
+並將 `models.default` 和 `models.session_summary` 設為 `alc`。
+未設定後者時，Grok 會用 `grok-4.6` 產生標題。環境中有 xAI 金鑰時，
+這項請求還會把提示文字送到 `api.x.ai`。alc 只會在 `models.prompt_suggestion`
+的值為 `alc` 時移除該欄位，因為 Grok 會直接把 `alc` 當成模型 ID 送出。
+重寫時會保留其他設定，包括其他模型和 MCP 項目，但會移除註解。
+alc 以原子操作替換檔案。若 TOML 格式有誤，alc 會拒絕覆寫。
+
+**連線設定。** 模型項目會記錄設定檔的模型 ID、顯示名稱、基底網址、後端和金鑰
+變數名稱。alc 透過 `ALC_GROK_API_KEY` 傳入金鑰，檔案中不會寫入這把金鑰。
+免驗證的設定檔會傳入 `alc`，避免 Grok 改用 xAI 金鑰。實測 Grok 會先向設定檔
+指定的主機請求 `/`，這次請求不帶金鑰。
+
+| 設定檔的 API | `api_backend` | 接在基底網址後的路徑 | 驗證方式 |
+| --- | --- | --- | --- |
+| Chat Completions | `chat_completions` | `/chat/completions` | Bearer |
+| Responses | `responses` | `/responses` | Bearer |
+| Anthropic Messages | `messages` | `/messages` | `x-api-key` 和 Bearer |
+
+alc 會移除基底網址結尾的斜線。使用 Chat 或 Responses 時，alc 會保留
+`/api/v3` 之類的自訂路徑，只會為 Ollama 和 llama.cpp 補上缺少的 `/v1`。
+使用 Anthropic Messages 時，基底網址結尾若沒有 `/v1`，alc 一律會補上。
+
+三種後端的 `env_key` 都指向 `ALC_GROK_API_KEY`。實測在沒有 xAI 憑證的全新家目錄中，
+若 `env_key` 指向未設定的環境變數，即使已設定 `x-api-key`，Grok 仍會顯示
+「Not signed in」並結束。若省略 `env_key`，Grok 可能會將使用者的 xAI 金鑰
+送到設定檔指定的位址。
+
+使用 Messages 時，alc 還會在 `env_http_headers` 中將 `x-api-key` 對應到
+`ALC_GROK_API_KEY`，並在 `extra_headers` 中將 `anthropic-version` 設為
+`2023-06-01`。Grok 會在同一個請求的 `Authorization: Bearer …` 和 `x-api-key`
+兩個標頭中帶入同一把金鑰，送到設定檔指定的位址。
+
+**子行程的環境。** alc 會在啟動 Grok 前移除下列環境變數。
+
+- `XAI_API_KEY` 和 `GROK_CODE_XAI_API_KEY` 可提供 xAI 憑證。
+  實測有 `XAI_API_KEY` 時，Grok 會用這把金鑰查詢 `api.x.ai/v1/models`，
+  也曾查詢一次 `/v1/api-key`。若設定檔本身讀取 `XAI_API_KEY`，
+  alc 仍會透過 `ALC_GROK_API_KEY` 傳入這把金鑰。
+- `GROK_DEFAULT_MODEL` 曾讓整個 session 改用 xAI。`GROK_CONFIG` 可讓產生
+  標題的請求改送其他位址。alc 也會移除用來指定覆寫設定檔案的 `GROK_CONFIG_PATH`。
+  實測只覆寫模型的基底網址時，請求沒有改送其他位址。
+- 為了預防其他設定干擾，alc 也會移除 `GROK_AUTH_PATH`、`GROK_DEPLOYMENT_KEY`
+  和 `GROK_WEB_SEARCH_MODEL`。曾用 `GROK_AUTH_PATH` 指向模擬登入檔案，
+  未觀察到影響，但檔案格式未經確認。另兩個變數未測試。
+
+**引數。** 啟動 session 時，alc 會加上 `-m alc`，除非你已指定 `-m` 或
+`--model`。這個旗標會從此家目錄的模型清單中選取模型，其中 `alc` 代表設定檔
+指定的模型。alc 的 `-p` 和 `-t` 要放在 `grok` 前面，放在後面會傳給 Grok。
+`-p` 可執行單次請求。緊接在 `grok` 後的 `--provider` 仍會選用 alc 的設定檔。
+
+alc 會拒絕 `--leader`、`--leader-socket`、`--oauth`，以及 `login`、`logout`、
+`setup`、`update`、`agent`、`leader`、`worker`、`trace`、`dashboard`、
+`clone` 和 `wrap`。若需要這些功能，請直接執行 `grok`。`sessions`、`export`、
+`usage`、`inspect`、`mcp`、`memory`、`models`、`plugin`、`doctor`、`du`、
+`version`、`completions`、`worktree` 和 `help` 會使用獨立家目錄，alc 不會
+指定模型、傳入設定檔的金鑰或重寫檔案。在 Unix 上，若 `/etc/grok/requirements.toml`
+存在，alc 會拒絕啟動。根據 Grok 手冊，系統管理員可以指定必須使用的模型。
+
+**其他連線。** 實測沒有 xAI 金鑰時，單次請求只連到設定檔的位址。互動畫面
+會從 `x.ai` 取得版本資訊和更新紀錄，並從 `storage.googleapis.com` 取得
+版本資訊。這些請求都沒有授權標頭。另一次測試中，`grok sessions list`
+向 `cli-chat-proxy.grok.com` 請求 `/v1/sessions/search`，也沒有授權標頭。
+用 `-m` 指定這個目錄沒有的模型時，Grok 會向同一台主機請求 `/`，同樣沒有
+授權標頭，然後顯示錯誤並結束。
+
+在 macOS 上以 Grok Build 1.0.116 實測。未測試 Linux、Windows、恢復或接續
+session、子代理程式、MCP 伺服器、外掛程式、掛鉤、匯入 Claude Code、Codex
+和 Cursor 的設定、`grok login`、背景服務和 leader 連線、`requirements.toml`
+和 MDM、網頁搜尋、圖片輸入、自動更新、`--sandbox`、權限模式，以及登入後的遙測。
+
 ## Antigravity CLI (agy)
 
 `agy` —— Google 的 Antigravity CLI · 跑在它自己的 Google 登入上；它也能透過
@@ -751,6 +843,7 @@ helper 憑證，不是原始服務商金鑰。不加旗標的一般直接啟動�
 | Mistral Vibe | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex vibe` 的 Codex 請求會由橋接自動觀測。 |
 | Cline CLI | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex cline` 的 Codex 請求會由橋接自動觀測。 |
 | Hermes Agent | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。 |
+| Grok Build | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。 |
 
 原生 OAuth／登入，以及超出這些設定位置的明確端點／helper／config／provider
 覆寫，不會被偷偷攔截；明確要求 `--metrics` 卻不安全或不支援時，會說明原因並
@@ -788,3 +881,4 @@ session，不需要停止再重啟那些 session。
 | Mistral Vibe | `ALC_VIBE_BIN` |
 | Cline CLI | `ALC_CLINE_BIN` |
 | Hermes Agent | `ALC_HERMES_BIN` |
+| Grok Build | `ALC_GROK_BIN` |

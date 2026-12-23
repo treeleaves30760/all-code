@@ -24,7 +24,7 @@ pub(crate) fn build(
     if !cfg!(test) {
         check_management(
             std::env::var_os(MANAGED).as_deref(),
-            system_directory().as_deref(),
+            super::system_path("/etc/hermes", "ALC_TEST_HERMES_SYSTEM_DIR").as_deref(),
         )?;
     }
 
@@ -115,20 +115,6 @@ fn key_variable(base: &str, key: &str) -> String {
         .map(|byte| format!("{byte:02X}"))
         .collect();
     format!("ALC_HERMES_KEY_{suffix}")
-}
-
-fn system_directory() -> Option<std::path::PathBuf> {
-    #[cfg(unix)]
-    {
-        // Integration tests run the debug binary with an isolated system directory.
-        #[cfg(debug_assertions)]
-        if let Some(dir) = std::env::var_os("ALC_TEST_HERMES_SYSTEM_DIR") {
-            return Some(dir.into());
-        }
-        Some("/etc/hermes".into())
-    }
-    #[cfg(not(unix))]
-    None
 }
 
 fn check_management(inherited: Option<&OsStr>, system: Option<&Path>) -> Result<()> {
@@ -376,9 +362,7 @@ fn refuse_flag(flag: &str) -> Result<()> {
         }
         _ => "the address and key come from the alc profile",
     };
-    bail!(
-        "cannot pass `{flag}` through `alc hermes` because {reason}. Run `hermes` directly to use it"
-    )
+    super::refuse_flag(crate::config::Agent::Hermes, flag, reason)
 }
 
 pub(crate) fn has_own_permissions(args: &[OsString]) -> bool {

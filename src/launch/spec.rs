@@ -60,12 +60,11 @@ pub struct BridgePlan {
 }
 
 /// A file-system side effect a launch needs performed before the agent
-/// starts. Contents are never logged; dry runs only name the affected path.
+/// starts. Dry runs can show the settings alc supplies for Grok, never
+/// the existing document or other file contents.
 ///
-/// Both variants are fully handled by `process_file_setup` today. `UpsertJson`
-/// is constructed by the Pi builder to merge a provider entry into
-/// `models.json`; `WriteTemp` writes a temporary file cleaned up on exit
-/// (retained for wire compatibility).
+/// `UpsertJson` merges Pi's provider entry. `WriteTemp` writes a new file
+/// and optionally removes it on exit. Grok merges its own TOML settings.
 ///
 /// Serialisable for the same reason as [`BridgePlan`]: a shared session is
 /// performed by the hub, so the work has to travel there. `pointer` gives up
@@ -74,6 +73,12 @@ pub struct BridgePlan {
 /// a config file nobody ever wrote.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FileSetup {
+    /// Merge only alc's model settings at launch. Management commands need
+    /// just the private home. Existing user settings never travel to the hub.
+    GrokConfig {
+        path: PathBuf,
+        model: Option<toml::Table>,
+    },
     /// Merge `value` under root[pointer][key] of a JSON file, creating it if
     /// absent; refuses to touch a file that fails to parse.
     UpsertJson {

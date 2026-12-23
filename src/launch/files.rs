@@ -22,6 +22,14 @@ pub(super) fn process_file_setup(spec: &LaunchSpec) -> Result<CleanupFiles> {
     let mut guard = CleanupFiles::default();
     for entry in &spec.file_setup {
         match entry {
+            FileSetup::GrokConfig { path, model } => {
+                let home = path.parent().context("missing Grok home")?;
+                crate::remote::restricted_dir(home)?;
+                if let Some(model) = model {
+                    let contents = crate::agents::grok::settings(path, model)?;
+                    atomic_write(path, contents.as_bytes(), true)?;
+                }
+            }
             FileSetup::UpsertJson {
                 path,
                 pointer,

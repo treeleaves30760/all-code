@@ -71,6 +71,7 @@ pub(crate) fn agent_binary_override_name(agent: Agent) -> &'static str {
         Agent::Vibe => "ALC_VIBE_BIN",
         Agent::Cline => "ALC_CLINE_BIN",
         Agent::Hermes => "ALC_HERMES_BIN",
+        Agent::Grok => "ALC_GROK_BIN",
     }
 }
 
