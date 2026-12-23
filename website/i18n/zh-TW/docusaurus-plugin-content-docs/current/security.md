@@ -86,8 +86,8 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 和 Qwen Code 0.31.0 把設定檔的金鑰送到別的網址。alc 3.16.2 會在啟動前
 擋下這些情況。
 
-同樣的測試中，Kilo CLI 7.11.2、Pi 0.74.2 與 1.11.0、Kimi Code 2.11.0、
-Goose 1.64.0、Copilot CLI 1.0.129、Claude Code 2.1.352 和 Codex CLI 0.177.3
+同樣的測試中，Kilo CLI 7.11.2 與 7.11.3、Pi 0.74.2 與 1.11.0、Kimi Code 2.11.0、
+Goose 1.64.0、Copilot CLI 1.0.129、Claude Code 2.1.352 和 Codex CLI 0.177.3 與 0.180.0
 都沒有把設定檔的金鑰送到別處。Kilo 連到專案指定的供應商時，用的是專案
 自己的金鑰。
 

@@ -90,9 +90,9 @@ In tests on macOS, project settings could send the profile's key to another
 address with OpenCode 2.4.5 and Qwen Code 0.31.0, in alc 3.16.1 and earlier.
 alc 3.16.2 stops those launches.
 
-The same test did not redirect the profile's key with Kilo CLI 7.11.2, Pi
+The same test did not redirect the profile's key with Kilo CLI 7.11.2 and 7.11.3, Pi
 0.74.2 and 1.11.0, Kimi Code 2.11.0, Goose 1.64.0, Copilot CLI 1.0.129,
-Claude Code 2.1.352 or Codex CLI 0.177.3. Kilo sent requests to the
+Claude Code 2.1.352 or Codex CLI 0.177.3 and 0.180.0. Kilo sent requests to the
 project's provider using the project's own key.
 
 A shorter test put a `.env` and files named like the agent's own settings
