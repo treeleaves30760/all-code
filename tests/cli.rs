@@ -2957,6 +2957,7 @@ fn doctor_lists_every_agent() {
         "vibe",
         "cline",
         "hermes",
+        "grok",
     ] {
         assert!(output.contains(agent), "{agent} missing from doctor output");
     }
@@ -6670,4 +6671,404 @@ printf '%s\n%s\n' "$HERMES_HOME" "$HERMES_MANAGED_DIR"
     let changed = fs::read_to_string(file).unwrap();
     assert_ne!(changed, original);
     assert!(!changed.contains(next_key));
+}
+
+const GROK_REMOVED: [&str; 8] = [
+    "XAI_API_KEY",
+    "GROK_CODE_XAI_API_KEY",
+    "GROK_DEFAULT_MODEL",
+    "GROK_CONFIG",
+    "GROK_CONFIG_PATH",
+    "GROK_AUTH_PATH",
+    "GROK_DEPLOYMENT_KEY",
+    "GROK_WEB_SEARCH_MODEL",
+];
+
+fn grok_cli(temp: &tempfile::TempDir) -> Command {
+    let root = temp.path();
+    let mut cmd = alc(temp);
+    cmd.current_dir(root)
+        .env("HOME", root.join("home"))
+        .env("USERPROFILE", root.join("home"))
+        .env("GROK_HOME", root.join("inherited"))
+        .env("ALC_GROK_BIN", root.join("inspect-grok"))
+        .env(
+            "ALC_TEST_GROK_REQUIREMENTS",
+            root.join("etc/grok/requirements.toml"),
+        )
+        .env("ALC_GROK_API_KEY", "sk-grok-from-parent")
+        .env("OPENROUTER_API_KEY", "sk-grok-chat")
+        .env("OPENAI_API_KEY", "sk-grok-responses")
+        .env("ANTHROPIC_API_KEY", "sk-grok-messages")
+        .env_remove("OLLAMA_API_KEY");
+    for name in GROK_REMOVED {
+        cmd.env(name, "sk-grok-inherited");
+    }
+    cmd
+}
+
+#[test]
+fn grok_dry_run_shows_only_alcs_settings_and_the_names_of_removed_variables() {
+    let temp = tempfile::tempdir().unwrap();
+    for (profile, backend, base) in [
+        (
+            "openrouter",
+            "chat_completions",
+            "https://openrouter.ai/api/v1",
+        ),
+        ("openai", "responses", "https://api.openai.com/v1"),
+        ("anthropic", "messages", "https://api.anthropic.com/v1"),
+        ("ollama", "chat_completions", "http://localhost:11434/v1"),
+    ] {
+        let assert = grok_cli(&temp)
+            .args(["--dry-run", "grok", "--provider", profile, "-p", "hi"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("agent: grok"))
+            .stdout(predicate::str::is_match(r"GROK_HOME=.*grok[/\\]data-[0-9a-f]{16}").unwrap())
+            .stdout(predicate::str::contains(" -m alc -p hi"))
+            .stdout(predicate::str::contains("ALC_GROK_API_KEY=<redacted>"))
+            .stdout(predicate::str::contains("sk-grok-").not())
+            .stdout(predicate::str::contains("config.toml"))
+            .stdout(predicate::str::contains("[model.alc]"))
+            .stdout(predicate::str::contains(format!(
+                "api_backend = \"{backend}\""
+            )))
+            .stdout(predicate::str::contains(format!("base_url = \"{base}\"")))
+            .stdout(predicate::str::contains("default = \"alc\""))
+            .stdout(predicate::str::contains("session_summary = \"alc\""));
+        let out = std::str::from_utf8(&assert.get_output().stdout).unwrap();
+        for name in GROK_REMOVED {
+            assert!(
+                out.lines().any(|line| line == format!("unset: {name}")),
+                "{out}"
+            );
+        }
+        if profile == "anthropic" {
+            assert!(out.contains("env_key = \"ALC_GROK_API_KEY\""));
+            assert!(out.contains("x-api-key = \"ALC_GROK_API_KEY\""));
+            assert!(out.contains("anthropic-version = \"2023-06-01\""));
+        } else {
+            assert!(out.contains("env_key = \"ALC_GROK_API_KEY\""));
+        }
+    }
+    assert!(!temp.path().join("grok").exists());
+    assert!(!temp.path().join("inherited").exists());
+}
+
+#[test]
+fn grok_rejects_only_the_refused_flags_and_commands_without_echoing_values() {
+    let temp = tempfile::tempdir().unwrap();
+    for flag in ["--leader", "--leader-socket", "--oauth"] {
+        for args in [
+            vec![flag.to_owned(), "private-value".into()],
+            vec!["-p".into(), "hi".into(), format!("{flag}=private-value")],
+        ] {
+            grok_cli(&temp)
+                .args(["--dry-run", "grok"])
+                .args(args)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(flag))
+                .stderr(predicate::str::contains("private-value").not())
+                .stdout(predicate::str::contains("private-value").not());
+        }
+    }
+    for word in [
+        "login",
+        "logout",
+        "setup",
+        "update",
+        "agent",
+        "leader",
+        "worker",
+        "trace",
+        "dashboard",
+        "clone",
+        "wrap",
+    ] {
+        grok_cli(&temp)
+            .args([
+                "--dry-run",
+                "grok",
+                "--cwd",
+                "login",
+                "--effort=high",
+                word,
+                "private-value",
+            ])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!("grok {word}")))
+            .stderr(predicate::str::contains("private-value").not());
+    }
+    for args in [
+        &["-p", "how do I login"][..],
+        &["how", "do", "I", "login"],
+        &["--prompt-file", "setup"],
+        &["--prompt-json", "login"],
+        &["-p", "login"],
+        &["--leaderboard"],
+    ] {
+        grok_cli(&temp)
+            .args(["--dry-run", "grok"])
+            .args(args)
+            .assert()
+            .success();
+    }
+    grok_cli(&temp)
+        .args(["--codex", "--dry-run", "grok"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("per-session address"))
+        .stderr(predicate::str::contains("shared config.toml"));
+    grok_cli(&temp)
+        .args(["--metrics", "--dry-run", "grok"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--metrics is unavailable for Grok Build yet",
+        ));
+    assert!(!temp.path().join("grok").exists());
+}
+
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn grok_refuses_the_injected_administrator_requirements_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("etc/grok/requirements.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "").unwrap();
+    grok_cli(&temp)
+        .args(["--dry-run", "grok"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(path.to_string_lossy().as_ref()))
+        .stderr(predicate::str::contains(
+            "administrator's requirements can pin the model",
+        ));
+    assert!(!temp.path().join("grok").exists());
+}
+
+#[cfg(unix)]
+fn grok_stand_in(temp: &tempfile::TempDir) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = temp.path().join("inspect-grok");
+    std::fs::write(&path,r#"#!/bin/sh
+set -eu
+test -d "$GROK_HOME"
+if env | grep -Eq '^(XAI_API_KEY|GROK_CODE_XAI_API_KEY|GROK_DEFAULT_MODEL|GROK_CONFIG|GROK_CONFIG_PATH|GROK_AUTH_PATH|GROK_DEPLOYMENT_KEY|GROK_WEB_SEARCH_MODEL)='; then exit 2; fi
+if [ "$1" = sessions ]; then
+    test "$#" = 2
+    test "$2" = list
+    if printenv ALC_GROK_API_KEY >/dev/null; then exit 3; fi
+else
+    test -f "$GROK_HOME/config.toml"
+    test "$ALC_GROK_API_KEY" = "$EXPECTED_KEY"
+    test "$#" = 4
+    test "$1" = "$EXPECTED_FLAG"
+    test "$2" = "$EXPECTED_MODEL"
+    test "$3" = "-p"
+    test "$4" = "how do I login"
+fi
+printf '%s' "$GROK_HOME"
+"#).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+fn launch_grok(
+    temp: &tempfile::TempDir,
+    profile: &str,
+    key: &str,
+    model: Option<&str>,
+) -> std::path::PathBuf {
+    let mut cmd = grok_cli(temp);
+    cmd.env("EXPECTED_KEY", key)
+        .env("EXPECTED_FLAG", model.unwrap_or("-m"))
+        .env(
+            "EXPECTED_MODEL",
+            if model.is_some() { "other" } else { "alc" },
+        )
+        .args(["--no-share", "-p", profile, "grok"]);
+    if let Some(flag) = model {
+        cmd.args([flag, "other"]);
+    }
+    let output = cmd.args(["-p", "how do I login"]).assert().success();
+    let home = std::path::PathBuf::from(std::str::from_utf8(&output.get_output().stdout).unwrap());
+    assert!(home.starts_with(temp.path().join("grok")));
+    home
+}
+
+#[cfg(unix)]
+#[test]
+fn grok_stand_in_receives_private_settings_and_the_key_only_in_its_environment() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    grok_stand_in(&temp);
+    grok_cli(&temp)
+        .args([
+            "config",
+            "upsert",
+            "lab-xai",
+            "--kind",
+            "xai",
+            "--model",
+            "lab-model",
+        ])
+        .assert()
+        .success();
+    let mut homes = std::collections::HashSet::new();
+    for (profile, key, backend, base) in [
+        (
+            "openrouter",
+            "sk-grok-chat",
+            "chat_completions",
+            "https://openrouter.ai/api/v1",
+        ),
+        (
+            "openai",
+            "sk-grok-responses",
+            "responses",
+            "https://api.openai.com/v1",
+        ),
+        (
+            "anthropic",
+            "sk-grok-messages",
+            "messages",
+            "https://api.anthropic.com/v1",
+        ),
+        (
+            "ollama",
+            "alc",
+            "chat_completions",
+            "http://localhost:11434/v1",
+        ),
+        (
+            "lab-xai",
+            "sk-grok-inherited",
+            "chat_completions",
+            "https://api.x.ai/v1",
+        ),
+    ] {
+        let home = launch_grok(&temp, profile, key, None);
+        let path = home.join("config.toml");
+        assert_eq!(home.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("sk-grok-"));
+        let config: toml::Table = toml::from_str(&text).unwrap();
+        let model = &config["model"]["alc"];
+        assert_eq!(model["api_backend"].as_str(), Some(backend));
+        assert_eq!(model["base_url"].as_str(), Some(base));
+        assert!(model.get("api_key").is_none());
+        assert_eq!(config["models"]["default"].as_str(), Some("alc"));
+        assert_eq!(config["models"]["session_summary"].as_str(), Some("alc"));
+        if backend == "messages" {
+            assert_eq!(model["env_key"].as_str(), Some("ALC_GROK_API_KEY"));
+            assert_eq!(
+                model["env_http_headers"]["x-api-key"].as_str(),
+                Some("ALC_GROK_API_KEY")
+            );
+            assert_eq!(
+                model["extra_headers"]["anthropic-version"].as_str(),
+                Some("2023-06-01")
+            );
+        } else {
+            assert_eq!(model["env_key"].as_str(), Some("ALC_GROK_API_KEY"));
+            assert!(model.get("env_http_headers").is_none());
+        }
+        assert!(homes.insert(home));
+    }
+    for flag in ["-m", "--model"] {
+        let home = launch_grok(&temp, "openrouter", "sk-grok-chat", Some(flag));
+        assert!(homes.contains(&home));
+    }
+    assert!(!temp.path().join("inherited").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn grok_preserves_other_settings_and_leaves_invalid_toml_untouched() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    grok_stand_in(&temp);
+    let launch = || launch_grok(&temp, "openrouter", "sk-grok-chat", None);
+    let home = launch();
+    let file = home.join("config.toml");
+    let saved = r#"# Grok settings
+[model.alc]
+api_key = "obsolete"
+[model.other]
+model = "another-model"
+api_key = "another-secret"
+[models]
+default = "other"
+session_summary = "other"
+prompt_suggestion = "alc"
+[ui]
+theme = "saved"
+[mcp_servers.local]
+command = "example"
+"#;
+    std::fs::write(&file, saved).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(home.join("history"), "keep").unwrap();
+    grok_cli(&temp)
+        .args(["--dry-run", "grok"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("another-secret").not())
+        .stdout(predicate::str::contains("obsolete").not());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+    grok_cli(&temp)
+        .args(["--no-share", "grok", "sessions", "list"])
+        .env_remove("OPENROUTER_API_KEY")
+        .assert()
+        .success()
+        .stdout(home.to_string_lossy().into_owned());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+    assert_eq!(launch(), home);
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let updated = std::fs::read_to_string(&file).unwrap();
+    let mut config: toml::Table = toml::from_str(&updated).unwrap();
+    assert!(!updated.contains("obsolete"));
+    assert_eq!(
+        config["model"]["other"]["api_key"].as_str(),
+        Some("another-secret")
+    );
+    assert_eq!(config["models"]["default"].as_str(), Some("alc"));
+    assert_eq!(config["models"]["session_summary"].as_str(), Some("alc"));
+    assert!(config["models"].get("prompt_suggestion").is_none());
+    assert_eq!(config["ui"]["theme"].as_str(), Some("saved"));
+    assert_eq!(
+        config["mcp_servers"]["local"]["command"].as_str(),
+        Some("example")
+    );
+    config["models"]
+        .as_table_mut()
+        .unwrap()
+        .insert("prompt_suggestion".into(), "other".into());
+    std::fs::write(&file, toml::to_string(&config).unwrap()).unwrap();
+    launch();
+    assert_eq!(
+        toml::from_str::<toml::Table>(&std::fs::read_to_string(&file).unwrap()).unwrap(),
+        config
+    );
+
+    let broken = b"[secret unfinished";
+    std::fs::write(&file, broken).unwrap();
+    for mode in ["--dry-run", "--no-share"] {
+        grok_cli(&temp)
+            .args([mode, "grok"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(file.to_string_lossy().as_ref()))
+            .stderr(predicate::str::contains("secret unfinished").not());
+        assert_eq!(std::fs::read(&file).unwrap(), broken);
+    }
+    assert_eq!(
+        std::fs::read_to_string(home.join("history")).unwrap(),
+        "keep"
+    );
 }

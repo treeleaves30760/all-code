@@ -107,6 +107,10 @@
     "message": "Hermes Agent",
     "description": "The label of footer link with label=Hermes Agent linking to https://github.com/NousResearch/hermes-agent"
   },
+  "link.item.label.Grok Build": {
+    "message": "Grok Build",
+    "description": "The label of footer link with label=Grok Build linking to https://x.ai/cli"
+  },
   "copyright": {
     "message": "採用 MIT 授權 · treeleaves30760",
     "description": "The footer copyright"

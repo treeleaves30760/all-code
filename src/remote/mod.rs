@@ -4,7 +4,7 @@
 //!
 //! # Why a terminal, and not each agent's own protocol
 //!
-//! alc launches seventeen coding agents across its provider kinds. Only
+//! alc launches eighteen coding agents across its provider kinds. Only
 //! some of them expose a machine-readable control channel, and the ones that
 //! do disagree about everything: transport, session identity, and what an
 //! approval even is. Half of them offer nothing usable at all. The terminal

@@ -47,6 +47,7 @@ A runtime's **run directory** is `run/g/<shortid>/`, or `run/` for legacy.
 | `crush/data-<hash>/crush.json` | Profile name, endpoint, model and the literal `$ALC_CRUSH_API_KEY`. alc rewrites this file at launch. Crush keeps its per-profile `projects.json` alongside it. | `0600` for the file alc writes |
 | `cline/data-<hash>/settings/providers.json` | alc replaces the provider IDs, model, base URLs, timestamps, token source and last provider at each launch. The file alc writes contains no key. Cline keeps its sessions, logs and database under that profile's data directory. | `0700` for the data and settings directories, `0600` for the file alc writes |
 | `hermes/managed-<hash>/config.yaml` | alc rewrites the provider, model, address, transport and optional key variable name at session launch, and switches off borrowed logins. The file contains no key. Hermes owns the state in `hermes/data-<hash>/`. | `0700` for both directories, `0600` for the file |
+| `grok/data-<hash>/config.toml` | alc atomically replaces the file at session launch. The `alc` entry contains the model, backend, address and key variable name. alc keeps other settings but drops comments. It writes no profile key. | `0700` for the private home, `0600` for the file |
 
 Windows uses the directory's inherited access controls. Check the ACLs and
 roaming or backup policy for the whole tree. The Windows control channel
@@ -79,6 +80,7 @@ environment variable reference for each bridged session.
 | [Cline CLI](./agents.md#cline-cli) | `--data-dir` isolates the session from Cline's shared daemon. The child gets the key in `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, with `alc` for a keyless profile. Both OpenAI entries point to the same address because they read the same variable. For Codex, `OPENAI_API_KEY` holds the bridge session secret. Cline still reads folder trust from `~/.cline`. |
 | [Hermes Agent](./agents.md#hermes-agent) | `HERMES_HOME` separates each profile's gateway. It can outlive a session and retain its environment. The child gets the key in `ALC_HERMES_KEY_<hash>`. Changing the address or key changes the variable name. alc refuses to replace different managed settings while `gateway.pid` exists. Hermes probes the endpoint with the same key before chatting. |
 | Hermes and other logins | By default Hermes borrows the Claude Code and Codex logins on the machine. Without alc's setting its interactive screen looked up the Claude Code login in the macOS Keychain and on disk and sent it to `api.anthropic.com` to list models. alc sets `auth.adopt_external_logins: false` in the managed settings. The same run then made no Keychain lookup and no request to Anthropic. Provider keys in your own environment stay. Hermes listed models at `api.openai.com` and `api.anthropic.com` with them and offered those providers in `/model`. Chat requests went only to the profile's address. Saved Qwen and `gh` logins were not tested. |
+| [Grok Build](./agents.md#grok-build) | `ALC_GROK_API_KEY` carries the profile key or `alc` for a keyless profile. Chat and Responses use Bearer authentication. For Messages, Grok sends the same key in both `Authorization: Bearer …` and `x-api-key` on the same request. alc removes inherited xAI keys and model overrides and sets the title model too. Otherwise a title request can take the prompt to `api.x.ai`. |
 
 ### Outbound connections
 
@@ -112,22 +114,28 @@ following services when reviewing access for probes and downloads.
 | Mistral Vibe | With `MISTRAL_API_KEY` set, Vibe also tried to reach `api.mistral.ai`, `chat.mistral.ai`, `console.mistral.ai` and `experiments.mistral.services`, and checked `pypi.org` for updates. Telemetry is on by default. Its contents were not tested. |
 | Cline CLI | Every measured run contacted `data.cline.bot`. The interactive screen also contacted `api.cline.bot` and `models.dev`. Cline CLI also connects to `otel.cline.bot` directly, ignoring the proxy variables. Setting `CLINE_TELEMETRY_DISABLED=1` did not stop any of these connections. |
 | Hermes Agent | The first run contacted `api.github.com`, `github.com`, `hermes-agent.nousresearch.com` and `hermes-assets.nousresearch.com`. The interactive screen also fetched catalogues from `models.dev` and `raw.githubusercontent.com`. The first interactive run asks whether to share data. |
+| Grok Build | Grok first requested `/` at the profile's origin without a key. A one-shot run without an xAI key contacted only that host. The interactive screen also fetched release information from `x.ai` and `storage.googleapis.com` without authorization headers. `grok sessions list`, and a `-m` naming a model the private home does not have, also contacted `cli-chat-proxy.grok.com` without an authorization header. |
 | Claude Code | A measured run of 2.1.352 on a custom Anthropic-format profile contacted `api.anthropic.com`. It fetched a server list and uploaded usage events. The upload had no authorization header. The prompt, the profile's address and the model name were not in it. |
 | Codex CLI | Measured runs of 0.177.3 sent metrics to `ab.chatgpt.com`, fetched the public `openai/plugins` repository from `github.com` and tried to reach `api.github.com`. |
 | OpenCode | A measured run of 2.4.5 fetched a model catalogue from `models.opencode.ai`. |
 | Crush | A measured run of 1.1.0 fetched provider catalogues from `catwalk.charm.land` and `hyper.charm.land`, asked `api.github.com` for the latest release, and sent usage events to `data.charm.land`. The events named the operating system, the terminal and the model. The prompt and the profile's address were not in them. |
 | Aider | A measured run of 0.86.2 asked `pypi.org` for the latest version and fetched the LiteLLM price table from `raw.githubusercontent.com`. |
+| Gemini CLI | A measured run of 0.24.0 on a Google profile uploaded logs to `play.googleapis.com` twice. The key and the prompt were not in them. It also tried once to connect directly to `github.com`, bypassing the configured proxy. |
 
 The agent rows come from short runs on macOS. For Claude Code, Codex CLI,
-OpenCode, Crush, Cline CLI, Aider, OpenHands CLI and Mistral Vibe, a test
-proxy read the agent's HTTPS requests during one non-interactive run. The
-profile's API key was in none of the requests to these hosts. It went only
-to the profile's address. The sandbox around each run refused direct
-connections to the internet, so a request that ignored the proxy would have
-shown up. Only Cline CLI made one, to `otel.cline.bot`, and the proxy could
-not read it. Hermes Agent's catalogue requests carried no key either. Longer
-sessions, the interactive screens and other versions were not checked this
-way, and the other agents were not checked at all.
+OpenCode, Crush, Cline CLI, Aider, Gemini CLI, OpenHands CLI and Mistral Vibe, a
+test proxy inspected HTTPS requests during one non-interactive run per agent.
+In the inspected traffic, the profile's API key went only to the profile's
+address. The sandbox blocked direct internet connections. Cline CLI tried
+to connect directly to `otel.cline.bot` in every run, and Gemini CLI tried
+once to connect directly to `github.com`. The proxy could not inspect these
+attempts.
+Hermes Agent's catalogue requests carried no key.
+
+The `alc grok` tests used Grok Build 1.0.116 in one-shot and interactive
+sessions. The launching shell had an xAI key. alc removed it from Grok's
+environment. No host received that key, and no connection bypassed the proxy.
+Longer sessions, other versions and the remaining agents were not checked.
 
 Quota checks use fixed vendor endpoints with the corresponding credential.
 They can cover several enabled profiles, including when someone opens the

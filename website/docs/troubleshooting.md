@@ -96,12 +96,25 @@ config files and bug reports.
 | [Mistral Vibe](./agents.md#mistral-vibe) | Run `alc --dry-run vibe` with the same `--workdir` and `--add-dir` options. Check `VIBE_ACTIVE_MODEL=alc` and the API style in `VIBE_PROVIDERS`. A `--model` alias or a personal agent can select a different provider. |
 | [Cline CLI](./agents.md#cline-cli) | Run `alc --dry-run cline` and check `--data-dir` and the path to `settings/providers.json`. Use `alc cline history` with the same profile to see its runs. |
 | [Hermes Agent](./agents.md#hermes-agent) | Check the two private directories and the redacted key variable with `alc --dry-run hermes`. After a key or address change, [stop the previous gateway](#hermes-agent). |
+| [Grok Build](./agents.md#grok-build) | Use `alc --dry-run grok` to check the private home, model entry and removed variables. See [Grok Build](#grok-build) for a refused launch. |
 | Pi | Omit any `--provider` override so alc selects this session's `alc-codex-<port>`. Its `models.json` entry must reference `$ALC_BRIDGE_API_KEY_<port>` with the same port. |
 | Copilot CLI | Check whether a wrapper replaces `COPILOT_PROVIDER_API_KEY`. alc already removes inherited `COPILOT_PROVIDER_BEARER_TOKEN` and `COPILOT_PROVIDER_API_KEY_COMMAND`. |
 | Goose | Keep the launcher's `OPENAI_API_KEY`. Check for a wrapper adding an authorization header after alc clears `OPENAI_CUSTOM_HEADERS`. |
 | Qwen Code | Drop a custom `--auth-type` so alc can select `openai` and supply the session's `OPENAI_API_KEY`. |
 | Kimi Code CLI | Omit `-m`/`--model` (it picks an alias from `~/.kimi-code/config.toml` and bypasses the alc profile) and make sure you are running Kimi Code CLI (`@moonshot-ai/kimi-code`), not the archived `kimi-cli`. |
 | Antigravity CLI (`agy`) | Preserve the first path segment of `CLOUD_CODE_URL`. A header cannot replace it. Redact the path before sharing agy's logs. |
+
+## Grok Build
+
+**The wrong `grok` starts.** The npm package `@vibe-kit/grok-cli` uses
+the same binary name. Set `ALC_GROK_BIN` to the path to xAI's Grok Build.
+Use `alc -p lab grok -p "hello"` to select profile `lab` and send one prompt.
+
+**Launch refused.** If alc names an invalid `config.toml`, fix the TOML
+at that path. alc leaves it untouched. On Unix, `/etc/grok/requirements.toml`
+can pin the model. Run `grok` directly to follow that policy or to use a
+[refused option or command](./agents.md#grok-build). For the Codex login,
+choose another agent. Grok needs a profile with its own address.
 
 ## Hermes Agent
 
@@ -610,9 +623,9 @@ may contain it in a URL path, so redact that path before sharing logs.
 
 ## What `alc doctor` checks
 
-`alc doctor` reports the environment and credential paths, all seventeen agent
+`alc doctor` reports the environment and credential paths, all eighteen agent
 binaries (with Codex's version, and a warning when it is older than the
-[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all seventeen agents, the resolved
+[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all eighteen agents, the resolved
 per-agent defaults, a leftover GPT model pinned in `~/.claude/settings.json`,
 the Codex bridge's model, effort, context choice and `codex login` state, and
 the Antigravity CLI: agy's binary, the profile, the model source, a line on how

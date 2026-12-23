@@ -53,8 +53,9 @@ alc --codex opencode                                 # 或 pi、copilot、goose�
 alc codex                                            # Codex CLI 本身，用它自己的登入
 ```
 
-十七個 agent 中，有十五個可以共用一次 `codex login`。Gemini CLI 使用 Google 的
+十八個 agent 中，有十五個可以共用一次 `codex login`。Gemini CLI 使用 Google 的
 API。Hermes Agent 的背景程式在 Codex 橋接結束後仍會執行，因此需要有自己位址的設定檔。
+Grok Build 也需要這類設定檔，否則就得把個別 session 的橋接位址寫進共用的 `config.toml`。
 Claude Code 與 Antigravity CLI 有 Codex 模型選單，OpenCode、Pi、Copilot CLI、
 Goose、Qwen Code、Kimi Code CLI、Kilo CLI、Aider、Crush、OpenHands CLI、Mistral Vibe 與 Cline CLI 則在啟動時取得一個 Codex 模型。
 
@@ -81,6 +82,7 @@ alc --openai openhands -t "說明這個專案的測試方式"
 alc --openai vibe -p "說明這個專案的測試方式"
 alc --openai cline -i --auto-approve false
 alc --openai hermes
+alc --openai grok -p "說明這個專案"
 alc --ollama claude
 alc -p local-vllm opencode
 ```
@@ -128,6 +130,10 @@ profile 上執行。
 （`alc hermes`）為每個設定檔使用獨立的家目錄和閘道。變更金鑰或位址後，
 請先關閉使用該設定檔的 session，再執行 `alc --provider <profile> hermes gateway stop`，
 然後重新啟動。
+
+[Grok Build](https://treeleaves30760.github.io/all-code/zh-TW/agents#grok-build)
+（`alc grok`）為每個設定檔使用獨立的 `GROK_HOME`。alc 會指定對話和產生標題使用的
+模型，並透過 `ALC_GROK_API_KEY` 傳入金鑰。
 
 → [Provider](https://treeleaves30760.github.io/all-code/zh-TW/providers) ·
 [Agent](https://treeleaves30760.github.io/all-code/zh-TW/agents) ·

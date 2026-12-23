@@ -54,9 +54,10 @@ alc --codex opencode                                 # or pi, copilot, goose, qw
 alc codex                                            # Codex CLI itself, on its own login
 ```
 
-One `codex login` works with fifteen of the seventeen agents. Gemini CLI uses
+One `codex login` works with fifteen of the eighteen agents. Gemini CLI uses
 Google's API. Hermes Agent needs a profile with its own address because its
-background process outlives the Codex bridge.
+background process outlives the Codex bridge. Grok Build also needs its own
+address. Its shared `config.toml` would otherwise store a per-session bridge address.
 Claude Code and the Antigravity CLI offer a Codex model picker.
 OpenCode, Pi, Copilot CLI, Goose, Qwen Code, Kimi Code CLI, Kilo CLI, Aider,
 Crush, OpenHands CLI, Mistral Vibe and Cline CLI get one Codex model at launch.
@@ -85,6 +86,7 @@ alc --openai openhands -t "Explain the test suite"
 alc --openai vibe -p "Explain the test suite"
 alc --openai cline -i --auto-approve false
 alc --openai hermes
+alc --openai grok -p "Explain this project"
 alc --ollama claude
 alc -p local-vllm opencode
 ```
@@ -136,6 +138,10 @@ Cline approves all actions by default. Use `--auto-approve false` to opt out.
 (`alc hermes`) gets a separate home and gateway per profile. After changing
 the key or address, close that profile's sessions and run
 `alc --provider <profile> hermes gateway stop` before starting another.
+
+[Grok Build](https://treeleaves30760.github.io/all-code/agents#grok-build)
+(`alc grok`) uses a private `GROK_HOME` per profile. alc sets the model
+for conversations and titles and passes the key through `ALC_GROK_API_KEY`.
 
 → [Providers](https://treeleaves30760.github.io/all-code/providers) ·
 [Agents](https://treeleaves30760.github.io/all-code/agents) ·

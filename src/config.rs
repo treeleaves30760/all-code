@@ -166,10 +166,12 @@ pub enum Agent {
     Cline,
     /// Hermes Agent by Nous Research.
     Hermes,
+    /// Grok Build by xAI.
+    Grok,
 }
 
 impl Agent {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Claude,
         Self::Codex,
         Self::Opencode,
@@ -187,6 +189,7 @@ impl Agent {
         Self::Vibe,
         Self::Cline,
         Self::Hermes,
+        Self::Grok,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -208,6 +211,7 @@ impl Agent {
             Self::Vibe => "vibe",
             Self::Cline => "cline",
             Self::Hermes => "hermes",
+            Self::Grok => "grok",
         }
     }
 
@@ -225,7 +229,8 @@ impl Agent {
             | Self::Openhands
             | Self::Vibe
             | Self::Cline
-            | Self::Hermes => "openrouter",
+            | Self::Hermes
+            | Self::Grok => "openrouter",
             Self::Qwen | Self::Kimi => "openai",
             Self::Agy => "antigravity",
             Self::Gemini => "google",
@@ -252,6 +257,11 @@ impl Agent {
             }
             Self::Vibe => "Mistral Vibe needs Chat Completions, Responses or Anthropic Messages",
             Self::Cline => "Cline CLI needs Chat Completions, Responses or Anthropic Messages",
+            Self::Grok => {
+                "Grok Build would have to save the Codex bridge's per-session address in a \
+                 shared config.toml. Choose a profile with its own address for Chat Completions, \
+                 Responses or Anthropic Messages"
+            }
             Self::Hermes => {
                 "Hermes Agent's background process outlives the Codex bridge and keeps its \
                  per-session address and secret. Choose a profile with its own address for \
@@ -293,8 +303,9 @@ impl std::str::FromStr for Agent {
             "vibe" => Ok(Self::Vibe),
             "cline" => Ok(Self::Cline),
             "hermes" => Ok(Self::Hermes),
+            "grok" => Ok(Self::Grok),
             _ => bail!(
-                "unknown agent '{value}'; expected claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, cline, or hermes"
+                "unknown agent '{value}'; expected claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, cline, hermes, or grok"
             ),
         }
     }
@@ -887,8 +898,8 @@ impl Provider {
             return false;
         }
         if self.kind == ProviderKind::Codex {
-            // Hermes keeps the bridge's address and secret past the session.
-            return agent != Agent::Hermes;
+            // The session address cannot persist in a gateway or a shared file.
+            return !matches!(agent, Agent::Hermes | Agent::Grok);
         }
         if self.protocol == Protocol::CodexNative {
             // codex-native is only meaningful on the codex kind.
@@ -904,7 +915,8 @@ impl Provider {
             | Agent::Openhands
             | Agent::Vibe
             | Agent::Cline
-            | Agent::Hermes => {
+            | Agent::Hermes
+            | Agent::Grok => {
                 self.speaks_chat() || self.speaks_responses() || self.speaks_anthropic()
             }
             Agent::Copilot | Agent::Goose | Agent::Qwen | Agent::Aider => {
@@ -1209,7 +1221,9 @@ impl Config {
                     "provider profile or kind '{requested}' was not found for {agent}; {ADD_ANTIGRAVITY}"
                 )
             }
-            [] if kind == Some(ProviderKind::Codex) && agent == Agent::Hermes => {
+            [] if kind == Some(ProviderKind::Codex)
+                && matches!(agent, Agent::Hermes | Agent::Grok) =>
+            {
                 bail!("{}", agent.requirement())
             }
             [] => bail!(
@@ -1967,7 +1981,7 @@ enabled = true
         // Gemini CLI runs only on Google profiles.
         let codex_agents: Vec<Agent> = Agent::ALL
             .into_iter()
-            .filter(|agent| !matches!(agent, Agent::Gemini | Agent::Hermes))
+            .filter(|agent| !matches!(agent, Agent::Gemini | Agent::Hermes | Agent::Grok))
             .collect();
         let every_agent_but_agy_and_gemini: Vec<Agent> = Agent::ALL
             .into_iter()
@@ -1993,6 +2007,7 @@ enabled = true
                     Agent::Vibe,
                     Agent::Cline,
                     Agent::Hermes,
+                    Agent::Grok,
                 ],
             ),
             // openai (responses+chat): everything except claude
@@ -2013,6 +2028,7 @@ enabled = true
                     Agent::Vibe,
                     Agent::Cline,
                     Agent::Hermes,
+                    Agent::Grok,
                 ],
             ),
             // openrouter (dual): every agent but agy and gemini
@@ -2040,6 +2056,7 @@ enabled = true
                     Agent::Vibe,
                     Agent::Cline,
                     Agent::Hermes,
+                    Agent::Grok,
                 ],
             ),
         ];
@@ -2067,7 +2084,7 @@ enabled = true
                 } else {
                     match kind {
                         ProviderKind::Custom => provider.supports_natively(agent),
-                        ProviderKind::Codex => agent != Agent::Hermes,
+                        ProviderKind::Codex => !matches!(agent, Agent::Hermes | Agent::Grok),
                         ProviderKind::Antigravity => agent == Agent::Agy,
                         _ => true,
                     }

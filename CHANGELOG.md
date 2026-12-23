@@ -5,6 +5,13 @@ release commits.
 
 ## [Unreleased]
 
+### Added
+
+- `alc grok` launches xAI's Grok Build on Chat Completions, Responses or
+  Anthropic Messages profiles. Each profile has a private home. alc sets the
+  model for conversations and titles and passes the key in the environment.
+  The Codex login is unavailable for Grok Build. (#54)
+
 ## [3.15.0] - 2026-12-23
 
 `alc hermes` starts Nous Research's Hermes Agent from the profiles you

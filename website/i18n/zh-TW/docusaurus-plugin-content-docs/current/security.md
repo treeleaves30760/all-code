@@ -46,6 +46,7 @@ description: alc 將金鑰和用量紀錄存在哪裡，誰能連到橋接程式
 | `crush/data-<hash>/crush.json` | 設定檔名稱、端點、模型與 `$ALC_CRUSH_API_KEY` 這串文字。alc 每次啟動都會重寫此檔。Crush 會在同一目錄保留該設定檔專用的 `projects.json`。 | alc 寫入的檔案為 `0600` |
 | `cline/data-<hash>/settings/providers.json` | alc 每次啟動都會重寫供應商 ID、模型、基底網址、時間戳記、權杖來源與上次選用的供應商。alc 寫入的檔案不含金鑰。Cline 會在該設定檔的資料目錄下保留 session、日誌與資料庫。 | 資料目錄和設定目錄為 `0700`，alc 寫入的檔案為 `0600` |
 | `hermes/managed-<hash>/config.yaml` | 每次啟動 session 時，alc 會重寫供應商、模型、位址、傳輸方式和選用的金鑰變數名稱，並停用借用其他工具的登入資料。檔案不含金鑰。`hermes/data-<hash>/` 內的狀態由 Hermes 管理。 | 兩個目錄均為 `0700`，檔案為 `0600` |
+| `grok/data-<hash>/config.toml` | 每次啟動 session 時，alc 都會以原子操作替換檔案。`alc` 項目包含模型、後端、位址和金鑰變數名稱。alc 保留其他設定、移除註解，不會寫入設定檔的金鑰。 | 獨立家目錄為 `0700`，檔案為 `0600` |
 
 Windows 檔案會繼承目錄的存取權限。請檢查整個目錄的存取控制清單（ACL），
 也要確認漫遊設定檔與備份政策。Windows 上的控制通道使用獨立的 `127.0.0.1` TCP
@@ -75,6 +76,7 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 | [Cline CLI](./agents.md#cline-cli) | `--data-dir` 讓 session 與 Cline 的共用背景程式隔離。子行程從 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY` 取得金鑰，免驗證時使用 `alc`。兩筆 OpenAI 設定都讀取同一個變數，因此 alc 會讓兩者指向同一個位址。使用 Codex 時，`OPENAI_API_KEY` 存放橋接的 session 金鑰。Cline 仍會從 `~/.cline` 讀取資料夾信任設定。 |
 | [Hermes Agent](./agents.md#hermes-agent) | `HERMES_HOME` 讓各設定檔的閘道彼此獨立。閘道在 session 結束後仍可能執行並保留原有的環境變數。子行程透過 `ALC_HERMES_KEY_<hash>` 取得金鑰，位址或金鑰變更時，變數名稱也會改變。若 `gateway.pid` 存在且管理設定不同，alc 會拒絕覆寫。Hermes 在對話前會用相同的金鑰探測端點。 |
 | Hermes 與其他登入資料 | Hermes 預設會借用電腦上 Claude Code 和 Codex 的登入資料。未加 alc 的設定時，互動畫面會從 macOS 鑰匙圈和檔案查找 Claude Code 的登入資料，並送到 `api.anthropic.com` 查詢模型清單。alc 會在管理設定中寫入 `auth.adopt_external_logins: false`，加上後重測，Hermes 沒有查找鑰匙圈，也沒有向 Anthropic 送出請求。您環境中的供應商金鑰則會保留，Hermes 會用它們向 `api.openai.com` 和 `api.anthropic.com` 查詢模型清單，並在 `/model` 列出這些供應商。對話請求只送到設定檔的位址。Qwen 和 `gh` 儲存的登入資料未測試。 |
+| [Grok Build](./agents.md#grok-build) | `ALC_GROK_API_KEY` 傳入設定檔的金鑰，免驗證時傳入 `alc`。Chat 和 Responses 使用 Bearer 驗證，使用 Messages 時，Grok 會在同一個請求的 `Authorization: Bearer …` 和 `x-api-key` 兩個標頭中帶入同一把金鑰。alc 移除繼承的 xAI 金鑰和模型覆寫設定，並指定產生標題的模型，避免產生標題的請求把提示文字送到 `api.x.ai`。 |
 
 ### 對外連線
 
@@ -108,20 +110,26 @@ Ollama、vLLM 和自訂設定檔沒有預設的金鑰環境變數。檢查探測
 | Mistral Vibe | 設有 `MISTRAL_API_KEY` 時，Vibe 也會嘗試連到 `api.mistral.ai`、`chat.mistral.ai`、`console.mistral.ai`、`experiments.mistral.services`，並向 `pypi.org` 檢查更新。預設會啟用遙測，未測試傳送的內容。 |
 | Cline CLI | 實測每次執行都會連到 `data.cline.bot`，互動畫面也會連到 `api.cline.bot` 和 `models.dev`。Cline CLI 還會直接連到 `otel.cline.bot`，不經過代理伺服器變數指定的代理。設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止以上任何一項連線。 |
 | Hermes Agent | 首次執行時會連到 `api.github.com`、`github.com`、`hermes-agent.nousresearch.com` 和 `hermes-assets.nousresearch.com`。互動畫面還會從 `models.dev` 和 `raw.githubusercontent.com` 下載目錄資料。第一次進入互動畫面時會詢問是否分享資料。 |
+| Grok Build | Grok 先向設定檔指定的主機請求 `/`，不帶金鑰。沒有 xAI 金鑰時，單次請求只連到該主機。互動畫面還會從 `x.ai` 和 `storage.googleapis.com` 取得版本資訊。執行 `grok sessions list`，或用 `-m` 指定這個私有目錄沒有的模型時，也會連到 `cli-chat-proxy.grok.com`。這些請求都沒有授權標頭。 |
 | Claude Code | 實測 2.1.352 搭配自訂的 Anthropic 格式設定檔時，會連到 `api.anthropic.com`，下載一份伺服器清單並上傳使用事件。上傳的請求沒有授權標頭，內容也不含提示文字、設定檔的位址和模型名稱。 |
 | Codex CLI | 實測 0.177.3 會把指標送到 `ab.chatgpt.com`，從 `github.com` 下載公開的 `openai/plugins` 儲存庫，並嘗試連到 `api.github.com`。 |
 | OpenCode | 實測 2.4.5 會從 `models.opencode.ai` 下載模型目錄。 |
 | Crush | 實測 1.1.0 會從 `catwalk.charm.land` 和 `hyper.charm.land` 下載供應商目錄，向 `api.github.com` 查詢最新版本，並把使用事件送到 `data.charm.land`。事件內容包含作業系統、終端機和模型名稱，不含提示文字和設定檔的位址。 |
 | Aider | 實測 0.86.2 會向 `pypi.org` 查詢最新版本，並從 `raw.githubusercontent.com` 下載 LiteLLM 價格表。 |
+| Gemini CLI | 實測 0.24.0 搭配 Google 設定檔時，向 `play.googleapis.com` 上傳了兩次日誌，內容不含金鑰和提示文字。另有一次嘗試直接連到 `github.com`，未經環境變數指定的代理伺服器。 |
 
 以上各 agent 的資料來自 macOS 上的短時間執行。Claude Code、Codex CLI、OpenCode、
-Crush、Cline CLI、Aider、OpenHands CLI 和 Mistral Vibe 各做了一次非互動執行，並用
-測試用的代理伺服器讀取 agent 送出的 HTTPS 請求。送往這些主機的請求都不含設定檔的
-API 金鑰，金鑰只送到設定檔的位址。每次執行都在沙箱中進行，沙箱會拒絕直接連往
-網際網路的連線，因此不經過代理伺服器的請求也會被發現。只有 Cline CLI 有這樣的
-連線，對象是 `otel.cline.bot`，代理伺服器無法讀取其內容。Hermes Agent 下載目錄
-資料的請求也不含金鑰。較長的 session、互動畫面和其他版本沒有用這種方式檢查，
-其餘 agent 則完全沒有檢查。
+Crush、Cline CLI、Aider、Gemini CLI、OpenHands CLI 和 Mistral Vibe 各做了一次非互動執行，並用
+測試用的代理伺服器檢查 HTTPS 請求。在可檢查的流量中，設定檔的 API 金鑰只送到
+設定檔指定的位址。沙箱會阻擋直接連往網際網路的連線。Cline CLI 每次執行都嘗試
+直接連到 `otel.cline.bot`，Gemini CLI 則嘗試直接連到 `github.com` 一次。
+這些嘗試都未經代理伺服器，因此無法透過它檢查請求內容。
+Hermes Agent 下載目錄資料的請求也不含金鑰。
+
+`alc grok` 的測試使用 Grok Build 1.0.116，涵蓋單次請求和互動畫面。
+啟動 alc 的 shell 設有 xAI 金鑰，alc 會從 Grok 的環境中移除這把金鑰。
+實測沒有任何主機收到這把金鑰，也沒有連線繞過代理伺服器。
+未檢查較長的 session、其他版本和其餘的 agent。
 
 查詢額度會把各自的憑證送到供應商固定的端點。一次可能查詢多個已啟用的設定檔，
 在網頁開啟「用量」分頁時也一樣。`alc usage --offline` 會略過線上查詢。

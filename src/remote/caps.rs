@@ -1,6 +1,6 @@
 //! What each coding agent can be told about permissions, and how.
 //!
-//! This is the crux of driving seventeen agents through one control. They do not
+//! This is the crux of driving eighteen agents through one control. They do not
 //! agree on what a permission mode is, what the modes are called, whether
 //! one can be changed mid-session, or even whether the concept exists - so
 //! the page cannot show one dropdown and hope. It shows whatever this table
@@ -752,6 +752,51 @@ const HERMES_MODES: &[NativeMode] = &[
     },
 ];
 
+// Grok Build 1.0.116's help and permissions guide. There is no separate
+// rung for dontAsk (only pre-approved actions), so leave that choice to users.
+const GROK_MODES: &[NativeMode] = &[
+    NativeMode {
+        label: "plan",
+        cli: &["--permission-mode", "plan"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Plan,
+        escalation: false,
+    },
+    NativeMode {
+        label: "default",
+        cli: &["--permission-mode", "default"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Ask,
+        escalation: false,
+    },
+    NativeMode {
+        label: "acceptEdits",
+        cli: &["--permission-mode", "acceptEdits"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::AutoEdit,
+        escalation: false,
+    },
+    NativeMode {
+        label: "auto",
+        cli: &["--permission-mode", "auto"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Auto,
+        escalation: false,
+    },
+    NativeMode {
+        label: "bypassPermissions",
+        cli: &["--permission-mode", "bypassPermissions"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Full,
+        escalation: true,
+    },
+];
+
 /// Ordered as `Agent::ALL`, and a test asserts that.
 pub(crate) const CAPS: [AgentCaps; Agent::ALL.len()] = [
     AgentCaps {
@@ -1006,6 +1051,17 @@ pub(crate) const CAPS: [AgentCaps; Agent::ALL.len()] = [
         probe: &[],
         mobile_hint: None,
     },
+    AgentCaps {
+        agent: Agent::Grok,
+        sandboxed: true,
+        flags_verified: false,
+        set_verified: false,
+        axes: &["permission-mode"],
+        modes: GROK_MODES,
+        set: SetMethod::RelaunchOnly,
+        probe: &[],
+        mobile_hint: None,
+    },
 ];
 
 pub(crate) fn caps(agent: Agent) -> &'static AgentCaps {
@@ -1120,6 +1176,7 @@ mod tests {
             Agent::Vibe,
             Agent::Cline,
             Agent::Hermes,
+            Agent::Grok,
         ] {
             assert!(!caps(agent).flags_verified, "{agent} claims verification");
         }
@@ -1220,6 +1277,25 @@ mod tests {
                 ("auto-approve", &["--auto"][..], None, SafetyRung::Auto),
             ]
         );
+    }
+
+    #[test]
+    fn grok_modes_are_unverified_and_restart_only() {
+        let row = caps(Agent::Grok);
+        assert!(!row.flags_verified && !row.set_verified && row.probe.is_empty());
+        assert!(matches!(row.set, SetMethod::RelaunchOnly));
+        for (rung, label) in [
+            (SafetyRung::Plan, "plan"),
+            (SafetyRung::Ask, "default"),
+            (SafetyRung::AutoEdit, "acceptEdits"),
+            (SafetyRung::Auto, "auto"),
+            (SafetyRung::Full, "bypassPermissions"),
+        ] {
+            let mode = row.mode(rung).unwrap();
+            assert_eq!(mode.cli, &["--permission-mode", label]);
+            assert_eq!(mode.label, label);
+            assert_eq!(mode.escalation, rung == SafetyRung::Full);
+        }
     }
 
     #[test]

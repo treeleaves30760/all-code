@@ -3,7 +3,7 @@ id: agents
 title: Agents
 sidebar_label: Agents
 sidebar_position: 6
-description: What alc sets for each of the seventeen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
+description: What alc sets for each of the eighteen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
 keywords:
   - claude code
   - codex cli
@@ -22,6 +22,7 @@ keywords:
   - mistral vibe
   - cline cli
   - hermes agent
+  - grok build
 ---
 
 # Agents
@@ -30,9 +31,11 @@ Each agent has its own idea of how a provider is configured, so alc translates
 one provider list into whatever the agent you are launching expects. This page
 is what it sets, agent by agent.
 
-One [`codex login`](./codex-to-claude.md) works with fifteen of the seventeen agents.
+One [`codex login`](./codex-to-claude.md) works with fifteen of the eighteen agents.
 [Gemini CLI](#gemini-cli) speaks only the Gemini API. [Hermes Agent](#hermes-agent)
-keeps a gateway running after the Codex bridge closes. Codex CLI uses the login directly.
+keeps a gateway running after the Codex bridge closes. [Grok Build](#grok-build)
+would have to save a per-session bridge address in a shared `config.toml`.
+Codex CLI uses the login directly.
 With `alc --codex <agent>`, Claude Code uses the [background
 bridge](./background-sessions.md) and the other thirteen agents use a
 [per-session adapter](./security.md#per-session-adapter). The [Antigravity
@@ -732,6 +735,107 @@ long sessions with compression or memory review, and the Codex bridge
 were not tested. `--ignore-user-config` produced no output in 60 seconds
 and could not be verified.
 
+## Grok Build
+
+Use [xAI's Grok Build](https://x.ai/cli). The npm package
+`@vibe-kit/grok-cli` also installs a program called `grok`. `alc doctor`
+looks for the binary by name. Set `ALC_GROK_BIN` to the path to xAI's
+binary if both are installed.
+
+```sh
+alc grok
+alc --openai grok -p "Explain this project"
+alc grok --provider lab --prompt-file question.txt
+alc -p lab grok sessions
+```
+
+**A private home.** alc sets `GROK_HOME` to `grok/data-<hash>/` in its
+config directory. Each profile has separate settings, sessions, logs and
+login files. The runs worked without signing in and left `~/.grok` alone.
+No process remained after a one-shot run. Use a profile with its own address. The
+Codex login would require saving a per-session bridge address in the
+`config.toml` shared by this profile's sessions.
+
+Before each session alc reads that file and replaces the whole `[model.alc]`
+table. It sets `models.default` and `models.session_summary` to `alc`.
+Without the second setting, a title request used `grok-4.6`. With an xAI
+key present, that request took the prompt to `api.x.ai`. alc removes
+`models.prompt_suggestion` only if its value is `alc`. Grok sent that
+literal name as the model ID. The rewrite keeps other settings, including
+other models and MCP entries, but drops comments. alc replaces the file
+atomically and refuses to overwrite invalid TOML.
+
+**Connection.** The model entry stores the profile's model ID, a display
+name, the base URL, the backend and the name of a key variable. alc sends
+the key through `ALC_GROK_API_KEY` and never writes it to the file.
+For a keyless profile it sends `alc` to prevent fallback to an xAI key.
+Grok first requested `/` at the profile's origin without a key.
+
+| Profile API | `api_backend` | Path appended to the base | Authentication |
+| --- | --- | --- | --- |
+| Chat Completions | `chat_completions` | `/chat/completions` | Bearer |
+| Responses | `responses` | `/responses` | Bearer |
+| Anthropic Messages | `messages` | `/messages` | `x-api-key` and Bearer |
+
+alc trims trailing slashes from the base URL. For Chat and Responses it
+keeps custom paths such as `/api/v3` and adds a missing `/v1` only for
+Ollama and llama.cpp. For Anthropic Messages it always adds a missing `/v1`.
+
+`env_key` names `ALC_GROK_API_KEY` for every backend. On a fresh home
+without xAI credentials, Grok stopped at “Not signed in” when `env_key`
+named an unset variable, even with `x-api-key` configured. Omitting `env_key`
+could send the user's xAI key to the profile's address.
+
+For Messages, alc also maps `x-api-key` to `ALC_GROK_API_KEY` in
+`env_http_headers` and sets `anthropic-version` to `2023-06-01` in
+`extra_headers`. Grok sends the same key in `Authorization: Bearer …` and
+`x-api-key` on a single request to the profile's address.
+
+**Child environment.** alc removes these variables before starting Grok.
+
+- `XAI_API_KEY` and `GROK_CODE_XAI_API_KEY` can supply xAI credentials.
+  With `XAI_API_KEY` present, Grok queried `api.x.ai/v1/models` and once
+  `/v1/api-key` with that key. A profile that reads `XAI_API_KEY` still
+  gets its key through `ALC_GROK_API_KEY`.
+- `GROK_DEFAULT_MODEL` redirected a whole session to xAI. `GROK_CONFIG`
+  could redirect the title request. alc also removes `GROK_CONFIG_PATH`,
+  the file form of the overlay. Overlays that changed only the model's
+  base URL did not redirect the measured runs.
+- alc removes `GROK_AUTH_PATH`, `GROK_DEPLOYMENT_KEY` and
+  `GROK_WEB_SEARCH_MODEL` as a precaution. A test with a mock login file
+  at `GROK_AUTH_PATH` had no visible effect. The file format was a guess.
+  The other two variables were not tested.
+
+**Arguments.** alc starts sessions with `-m alc` unless you supply `-m`
+or `--model`. Your flag selects from Grok's catalogue in this home, which
+includes the profile's model as `alc`. Put alc's `-p` and `-t` before
+`grok`. After `grok` they go to Grok. `-p` runs one turn. An immediate
+`--provider` still selects the alc profile.
+
+alc refuses `--leader`, `--leader-socket`, `--oauth`, and the commands
+`login`, `logout`, `setup`, `update`, `agent`, `leader`, `worker`, `trace`,
+`dashboard`, `clone` and `wrap`. Run `grok` directly for these. The commands
+`sessions`, `export`, `usage`, `inspect`, `mcp`, `memory`, `models`, `plugin`,
+`doctor`, `du`, `version`, `completions`, `worktree` and `help` use the
+private home without a model override, a profile key or a config rewrite.
+On Unix, alc refuses to launch if `/etc/grok/requirements.toml` exists.
+Grok's manual says an administrator can pin the model.
+
+**Other connections.** A one-shot run without an xAI key contacted only
+the profile's address. The interactive screen fetched release information
+and changelogs from `x.ai` and release information from
+`storage.googleapis.com` without authorization headers. In a separate
+test, `grok sessions list` requested `/v1/sessions/search` from
+`cli-chat-proxy.grok.com` without an authorization header. A `-m` naming
+a model this home does not have made Grok request `/` from the same host,
+again without an authorization header, and then stop with an error.
+
+Measured with Grok Build 1.0.116 on macOS. Linux, Windows, resume and
+continue, subagents, MCP servers, plugins, hooks, importing Claude Code,
+Codex or Cursor settings, `grok login`, daemon and leader routes,
+`requirements.toml` and MDM, web search, image input, auto-update,
+`--sandbox`, permission modes and telemetry while signed in were not tested.
+
 ## Antigravity CLI (agy)
 
 `agy` — Google's Antigravity CLI · runs on its own Google login, and on the
@@ -827,6 +931,7 @@ automatically. Native Codex CLI login traffic is not bridge traffic.
 | Mistral Vibe | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex vibe`. |
 | Cline CLI | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex cline`. |
 | Hermes Agent | Direct `--metrics` and native `alc usage` history are unavailable. |
+| Grok Build | Direct `--metrics` and native `alc usage` history are unavailable. |
 
 Native OAuth/login and explicit endpoint/helper/config/provider overrides
 outside these seams are not silently intercepted; explicit `--metrics` fails
@@ -867,3 +972,4 @@ Point any agent at a specific binary instead of resolving it from `PATH`:
 | Mistral Vibe | `ALC_VIBE_BIN` |
 | Cline CLI | `ALC_CLINE_BIN` |
 | Hermes Agent | `ALC_HERMES_BIN` |
+| Grok Build | `ALC_GROK_BIN` |

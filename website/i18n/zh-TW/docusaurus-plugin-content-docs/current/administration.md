@@ -218,6 +218,7 @@ Agent 也可能直接連到供應商、登入服務和工具。alc 會保留 `SS
 | [Mistral Vibe](./agents.md#mistral-vibe) | 設有 `MISTRAL_API_KEY` 時，即使使用其他供應商，Vibe 仍會嘗試連到 Mistral 的服務與 `pypi.org`。限制存取前，請先查看[對外連線](./security.md)。設定 `VIBE_ENABLE_TELEMETRY=false` 即可關閉遙測。 |
 | [Cline CLI](./agents.md#cline-cli) | 規劃網路存取時，請留意 Cline 會連到 `data.cline.bot`，互動畫面還會連到 `api.cline.bot` 和 `models.dev`。Cline CLI 還會直接連到 `otel.cline.bot`，不經過代理伺服器變數指定的代理。實測設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止以上任何一項連線。 |
 | [Hermes Agent](./agents.md#hermes-agent) | 使用新家目錄時會連到 `api.github.com`、`github.com`、`hermes-agent.nousresearch.com` 和 `hermes-assets.nousresearch.com`。互動畫面還會從 `models.dev` 和 `raw.githubusercontent.com` 下載目錄資料。環境中有供應商金鑰時，也會向 `api.openai.com` 和 `api.anthropic.com` 查詢模型清單。Anthropic Messages 需要選用的 `anthropic` 套件，若缺少此套件，Hermes 可能會嘗試安裝。 |
+| [Grok Build](./agents.md#grok-build) | Grok 先向設定檔指定的主機請求 `/`，不帶金鑰。沒有 xAI 金鑰時，單次請求只連到該主機。互動畫面還會從 `x.ai` 和 `storage.googleapis.com` 取得版本資訊。`grok sessions list` 也會連到 `cli-chat-proxy.grok.com`。這些請求都沒有授權標頭。 |
 | [Antigravity CLI（agy）](https://antigravity.google/docs/cli/reference/) | 請確認 CLI 能登入並直接連到 Google。編輯器的代理伺服器和 CA 設定是否適用於 CLI，尚未確認。 |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | agent 目錄中的 `httpProxy` 設定會替 Pi 管理的用戶端設定 `HTTP_PROXY` 和 `HTTPS_PROXY`。請依供應商確認 CA 信任與 loopback 行為。 |
 | [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) 代理伺服器變數優先於 `proxyUrl`。需另行確認沙箱的 CA 和目的地規則，沙箱代理伺服器仍可能過濾本機請求。 |
@@ -299,6 +300,11 @@ Cline CLI 會將每個設定檔的歷史紀錄、session、設定和日誌存放
 `HERMES_MANAGED_DIR` 或 Unix 上的 `/etc/hermes` 目錄管理 Hermes，
 請直接執行 `hermes`。alc 會拒絕取代既有的管理設定。
 
+Grok Build 將每個設定檔的設定、session、日誌和登入檔案存放在 alc 設定目錄
+下的 `grok/data-<hash>/`。請將此家目錄納入資料保留政策。在 Unix 上，
+若 `/etc/grok/requirements.toml` 存在，alc 會拒絕啟動 Grok，因為系統管理員
+可以指定必須使用的模型。請在這種環境中直接執行 `grok`。
+
 ```sh
 alc --config-dir "$HOME/private/alc" config path
 ```
@@ -345,6 +351,7 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 | `ALC_VIBE_BIN` | 指定 `vibe` 的執行檔。 |
 | `ALC_CLINE_BIN` | 指定 `cline` 的執行檔。 |
 | `ALC_HERMES_BIN` | 指定 `hermes` 的執行檔。 |
+| `ALC_GROK_BIN` | 指定 `grok` 執行檔。請使用 xAI 的 Grok Build 路徑。 |
 | `ALC_NO_TUI` | 只要有設定，doctor、usage 和 tps 就不開啟互動式報表。 |
 | `ALC_ASCII` | 只要有設定，doctor 就會採用 ASCII，終端機也不會繪製 QR Code。 |
 
@@ -377,6 +384,10 @@ alc 會從共享的 agent（包括 `--mux`）和通道程式的環境中移除�
 | `OPENAI_API_KEY`、`ANTHROPIC_API_KEY` | 啟動 Cline CLI 時，alc 會依 API 選擇對應的變數，設為設定檔的金鑰，免驗證時則設為 `alc`。使用 Codex 時，`OPENAI_API_KEY` 存放橋接的 session 金鑰。執行 `alc cline history` 時，alc 還會把 `CLINE_DATA_DIR`、`CLINE_DB_DATA_DIR` 和 `CLINE_SESSION_DATA_DIR` 設為該設定檔的資料目錄。 |
 | `HERMES_HOME`、`HERMES_MANAGED_DIR` | alc 會取代繼承的家目錄並指定管理目錄。若繼承的 `HERMES_MANAGED_DIR` 已有非空值，alc 會拒絕啟動。 |
 | `ALC_HERMES_KEY_<hash>` | 需要驗證的 session 透過此變數取得金鑰。alc 依序串接基底網址、換行字元和金鑰，計算 SHA-256，取前八個位元組轉成 16 個大寫十六進位數字。 |
+| `GROK_HOME` | alc 以 `grok/data-<hash>/` 取代繼承的值。每次啟動 session 前會將模型設定合併到 `config.toml`。 |
+| `ALC_GROK_API_KEY` | 將設定檔的金鑰傳給 Grok Build，免金鑰的設定檔則傳入 `alc`。 |
+| `XAI_API_KEY`、`GROK_CODE_XAI_API_KEY`、`GROK_DEFAULT_MODEL`、`GROK_CONFIG`、`GROK_CONFIG_PATH` | alc 解析設定檔後，會從子行程的環境中移除這些變數。 |
+| `GROK_AUTH_PATH`、`GROK_DEPLOYMENT_KEY`、`GROK_WEB_SEARCH_MODEL` | 為了預防其他設定干擾，alc 會移除這些變數。詳見[測試範圍](./agents.md#grok-build)。 |
 | `ALC_BRIDGE_API_KEY_<port>` | Pi 的 session 專屬金鑰。尾端是轉接器的埠號，對應 `models.json` 裡的 `alc-codex-<port>`。 |
 | `ALC_CLAUDE_BRIDGE_TOKEN` | Claude Code 使用需要轉譯的 API 設定檔時，由 `apiKeyHelper` 讀取的 session 專屬金鑰。 |
 
