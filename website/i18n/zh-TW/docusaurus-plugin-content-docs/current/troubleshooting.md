@@ -90,12 +90,18 @@ session 金鑰或金鑰錯誤，[本機轉接器](./security.md#個別-session-�
 | [Cline CLI](./agents.md#cline-cli) | 執行 `alc --dry-run cline`，查看 `--data-dir` 和 `settings/providers.json` 的路徑。用相同的設定檔執行 `alc cline history` 就能查看執行紀錄。 |
 | [Hermes Agent](./agents.md#hermes-agent) | 用 `alc --dry-run hermes` 確認兩個專用目錄和已遮蔽金鑰的變數。變更金鑰或位址後，請[停止原有的閘道](#hermes-agent)。 |
 | [Grok Build](./agents.md#grok-build) | 用 `alc --dry-run grok` 查看獨立家目錄、模型項目和移除的變數。若無法啟動，請參閱 [Grok Build](#grok-build)。 |
-| Pi | 拿掉自行指定的 `--provider`，讓 alc 選用這個 session 的 `alc-codex-<port>`。`models.json` 裡的項目必須引用相同埠號的 `$ALC_BRIDGE_API_KEY_<port>`。 |
+| Pi | 拿掉自行指定的 `--provider`，讓 alc 選用這個 session 的 `alc-codex-<port>`。請確認 `models.json` 的 `apiKey` 引用的環境變數 `ALC_BRIDGE_API_KEY_<port>` 使用相同的連接埠號。 |
 | Copilot CLI | 檢查啟動腳本是否覆寫了 `COPILOT_PROVIDER_API_KEY`。alc 已移除繼承的 `COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。 |
 | Goose | 保留 alc 設定的 `OPENAI_API_KEY`。檢查 alc 清除 `OPENAI_CUSTOM_HEADERS` 後，啟動腳本是否又加了驗證標頭。 |
 | Qwen Code | 拿掉自行指定的 `--auth-type`，讓 alc 選用 `openai` 並傳入該 session 的 `OPENAI_API_KEY`。 |
 | Kimi Code CLI | 拿掉 `-m`／`--model`（這會改選 `~/.kimi-code/config.toml` 裡的別名並繞過 alc profile），並確認安裝的是 Kimi Code CLI（`@moonshot-ai/kimi-code`），而非已封存的 `kimi-cli`。 |
 | Antigravity CLI（`agy`） | 保留 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。分享 agy 的日誌前，請先遮蔽這段路徑。 |
+
+## Pi
+
+如果你用的是 alc 3.16.0 或更早的版本，搭配低於 0.77.0 的 Pi，供應商可能會
+回傳 HTTP 401。這時 Pi 會把 `$ALC_PROVIDER_API_KEY` 這串文字當成金鑰送出。
+請升級 alc。
 
 ## Grok Build
 

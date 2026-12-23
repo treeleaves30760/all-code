@@ -97,12 +97,18 @@ config files and bug reports.
 | [Cline CLI](./agents.md#cline-cli) | Run `alc --dry-run cline` and check `--data-dir` and the path to `settings/providers.json`. Use `alc cline history` with the same profile to see its runs. |
 | [Hermes Agent](./agents.md#hermes-agent) | Check the two private directories and the redacted key variable with `alc --dry-run hermes`. After a key or address change, [stop the previous gateway](#hermes-agent). |
 | [Grok Build](./agents.md#grok-build) | Use `alc --dry-run grok` to check the private home, model entry and removed variables. See [Grok Build](#grok-build) for a refused launch. |
-| Pi | Omit any `--provider` override so alc selects this session's `alc-codex-<port>`. Its `models.json` entry must reference `$ALC_BRIDGE_API_KEY_<port>` with the same port. |
+| Pi | Omit any `--provider` override so alc selects this session's `alc-codex-<port>`. Check that the `apiKey` in `models.json` refers to the environment variable `ALC_BRIDGE_API_KEY_<port>` with the same port. |
 | Copilot CLI | Check whether a wrapper replaces `COPILOT_PROVIDER_API_KEY`. alc already removes inherited `COPILOT_PROVIDER_BEARER_TOKEN` and `COPILOT_PROVIDER_API_KEY_COMMAND`. |
 | Goose | Keep the launcher's `OPENAI_API_KEY`. Check for a wrapper adding an authorization header after alc clears `OPENAI_CUSTOM_HEADERS`. |
 | Qwen Code | Drop a custom `--auth-type` so alc can select `openai` and supply the session's `OPENAI_API_KEY`. |
 | Kimi Code CLI | Omit `-m`/`--model` (it picks an alias from `~/.kimi-code/config.toml` and bypasses the alc profile) and make sure you are running Kimi Code CLI (`@moonshot-ai/kimi-code`), not the archived `kimi-cli`. |
 | Antigravity CLI (`agy`) | Preserve the first path segment of `CLOUD_CODE_URL`. A header cannot replace it. Redact the path before sharing agy's logs. |
+
+## Pi
+
+If your provider returns HTTP 401 with alc 3.16.0 or earlier and Pi older
+than 0.77.0, upgrade alc. With those versions, Pi sends the literal text
+`$ALC_PROVIDER_API_KEY` in place of your key.
 
 ## Grok Build
 

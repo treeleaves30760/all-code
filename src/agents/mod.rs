@@ -20,13 +20,82 @@ pub mod qwen;
 pub mod vibe;
 
 use std::ffi::OsString;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 
 use crate::config::{Agent, Provider, Store};
 use crate::launch::{BridgePlan, LaunchOverrides, LaunchSpec};
+
+/// What `<program> --version` printed, as (status, stdout, stderr).
+///
+/// Run without reading the caller's terminal. As in the updater, a
+/// wrapper's descendants must not keep a pipe open past the deadline, so
+/// output goes to temporary files. Only a small version banner is useful.
+///
+/// `stderr` is kept only when asked for, and then apart from stdout: Pi
+/// before 0.77.0 prints its version there, while for other agents it is
+/// noise that must not cost the answer. `cwd` is the session's directory
+/// when a hub launches for someone else, because a version manager's shim
+/// picks the version by directory.
+fn version_output(
+    program: &Path,
+    timeout: Duration,
+    cwd: Option<&Path>,
+    keep_stderr: bool,
+) -> Option<(ExitStatus, String, String)> {
+    const OUTPUT_LIMIT: u64 = 64 * 1024;
+    let mut stdout = tempfile::tempfile().ok()?;
+    let mut stderr = keep_stderr.then(tempfile::tempfile).transpose().ok()?;
+    let mut command = Command::new(program);
+    command
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone().ok()?);
+    match &stderr {
+        Some(file) => command.stderr(file.try_clone().ok()?),
+        None => command.stderr(Stdio::null()),
+    };
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let mut child = command.spawn().ok()?;
+    let small = |file: &std::fs::File| file.metadata().is_ok_and(|meta| meta.len() <= OUTPUT_LIMIT);
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None)
+                if Instant::now() < deadline
+                    && small(&stdout)
+                    && stderr.as_ref().is_none_or(small) =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let text = |file: &mut std::fs::File| {
+        file.rewind().ok()?;
+        let mut output = Vec::new();
+        file.take(OUTPUT_LIMIT + 1).read_to_end(&mut output).ok()?;
+        (output.len() as u64 <= OUTPUT_LIMIT).then(|| String::from_utf8_lossy(&output).into_owned())
+    };
+    let printed = text(&mut stdout)?;
+    let errors = match stderr.as_mut() {
+        Some(file) => text(file)?,
+        None => String::new(),
+    };
+    Some((status, printed, errors))
+}
 
 fn profile_hash(profile: &str) -> String {
     Sha256::digest(profile.as_bytes())

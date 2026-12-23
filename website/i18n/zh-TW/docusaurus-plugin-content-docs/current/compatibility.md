@@ -61,7 +61,7 @@ PATH 上第一個找到的 pairmux。若有設定 `ALC_PAIRMUX`，也要確認�
 | [Cline CLI](./agents.md#cline-cli)（`cline`） | 在 macOS 上以 npm 套件 `cline` 3.0.77 實測直連請求、隔離背景程式、資料夾信任與歷史紀錄。未測試 Windows、Linux，也未對 Codex 橋接做端對端測試。 |
 | [Hermes Agent](./agents.md#hermes-agent)（`hermes`） | 在 macOS 上以 1.0.8 和獨立家目錄實測三種 API 格式及閘道隔離。未測試 Windows、Linux 和透過 Hermes 官方安裝程式安裝的版本。不支援 Codex 登入。 |
 | [Grok Build](./agents.md#grok-build)（`grok`） | 在 macOS 上以 1.0.116 和獨立家目錄實測單次請求和互動式 session。未測試 Linux 和 Windows。不支援 Codex 登入。 |
-| Pi（`pi`） | 使用 `models.json`、`--provider`、`--model`，設定推理強度時還會用 `--thinking`。使用 Codex 帳號時，Pi 必須能把 `apiKey` 裡的 `$NAME` 展開為環境變數的值，並在 `authHeader: true` 時送出 Bearer 權杖。 |
+| Pi（`pi`） | 使用 `models.json`、`--provider`、`--model`，設定推理強度時還會用 `--thinking`。使用 Codex 帳號時，Pi 會從環境變數讀取 session 權杖，並在 `authHeader: true` 時以 Bearer 權杖送出。 |
 | Copilot CLI（`copilot`） | 透過 `COPILOT_PROVIDER_*` 和 `COPILOT_MODEL` 環境變數傳入 provider 金鑰並選擇模型。 |
 | Goose（`goose`） | 使用 `GOOSE_PROVIDER`、`GOOSE_MODEL` 和對應 provider 的環境變數。 |
 | Qwen Code（`qwen`） | 使用 `--auth-type` 和對應的 OpenAI、Anthropic 或 Gemini 環境變數。 |

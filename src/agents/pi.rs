@@ -1,8 +1,11 @@
 use std::env;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
+use semver::Version;
 use serde_json::{Value, json};
 
 use crate::config::{AuthStyle, Provider, ProviderKind, ReasoningEffort, Store};
@@ -10,6 +13,116 @@ use crate::launch::{
     BridgeApi, BridgePlan, FileSetup, LaunchOverrides, LaunchSpec, bridge_plan, has_model_override,
     has_option, key_or_error, openai_style_base_url,
 };
+
+const PACKAGES: [&str; 2] = [
+    "@earendil-works/pi-coding-agent",
+    "@mariozechner/pi-coding-agent",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyStyle {
+    Bare,
+    Dollar,
+}
+
+impl KeyStyle {
+    fn for_version(version: Option<&str>) -> Self {
+        let version = version.and_then(|s| Version::parse(s.strip_prefix('v').unwrap_or(s)).ok());
+        if version.is_some_and(|v| v.cmp_precedence(&Version::new(0, 77, 0)).is_lt()) {
+            Self::Bare
+        } else {
+            Self::Dollar
+        }
+    }
+
+    /// Plans use modern `$NAME` references. Earlier Pi looks up the whole
+    /// string as an environment variable name. Never substitute its value.
+    pub(crate) fn apply(self, spec: &mut LaunchSpec) {
+        if self == Self::Dollar {
+            return;
+        }
+        for setup in &mut spec.file_setup {
+            if let FileSetup::UpsertJson { pointer, value, .. } = setup
+                && pointer == "providers"
+                && let Some(name) = value["apiKey"].as_str().and_then(|s| s.strip_prefix('$'))
+            {
+                value["apiKey"] = Value::String(name.to_owned());
+            }
+        }
+    }
+}
+
+/// Checked at each launch, so a dry run never starts a wrapper or a version
+/// manager. Nothing is remembered between launches: a hub outlives an
+/// upgrade of Pi, and a stale answer would send the wrong form.
+///
+/// `cwd` is the session's directory when a hub launches it. A version
+/// manager's shim chooses Pi by directory, so the question has to be asked
+/// where the session will run.
+pub(crate) fn finish_for_binary(spec: &mut LaunchSpec, program: &Path, cwd: Option<&Path>) {
+    if cfg!(test) || spec.secret_env.is_empty() {
+        return;
+    }
+    let version = package_version(program).or_else(|| {
+        let (status, stdout, stderr) =
+            super::version_output(program, Duration::from_secs(2), cwd, true)?;
+        if !status.success() {
+            return None;
+        }
+        printed_version(&stdout, &stderr)
+    });
+    KeyStyle::for_version(version.as_deref()).apply(spec);
+}
+
+/// Pi's version in what `pi --version` printed. Pi 1.x prints `1.11.0` on
+/// stdout. Pi before 0.77.0 prints it on stderr. Either way it stands alone
+/// on its line, while a version manager's notice (`Now using node
+/// v20.19.0`) has other words around its version. So a line that is only
+/// a version wins, on either stream. Failing that, the last word that
+/// reads as one, since notices come before the program's own output.
+fn printed_version(stdout: &str, stderr: &str) -> Option<String> {
+    fn reads(word: &str) -> bool {
+        Version::parse(word.strip_prefix('v').unwrap_or(word)).is_ok()
+    }
+    fn alone(text: &str) -> Option<&str> {
+        text.lines().rev().map(str::trim).find(|line| reads(line))
+    }
+    fn word(text: &str) -> Option<&str> {
+        text.split_whitespace().rev().find(|word| reads(word))
+    }
+    alone(stdout)
+        .or_else(|| alone(stderr))
+        .or_else(|| word(stdout))
+        .or_else(|| word(stderr))
+        .map(str::to_owned)
+}
+
+/// npm links the executable into the package on Unix. A Windows .cmd
+/// launcher typically sits beside node_modules instead.
+fn package_version(program: &Path) -> Option<String> {
+    let binary = program.canonicalize().ok()?;
+    let dir = binary.parent()?;
+    let ancestors = dir
+        .ancestors()
+        .take(5)
+        .map(|path| path.join("package.json"));
+    let modules = [
+        Some(dir.join("node_modules")),
+        dir.parent().map(|parent| parent.join("lib/node_modules")),
+    ];
+    let installed = modules.into_iter().flatten().flat_map(|root| {
+        PACKAGES
+            .into_iter()
+            .map(move |name| root.join(name).join("package.json"))
+    });
+    ancestors.chain(installed).find_map(|path| {
+        let manifest: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        if !PACKAGES.contains(&manifest["name"].as_str()?) {
+            return None;
+        }
+        manifest["version"].as_str().map(str::to_owned)
+    })
+}
 
 pub(crate) fn build(
     spec: &mut LaunchSpec,
@@ -296,6 +409,147 @@ mod tests {
                 },
             ] => (path.clone(), pointer.clone(), key.clone(), value.clone()),
             other => panic!("expected exactly one UpsertJson entry, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pi_key_style_changes_at_0_77_0_and_defaults_to_modern() {
+        for version in ["0.74.2", "0.76.9", "v0.74.2", "0.77.0-rc.1"] {
+            assert_eq!(
+                KeyStyle::for_version(Some(version)),
+                KeyStyle::Bare,
+                "{version}"
+            );
+        }
+        for version in [
+            Some("0.77.0"),
+            Some("0.77.0+build"),
+            Some("0.79.4"),
+            Some("1.11.0"),
+            Some("v1.2.3"),
+            Some("garbage"),
+            Some(""),
+            None,
+        ] {
+            assert_eq!(
+                KeyStyle::for_version(version),
+                KeyStyle::Dollar,
+                "{version:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pi_printed_version_prefers_a_line_that_is_only_a_version() {
+        for (stdout, stderr, expected) in [
+            ("1.11.0\n", "", Some("1.11.0")),
+            ("", "0.74.2\n", Some("0.74.2")),
+            ("Pi v0.76.9\n", "", Some("v0.76.9")),
+            (
+                "0.74.2\nwarning: a newer release is available\n",
+                "",
+                Some("0.74.2"),
+            ),
+            ("node 22.18.0 is old\n0.74.2\n", "", Some("0.74.2")),
+            // nvm's notice on stdout, old Pi's answer on stderr.
+            (
+                "Now using node v20.19.0 (npm v10.8.2)\n",
+                "0.74.2\n",
+                Some("0.74.2"),
+            ),
+            // The same notice on stderr, new Pi's answer on stdout.
+            (
+                "1.11.0\n",
+                "Now using node v24.24.0 (npm v11.0.0)\n",
+                Some("1.11.0"),
+            ),
+            // Nothing stands alone: the last word that reads as a version.
+            ("mise 2026.1.0 runs Pi v0.76.9\n", "", Some("v0.76.9")),
+            ("", "", None),
+            ("no version here\n", "nor here\n", None),
+        ] {
+            assert_eq!(
+                printed_version(stdout, stderr).as_deref(),
+                expected,
+                "{stdout:?} {stderr:?}"
+            );
+        }
+    }
+
+    fn write_package(dir: &Path, name: &str, version: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            json!({"name": name, "version": version}).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pi_package_lookup_follows_links_and_skips_unrelated_manifests() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("store/pi");
+        write_package(&package, "@earendil-works/pi-coding-agent", "1.11.0");
+        write_package(&package.join("dist"), "unrelated", "0.1.0");
+        let target = package.join("dist/cli.js");
+        fs::write(&target, "").unwrap();
+        let binary = temp.path().join("pi");
+        std::os::unix::fs::symlink(target, &binary).unwrap();
+        assert_eq!(package_version(&binary).as_deref(), Some("1.11.0"));
+    }
+
+    #[test]
+    fn pi_package_lookup_checks_both_npm_layouts_and_package_names() {
+        for (layout, name) in [
+            ("bin/node_modules", "@earendil-works/pi-coding-agent"),
+            ("lib/node_modules", "@mariozechner/pi-coding-agent"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            fs::create_dir(temp.path().join("bin")).unwrap();
+            let binary = temp.path().join("bin/pi.cmd");
+            fs::write(&binary, "").unwrap();
+            assert_eq!(package_version(&binary), None);
+            let package = temp.path().join(layout).join(name);
+            write_package(&package, "unrelated", "1.11.0");
+            assert_eq!(package_version(&binary), None);
+            write_package(&package, name, "0.74.2");
+            assert_eq!(package_version(&binary).as_deref(), Some("0.74.2"));
+        }
+    }
+
+    #[test]
+    fn pi_entries_reference_only_the_environment_name_in_either_style() {
+        let mut credentials = Credentials::default();
+        credentials
+            .api_keys
+            .insert("openrouter".into(), "profile-secret".into());
+        let store = store(Config::default(), credentials);
+        let options = LaunchOverrides {
+            model: Some("test-model".into()),
+            reasoning_effort: Some(ReasoningEffort::Medium),
+            ..Default::default()
+        };
+        let build =
+            |profile| launch::build(&store, Agent::Pi, Some(profile), &[], &options).unwrap();
+        for (style, prefix) in [(KeyStyle::Bare, ""), (KeyStyle::Dollar, "$")] {
+            let mut profile = build("openrouter");
+            style.apply(&mut profile);
+            let entry = only_upsert(&profile).3;
+            assert_eq!(entry["apiKey"], format!("{prefix}ALC_PROVIDER_API_KEY"));
+            assert!(!entry.to_string().contains("profile-secret"));
+
+            let mut bridge = build("codex");
+            let plan = bridge.bridge.clone().unwrap();
+            apply_bridge(&mut bridge, "http://127.0.0.1:9001", "bridge-secret", &plan).unwrap();
+            style.apply(&mut bridge);
+            let entry = only_upsert(&bridge).3;
+            assert_eq!(entry["apiKey"], format!("{prefix}ALC_BRIDGE_API_KEY_9001"));
+            assert!(!entry.to_string().contains("bridge-secret"));
+
+            let mut keyless = build("ollama");
+            style.apply(&mut keyless);
+            assert_eq!(only_upsert(&keyless).3["apiKey"], "alc");
         }
     }
 

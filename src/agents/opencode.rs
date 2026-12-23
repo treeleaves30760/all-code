@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
@@ -329,27 +328,8 @@ fn wants_private_server(args: &[OsString]) -> bool {
 /// `opencode v2.2.7` -> 2. None when the binary does not answer promptly
 /// with something that reads as a version.
 fn major_version(program: &Path) -> Option<u64> {
-    let mut child = Command::new(program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-    let output = child.wait_with_output().ok()?;
-    parse_major(&String::from_utf8_lossy(&output.stdout))
+    let (_, output, _) = super::version_output(program, Duration::from_secs(5), None, false)?;
+    parse_major(&output)
 }
 
 fn parse_major(text: &str) -> Option<u64> {

@@ -65,7 +65,7 @@ your launch uses before rolling out a new CLI.
 | [Cline CLI](./agents.md#cline-cli) (`cline`) | Direct requests, daemon isolation, folder trust and history measured with npm package `cline` 3.0.77 on macOS. Windows, Linux and the end-to-end Codex bridge path were not tested. |
 | [Hermes Agent](./agents.md#hermes-agent) (`hermes`) | Measured with 1.0.8 on macOS using an isolated home. All three API formats and gateway isolation were tested. Windows, Linux and installations made with the Hermes installer were not tested. The Codex login is unsupported. |
 | [Grok Build](./agents.md#grok-build) (`grok`) | Measured with 1.0.116 on macOS in an isolated home. One-shot and interactive sessions were tested. Linux and Windows were not tested. The Codex login is unavailable. |
-| Pi (`pi`) | Uses `models.json`, `--provider`, `--model` and, when configured, `--thinking`. On Codex, Pi must expand `$NAME` in `apiKey` and send the bearer token for `authHeader: true`. |
+| Pi (`pi`) | Uses `models.json`, `--provider`, `--model` and, when configured, `--thinking`. On Codex, Pi reads the session token from the environment and sends it as a bearer token with `authHeader: true`. |
 | Copilot CLI (`copilot`) | Uses the `COPILOT_PROVIDER_*` and `COPILOT_MODEL` environment variables for provider keys and model selection. |
 | Goose (`goose`) | Uses `GOOSE_PROVIDER`, `GOOSE_MODEL` and the chosen provider's variables. |
 | Qwen Code (`qwen`) | Uses `--auth-type` and the matching OpenAI, Anthropic or Gemini variables. |

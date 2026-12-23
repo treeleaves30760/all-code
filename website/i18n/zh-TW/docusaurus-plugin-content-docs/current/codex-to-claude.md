@@ -286,7 +286,7 @@ alc 會透過 Claude Code 的
 
 OpenCode、Kilo CLI、Pi、Kimi Code CLI、Mistral Vibe 和 Cline CLI 使用 OpenAI Responses。OpenCode 與 Kilo 行內設定的
 `alc-codex` provider 會讀取 `ALC_BRIDGE_API_KEY`。Pi 的 `models.json` 裡，
-每個 session 都有一筆 `alc-codex-<port>`，各自引用 `$ALC_BRIDGE_API_KEY_<port>`。
+每個 session 都有一筆 `alc-codex-<port>`，各自從環境變數 `ALC_BRIDGE_API_KEY_<port>` 讀取金鑰。
 Kimi 則從 `KIMI_MODEL_API_KEY` 環境變數讀取 session 金鑰。
 
 啟動 Mistral Vibe 時，alc 在 `VIBE_PROVIDERS` 裡指定 `generic` 後端，將 API 格式設為
