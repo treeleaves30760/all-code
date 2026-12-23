@@ -308,7 +308,7 @@ launch behavior is unchanged; the translation bridge is already observed and nee
 | Kimi Code CLI | The provider endpoint in alc's generated temporary config, not a user-supplied config. |
 | Pi | Direct observation is unavailable: alc will not put an ephemeral listener into its persistent shared `models.json`. |
 | Antigravity CLI | Direct observation is unavailable: agy runs on its own login. agy's Codex turns under `alc --codex agy` are observed by alc's bridge automatically; runs through `alc mcp agy` are not recorded. |
-| Kilo CLI / Aider / Crush / OpenHands CLI | Direct observation and native history are unavailable. alc automatically observes turns through its Codex bridge. |
+| Kilo CLI / Aider / Crush / OpenHands CLI / Mistral Vibe | Direct observation and native history are unavailable. alc automatically observes turns through its Codex bridge. |
 | Gemini CLI | Direct observation and native history are unavailable. |
 
 Codex's generated provider ID is `alc_` plus the alc profile name with hyphens
@@ -457,7 +457,7 @@ Accounts or the compatibility ledger:
 | `--until DATE` | Exclusive end, in the same formats. To include October 7 in the selected zone, use `--until 2026-10-08`. |
 | `--timezone ZONE` | `UTC` (default), `local`, or an IANA name such as `Asia/Taipei`; shared by date-only bounds, windows, and buckets. |
 | `--filter-profile PROFILE` | Exact recorded alc profile. Native records without a profile do not match. |
-| `--filter-agent AGENT` | Recorded coding agent: `claude`, `codex`, `opencode`, `pi`, `copilot`, `goose`, `qwen`, `kimi`, `agy`, `kilo`, `aider`, `gemini`, `crush` or `openhands`. |
+| `--filter-agent AGENT` | Recorded coding agent: `claude`, `codex`, `opencode`, `pi`, `copilot`, `goose`, `qwen`, `kimi`, `agy`, `kilo`, `aider`, `gemini`, `crush`, `openhands` or `vibe`. |
 | `--filter-model MODEL` | Exact reported model ID, not a fuzzy alias search. |
 | `--claude-dir PATH` | Repeatable absolute Claude **config root**; reads `projects/` beneath it. |
 | `--codex-dir PATH` | Repeatable absolute Codex **home**; reads `sessions/` and `archived_sessions/` beneath it. |

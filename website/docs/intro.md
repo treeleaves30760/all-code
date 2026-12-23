@@ -4,7 +4,7 @@ slug: /
 title: all-code (alc)
 sidebar_label: Overview
 sidebar_position: 1
-description: Run Claude Code and twelve other coding agents on one Codex login. Choose a provider for each of fourteen agents, mirror sessions to a browser and track usage.
+description: Run Claude Code and thirteen other coding agents on one Codex login. Choose a provider for each of fifteen agents, mirror sessions to a browser and track usage.
 keywords:
   - claude code
   - codex cli
@@ -21,6 +21,7 @@ keywords:
   - gemini cli
   - crush
   - openhands cli
+  - mistral vibe
   - llm provider
   - coding agent
 hide_title: true
@@ -35,7 +36,7 @@ pagination_prev: null
 
 <h1 className="alc-hero__title">Claude Code on your <em>ChatGPT plan</em>.</h1>
 
-<p className="alc-hero__lead">One <code>codex login</code> serves Claude Code and twelve other coding agents, including Crush and OpenHands CLI. Choose a provider for each of the fourteen agents and control sessions from your browser.</p>
+<p className="alc-hero__lead">One <code>codex login</code> serves Claude Code and thirteen other coding agents, including Crush, OpenHands CLI and Mistral Vibe. Choose a provider for each of the fifteen agents and control sessions from your browser.</p>
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/treeleaves30760/all-code/main/install.sh | sh
@@ -123,6 +124,7 @@ On a terminal both open interactive views.
 [Gemini CLI](./agents.md#gemini-cli)
 [Crush](./agents.md#crush)
 [OpenHands CLI](./agents.md#openhands-cli)
+[Mistral Vibe](./agents.md#mistral-vibe)
 
 </div>
 

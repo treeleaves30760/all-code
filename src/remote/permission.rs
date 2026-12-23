@@ -390,6 +390,9 @@ fn user_already_set_the_mode(caps: &AgentCaps, args: &[OsString]) -> bool {
     if caps.agent == crate::config::Agent::Openhands {
         return crate::agents::openhands::has_own_permissions(args);
     }
+    if caps.agent == crate::config::Agent::Vibe {
+        return crate::agents::vibe::has_own_permissions(args);
+    }
     let flags: Vec<&str> = caps
         .modes
         .iter()
@@ -989,6 +992,45 @@ mod launch_tests {
         assert_eq!(spec.args.len(), 2, "alc added a contradictory flag");
         assert_eq!(state.rung, None);
         assert_eq!(state.confidence, Confidence::Assumed);
+    }
+
+    #[test]
+    fn vibe_preserves_agent_and_approval_choices_without_claiming_a_mode() {
+        for args in [
+            &["--agent", "custom"][..],
+            &["--agent=accept-edits"],
+            &["--approval-policy", "smart-approve"],
+            &["--approval-policy=ask"],
+            &["--auto-approve"],
+            &["--smart-approve"],
+        ] {
+            let mut spec = launch_spec(Agent::Vibe);
+            spec.args = args.iter().map(OsString::from).collect();
+            let state = arm_at_launch(&mut spec, Some(SafetyRung::Ask));
+            assert_eq!(state, PermState::unknown());
+            assert_eq!(spec.args, args);
+        }
+    }
+
+    #[test]
+    fn vibe_only_adds_an_explicit_policy_and_skips_other_options_values() {
+        let mut spec = launch_spec(Agent::Vibe);
+        spec.args = ["--model", "--agent", "--prompt=--auto-approve"]
+            .map(OsString::from)
+            .into();
+        assert_eq!(arm_at_launch(&mut spec, None), PermState::unknown());
+        let state = arm_at_launch(&mut spec, Some(SafetyRung::Auto));
+        assert_eq!(state.rung, Some(SafetyRung::Auto));
+        assert_eq!(
+            spec.args,
+            [
+                "--approval-policy",
+                "smart-approve",
+                "--model",
+                "--agent",
+                "--prompt=--auto-approve"
+            ]
+        );
     }
 
     #[test]

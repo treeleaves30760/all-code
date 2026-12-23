@@ -24,6 +24,15 @@ release commits.
   alc refuses `acp`, `serve`, `web` and `cloud` because they bypass the profile.
   Use `ALC_OPENHANDS_BIN` to select the executable. Direct `--metrics` and
   native `alc usage` history are unavailable. [#53](https://github.com/treeleaves30760/all-code/issues/53)
+- `alc vibe` launches Mistral Vibe on Chat Completions, Responses or
+  Anthropic Messages profiles, or through the Codex Responses bridge.
+  alc passes the connection in the environment and directs helper requests
+  to the active model. It refuses project agent files that could override
+  the connection once a folder is trusted, including those a project config
+  adds through `agent_paths`, and a project config that names alc's key
+  variable. `ALC_VIBE_BIN` selects the binary.
+  Direct `--metrics` and native `alc usage` history are unavailable.
+  [#50](https://github.com/treeleaves30760/all-code/issues/50)
 
 ## [3.12.0] - 2026-12-22
 

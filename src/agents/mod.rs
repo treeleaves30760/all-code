@@ -14,6 +14,7 @@ pub mod opencode;
 pub mod openhands;
 pub mod pi;
 pub mod qwen;
+pub mod vibe;
 
 use std::ffi::OsString;
 
@@ -46,6 +47,7 @@ pub fn build(
         }
         Agent::Pi => pi::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Goose => goose::build(spec, store, profile_name, provider, passthrough, overrides),
+        Agent::Vibe => vibe::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Qwen => qwen::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Kimi => kimi::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Agy => agy::build(spec, store, profile_name, provider, passthrough, overrides),
@@ -72,6 +74,7 @@ pub fn apply_bridge(
         Agent::Opencode => opencode::apply_bridge(spec, base_url, token, plan),
         Agent::Openhands => openhands::apply_bridge(spec, base_url, token, plan),
         Agent::Pi => pi::apply_bridge(spec, base_url, token, plan),
+        Agent::Vibe => vibe::apply_bridge(spec, base_url, token, plan),
         Agent::Qwen => qwen::apply_bridge(spec, base_url, token, plan),
         Agent::Agy => agy::apply_bridge(spec, base_url, token, plan),
         Agent::Kilo => kilo::apply_bridge(spec, base_url, token, plan),

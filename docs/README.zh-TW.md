@@ -1,7 +1,7 @@
 # all-code (`alc`)
 
 **用你已經在付錢的 Codex／ChatGPT 訂閱跑 Claude Code**，同一次登入還能讓
-包括 Crush 和 OpenHands CLI 在內的另外十二個 coding agent 使用。每個 agent 都能選擇自己的 provider。任何 session
+包括 Crush、OpenHands CLI 和 Mistral Vibe 在內的另外十三個 coding agent 使用。每個 agent 都能選擇自己的 provider。任何 session
 都能鏡像到網頁，從手機操作；每個登入還剩多少、每個請求花了多少，也都看得到。
 
 [![CI](https://github.com/treeleaves30760/all-code/actions/workflows/ci.yml/badge.svg)](https://github.com/treeleaves30760/all-code/actions/workflows/ci.yml)
@@ -49,13 +49,13 @@ session 來不及放回去就被砍掉，你下一次執行的 `alc` 指令也�
 ```sh
 alc --codex claude --model gpt-6-luna --effort low   # 只有這一次
 alc --codex claude --context max                     # 最大 872K；消耗方案額度較快
-alc --codex opencode                                 # 或 pi、copilot、goose、qwen、kimi、kilo、aider、crush、openhands
+alc --codex opencode                                 # 或 pi、copilot、goose、qwen、kimi、kilo、aider、crush、openhands、vibe
 alc codex                                            # Codex CLI 本身，用它自己的登入
 ```
 
-十四個 agent 中，有十三個可以共用一次 `codex login`。Gemini CLI 使用 Google 的
+十五個 agent 中，有十四個可以共用一次 `codex login`。Gemini CLI 使用 Google 的
 API。Claude Code 與 Antigravity CLI 有 Codex 模型選單，OpenCode、Pi、Copilot CLI、
-Goose、Qwen Code、Kimi Code CLI、Kilo CLI、Aider、Crush 與 OpenHands CLI 則在啟動時取得一個 Codex 模型。
+Goose、Qwen Code、Kimi Code CLI、Kilo CLI、Aider、Crush、OpenHands CLI 與 Mistral Vibe 則在啟動時取得一個 Codex 模型。
 
 alc 支援 Codex CLI **0.177.3 以上**的版本，並隨 Codex 為新模型更新而跟進，不為
 舊版保留相容；升級只要 `codex update`。已安裝的 Codex 比這個版本舊時，
@@ -77,6 +77,7 @@ alc --openrouter codex
 alc --deepseek pi
 alc --openai crush run "整理這個專案的架構"
 alc --openai openhands -t "說明這個專案的測試方式"
+alc --openai vibe -p "說明這個專案的測試方式"
 alc --ollama claude
 alc -p local-vllm opencode
 ```
@@ -110,6 +111,10 @@ profile 上執行。
 [OpenHands CLI](https://treeleaves30760.github.io/all-code/zh-TW/agents#openhands-cli)
 （`alc openhands`）只在記憶體中套用設定檔指定的模型、位址和金鑰，保留原本儲存的設定。
 使用相容於 OpenAI 的端點時，OpenHands 會依模型名稱選擇 Chat Completions 或 Responses。
+
+[Mistral Vibe](https://treeleaves30760.github.io/all-code/zh-TW/agents#mistral-vibe)
+（`alc vibe`）透過環境變數取得設定檔的連線資訊。alc 會在啟動前檢查專案的 agent 設定檔，
+並讓產生標題、智慧核准和提示詞建議的請求都使用目前的模型。
 
 → [Provider](https://treeleaves30760.github.io/all-code/zh-TW/providers) ·
 [Agent](https://treeleaves30760.github.io/all-code/zh-TW/agents) ·

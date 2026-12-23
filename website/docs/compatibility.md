@@ -61,6 +61,7 @@ your launch uses before rolling out a new CLI.
 | Gemini CLI (`gemini`) | Checked against 0.74.1 (`@google/gemini-cli`). Supports `google` profiles on Google's own address only; a custom `base_url` is not supported yet. Reads user, workspace and system settings and refuses to start if they select or enforce a sign-in other than `gemini-api-key`. |
 | Crush (`crush`) | Direct API requests and config precedence measured with 1.1.0. Windows and the end-to-end Codex bridge path were not tested. See [Crush](./agents.md#crush) for the pre-launch checks. |
 | [OpenHands CLI](./agents.md#openhands-cli) (`openhands`) | Direct requests, saved settings and resume measured on macOS with CLI 1.16.0, SDK 1.21.0 and LiteLLM 1.114.2. Windows was not tested. The Codex bridge was not tested end to end. |
+| [Mistral Vibe](./agents.md#mistral-vibe) (`vibe`) | Direct requests, configuration precedence, folder trust and title requests measured with 3.2.7 on macOS. Windows, Linux and the end-to-end Codex bridge path were not tested. |
 | Pi (`pi`) | Uses `models.json`, `--provider`, `--model` and, when configured, `--thinking`. On Codex, Pi must expand `$NAME` in `apiKey` and send the bearer token for `authHeader: true`. |
 | Copilot CLI (`copilot`) | Uses the `COPILOT_PROVIDER_*` and `COPILOT_MODEL` environment variables for provider keys and model selection. |
 | Goose (`goose`) | Uses `GOOSE_PROVIDER`, `GOOSE_MODEL` and the chosen provider's variables. |

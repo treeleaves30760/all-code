@@ -160,10 +160,12 @@ pub enum Agent {
     Crush,
     /// OpenHands CLI, with the session model supplied through LiteLLM.
     Openhands,
+    /// Mistral Vibe.
+    Vibe,
 }
 
 impl Agent {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Claude,
         Self::Codex,
         Self::Opencode,
@@ -178,6 +180,7 @@ impl Agent {
         Self::Gemini,
         Self::Crush,
         Self::Openhands,
+        Self::Vibe,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -196,6 +199,7 @@ impl Agent {
             Self::Gemini => "gemini",
             Self::Crush => "crush",
             Self::Openhands => "openhands",
+            Self::Vibe => "vibe",
         }
     }
 
@@ -210,7 +214,8 @@ impl Agent {
             | Self::Goose
             | Self::Aider
             | Self::Crush
-            | Self::Openhands => "openrouter",
+            | Self::Openhands
+            | Self::Vibe => "openrouter",
             Self::Qwen | Self::Kimi => "openai",
             Self::Agy => "antigravity",
             Self::Gemini => "google",
@@ -235,6 +240,7 @@ impl Agent {
             Self::Openhands => {
                 "OpenHands CLI needs Chat Completions, Responses or Anthropic Messages"
             }
+            Self::Vibe => "Mistral Vibe needs Chat Completions, Responses or Anthropic Messages",
             Self::Agy => {
                 "the Antigravity CLI needs its own Google login, or a Codex login or compatible \
                  API provider through alc's bridge"
@@ -268,8 +274,9 @@ impl std::str::FromStr for Agent {
             "gemini" | "gemini-cli" => Ok(Self::Gemini),
             "crush" => Ok(Self::Crush),
             "openhands" => Ok(Self::Openhands),
+            "vibe" => Ok(Self::Vibe),
             _ => bail!(
-                "unknown agent '{value}'; expected claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, or openhands"
+                "unknown agent '{value}'; expected claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, or vibe"
             ),
         }
     }
@@ -873,7 +880,7 @@ impl Provider {
             Agent::Claude => self.speaks_anthropic(),
             Agent::Codex => self.kind == ProviderKind::Ollama || self.speaks_responses(),
             Agent::Opencode | Agent::Kilo => true,
-            Agent::Pi | Agent::Kimi | Agent::Crush | Agent::Openhands => {
+            Agent::Pi | Agent::Kimi | Agent::Crush | Agent::Openhands | Agent::Vibe => {
                 self.speaks_chat() || self.speaks_responses() || self.speaks_anthropic()
             }
             Agent::Copilot | Agent::Goose | Agent::Qwen | Agent::Aider => {
@@ -1960,6 +1967,7 @@ enabled = true
                     Agent::Aider,
                     Agent::Crush,
                     Agent::Openhands,
+                    Agent::Vibe,
                 ],
             ),
             // openai (responses+chat): everything except claude
@@ -1977,6 +1985,7 @@ enabled = true
                     Agent::Aider,
                     Agent::Crush,
                     Agent::Openhands,
+                    Agent::Vibe,
                 ],
             ),
             // openrouter (dual): every agent but agy and gemini
@@ -2001,6 +2010,7 @@ enabled = true
                     Agent::Gemini,
                     Agent::Crush,
                     Agent::Openhands,
+                    Agent::Vibe,
                 ],
             ),
         ];
