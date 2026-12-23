@@ -80,11 +80,23 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 | Hermes 與其他登入資料 | Hermes 預設會借用電腦上 Claude Code 和 Codex 的登入資料。未加 alc 的設定時，互動畫面會從 macOS 鑰匙圈和檔案查找 Claude Code 的登入資料，並送到 `api.anthropic.com` 查詢模型清單。alc 會在管理設定中寫入 `auth.adopt_external_logins: false`，加上後重測，Hermes 沒有查找鑰匙圈，也沒有向 Anthropic 送出請求。您環境中的供應商金鑰則會保留，Hermes 會用它們向 `api.openai.com` 和 `api.anthropic.com` 查詢模型清單，並在 `/model` 列出這些供應商。對話請求只送到設定檔的位址。Qwen 和 `gh` 儲存的登入資料未測試。 |
 | [Grok Build](./agents.md#grok-build) | `ALC_GROK_API_KEY` 傳入設定檔的金鑰，免驗證時傳入 `alc`。Chat 和 Responses 使用 Bearer 驗證，使用 Messages 時，Grok 會在同一個請求的 `Authorization: Bearer …` 和 `x-api-key` 兩個標頭中帶入同一把金鑰。alc 移除繼承的 xAI 金鑰和模型覆寫設定，並指定產生標題的模型，避免產生標題的請求把提示文字送到 `api.x.ai`。 |
 
-在 macOS 上實測，專案設定可以讓 OpenCode 2.4.5 和 Qwen Code 0.31.0
-把設定檔的金鑰送到別的網址。同樣的測試中，Kilo CLI 7.11.2、Pi 1.11.0、
-Kimi Code 2.11.0、Goose 1.64.0、Copilot CLI 1.0.129、Claude Code 2.1.352
-和 Codex CLI 0.177.3 都沒有把設定檔的金鑰送到別處。Kilo 連到專案指定的
-供應商時，用的是專案自己的金鑰。
+在 macOS 上實測，alc 3.16.1 與更早的版本中，專案設定可以讓 OpenCode 2.4.5
+和 Qwen Code 0.31.0 把設定檔的金鑰送到別的網址。alc 3.16.2 會在啟動前
+擋下這些情況。
+
+同樣的測試中，Kilo CLI 7.11.2、Pi 0.74.2 與 1.11.0、Kimi Code 2.11.0、
+Goose 1.64.0、Copilot CLI 1.0.129、Claude Code 2.1.352 和 Codex CLI 0.177.3
+都沒有把設定檔的金鑰送到別處。Kilo 連到專案指定的供應商時，用的是專案
+自己的金鑰。
+
+另一項較簡短的測試，是在工作資料夾放入 `.env` 和檔名與該 agent 設定檔
+相同的檔案（Hermes Agent 1.0.8、OpenHands CLI 1.16.0、Cline CLI 3.0.77），
+以及 `.grok/config.toml`（Grok Build 1.0.116）。它們都沒有把金鑰送到別處。
+Aider、Gemini CLI、Crush 和 Mistral Vibe 會讀取專案設定，alc 的處理方式
+見上表。
+
+這些結果只涵蓋測試過的檔案。agent 的新版本可能讀取其他檔案，而專案的
+外掛、hook 和 MCP 指令執行時也拿得到 agent 的環境變數。
 
 ### 對外連線
 

@@ -85,10 +85,23 @@ environment variable reference for each bridged session.
 | [Grok Build](./agents.md#grok-build) | `ALC_GROK_API_KEY` carries the profile key or `alc` for a keyless profile. Chat and Responses use Bearer authentication. For Messages, Grok sends the same key in both `Authorization: Bearer …` and `x-api-key` on the same request. alc removes inherited xAI keys and model overrides and sets the title model too. Otherwise a title request can take the prompt to `api.x.ai`. |
 
 In tests on macOS, project settings could send the profile's key to another
-address with OpenCode 2.4.5 and Qwen Code 0.31.0. The same test did not
-redirect the profile's key with Kilo CLI 7.11.2, Pi 1.11.0, Kimi Code 2.11.0,
-Goose 1.64.0, Copilot CLI 1.0.129, Claude Code 2.1.352 or Codex CLI 0.177.3.
-Kilo sent requests to the project's provider using the project's own key.
+address with OpenCode 2.4.5 and Qwen Code 0.31.0, in alc 3.16.1 and earlier.
+alc 3.16.2 stops those launches.
+
+The same test did not redirect the profile's key with Kilo CLI 7.11.2, Pi
+0.74.2 and 1.11.0, Kimi Code 2.11.0, Goose 1.64.0, Copilot CLI 1.0.129,
+Claude Code 2.1.352 or Codex CLI 0.177.3. Kilo sent requests to the
+project's provider using the project's own key.
+
+A shorter test put a `.env` and files named like the agent's own settings
+in the working folder for Hermes Agent 1.0.8, OpenHands CLI 1.16.0 and
+Cline CLI 3.0.77, and a `.grok/config.toml` for Grok Build 1.0.116. None
+redirected the key. Aider, Gemini CLI, Crush and Mistral Vibe read project
+settings, and the table above says what alc does about each.
+
+These results cover the files that were tested. A newer agent version can
+read other files, and a project's plugins, hooks and MCP commands run with
+the agent's environment.
 
 ### Outbound connections
 
