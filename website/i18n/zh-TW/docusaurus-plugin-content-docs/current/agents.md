@@ -196,6 +196,11 @@ alc qwen
 alc --xai qwen
 ```
 
+Qwen Code 預設會上傳使用統計資料。實測 0.31.0 上傳的內容包含設定檔的基底網址和
+模型名稱，不含金鑰和提示文字。在 shell 設定 `QWEN_USAGE_STATISTICS_ENABLED=0`
+即可關閉。alc 會把這個變數原樣傳給 Qwen，但不會替你設定。詳見
+[對外連線](./security.md)。
+
 ## Kimi Code CLI
 
 `kimi` —— [安裝](https://github.com/MoonshotAI/kimi-code)（`npm i -g @moonshot-ai/kimi-code`）·
@@ -215,6 +220,10 @@ alc kimi
 alc --moonshot kimi
 ```
 
+Kimi Code CLI 預設會把 session 事件送到 `telemetry-logs.kimi.ai`。實測 2.11.0
+送出的內容不含金鑰、提示文字、位址和模型名稱。在 shell 設定
+`KIMI_DISABLE_TELEMETRY=1` 即可關閉。
+
 ## Kilo CLI
 
 `kilo` —— [安裝](https://github.com/Kilo-Org/kilocode)（`npm i -g @kilocode/cli`，
@@ -232,6 +241,10 @@ profile。自己傳 `-m`／`--model` 可以指定這一次執行的模型，和 
 alc kilo
 alc --codex kilo
 ```
+
+Kilo 預設會把使用事件送到 `us.i.posthog.com`。實測 7.11.2 送出的內容包含
+provider 名稱 `alc-<profile>`、模型名稱和 token 數量，不含金鑰、提示文字和
+設定檔的位址。設定 `DO_NOT_TRACK=1` 無法停止這些事件。
 
 ## Aider
 

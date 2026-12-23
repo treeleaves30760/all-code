@@ -121,21 +121,29 @@ following services when reviewing access for probes and downloads.
 | Crush | A measured run of 1.1.0 fetched provider catalogues from `catwalk.charm.land` and `hyper.charm.land`, asked `api.github.com` for the latest release, and sent usage events to `data.charm.land`. The events named the operating system, the terminal and the model. The prompt and the profile's address were not in them. |
 | Aider | A measured run of 0.86.2 asked `pypi.org` for the latest version and fetched the LiteLLM price table from `raw.githubusercontent.com`. |
 | Gemini CLI | A measured run of 0.24.0 on a Google profile uploaded logs to `play.googleapis.com` twice. The key and the prompt were not in them. It also tried once to connect directly to `github.com`, bypassing the configured proxy. |
+| Pi | Measured runs of 0.74.2 and 1.11.0 contacted no other host. |
+| Qwen Code | A measured run of 0.31.0 fetched a model catalogue from `models.dev` and sent usage events to `gb4w8c3ygj-default-sea.rum.aliyuncs.com`. The events held the profile's base URL and the model name. The key and the prompt were not in them. Setting `QWEN_USAGE_STATISTICS_ENABLED=0` stopped both requests. |
+| Kimi Code CLI | A measured run of 2.11.0 sent session events to `telemetry-logs.kimi.ai`. The key, the prompt, the profile's address and the model name were not in them. Setting `KIMI_DISABLE_TELEMETRY=1` stopped them. |
+| Kilo CLI | A measured run of 7.11.2 fetched a model catalogue from `models.dev` and sent usage events to `us.i.posthog.com`. The events named the provider as `alc-<profile>`, the model and the token counts. The key, the prompt and the profile's address were not in them. Setting `DO_NOT_TRACK=1` did not stop them. |
+| Copilot CLI | A measured run of 1.0.129 on a custom profile tried to reach `api.github.com`. It did not accept the test proxy's certificate, so the request could not be read. |
+| Goose | A measured run of 1.64.0 tried to reach `models.dev`. It did not accept the test proxy's certificate, so the request could not be read. |
 
 The agent rows come from short runs on macOS. For Claude Code, Codex CLI,
-OpenCode, Crush, Cline CLI, Aider, Gemini CLI, OpenHands CLI and Mistral Vibe, a
-test proxy inspected HTTPS requests during one non-interactive run per agent.
+OpenCode, Pi, Copilot CLI, Goose, Qwen Code, Kimi Code CLI, Kilo CLI, Aider,
+Gemini CLI, Crush, OpenHands CLI, Mistral Vibe and Cline CLI, a test proxy
+inspected HTTPS requests during one non-interactive run per agent.
 In the inspected traffic, the profile's API key went only to the profile's
 address. The sandbox blocked direct internet connections. Cline CLI tried
 to connect directly to `otel.cline.bot` in every run, and Gemini CLI tried
 once to connect directly to `github.com`. The proxy could not inspect these
-attempts.
+attempts. Copilot CLI and Goose used the proxy but refused its certificate.
 Hermes Agent's catalogue requests carried no key.
 
 The `alc grok` tests used Grok Build 1.0.116 in one-shot and interactive
 sessions. The launching shell had an xAI key. alc removed it from Grok's
 environment. No host received that key, and no connection bypassed the proxy.
-Longer sessions, other versions and the remaining agents were not checked.
+Longer sessions and other versions were not checked. Cursor Agent and the
+Antigravity CLI run on their own logins and were not checked.
 
 Quota checks use fixed vendor endpoints with the corresponding credential.
 They can cover several enabled profiles, including when someone opens the
