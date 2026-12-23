@@ -5,6 +5,14 @@ release commits.
 
 ## [Unreleased]
 
+## [3.16.1] - 2026-12-24
+
+`alc pi` now works on Pi older than 0.77.0. That is the version npm
+installs on Node.js older than 22.19.0. Those versions read a key
+reference in a different form, so the provider received the reference as
+literal text and every keyed session failed to authenticate. The key
+itself never left the environment.
+
 ### Fixed
 
 - `alc pi` and `alc --codex pi` now use bare environment variable names on Pi
@@ -518,7 +526,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.16.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.16.1...HEAD
+[3.16.1]: https://github.com/treeleaves30760/all-code/compare/v3.16.0...v3.16.1
 [3.16.0]: https://github.com/treeleaves30760/all-code/compare/v3.15.0...v3.16.0
 [3.15.0]: https://github.com/treeleaves30760/all-code/compare/v3.14.0...v3.15.0
 [3.14.0]: https://github.com/treeleaves30760/all-code/compare/v3.13.0...v3.14.0
