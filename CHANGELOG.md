@@ -8,13 +8,14 @@ release commits.
 ### Fixed
 
 - `alc opencode` and `alc kilo` now set `small_model` as well as `model`.
-  With OpenCode 2.4.5 and alc 3.16.2 or earlier, a `small_model` or a title
-  agent's `model` in your own or a project's settings sent the title
-  request, with your first prompt, to another provider. The profile's key
-  stayed where it was. alc uses the profile's small model if it has one.
-  If not, it uses the launch's model for a provider that alc defines, and
-  leaves the choice to OpenCode for Anthropic, OpenAI and OpenRouter on
-  their own addresses. An agent's own `model` in your settings still
+  With OpenCode 2.4.5 and alc 3.16.2 or earlier, the title request, which
+  carries your first prompt, went to another provider when your own
+  settings had a `small_model` or a title agent's `model`, or a project's
+  settings had a `small_model`. The profile's key stayed where it was. alc
+  uses the profile's small model if it has one. If not, it uses the
+  launch's model for a provider that alc defines and on the Codex login,
+  and leaves the choice to OpenCode for Anthropic, OpenAI and OpenRouter
+  on their own addresses. An agent's own `model` in your settings still
   decides where that agent's requests go.
 
 ## [3.16.2] - 2026-12-24

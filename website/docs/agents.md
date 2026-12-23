@@ -124,18 +124,27 @@ environment of this launch.
 
 alc also sets `small_model`, the model OpenCode writes session titles with.
 The title request carries your first prompt. With OpenCode 2.4.5 and alc
-3.16.2 or earlier, a `small_model` or a title agent's `model` in your own
-or a project's OpenCode settings sent that request to another provider.
-alc uses the profile's small model if it has one. If not, it uses the
-launch's model for a provider that alc defines, and leaves the choice to
-OpenCode for Anthropic, OpenAI and OpenRouter on their own addresses. alc
-sets neither model when you pass `--model` yourself.
+3.16.2 or earlier, that request went to another provider in three cases: a
+`small_model` in your own OpenCode settings, a title agent's `model` in
+your own settings, and a `small_model` in a project's settings. With alc's
+`small_model` in place, all three stayed on the profile.
 
-alc does not set the model of each agent. If your settings, a project's
-settings or an agent file give an agent such as `build` its own `model`,
-OpenCode sends that agent's requests to that provider with that provider's
-key, and the profile is not used for them. OpenCode shows the model in
-use.
+Which model alc names depends on the profile:
+
+- The profile's small model, if it has one. If the endpoint does not serve
+  it, OpenCode 2.4.5 wrote the title with the main model.
+- The launch's model, for a provider that alc defines and on the Codex
+  login.
+- Nothing for Anthropic, OpenAI and OpenRouter on their own addresses.
+  OpenCode picks a small model of the same provider, and a `small_model`
+  of your own still applies there.
+
+alc sets neither model when you pass `--model` yourself.
+
+alc does not set the model of the other agents. With `agent.build.model`
+in your own settings, OpenCode 2.4.5 sent the main request to the provider
+named there, with that provider's key, and showed that model. A project's
+settings and agent files were not measured for this.
 
 Before launch, alc checks `opencode.json` and `opencode.jsonc` both directly
 and under `.opencode/` in the working folder, each directory passed as an

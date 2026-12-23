@@ -117,16 +117,24 @@ alc 會設定一個行內的 `OPENCODE_CONFIG_CONTENT` JSON 變數，不寫任�
 
 alc 也會設定 `small_model`，也就是 OpenCode 用來產生對話標題的模型。
 產生標題的請求會帶著你的第一則提示。實測 OpenCode 2.4.5 搭配 alc 3.16.2
-或更早的版本時，你自己或專案的 OpenCode 設定裡若有 `small_model`，或替
-title agent 指定了 `model`，這個請求就會送到別的供應商。profile 有設定
-小模型時，alc 使用它；沒有的話，由 alc 定義的供應商使用這次啟動的模型，
-而使用預設網址的 Anthropic、OpenAI 與 OpenRouter 則交給 OpenCode 自己選。
+或更早的版本時，有三種情況會讓這個請求送到別的供應商：你自己的 OpenCode
+設定有 `small_model`、你自己的設定替 title agent 指定了 `model`，以及
+專案的設定有 `small_model`。alc 設定 `small_model` 之後，三種情況的請求
+都留在 profile。
+
+alc 指定哪個模型，依 profile 而定：
+
+- profile 有設定小模型時，使用它。端點不提供這個模型時，實測 OpenCode
+  2.4.5 會改用主要模型產生標題。
+- 由 alc 定義的供應商，以及使用 Codex 登入時，使用這次啟動的模型。
+- 使用預設網址的 Anthropic、OpenAI 與 OpenRouter 不設定。OpenCode 會從
+  同一個供應商挑小模型，你自己的 `small_model` 在這裡仍然有效。
+
 如果你自己傳了 `--model`，alc 兩個模型都不設定。
 
-alc 不會設定每個 agent 的模型。如果你的設定、專案的設定或 agent 檔案替
-`build` 這類 agent 指定了自己的 `model`，OpenCode 會把該 agent 的請求
-送到那個供應商，用的是那個供應商的金鑰，不會使用 profile。OpenCode 的
-畫面會顯示目前使用的模型。
+alc 不會設定其他 agent 的模型。實測 OpenCode 2.4.5 時，你自己的設定若有
+`agent.build.model`，主要請求會送到它指定的供應商，用的是那個供應商的
+金鑰，畫面也會顯示那個模型。專案的設定和 agent 檔案沒有針對這點實測。
 
 啟動前，alc 會檢查工作目錄、參數指定的目錄（含 `--dir`），以及往上直到根目錄的
 每一層，略過家目錄本身。每一層都會檢查該目錄和 `.opencode/` 裡的
