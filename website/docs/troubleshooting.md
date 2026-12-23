@@ -123,7 +123,8 @@ kills the process itself.
 In `alc hermes chat --provider lab` the flag belongs to Hermes. Move the
 selector before `hermes`. Use `alc -p lab hermes` for the short form.
 Run `hermes` directly for its own `--profile`, `--base-url`, `--api-key` or
-[other refused options](./agents.md#hermes-agent).
+[other refused options](./agents.md#hermes-agent). A shortened option such as
+`--base` or `--mod` is refused too. Write the name in full.
 
 **“Managed by your administrator.”** In the private home with alc's
 `HERMES_MANAGED_DIR`, this refers to the settings alc writes. If your

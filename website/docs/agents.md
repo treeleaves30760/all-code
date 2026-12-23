@@ -688,8 +688,8 @@ outlives the bridge and would keep its per-session address and secret.
 `hermes`. After it, `-t` selects toolsets and `-p` means `--profile`, which
 alc refuses because a Hermes profile selects another home and gateway.
 Hermes looks for that flag before it parses anything else, so alc refuses
-`-p` and `--profile` anywhere before a literal `--`, even where another
-option would take it as its value.
+`-p` and `--profile` anywhere in the arguments, even where another option
+would take it as its value or after a literal `--`.
 `alc hermes --provider lab` still selects alc's `lab` profile. Once Hermes
 arguments begin, as in `alc hermes chat --provider other`, alc refuses
 `--provider`, `--base-url` and `--api-key` to keep the profile's connection.
@@ -697,6 +697,12 @@ alc also refuses `--ignore-user-config` and `--safe-mode` because their
 behavior with the layer was not verified. Run `hermes` directly for these
 options and for commands other than `chat`, `sessions`, `gateway stop` and
 `gateway status`.
+
+Hermes accepts shortened long options. In testing `--base` worked as
+`--base-url` and sent the profile's key to the other address, so alc
+refuses every shortened form of an option it refuses, wherever it appears.
+For the options whose meaning alc depends on, such as `--model`, `--query`
+and `--yolo`, write the name in full. alc stops at a shortened one.
 
 **Other logins and keys.** By default Hermes borrows the Claude Code and
 Codex logins on the machine. In testing without the setting below, its

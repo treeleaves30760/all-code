@@ -115,6 +115,7 @@ alc --provider lab hermes
 請將設定檔選項移到 `hermes` 前面，簡寫為 `alc -p lab hermes`。
 若需要 Hermes 自己的 `--profile`、`--base-url`、`--api-key` 或
 [其他遭拒的選項](./agents.md#hermes-agent)，請直接執行 `hermes`。
+縮寫的選項（例如 `--base` 或 `--mod`）同樣會被拒絕，請寫出完整名稱。
 
 **看到「Managed by your administrator」。** 在 alc 指定 `HERMES_MANAGED_DIR`
 的專用家目錄中，這段提示指的是 alc 寫入的管理設定。如果組織已設定

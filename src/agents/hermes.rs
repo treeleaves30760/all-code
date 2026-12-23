@@ -200,6 +200,45 @@ const COMMANDS: &str = "acp approvals auth backup browser bundles chat checkpoin
     slack status tools uninstall update usage vault verify webapp webhook whatsapp \
     whatsapp-cloud worktree";
 
+/// Long options alc refuses.
+const REFUSED: [&str; 6] = [
+    "--provider",
+    "--base-url",
+    "--api-key",
+    "--profile",
+    "--ignore-user-config",
+    "--safe-mode",
+];
+
+/// The other long options whose meaning alc depends on: the permission
+/// switch and the ones that take a value.
+const KNOWN: [&str; 18] = [
+    "--yolo",
+    "--continue",
+    "--oneshot",
+    "--usage-file",
+    "--cpu-profile",
+    "--model",
+    "--reasoning",
+    "--toolsets",
+    "--resume",
+    "--in",
+    "--skills",
+    "--query",
+    "--query-file",
+    "--image",
+    "--format",
+    "--max-turns",
+    "--run-budget",
+    "--source",
+];
+
+/// Hermes's parser accepts any unambiguous prefix of a long option, so
+/// `--base` is `--base-url`.
+fn shortens(flag: &str, name: &str) -> bool {
+    flag.len() > 2 && flag.starts_with("--") && name.starts_with(flag)
+}
+
 struct Options {
     maintenance: bool,
     own_permissions: bool,
@@ -215,19 +254,21 @@ fn check_args(args: &[OsString]) -> Result<Options> {
         GatewayControl,
     }
 
-    // Hermes finds its profile flag by scanning the raw arguments before it
-    // parses them, so `chat -q -p work` selects a profile even though `-p`
-    // sits where the query belongs. Refuse the token wherever it appears.
-    for arg in args
-        .iter()
-        .take_while(|arg| arg.as_os_str() != OsStr::new("--"))
-    {
+    // Walking the arguments as a parser would is not enough for the options
+    // alc refuses. Hermes finds its profile flag by scanning the raw
+    // arguments before it parses them, skipping what it takes for option
+    // values, so both `chat -q -p work` and `chat --oneshot -- -p work`
+    // select a profile. Its parser also accepts shortened long options.
+    // Refuse these wherever they appear, before a value next to them can be
+    // taken for a command and echoed.
+    for arg in args {
         let text = arg.to_string_lossy();
         if text == "-p" {
             refuse_flag("-p")?;
         }
-        if text == "--profile" || text.starts_with("--profile=") {
-            refuse_flag("--profile")?;
+        let flag = text.split_once('=').map_or(text.as_ref(), |(name, _)| name);
+        if let Some(full) = REFUSED.iter().find(|name| shortens(flag, name)) {
+            refuse_flag(full)?;
         }
     }
 
@@ -245,17 +286,14 @@ fn check_args(args: &[OsString]) -> Result<Options> {
             Some((name, _)) => (name, true),
             None => (text.as_ref(), false),
         };
-        // Even after a literal --, never print a key as a rejected command.
-        if flag == "--api-key" {
-            refuse_flag(flag)?;
-        }
         if flags && text.starts_with('-') {
+            // alc must know which option this is to tell a value from a
+            // command and to see the permission switch.
+            ensure!(
+                KNOWN.contains(&flag) || !KNOWN.iter().any(|name| shortens(flag, name)),
+                "cannot pass `{flag}` through `alc hermes` because Hermes accepts shortened option names and alc cannot tell which option it means. Write the option name in full, or run `hermes` directly"
+            );
             match flag {
-                "--provider"
-                | "--base-url"
-                | "--profile"
-                | "--ignore-user-config"
-                | "--safe-mode" => refuse_flag(flag)?,
                 "--yolo" => own_permissions = true,
                 "--continue" if !attached => {
                     args.next_if(|word| is_continue_value(word));
@@ -642,11 +680,44 @@ mod tests {
             "-m -p",
             "chat --query --profile work",
             "-z --profile=work",
+            // Hermes skips `--` as the value of `--oneshot` and scans on.
+            "chat --oneshot -- -p work",
+            "chat -q hi -- --profile work",
         ] {
             let error = parse(args).err().unwrap().to_string();
             assert!(error.contains("--profile"), "{args}: {error}");
         }
-        assert!(parse("chat -q hi -- -p work").is_ok());
+        // Shortened names reach the same options in Hermes's parser, and an
+        // option hidden in a value position must not let a key be echoed.
+        for (args, expected) in [
+            ("chat --base https://other.example -q hi", "--base-url"),
+            ("chat --base-u=https://other.example", "--base-url"),
+            ("chat --prov custom", "--provider"),
+            ("chat --api=VALUE", "--api-key"),
+            ("chat --api VALUE", "--api-key"),
+            ("--sa", "--safe-mode"),
+            ("chat --ignore-u", "--ignore-user-config"),
+            ("--prof work", "--provider"),
+            ("-z --api-key VALUE", "--api-key"),
+            ("chat -q --api-key=VALUE", "--api-key"),
+            ("chat -q hi -- --base-url VALUE", "--base-url"),
+        ] {
+            let error = parse(args).err().unwrap().to_string();
+            assert!(error.contains(expected), "{args}: {error}");
+            assert!(!error.contains("VALUE"), "{args}: {error}");
+        }
+        for args in ["--yol", "chat --que hi", "--mod x chat", "--c", "--res id"] {
+            let error = parse(args).err().unwrap().to_string();
+            assert!(error.contains("in full"), "{args}: {error}");
+        }
+        for args in [
+            "chat --query hi --query-file notes.txt",
+            "sessions list --limit 5 --source cli",
+            "--tui --worktree --verbose",
+            "chat -q --",
+        ] {
+            assert!(parse(args).is_ok(), "{args}");
+        }
         for command in COMMANDS
             .split_ascii_whitespace()
             .filter(|name| !matches!(*name, "chat" | "sessions"))

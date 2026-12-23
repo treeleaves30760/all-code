@@ -629,13 +629,18 @@ alc 會將 `HERMES_HOME` 設為 alc 設定目錄下的 `hermes/data-<hash>/`，
 **引數。** alc 的 `-p`（`--provider`）和 `-t`（`--mux`）要放在 `hermes` 前面。
 放在後面時，`-t` 用來選擇工具集，`-p` 則代表 `--profile`。Hermes 的設定檔會
 切換到另一個家目錄和閘道，因此 alc 會拒絕這個選項。Hermes 會在解析其他引數
-之前先找這個旗標，所以在 `--` 之前，不論 `-p` 或 `--profile` 出現在哪裡，
-即使位於其他選項的值的位置，alc 都會拒絕。`alc hermes --provider lab`
+之前先找這個旗標，所以不論 `-p` 或 `--profile` 出現在引數的哪裡，
+即使位於其他選項的值的位置或 `--` 之後，alc 都會拒絕。`alc hermes --provider lab`
 仍會選用 alc 的 `lab` 設定檔。從第一個 Hermes 引數開始，例如
 `alc hermes chat --provider other`，alc 會拒絕 `--provider`、`--base-url` 和
 `--api-key`，以保留設定檔指定的連線。由於尚未驗證 `--ignore-user-config` 和
 `--safe-mode` 能否搭配管理設定使用，alc 也會拒絕這兩個選項。如需這些選項，或要使用 `chat`、`sessions`、
 `gateway stop` 和 `gateway status` 以外的子指令，請直接執行 `hermes`。
+
+Hermes 接受縮寫的長選項。實測 `--base` 會被當成 `--base-url`，並把設定檔的
+金鑰送到另一個位址，因此 alc 拒絕的選項，其所有縮寫形式不論出現在哪裡也一律拒絕。
+alc 需要判讀的選項，例如 `--model`、`--query` 和 `--yolo`，請寫出完整名稱，
+遇到縮寫時 alc 會停止。
 
 **其他登入資料與金鑰。** Hermes 預設會借用電腦上 Claude Code 和 Codex 的
 登入資料。未加下述設定時實測，互動畫面會從 macOS 鑰匙圈和檔案查找 Claude Code
