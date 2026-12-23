@@ -5,6 +5,15 @@ release commits.
 
 ## [Unreleased]
 
+## [3.13.0] - 2026-12-23
+
+Three more agents start from the profiles you already have: `alc crush`,
+`alc openhands` and `alc vibe`, fifteen in all. Each of them keeps settings
+of its own that can outrank what alc passes - a later config file, a saved
+configuration that is overridden one field at a time, an agent file in the
+project - and each entry below says what alc refuses or sets so the session
+stays on the profile you named, and what was not tested.
+
 ### Added
 
 - `alc crush` launches Charm's Crush on Chat Completions, Responses or
@@ -438,7 +447,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.12.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.13.0...HEAD
+[3.13.0]: https://github.com/treeleaves30760/all-code/compare/v3.12.0...v3.13.0
 [3.12.0]: https://github.com/treeleaves30760/all-code/compare/v3.11.0...v3.12.0
 [3.11.0]: https://github.com/treeleaves30760/all-code/compare/v3.10.1...v3.11.0
 [3.10.1]: https://github.com/treeleaves30760/all-code/compare/v3.10.0...v3.10.1
