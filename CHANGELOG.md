@@ -5,6 +5,16 @@ release commits.
 
 ## [Unreleased]
 
+## [3.15.0] - 2026-12-23
+
+`alc hermes` starts Nous Research's Hermes Agent from the profiles you
+already have, the seventeenth agent. Hermes keeps a background process for
+each home, and that process supplies the address and the key to every
+session. So alc gives each profile a private home and selects the provider
+through Hermes's own managed settings. This release also closes a gap in
+`alc aider`: an option alc refuses could be written in a shortened form
+that Aider accepts.
+
 ### Added
 
 - `alc hermes` launches Nous Research's Hermes Agent on a Chat Completions,
@@ -486,7 +496,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.14.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.15.0...HEAD
+[3.15.0]: https://github.com/treeleaves30760/all-code/compare/v3.14.0...v3.15.0
 [3.14.0]: https://github.com/treeleaves30760/all-code/compare/v3.13.0...v3.14.0
 [3.13.0]: https://github.com/treeleaves30760/all-code/compare/v3.12.0...v3.13.0
 [3.12.0]: https://github.com/treeleaves30760/all-code/compare/v3.11.0...v3.12.0
