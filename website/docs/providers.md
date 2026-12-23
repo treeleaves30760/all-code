@@ -2,7 +2,7 @@
 id: providers
 title: Provider compatibility
 sidebar_position: 5
-description: Which LLM providers work with each of the fifteen coding agents, the sixteen built-in provider-kind presets and their default URLs, key envs and models.
+description: Which LLM providers work with each of the sixteen coding agents, the sixteen built-in provider-kind presets and their default URLs, key envs and models.
 keywords:
   - anthropic messages api
   - openai responses api
@@ -13,7 +13,7 @@ keywords:
 
 # Provider compatibility
 
-The fifteen agents do not all speak the same model protocol, so alc checks the
+The sixteen agents do not all speak the same model protocol, so alc checks the
 pair before launch instead of sending a request that cannot work.
 
 | Agent | Accepts | Protocol |
@@ -32,6 +32,7 @@ pair before launch instead of sending a request that cannot work.
 | [Crush](./agents.md#crush) | Chat Completions, Responses or Anthropic Messages | `openai-chat`, `openai-responses`, `anthropic-messages`, `dual` |
 | [OpenHands CLI](./agents.md#openhands-cli) | Chat Completions, Responses or Anthropic Messages. OpenHands chooses between the two OpenAI APIs by model name. | `openai-chat`, `openai-responses`, `anthropic-messages`, `dual` |
 | [Mistral Vibe](./agents.md#mistral-vibe) | Chat Completions, Responses or Anthropic Messages | `openai-chat`, `openai-responses`, `anthropic-messages`, `dual` |
+| [Cline CLI](./agents.md#cline-cli) | Chat Completions, Responses or Anthropic Messages | `openai-chat`, `openai-responses`, `anthropic-messages`, `dual` |
 | Antigravity CLI | Its own Google login; the Codex login or any API through alc's bridge | `antigravity-native` |
 
 Whatever an agent accepts natively, it also runs on one `codex login` through
@@ -347,7 +348,7 @@ The refused request is a failed row under the launched profile.
 
 **Where it works.** alc applies `fallback` to sessions that use its bridge.
 This includes Claude Code, OpenCode, Pi, Kimi, Copilot, Goose, Qwen, Kilo,
-Aider, Crush, OpenHands CLI, Mistral Vibe and agy on a `codex` profile. It also includes
+Aider, Crush, OpenHands CLI, Mistral Vibe, Cline CLI and agy on a `codex` profile. It also includes
 Claude Code on a profile without an Anthropic endpoint, Codex CLI on a profile
 without a Responses API and agy on an API profile. Direct connections skip
 alc's `fallback` list. OpenHands can still use fallback models saved in

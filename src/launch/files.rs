@@ -51,6 +51,9 @@ pub(super) fn process_file_setup(spec: &LaunchSpec) -> Result<CleanupFiles> {
                 secret,
                 cleanup,
             } => {
+                if spec.agent == Agent::Cline {
+                    crate::agents::cline::prepare_dirs(path)?;
+                }
                 atomic_write(path, contents.as_bytes(), *secret)?;
                 if *cleanup {
                     guard.paths.push(path.clone());

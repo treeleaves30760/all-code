@@ -216,6 +216,7 @@ Agent 也可能直接連到供應商、登入服務和工具。alc 會保留 `SS
 | [Crush](./agents.md#crush) | alc 設定 `CRUSH_CLIENT_SERVER=false`，讓本機行程使用啟動時的環境。請確認這個行程的代理伺服器與 CA 設定。 |
 | [OpenHands CLI](./agents.md#openhands-cli) | 啟動時也會連到 GitHub。LiteLLM 從 `raw.githubusercontent.com` 下載價格表，OpenHands 用 `git clone` 取得公開的技能。實測阻擋這些連線後，程式會記錄錯誤並繼續啟動，LiteLLM 改用內附的價格表。 |
 | [Mistral Vibe](./agents.md#mistral-vibe) | 設有 `MISTRAL_API_KEY` 時，即使使用其他供應商，Vibe 仍會嘗試連到 Mistral 的服務與 `pypi.org`。限制存取前，請先查看[對外連線](./security.md)。設定 `VIBE_ENABLE_TELEMETRY=false` 即可關閉遙測。 |
+| [Cline CLI](./agents.md#cline-cli) | 規劃網路存取時，請留意 Cline 會連到 `data.cline.bot`，互動畫面還會連到 `api.cline.bot` 和 `models.dev`。實測設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止這些連線。 |
 | [Antigravity CLI（agy）](https://antigravity.google/docs/cli/reference/) | 請確認 CLI 能登入並直接連到 Google。編輯器的代理伺服器和 CA 設定是否適用於 CLI，尚未確認。 |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | agent 目錄中的 `httpProxy` 設定會替 Pi 管理的用戶端設定 `HTTP_PROXY` 和 `HTTPS_PROXY`。請依供應商確認 CA 信任與 loopback 行為。 |
 | [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) 代理伺服器變數優先於 `proxyUrl`。需另行確認沙箱的 CA 和目的地規則，沙箱代理伺服器仍可能過濾本機請求。 |
@@ -287,6 +288,10 @@ Mistral Vibe 會繼續使用 `~/.vibe` 或 `VIBE_HOME` 指定的目錄。alc 不
 `VIBE_HOME` 和 `VIBE_DEFAULT_AGENT`。若未指定 `--workdir` 但有設定 `VIBE_CWD`，
 alc 會用這個目錄檢查 Vibe 的專案 agent 檔案。
 
+Cline CLI 會將每個設定檔的歷史紀錄、session、設定和日誌存放在 alc 設定目錄下的
+`cline/data-<hash>/`。請將這些資料納入保留政策。alc 會傳入 `--data-dir`，
+不會更動 `CLINE_TRUST_WORKSPACE`。Cline 仍從使用者的 `~/.cline` 讀取信任的資料夾。
+
 ```sh
 alc --config-dir "$HOME/private/alc" config path
 ```
@@ -331,6 +336,7 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 | `ALC_QWEN_BIN`、`ALC_KIMI_BIN`、`ALC_AGY_BIN`、`ALC_KILO_BIN`、`ALC_AIDER_BIN`、`ALC_GEMINI_BIN`、`ALC_CRUSH_BIN` | 依序指定 `qwen`、`kimi`、`agy`、`kilo`、`aider`、`gemini` 和 `crush` 的執行檔。 |
 | `ALC_OPENHANDS_BIN` | 指定 `openhands` 的執行檔。 |
 | `ALC_VIBE_BIN` | 指定 `vibe` 的執行檔。 |
+| `ALC_CLINE_BIN` | 指定 `cline` 的執行檔。 |
 | `ALC_NO_TUI` | 只要有設定，doctor、usage 和 tps 就不開啟互動式報表。 |
 | `ALC_ASCII` | 只要有設定，doctor 就會採用 ASCII，終端機也不會繪製 QR Code。 |
 
@@ -360,6 +366,7 @@ alc 會從共享的 agent（包括 `--mux`）和通道程式的環境中移除�
 | `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL` | 啟動 OpenHands CLI 時，alc 會搭配 `--override-with-envs` 設定這三個變數。子行程會收到設定檔的金鑰或橋接的 session 金鑰（免驗證時使用 `alc`）、基底網址和含前綴的模型 ID。 |
 | `VIBE_PROVIDERS`、`VIBE_MODELS`、`VIBE_ACTIVE_MODEL`、`VIBE_UTILITY_MODELS` | alc 設定供應商和模型，選用 `alc` 別名，並讓標題、智慧核准和提示詞建議都使用目前的模型。 |
 | `ALC_VIBE_API_KEY` | Mistral Vibe 從這個變數讀取設定檔金鑰或 Codex 橋接的 session 金鑰。免驗證的設定檔使用 `alc`。 |
+| `OPENAI_API_KEY`、`ANTHROPIC_API_KEY` | 啟動 Cline CLI 時，alc 會依 API 選擇對應的變數，設為設定檔的金鑰，免驗證時則設為 `alc`。使用 Codex 時，`OPENAI_API_KEY` 存放橋接的 session 金鑰。執行 `alc cline history` 時，alc 還會把 `CLINE_DATA_DIR`、`CLINE_DB_DATA_DIR` 和 `CLINE_SESSION_DATA_DIR` 設為該設定檔的資料目錄。 |
 | `ALC_BRIDGE_API_KEY_<port>` | Pi 的 session 專屬金鑰。尾端是轉接器的埠號，對應 `models.json` 裡的 `alc-codex-<port>`。 |
 | `ALC_CLAUDE_BRIDGE_TOKEN` | Claude Code 使用需要轉譯的 API 設定檔時，由 `apiKeyHelper` 讀取的 session 專屬金鑰。 |
 

@@ -69,6 +69,7 @@ pub(crate) fn agent_binary_override_name(agent: Agent) -> &'static str {
         Agent::Crush => "ALC_CRUSH_BIN",
         Agent::Openhands => "ALC_OPENHANDS_BIN",
         Agent::Vibe => "ALC_VIBE_BIN",
+        Agent::Cline => "ALC_CLINE_BIN",
     }
 }
 

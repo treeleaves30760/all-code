@@ -2,8 +2,8 @@
 import {themes as prismThemes} from 'prism-react-renderer';
 
 const tagline =
-  'Run Claude Code and thirteen other coding agents on one Codex login. ' +
-  'Choose a provider for each of fifteen agents and control sessions from your browser.';
+  'Run Claude Code and fourteen other coding agents on one Codex login. ' +
+  'Choose a provider for each of sixteen agents and control sessions from your browser.';
 
 /** @type {import('@docusaurus/types').Config} */
 const config = {
@@ -76,7 +76,7 @@ const config = {
           name: 'keywords',
           content:
             'claude code, codex cli, chatgpt subscription, opencode, pi coding agent, ' +
-            'copilot cli, goose, qwen code, kimi code cli, antigravity cli, kilo cli, aider, gemini cli, crush, openhands cli, mistral vibe, llm provider, anthropic, ' +
+            'copilot cli, goose, qwen code, kimi code cli, antigravity cli, kilo cli, aider, gemini cli, crush, openhands cli, mistral vibe, cline cli, llm provider, anthropic, ' +
             'openai, openrouter, ollama, llama.cpp, vllm, usage, quota, remote control, coding agent, cli, rust',
         },
         {property: 'og:type', content: 'website'},
@@ -191,6 +191,7 @@ const config = {
               {label: 'Crush', href: 'https://github.com/charmbracelet/crush'},
               {label: 'OpenHands CLI', href: 'https://github.com/OpenHands/OpenHands-CLI'},
               {label: 'Mistral Vibe', href: 'https://github.com/mistralai/mistral-vibe'},
+              {label: 'Cline CLI', href: 'https://www.npmjs.com/package/cline'},
             ],
           },
         ],

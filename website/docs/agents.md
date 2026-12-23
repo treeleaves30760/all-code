@@ -3,7 +3,7 @@ id: agents
 title: Agents
 sidebar_label: Agents
 sidebar_position: 6
-description: What alc sets for each of the fifteen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
+description: What alc sets for each of the sixteen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
 keywords:
   - claude code
   - codex cli
@@ -20,6 +20,7 @@ keywords:
   - crush
   - openhands cli
   - mistral vibe
+  - cline cli
 ---
 
 # Agents
@@ -28,10 +29,10 @@ Each agent has its own idea of how a provider is configured, so alc translates
 one provider list into whatever the agent you are launching expects. This page
 is what it sets, agent by agent.
 
-One [`codex login`](./codex-to-claude.md) works with fourteen of the fifteen agents.
+One [`codex login`](./codex-to-claude.md) works with fifteen of the sixteen agents.
 [Gemini CLI](#gemini-cli) speaks only the Gemini API. Codex CLI uses the login directly.
 With `alc --codex <agent>`, Claude Code uses the [background
-bridge](./background-sessions.md) and the other twelve agents use a
+bridge](./background-sessions.md) and the other thirteen agents use a
 [per-session adapter](./security.md#per-session-adapter). The [Antigravity
 CLI](#antigravity-cli-agy) keeps its Google login for its own models
 alongside the [Codex models](#on-the-codex-login). Other agents can hand
@@ -531,6 +532,92 @@ Measured with Mistral Vibe 3.2.7 on macOS. Windows, Linux, project subagents
 with their own providers, vision models, managed and admin settings, and the
 contents of telemetry were not tested. The Codex bridge was not tested end to end.
 
+## Cline CLI
+
+`cline` — [Cline CLI on npm](https://www.npmjs.com/package/cline). Install it
+with `npm install -g cline`. The default profile is `openrouter`. A prompt runs a single task. `-i` or `--tui` opens
+the interactive screen.
+
+```sh
+alc cline -i --auto-approve false
+alc --openai cline -p -t 60 "Explain the test suite"
+alc --codex cline -i --auto-approve false
+alc cline history
+```
+
+Put alc's `-p` (`--provider`) and `-t` (`--mux`) before `cline`. After `cline`,
+`-p` means `--plan` and `-t` means `--timeout` in seconds.
+
+**Cline approves all actions by default.** The interactive screen opened with
+auto-approval enabled, and a command-line prompt defaults to yolo mode.
+Use `--auto-approve false` to opt out. For a prompt, `--act` and `--plan`
+also opt out. Set a timeout for one-shot runs. Cline can keep asking until
+the model calls its completion tool. A test server that answered only in
+plain text received about 2,500 requests in 90 seconds.
+
+**Why a separate directory.** The interactive screen can leave a shared
+daemon running. With only the provider file redirected, a daemon left by
+plain `cline -i` sent the alc profile's key and model to the user's saved
+address. In the reverse order, plain `cline -i` sent the user's own key and
+model to the profile's address. `CLINE_SESSION_BACKEND_MODE=local` did not
+prevent this. One-shot runs did not use the daemon.
+
+alc puts `--data-dir <dir>` first. With that flag the screen used the intended
+address even while the shared daemon was running, and started no second daemon.
+Each profile gets a private `cline/data-<hash>/` under alc's config directory.
+History, sessions, settings and MCP server configuration are separate from
+`~/.cline`. Use `alc cline history` or `alc cline h` with the same profile to
+list its runs. `cline history` ignored `--data-dir` in testing and listed the
+user's own sessions, so for that command alc also sets `CLINE_DATA_DIR`,
+`CLINE_DB_DATA_DIR` and `CLINE_SESSION_DATA_DIR` to the same directory. A
+session does not get these variables: with them set, Cline looked for folder
+trust in alc's directory and refused a folder the user had already trusted.
+MCP server operation was not tested.
+
+**What alc sets.** At each launch alc replaces only `settings/providers.json`
+in that directory. Each provider entry has a model, a base URL, a UTC
+`updatedAt` timestamp and `tokenSource` set to `manual`. The key stays in
+the child environment. The file has no `apiKey`. For a keyless profile alc
+sets the key variable to `alc` so Cline cannot reuse an inherited key.
+
+| Profile | `lastUsedProvider` | Request | Key variable |
+| --- | --- | --- | --- |
+| Chat Completions | `openai-compatible` | `POST <base>/chat/completions` | `OPENAI_API_KEY` |
+| Responses | `openai-native` | `POST <base>/responses` | `OPENAI_API_KEY` |
+| Anthropic Messages | `anthropic` | `POST <base>/v1/messages` | `ANTHROPIC_API_KEY` |
+| Codex login | `openai-native` | `POST <bridge>/v1/responses` | `OPENAI_API_KEY` with the session secret |
+
+The OpenAI entries use the OpenAI-compatible base, usually ending in `/v1`.
+Both read `OPENAI_API_KEY`, so alc pins both to the same address. In a test
+with only `openai-compatible` configured, switching to `openai-native` sent
+the request to `api.openai.com`. For Anthropic, Cline appends `/messages`,
+so alc adds `/v1` to the base if needed. `-m` or `--model` selects another
+model at the same address. Cline saves the change and alc resets it on the
+next launch.
+
+**What alc refuses.** Run `cline` directly for these options and commands.
+
+- `--data-dir` would move the provider file. `-P`/`--provider` and
+  `-k`/`--key` would override the profile. Cline also saves a key passed with `-k`.
+  alc's own `--provider` goes before `cline`.
+- `-z`/`--zen` needs the shared daemon and conflicts with `--data-dir`.
+- `--acp`, `--kanban`, `--update` and every subcommand except `history`/`h`
+  are outside the supported session and history commands. This includes
+  `auth`, `config`, `plugin`, `skill`, `connect`, `mcp`, `doctor`, `local`,
+  `hook`, `schedule` and `hub`.
+
+**Trust and other connections.** Cline still reads folder trust from your
+own `~/.cline/data/settings/trusted-workspaces.json`. alc leaves `~/.cline`
+alone and does not set `CLINE_TRUST_WORKSPACE`. An untrusted folder can
+[stop a one-shot run](./troubleshooting.md#cline-cli). Every measured run
+contacted `data.cline.bot`. The screen also contacted `api.cline.bot` and
+`models.dev`. `CLINE_TELEMETRY_DISABLED=1` did not stop these connections.
+
+Measured with Cline CLI 3.0.77 on macOS. Windows, Linux, resuming with `--id`,
+`--acp`, `--kanban`, `connect`, `schedule`, `local`, `hub`, MCP servers and
+changing the model or provider in the screen were not tested. The Codex
+bridge was not tested end to end.
+
 ## Antigravity CLI (agy)
 
 `agy` — Google's Antigravity CLI · runs on its own Google login, and on the
@@ -624,6 +711,7 @@ automatically. Native Codex CLI login traffic is not bridge traffic.
 | Crush | Unavailable for direct launches yet. Codex turns under `alc --codex crush` are observed by alc's bridge automatically. |
 | OpenHands CLI | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex openhands`. |
 | Mistral Vibe | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex vibe`. |
+| Cline CLI | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex cline`. |
 
 Native OAuth/login and explicit endpoint/helper/config/provider overrides
 outside these seams are not silently intercepted; explicit `--metrics` fails
@@ -662,3 +750,4 @@ Point any agent at a specific binary instead of resolving it from `PATH`:
 | Crush | `ALC_CRUSH_BIN` |
 | OpenHands CLI | `ALC_OPENHANDS_BIN` |
 | Mistral Vibe | `ALC_VIBE_BIN` |
+| Cline CLI | `ALC_CLINE_BIN` |

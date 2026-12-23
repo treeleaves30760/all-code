@@ -1759,6 +1759,7 @@ pub(crate) fn binary_for(agent: Agent) -> std::ffi::OsString {
         Agent::Crush => "ALC_CRUSH_BIN",
         Agent::Openhands => "ALC_OPENHANDS_BIN",
         Agent::Vibe => "ALC_VIBE_BIN",
+        Agent::Cline => "ALC_CLINE_BIN",
     };
     env::var_os(override_name).unwrap_or_else(|| agent.as_str().into())
 }

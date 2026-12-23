@@ -3,7 +3,7 @@ id: agents
 title: Agent
 sidebar_label: Agent
 sidebar_position: 6
-description: alc 為十五個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
+description: alc 為十六個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
 keywords:
   - claude code
   - codex cli
@@ -20,6 +20,7 @@ keywords:
   - crush
   - openhands cli
   - mistral vibe
+  - cline cli
   - 中文
 ---
 
@@ -29,10 +30,10 @@ keywords:
 provider 清單，翻譯成你正要啟動的那個 agent 聽得懂的樣子。這一頁就是它逐一
 設定了什麼。
 
-一次 [`codex login`](./codex-to-claude.md) 就能讓十五個 agent 裡的十四個共用同一個帳號；
+一次 [`codex login`](./codex-to-claude.md) 就能讓十六個 agent 裡的十五個共用同一個帳號；
 例外是 [Gemini CLI](#gemini-cli)，它只講 Gemini API。Codex CLI 直接使用這個登入。
 執行 `alc --codex <agent>` 時，Claude Code 走[背景橋接](./background-sessions.md)，
-其餘十二個 agent 使用[個別 session 的轉接器](./security.md#個別-session-的轉接器)。
+其餘十三個 agent 使用[個別 session 的轉接器](./security.md#個別-session-的轉接器)。
 [Antigravity CLI](#antigravity-cli-agy) 保留自己的 Google 登入，除了原有模型，
 也能選用 [Codex 模型](#在-codex-登入上)。其他 agent 可以透過 `alc mcp agy` 把工作交給 agy。
 
@@ -490,6 +491,83 @@ alc 不會掃描你自己的 `~/.vibe/agents`，也不會檢查你自己 `~/.vib
 子代理、視覺模型、本機受管理的設定與組織管理員的設定，也未檢查遙測內容。
 Codex 橋接尚未做端對端測試。
 
+## Cline CLI
+
+`cline` —— [npm 上的 Cline CLI](https://www.npmjs.com/package/cline)。
+使用 `npm install -g cline` 安裝，預設使用 `openrouter` 設定檔。直接輸入提示詞會執行單次任務，使用 `-i` 或 `--tui`
+則會開啟互動畫面。
+
+```sh
+alc cline -i --auto-approve false
+alc --openai cline -p -t 60 "說明這個專案的測試方式"
+alc --codex cline -i --auto-approve false
+alc cline history
+```
+
+alc 的 `-p`（`--provider`）和 `-t`（`--mux`）要放在 `cline` 前面。放在 `cline` 後面時，
+`-p` 是 `--plan`，`-t` 是 `--timeout`，單位為秒。
+
+**Cline 預設會自動核准所有動作。** 實測開啟互動畫面時已啟用自動核准，從命令列輸入
+提示詞時則預設使用 yolo 模式。可用 `--auto-approve false` 關閉自動核准。從命令列
+輸入提示詞時，也可用 `--act` 或 `--plan` 退出 yolo 模式。執行單次任務時建議設定
+逾時秒數。若模型一直沒有呼叫 Cline 的任務完成工具，Cline 可能持續發出請求。
+實測只回覆純文字的測試伺服器在 90 秒內收到約 2,500 次請求。
+
+**為什麼要用獨立的資料目錄。** 關閉互動畫面後，共用的背景程式可能繼續執行。
+實測只改供應商設定檔路徑時，如果先執行一般的 `cline -i`，留下的背景程式會把
+alc 設定檔的金鑰和模型送到使用者原本儲存的位址。順序相反時，一般的 `cline -i`
+會把使用者自己的金鑰和模型送到 alc 設定檔指定的位址。設定
+`CLINE_SESSION_BACKEND_MODE=local` 也無法避免。單次任務沒有使用這個背景程式。
+
+alc 會把 `--data-dir <目錄>` 放在所有引數之前。實測加上這個旗標後，即使共用的背景程式
+仍在執行，互動畫面的請求也會送到指定的位址，且不會再啟動另一個背景程式。
+每個設定檔在 alc 設定目錄下都有專用的 `cline/data-<hash>/`。歷史紀錄、session、
+設定與 MCP 伺服器設定都和 `~/.cline` 分開。用相同的設定檔執行 `alc cline history`
+或 `alc cline h` 就能查看執行紀錄。實測中 `cline history` 不理會 `--data-dir`，
+列出的是使用者自己的 session，所以 alc 只在這個指令額外把 `CLINE_DATA_DIR`、
+`CLINE_DB_DATA_DIR` 和 `CLINE_SESSION_DATA_DIR` 設為同一個目錄。一般的 session
+不會設定這三個變數：實測設定後，Cline 會改到 alc 的目錄找資料夾信任紀錄，
+連使用者已經信任的資料夾也拒絕。未實測 MCP 伺服器的運作。
+
+**alc 設定的項目。** 每次啟動時，alc 只會重寫該目錄下的 `settings/providers.json`。
+每筆供應商設定都包含模型、基底網址、UTC 時間戳記 `updatedAt`，以及設為 `manual`
+的 `tokenSource`。金鑰只放在子行程的環境變數中，檔案裡沒有 `apiKey`。
+若設定檔不需驗證，alc 會把金鑰變數設為 `alc`，避免 Cline 使用原本環境中的金鑰。
+
+| 設定檔 | `lastUsedProvider` | 請求 | 金鑰變數 |
+| --- | --- | --- | --- |
+| Chat Completions | `openai-compatible` | `POST <base>/chat/completions` | `OPENAI_API_KEY` |
+| Responses | `openai-native` | `POST <base>/responses` | `OPENAI_API_KEY` |
+| Anthropic Messages | `anthropic` | `POST <base>/v1/messages` | `ANTHROPIC_API_KEY` |
+| Codex 登入 | `openai-native` | `POST <bridge>/v1/responses` | `OPENAI_API_KEY`，值為橋接的 session 金鑰 |
+
+兩筆 OpenAI 設定都使用相容於 OpenAI 的基底網址，通常以 `/v1` 結尾。由於兩者都讀取
+`OPENAI_API_KEY`，alc 會將兩筆設定都指向同一個位址。實測只設定 `openai-compatible`
+時，切換到 `openai-native` 會把請求送到 `api.openai.com`。使用 Anthropic 時，
+Cline 只會附加 `/messages`，因此基底網址若沒有以 `/v1` 結尾，alc 會補上這一段。
+用 `-m` 或 `--model` 可以在同一個位址選用其他模型。Cline 會儲存這次變更，
+alc 下次啟動時會還原成設定檔指定的模型。
+
+**alc 會拒絕的選項和子指令。** 如需使用下列功能，請直接執行 `cline`。
+
+- `--data-dir` 會改變供應商設定檔的位置。`-P`／`--provider` 和 `-k`／`--key`
+  會覆寫設定檔指定的供應商或金鑰。Cline 還會儲存透過 `-k` 傳入的金鑰。
+  alc 自己的 `--provider` 請放在 `cline` 前面。
+- `-z`／`--zen` 需要共用的背景程式，無法和 `--data-dir` 一起使用。
+- `--acp`、`--kanban`、`--update` 及 `history`／`h` 以外的子指令，都不在 alc
+  支援的互動、單次任務和歷史紀錄功能範圍內。這些子指令包括 `auth`、`config`、
+  `plugin`、`skill`、`connect`、`mcp`、`doctor`、`local`、`hook`、`schedule` 和 `hub`。
+
+**資料夾信任與其他連線。** Cline 仍會從你自己的 `~/.cline/data/settings/trusted-workspaces.json`
+讀取資料夾信任設定。alc 不會更動 `~/.cline`，也不會設定 `CLINE_TRUST_WORKSPACE`。
+尚未信任的資料夾可能讓[單次任務無法執行](./troubleshooting.md#cline-cli)。
+實測每次執行都會連到 `data.cline.bot`，互動畫面還會連到 `api.cline.bot` 和
+`models.dev`。設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止這些連線。
+
+實測環境為 macOS 和 Cline CLI 3.0.77。未測試 Windows、Linux、用 `--id` 接續
+session、`--acp`、`--kanban`、`connect`、`schedule`、`local`、`hub`、MCP 伺服器，
+以及在互動畫面中切換模型或供應商。Codex 橋接尚未做端對端測試。
+
 ## Antigravity CLI (agy)
 
 `agy` —— Google 的 Antigravity CLI · 跑在它自己的 Google 登入上；它也能透過
@@ -575,6 +653,7 @@ helper 憑證，不是原始服務商金鑰。不加旗標的一般直接啟動�
 | Crush | 目前尚未支援直連觀測。`alc --codex crush` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
 | OpenHands CLI | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex openhands` 的 Codex 請求會由橋接自動觀測。 |
 | Mistral Vibe | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex vibe` 的 Codex 請求會由橋接自動觀測。 |
+| Cline CLI | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex cline` 的 Codex 請求會由橋接自動觀測。 |
 
 原生 OAuth／登入，以及超出這些設定位置的明確端點／helper／config／provider
 覆寫，不會被偷偷攔截；明確要求 `--metrics` 卻不安全或不支援時，會說明原因並
@@ -610,3 +689,4 @@ session，不需要停止再重啟那些 session。
 | Crush | `ALC_CRUSH_BIN` |
 | OpenHands CLI | `ALC_OPENHANDS_BIN` |
 | Mistral Vibe | `ALC_VIBE_BIN` |
+| Cline CLI | `ALC_CLINE_BIN` |

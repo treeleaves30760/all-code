@@ -87,12 +87,33 @@ session 金鑰或金鑰錯誤，[本機轉接器](./security.md#個別-session-�
 | Crush | 在同一目錄下用相同的 `-c` 和 `-D` 旗標執行 `alc --dry-run crush`。檢查訊息指出的檔案是否指定了模型或設定了 `providers.alc`。移除衝突的設定，或直接執行 Crush。詳見 [Crush](./agents.md#crush)。 |
 | [OpenHands CLI](./agents.md#openhands-cli) | 執行 `alc --dry-run openhands`，保留 `--override-with-envs` 和三個 `LLM_` 環境變數。請檢查已儲存的額外標頭和備援模型，備援模型仍會使用自己的憑證。 |
 | [Mistral Vibe](./agents.md#mistral-vibe) | 用相同的 `--workdir` 和 `--add-dir` 選項執行 `alc --dry-run vibe`。確認 `VIBE_ACTIVE_MODEL=alc`，並查看 `VIBE_PROVIDERS` 裡的 API 格式。`--model` 指定的別名或個人 agent 可能選用不同的供應商。 |
+| [Cline CLI](./agents.md#cline-cli) | 執行 `alc --dry-run cline`，查看 `--data-dir` 和 `settings/providers.json` 的路徑。用相同的設定檔執行 `alc cline history` 就能查看執行紀錄。 |
 | Pi | 拿掉自行指定的 `--provider`，讓 alc 選用這個 session 的 `alc-codex-<port>`。`models.json` 裡的項目必須引用相同埠號的 `$ALC_BRIDGE_API_KEY_<port>`。 |
 | Copilot CLI | 檢查啟動腳本是否覆寫了 `COPILOT_PROVIDER_API_KEY`。alc 已移除繼承的 `COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。 |
 | Goose | 保留 alc 設定的 `OPENAI_API_KEY`。檢查 alc 清除 `OPENAI_CUSTOM_HEADERS` 後，啟動腳本是否又加了驗證標頭。 |
 | Qwen Code | 拿掉自行指定的 `--auth-type`，讓 alc 選用 `openai` 並傳入該 session 的 `OPENAI_API_KEY`。 |
 | Kimi Code CLI | 拿掉 `-m`／`--model`（這會改選 `~/.kimi-code/config.toml` 裡的別名並繞過 alc profile），並確認安裝的是 Kimi Code CLI（`@moonshot-ai/kimi-code`），而非已封存的 `kimi-cli`。 |
 | Antigravity CLI（`agy`） | 保留 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。分享 agy 的日誌前，請先遮蔽這段路徑。 |
+
+## Cline CLI
+
+**資料夾尚未受信任。** 即使 alc 指定了資料目錄，Cline 仍會讀取
+`~/.cline/data/settings/trusted-workspaces.json`。若信任這個專案，請先在終端機
+切換到該目錄，直接執行 `cline`，確認信任提示後再重試單次任務。
+alc 不會設定 `CLINE_TRUST_WORKSPACE=1`。
+
+**alc 拒絕旗標。** 請把 alc 的 `-p <設定檔>` 或 `--provider <設定檔>` 放在
+`cline` 前面。放在後面時，`-p` 代表規劃模式，`-t` 設定逾時秒數。
+`-P`／`--provider` 和 `-k`／`--key` 會覆寫設定檔的連線資訊。重複指定
+`--data-dir` 會改變設定檔位置。若需要這些選項或[其他不支援的指令](./agents.md#cline-cli)，
+請直接執行 `cline`。
+
+**Anthropic 回報路徑錯誤。** Cline 只會附加 `/messages`。請確認產生的 `anthropic`
+設定中，`baseUrl` 結尾有且只有一個 `/v1`。若缺少這一段，alc 會自動補上。
+請修改 alc 設定檔，因為下次啟動時 alc 會重寫這個檔案。
+
+**任務持續發出請求。** 模型可能只回覆純文字，沒有呼叫 Cline 的任務完成工具。
+可用 `-t 60` 或 `--timeout 60` 將執行時間限制在 60 秒內。
 
 ## Mistral Vibe
 
@@ -500,9 +521,9 @@ session 金鑰。agy 自己的日誌可能會記下網址路徑中的金鑰，�
 
 ## `alc doctor` 檢查哪些項目
 
-`alc doctor` 會回報環境與憑證路徑、全部十五個 agent 的執行檔（包括 Codex 的版本；
+`alc doctor` 會回報環境與憑證路徑、全部十六個 agent 的執行檔（包括 Codex 的版本；
 比 [alc 支援的最舊版本](#alc-supports-codex-01773-or-newer)還舊時會提出警告）、每個 provider
-profile 對照全部十五個 agent 的結果、解析後的各 agent 預設值、殘留在
+profile 對照全部十六個 agent 的結果、解析後的各 agent 預設值、殘留在
 `~/.claude/settings.json` 裡被釘住的 GPT 模型、Codex 橋接的模型、推理強度、
 context window 選擇與 `codex login` 狀態，以及 Antigravity CLI：agy 執行檔、
 profile、模型清單來源、一行說明其他 agent 透過 `alc mcp agy` 把任務交給 agy，

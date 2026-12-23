@@ -44,6 +44,7 @@ description: alc 將金鑰和用量紀錄存在哪裡，誰能連到橋接程式
 | `hub.log` 和 `hub.log.1` | session 啟動失敗的原因、pairmux 訊息與 `--mux` 各步驟的耗時。檔案達 512 KiB 後，下次寫入時輪替。 | 位於受限的 run 目錄內，採用一般檔案的預設權限 |
 | 各世代 run 目錄或舊版設定目錄下的 `claude/settings-*.json` | 保留給背景 session 重新啟動時使用。session 金鑰只放在 agent 的環境變數裡，但合併的 `--settings` 可能含有其他機密資料。 | `0600` |
 | `crush/data-<hash>/crush.json` | 設定檔名稱、端點、模型與 `$ALC_CRUSH_API_KEY` 這串文字。alc 每次啟動都會重寫此檔。Crush 會在同一目錄保留該設定檔專用的 `projects.json`。 | alc 寫入的檔案為 `0600` |
+| `cline/data-<hash>/settings/providers.json` | alc 每次啟動都會重寫供應商 ID、模型、基底網址、時間戳記、權杖來源與上次選用的供應商。alc 寫入的檔案不含金鑰。Cline 會在該設定檔的資料目錄下保留 session、日誌與資料庫。 | 資料目錄和設定目錄為 `0700`，alc 寫入的檔案為 `0600` |
 
 Windows 檔案會繼承目錄的存取權限。請檢查整個目錄的存取控制清單（ACL），
 也要確認漫遊設定檔與備份政策。Windows 上的控制通道使用獨立的 `127.0.0.1` TCP
@@ -70,6 +71,7 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 | [Crush](./agents.md#crush) | 子行程從 `ALC_CRUSH_API_KEY` 取得 API 金鑰或 session 金鑰。alc 會檢查後載入的檔案是否覆寫模型或 provider。Crush 執行的 Bash 腳本能讀取環境變數，也能動態產生文字掃描看不到的設定。請只使用可信任的專案與外掛。 |
 | [OpenHands CLI](./agents.md#openhands-cli) | 子行程會收到 `--override-with-envs`、`LLM_MODEL`、`LLM_BASE_URL` 和 `LLM_API_KEY`。金鑰是設定檔的金鑰、橋接的 session 金鑰或佔位值 `alc`。alc 不會寫入任何 OpenHands 檔案。對話狀態會記錄模型和網址，並遮蔽金鑰。先前儲存的標頭仍會生效。依 SDK 原始碼，備援模型會從它自己儲存的設定載入，使用該設定的金鑰和位址（未經實測）。 |
 | [Mistral Vibe](./agents.md#mistral-vibe) | 子行程會收到 `VIBE_PROVIDERS`、`VIBE_MODELS`、`VIBE_ACTIVE_MODEL` 和 `VIBE_UTILITY_MODELS`。第五個變數 `ALC_VIBE_API_KEY` 帶有設定檔金鑰、橋接的 session 金鑰或佔位值 `alc`。JSON 裡只記錄金鑰的變數名稱。alc 不會寫入任何 Vibe 檔案。受信任專案的 agent 可能把金鑰送到別的位址，因此 alc 在授予信任前就會檢查專案的 agent 檔案。個人 agent、受管設定與組織政策仍能覆寫連線設定。 |
+| [Cline CLI](./agents.md#cline-cli) | `--data-dir` 讓 session 與 Cline 的共用背景程式隔離。子行程從 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY` 取得金鑰，免驗證時使用 `alc`。兩筆 OpenAI 設定都讀取同一個變數，因此 alc 會讓兩者指向同一個位址。使用 Codex 時，`OPENAI_API_KEY` 存放橋接的 session 金鑰。Cline 仍會從 `~/.cline` 讀取資料夾信任設定。 |
 
 ### 對外連線
 
@@ -101,6 +103,7 @@ Ollama、vLLM 和自訂設定檔沒有預設的金鑰環境變數。檢查探測
 | 下載 | 從 `api.github.com` 查詢發行資訊，經 `github.com` 與重新導向的下載位址取得發行檔案。安裝腳本和 LiteLLM 價目表來自 `raw.githubusercontent.com`，遠端網頁套件來自 `codeload.github.com`。 |
 | OpenHands CLI 啟動時 | LiteLLM 會向 `raw.githubusercontent.com` 下載價格表。OpenHands 會從 GitHub 複製公開的技能儲存庫。這兩項連線都與模型請求分開。 |
 | Mistral Vibe | 設有 `MISTRAL_API_KEY` 時，Vibe 也會嘗試連到 `api.mistral.ai`、`chat.mistral.ai`、`console.mistral.ai`、`experiments.mistral.services`，並向 `pypi.org` 檢查更新。預設會啟用遙測，未測試傳送的內容。 |
+| Cline CLI | 實測每次執行都會連到 `data.cline.bot`，互動畫面也會連到 `api.cline.bot` 和 `models.dev`。設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止這些連線。 |
 
 查詢額度會把各自的憑證送到供應商固定的端點。一次可能查詢多個已啟用的設定檔，
 在網頁開啟「用量」分頁時也一樣。`alc usage --offline` 會略過線上查詢。
@@ -166,7 +169,7 @@ alc 綁定 `127.0.0.1:0`，由作業系統分配連接埠，並為每個 session
 | 使用轉接器的 agent | 如何傳送 session 金鑰 |
 | --- | --- |
 | Claude Code 使用需要轉譯的 API 設定檔 | `apiKeyHelper` 提供憑證，由 `Authorization: Bearer …` 或 `x-api-key` 傳送。使用 Codex 帳號時則走前述的背景橋接程式。 |
-| Codex CLI 使用需要轉譯的設定檔，或 OpenCode、Kilo、Pi、Kimi、Copilot、Goose、Qwen Code、Aider、Crush、OpenHands CLI、Mistral Vibe 使用 Codex 帳號 | 相容於 OpenAI 的用戶端透過 `Authorization: Bearer …` 傳送。 |
+| Codex CLI 使用需要轉譯的設定檔，或 OpenCode、Kilo、Pi、Kimi、Copilot、Goose、Qwen Code、Aider、Crush、OpenHands CLI、Mistral Vibe、Cline CLI 使用 Codex 帳號 | 相容於 OpenAI 的用戶端透過 `Authorization: Bearer …` 傳送。 |
 | Antigravity CLI（`agy`） | 金鑰放在 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。alc 轉送到 Google 前會移除這段路徑和 `Referer`，保留 agy 的 Google 存取權杖。 |
 
 除了 agy，轉接器都接受透過 `Authorization: Bearer …`、`x-api-key` 或

@@ -2,6 +2,7 @@ pub mod agy;
 pub mod aider;
 pub mod claude;
 pub mod claude_settings;
+pub mod cline;
 pub mod codex;
 pub mod copilot;
 pub mod crush;
@@ -17,11 +18,26 @@ pub mod qwen;
 pub mod vibe;
 
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use sha2::{Digest, Sha256};
 
 use crate::config::{Agent, Provider, Store};
 use crate::launch::{BridgePlan, LaunchOverrides, LaunchSpec};
+
+/// Keep state separate even for profiles with the same endpoint. The
+/// absolute path survives a change of working directory in the hub.
+fn profile_data_dir(config_dir: &Path, agent: Agent, profile: &str) -> Result<PathBuf> {
+    let hash: String = Sha256::digest(profile.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(std::path::absolute(config_dir)?
+        .join(agent.as_str())
+        .join(format!("data-{hash}")))
+}
 
 pub fn build(
     agent: Agent,
@@ -34,6 +50,7 @@ pub fn build(
 ) -> Result<()> {
     match agent {
         Agent::Claude => claude::build(spec, store, profile_name, provider, passthrough, overrides),
+        Agent::Cline => cline::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Codex => codex::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Crush => crush::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Copilot => {
@@ -66,6 +83,7 @@ pub fn apply_bridge(
 ) -> Result<()> {
     match spec.agent {
         Agent::Claude => claude::apply_bridge(spec, base_url, token, plan),
+        Agent::Cline => cline::apply_bridge(spec, base_url, token, plan),
         Agent::Codex => codex::apply_bridge(spec, base_url, token, plan),
         Agent::Copilot => copilot::apply_bridge(spec, base_url, token, plan),
         Agent::Crush => crush::apply_bridge(spec, base_url, token, plan),

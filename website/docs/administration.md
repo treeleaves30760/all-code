@@ -238,6 +238,7 @@ For example, to give Claude Code the same PEM file, set
 | [Crush](./agents.md#crush) | alc sets `CRUSH_CLIENT_SERVER=false` so the local process gets the launch environment. Check proxy and CA settings for that process. |
 | [OpenHands CLI](./agents.md#openhands-cli) | Startup also contacts GitHub. LiteLLM fetches prices from `raw.githubusercontent.com` and OpenHands runs `git clone` for public skills. When these requests were blocked, startup continued with log messages and bundled prices. |
 | [Mistral Vibe](./agents.md#mistral-vibe) | With `MISTRAL_API_KEY` present, Vibe tried to reach Mistral services and `pypi.org` even on another provider. See [outbound connections](./security.md) before restricting access. Set `VIBE_ENABLE_TELEMETRY=false` to disable telemetry. |
+| [Cline CLI](./agents.md#cline-cli) | Allow for connections to `data.cline.bot` and, in the interactive screen, `api.cline.bot` and `models.dev`. In testing, `CLINE_TELEMETRY_DISABLED=1` did not stop them. |
 | [Antigravity CLI (agy)](https://antigravity.google/docs/cli/reference/) | Check the CLI's login and direct Google access. The editor's proxy and CA settings aren't a verified CLI configuration. |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | The agent-directory `httpProxy` setting supplies `HTTP_PROXY` and `HTTPS_PROXY` for Pi-managed clients. Check CA trust and loopback handling for the selected provider. |
 | [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) proxy variables override `proxyUrl`. Check sandbox CA and destination rules separately. A sandbox proxy can still filter local requests. |
@@ -319,6 +320,11 @@ Mistral Vibe keeps its own `~/.vibe` or `VIBE_HOME` directory. alc leaves
 `VIBE_HOME` and `VIBE_DEFAULT_AGENT` unchanged. Without `--workdir`, alc uses
 `VIBE_CWD` if set when checking Vibe's project agent files.
 
+Cline CLI keeps per-profile history, sessions, settings and logs under
+`cline/data-<hash>/` in the alc config directory. Include these in your
+retention policy. alc passes `--data-dir` and leaves `CLINE_TRUST_WORKSPACE`
+alone. Cline still reads trusted folders from the user's `~/.cline`.
+
 ```sh
 alc --config-dir "$HOME/private/alc" config path
 ```
@@ -367,6 +373,7 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 | `ALC_QWEN_BIN`, `ALC_KIMI_BIN`, `ALC_AGY_BIN`, `ALC_KILO_BIN`, `ALC_AIDER_BIN`, `ALC_GEMINI_BIN`, `ALC_CRUSH_BIN` | Override `qwen`, `kimi`, `agy`, `kilo`, `aider`, `gemini` and `crush`. |
 | `ALC_OPENHANDS_BIN` | Override the `openhands` executable. |
 | `ALC_VIBE_BIN` | Override the `vibe` executable. |
+| `ALC_CLINE_BIN` | Override the `cline` executable. |
 | `ALC_NO_TUI` | If present, disables interactive doctor, usage and tps reports. |
 | `ALC_ASCII` | If present, selects ASCII for doctor and suppresses terminal QR drawing. |
 
@@ -400,6 +407,7 @@ bridge credentials unchanged.
 | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | alc sets all three with `--override-with-envs` for OpenHands CLI. The child receives the profile key or bridge secret (`alc` for a keyless profile), base URL and prefixed model ID. |
 | `VIBE_PROVIDERS`, `VIBE_MODELS`, `VIBE_ACTIVE_MODEL`, `VIBE_UTILITY_MODELS` | alc defines the provider and model, selects the `alc` alias and routes title, smart approval and prompt suggestion requests to the active model. |
 | `ALC_VIBE_API_KEY` | Mistral Vibe reads the profile key or Codex bridge secret from this variable. For a keyless profile the value is `alc`. |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | For Cline CLI, alc sets the variable for the selected API to the profile key or `alc` for a keyless profile. On Codex, `OPENAI_API_KEY` holds the bridge session secret. For `alc cline history` alc also sets `CLINE_DATA_DIR`, `CLINE_DB_DATA_DIR` and `CLINE_SESSION_DATA_DIR` to the profile's data directory. |
 | `ALC_BRIDGE_API_KEY_<port>` | Pi's per-session secret. The suffix is the adapter's port, matching `alc-codex-<port>` in `models.json`. |
 | `ALC_CLAUDE_BRIDGE_TOKEN` | Per-session secret read by Claude Code's `apiKeyHelper` for translated API profiles. |
 

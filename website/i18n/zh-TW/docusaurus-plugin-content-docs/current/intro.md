@@ -4,7 +4,7 @@ slug: /
 title: all-code (alc)
 sidebar_label: 總覽
 sidebar_position: 1
-description: 用同一次 Codex 登入執行 Claude Code 和另外十三個 coding agent。為十五個 agent 各自選擇 provider，從瀏覽器操作 session 並追蹤用量。
+description: 用同一次 Codex 登入執行 Claude Code 和另外十四個 coding agent。為十六個 agent 各自選擇 provider，從瀏覽器操作 session 並追蹤用量。
 keywords:
   - claude code
   - codex cli
@@ -22,6 +22,7 @@ keywords:
   - crush
   - openhands cli
   - mistral vibe
+  - cline cli
   - llm provider
   - coding agent
   - 中文
@@ -37,7 +38,7 @@ pagination_prev: null
 
 <h1 className="alc-hero__title">用你的 <em>ChatGPT 方案</em>跑 Claude Code。</h1>
 
-<p className="alc-hero__lead">一次 <code>codex login</code> 就能讓 Claude Code 和包括 Crush、OpenHands CLI 和 Mistral Vibe 在內的另外十三個 coding agent 共用訂閱。你可以為十五個 agent 各自選擇 provider，並從瀏覽器操作 session。</p>
+<p className="alc-hero__lead">一次 <code>codex login</code> 就能讓 Claude Code 和包括 Crush、OpenHands CLI、Mistral Vibe 和 Cline CLI 在內的另外十四個 coding agent 共用訂閱。你可以為十六個 agent 各自選擇 provider，並從瀏覽器操作 session。</p>
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/treeleaves30760/all-code/main/install.sh | sh
@@ -122,6 +123,7 @@ MiniMax、Groq、xAI、Google，或你自己的端點。加一個旗標就能只
 [Crush](./agents.md#crush)
 [OpenHands CLI](./agents.md#openhands-cli)
 [Mistral Vibe](./agents.md#mistral-vibe)
+[Cline CLI](./agents.md#cline-cli)
 
 </div>
 
