@@ -5,6 +5,12 @@ release commits.
 
 ## [Unreleased]
 
+## [3.17.0] - 2026-12-24
+
+Junie CLI joins the agents alc can launch, which makes nineteen. It runs
+on a profile with its own address without a JetBrains sign-in. Measured
+with Junie 26.12.2 on macOS; Windows and Linux were not tested.
+
 ### Added
 
 - `alc junie` launches JetBrains' Junie CLI on a Chat Completions, Responses
@@ -573,7 +579,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.16.3...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.17.0...HEAD
+[3.17.0]: https://github.com/treeleaves30760/all-code/compare/v3.16.3...v3.17.0
 [3.16.3]: https://github.com/treeleaves30760/all-code/compare/v3.16.2...v3.16.3
 [3.16.2]: https://github.com/treeleaves30760/all-code/compare/v3.16.1...v3.16.2
 [3.16.1]: https://github.com/treeleaves30760/all-code/compare/v3.16.0...v3.16.1
