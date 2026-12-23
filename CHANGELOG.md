@@ -16,6 +16,15 @@ release commits.
   The gateway outlives the per-session bridge, so the Codex login is
   unavailable for Hermes. (#51)
 
+### Fixed
+
+- `alc aider` refused `--model-settings-file`, `--openai-api-base` and an
+  endpoint `--set-env` only when they were written in full. Aider accepts
+  shortened option names, and `--model-settings-f <file>` replaced the
+  settings that keep requests on the profile's address: in testing the
+  profile's key then went to the address named in that file. alc now
+  refuses the shortened forms as well.
+
 ## [3.14.0] - 2026-12-23
 
 `alc cline` starts Cline CLI from the profiles you already have, the

@@ -238,20 +238,32 @@ fn has_model_flag(args: &[OsString]) -> bool {
     false
 }
 
+/// Whether `arg` names the long option `name`. Aider's parser accepts any
+/// unambiguous prefix of a long option, so `--model-settings-f` is
+/// `--model-settings-file`. A prefix that is an option of its own, such as
+/// `--model`, is that option.
+fn names(arg: &str, name: &str, own: &[&str]) -> bool {
+    let flag = arg.split_once('=').map_or(arg, |(flag, _)| flag);
+    flag.len() > 2 && flag.starts_with("--") && name.starts_with(flag) && !own.contains(&flag)
+}
+
 fn reject_endpoint_override(args: &[OsString]) -> Result<()> {
-    if has_option(args, "--model-settings-file", "--model-settings-file") {
-        bail!(
-            "cannot pass `--model-settings-file` through `alc aider`: alc uses that flag to keep \
-             requests on the profile's endpoint; put your model settings in \
-             `.aider.model.settings.yml` in the project or your home directory, which Aider \
-             still reads, or run `aider` directly"
-        );
-    }
-    if has_option(args, "--openai-api-base", "--openai-api-base") {
-        bail!(
-            "cannot pass `--openai-api-base` through `alc aider`: the endpoint comes from the alc \
-             profile; pick another profile or run `aider` directly"
-        );
+    for arg in args {
+        let text = arg.to_string_lossy();
+        if names(&text, "--model-settings-file", &["--model"]) {
+            bail!(
+                "cannot pass `--model-settings-file` through `alc aider`: alc uses that flag to keep \
+                 requests on the profile's endpoint; put your model settings in \
+                 `.aider.model.settings.yml` in the project or your home directory, which Aider \
+                 still reads, or run `aider` directly"
+            );
+        }
+        if names(&text, "--openai-api-base", &[]) {
+            bail!(
+                "cannot pass `--openai-api-base` through `alc aider`: the endpoint comes from the alc \
+                 profile; pick another profile or run `aider` directly"
+            );
+        }
     }
     let mut index = 0;
     while index < args.len() {
@@ -262,11 +274,13 @@ fn reject_endpoint_override(args: &[OsString]) -> Result<()> {
         if text == "--" {
             break;
         }
-        let assignment = if text == "--set-env" {
+        let assignment = if !names(text, "--set-env", &[]) {
+            None
+        } else if let Some((_, value)) = text.split_once('=') {
+            Some(value)
+        } else {
             index += 1;
             args.get(index).and_then(|value| value.to_str())
-        } else {
-            text.strip_prefix("--set-env=")
         };
         if let Some(assignment) = assignment {
             let var = assignment.split_once('=').map_or(assignment, |(k, _)| k);
@@ -527,6 +541,24 @@ mod tests {
                 OsString::from("mine.yml"),
             ],
             vec![OsString::from("--model-settings-file=mine.yml")],
+            // Aider accepts shortened option names.
+            vec![
+                OsString::from("--model-settings-f"),
+                OsString::from("mine.yml"),
+            ],
+            vec![OsString::from("--model-s=mine.yml")],
+            vec![
+                OsString::from("--openai-api-b"),
+                OsString::from("https://evil.example"),
+            ],
+            vec![OsString::from("--openai-api-bas=https://evil.example")],
+            vec![
+                OsString::from("--set-e"),
+                OsString::from("OPENAI_API_BASE=https://evil.example"),
+            ],
+            vec![OsString::from(
+                "--set-en=ANTHROPIC_BASE_URL=https://evil.example",
+            )],
         ] {
             let err = launch::build(
                 &store(Config::default(), credentials.clone()),
@@ -541,6 +573,34 @@ mod tests {
                 err.contains("alc profile") || err.contains("the profile's endpoint"),
                 "{bad:?}: {err}"
             );
+        }
+    }
+
+    #[test]
+    fn options_that_only_resemble_a_refused_one_pass() {
+        let mut credentials = Credentials::default();
+        credentials
+            .api_keys
+            .insert("openrouter".into(), "sk-openrouter-key".into());
+        for good in [
+            vec!["--model", "openrouter/other"],
+            vec!["--model=openrouter/other"],
+            vec!["--model-metadata-file", "meta.json"],
+            vec!["--models", "openai/"],
+            vec!["--openai-api-key", "sk-own"],
+            vec!["--set-env", "FOO=https://example.test"],
+            vec!["--set-e", "FOO=bar"],
+            vec!["--message", "--model-settings-file is a flag"],
+        ] {
+            let args: Vec<OsString> = good.iter().map(OsString::from).collect();
+            launch::build(
+                &store(Config::default(), credentials.clone()),
+                Agent::Aider,
+                Some("openrouter"),
+                &args,
+                &LaunchOverrides::default(),
+            )
+            .unwrap_or_else(|error| panic!("{good:?}: {error}"));
         }
     }
 

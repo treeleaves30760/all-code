@@ -283,6 +283,8 @@ What that costs:
   the one in alc's file.
 - alc refuses `--openai-api-base`, and a `--set-env` that names one of the four
   variables, after `alc aider`: the endpoint comes from the profile.
+- Aider accepts shortened option names, so alc refuses the shortened forms of
+  these three options too, such as `--model-settings-f`.
 
 A project `.env` can still replace the key. Then the project's key goes to the
 profile's endpoint. Aider trusts the directory it runs in, as it does without
