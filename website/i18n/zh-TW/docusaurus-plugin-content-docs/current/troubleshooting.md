@@ -97,6 +97,47 @@ session 金鑰或金鑰錯誤，[本機轉接器](./security.md#個別-session-�
 | Kimi Code CLI | 拿掉 `-m`／`--model`（這會改選 `~/.kimi-code/config.toml` 裡的別名並繞過 alc profile），並確認安裝的是 Kimi Code CLI（`@moonshot-ai/kimi-code`），而非已封存的 `kimi-cli`。 |
 | Antigravity CLI（`agy`） | 保留 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。分享 agy 的日誌前，請先遮蔽這段路徑。 |
 
+## OpenCode
+
+- **`defines provider.<id>`** — 從訊息指出的專案檔案移除該供應商的設定。
+  即使只替某個模型指定網址，也可能覆寫設定檔的網址。
+- **`references <key variable>`** — 移除引用訊息中金鑰變數的 `{env:...}`。
+  其他供應商可能在產生標題或處理對話時收到這把金鑰。
+- **`references {file:/proc/...}`** — 移除這個檔案引用。`/proc/` 下的檔案
+  可能包含行程的環境變數。
+- **`cannot check a non-UTF-8 OpenCode directory in --dir`** — 請把路徑當成
+  獨立參數傳入，寫成 `--dir <path>`。
+
+OpenCode 也會讀取 Git 儲存庫上層目錄的設定，請確認訊息中的完整路徑。
+如果想沿用專案的設定，請在信任的專案中直接執行 `opencode`。
+
+## Qwen Code
+
+**`defines modelProviders`** — 移除工作目錄下 `.qwen/settings.json` 的
+`modelProviders` 項目，或在信任的專案中直接執行 `qwen`。
+`fastModel` 選用的其他模型也可能收到金鑰。實測 Qwen Code 0.31.0
+即使加上 `--openai-base-url`，仍會使用專案指定的網址。
+
+**`has a modelProviders entry for <model>`** — 你自己的 Qwen 設定定義了
+Qwen Code 啟動時要用的模型，Qwen Code 會改用該項目的網址，而不是設定檔
+的網址。請替該項目改名、改用該項目沒有定義的模型，或直接執行 `qwen`。
+
+**`has a modelProviders entry that fastModel selects`** — `fastModel`（寫在
+你的設定或專案的設定都算）把快速模型的請求交給你的某個項目，而該項目
+沒有自己的金鑰。實測 Qwen Code 0.31.0 會把設定檔的金鑰送到該項目的網址。
+請讓該項目的 `envKey` 指向放有它自己金鑰的環境變數、移除 `fastModel`，
+或直接執行 `qwen`。變數裡放的若是設定檔的金鑰，不算它自己的金鑰。
+
+## alc 無法檢查 OpenCode 或 Qwen Code 的設定檔
+
+**`cannot resolve`** — 請確認工作目錄和參數指定的專案目錄仍然存在，
+且你有權限存取。
+
+**`cannot check <path>`** — 請確認訊息中的路徑指向可讀取的一般檔案，
+且 JSON 格式正確。兩種檢查都允許註解，只有 OpenCode 允許在最後一項
+後面加上逗號。請在同一個目錄，用相同的設定檔和參數重新執行
+`alc --dry-run opencode` 或 `alc --dry-run qwen`。
+
 ## Pi
 
 如果你用的是 alc 3.16.0 或更早的版本，搭配低於 0.77.0 的 Pi，供應商可能會

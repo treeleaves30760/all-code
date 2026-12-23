@@ -104,6 +104,52 @@ config files and bug reports.
 | Kimi Code CLI | Omit `-m`/`--model` (it picks an alias from `~/.kimi-code/config.toml` and bypasses the alc profile) and make sure you are running Kimi Code CLI (`@moonshot-ai/kimi-code`), not the archived `kimi-cli`. |
 | Antigravity CLI (`agy`) | Preserve the first path segment of `CLOUD_CODE_URL`. A header cannot replace it. Redact the path before sharing agy's logs. |
 
+## OpenCode
+
+- **`defines provider.<id>`** — Remove that provider entry from the named
+  project file. Even a per-model address can override the profile's address.
+- **`references <key variable>`** — Remove the `{env:...}` reference to the
+  variable named in the message. Another provider can use it for a title or
+  for a conversation.
+- **`references {file:/proc/...}`** — Remove that file reference. Files under
+  `/proc/` can expose process environment variables.
+- **`cannot check a non-UTF-8 OpenCode directory in --dir`** — Pass the path
+  as a separate argument, `--dir <path>`.
+
+OpenCode reads settings even above the Git repository. Check the full path
+in the message. To use the project's settings without alc, run `opencode`
+directly in a project you trust.
+
+## Qwen Code
+
+**`defines modelProviders`** — Remove the `modelProviders` entries in the
+working folder's `.qwen/settings.json` or run `qwen` directly in a project
+you trust. A different model selected by `fastModel` can also receive the
+key. Passing `--openai-base-url` did not override the project entry in
+Qwen Code 0.31.0.
+
+**`has a modelProviders entry for <model>`** — Your own Qwen settings
+define the model Qwen Code would start on, so Qwen Code would use that
+entry's address instead of the profile's. Rename the entry, pass a model
+the entry does not name, or run `qwen` directly.
+
+**`has a modelProviders entry that fastModel selects`** — `fastModel`, in
+your settings or the project's, sends fast-model requests to one of your
+entries, and that entry has no key of its own. Qwen Code 0.31.0 then sent
+the profile's key to that entry's address. Give the entry an `envKey`
+variable that holds its own key, remove `fastModel`, or run `qwen`
+directly. A variable that holds the profile's key does not count.
+
+## alc cannot check an OpenCode or Qwen Code file
+
+**`cannot resolve`** — Check that the working folder and any project
+directory you passed still exist and are accessible.
+
+**`cannot check <path>`** — Make sure the named file is a readable, regular
+file with valid JSON. Both checks accept comments. Only the OpenCode check
+accepts trailing commas. Retry with `alc --dry-run opencode` or
+`alc --dry-run qwen` in the same directory with the same profile and arguments.
+
 ## Pi
 
 If your provider returns HTTP 401 with alc 3.16.0 or earlier and Pi older

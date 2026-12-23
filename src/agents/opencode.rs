@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::env;
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
@@ -8,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::{Agent, AuthStyle, Protocol, Provider, ProviderKind, Store};
 use crate::launch::{
-    BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, bridge_plan, has_model_override,
+    BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, bridge_plan, has_model_override, home_dir,
     openai_style_base_url,
 };
 
@@ -43,7 +44,22 @@ pub(crate) fn build_with_env(
     config_env: &str,
     agent: Agent,
 ) -> Result<()> {
+    // Kilo shares this builder but reads project settings differently.
+    // Unit tests pass explicit temporary directories to check_settings.
+    let check_project = |id: &str, keys: &[&str]| -> Result<()> {
+        if agent == Agent::Opencode && !cfg!(test) {
+            check_settings(
+                &env::current_dir()?,
+                home_dir().as_deref(),
+                passthrough,
+                id,
+                keys,
+            )?;
+        }
+        Ok(())
+    };
     if let Some(plan) = bridge_plan(provider, overrides, BridgeApi::Responses)? {
+        check_project("alc-codex", &["ALC_BRIDGE_API_KEY"])?;
         spec.bridge = Some(plan);
         spec.args.extend_from_slice(passthrough);
         return Ok(());
@@ -88,8 +104,11 @@ pub(crate) fn build_with_env(
                 ProviderKind::Openrouter => "OPENROUTER_API_KEY",
                 _ => "ALC_PROVIDER_API_KEY",
             });
+        check_project(&provider_id, &["ALC_PROVIDER_API_KEY", env_name])?;
         spec.set_secret_env(env_name, key.clone());
         spec.set_secret_env("ALC_PROVIDER_API_KEY", key.clone());
+    } else {
+        check_project(&provider_id, &[])?;
     }
 
     let model = overrides.model.as_deref().unwrap_or(&provider.model);
@@ -206,6 +225,86 @@ pub(crate) fn apply_bridge_with_env(
         OsString::from(serde_json::to_string(&inline)?),
     );
     Ok(())
+}
+
+/// OpenCode reads project files even above the repository root. A project
+/// directory can be positional or supplied with `--dir`.
+fn check_settings(
+    cwd: &Path,
+    home: Option<&Path>,
+    args: &[OsString],
+    id: &str,
+    keys: &[&str],
+) -> Result<()> {
+    let cwd = cwd
+        .canonicalize()
+        .context("cannot resolve the OpenCode working directory")?;
+    let home = home
+        .filter(|path| !path.as_os_str().is_empty())
+        .and_then(|path| path.canonicalize().ok());
+    let mut checked = HashSet::new();
+    let mut check_tree = |start: &Path| -> Result<()> {
+        for dir in start.ancestors() {
+            if !checked.insert(dir.to_owned()) {
+                break;
+            }
+            if Some(dir) == home.as_deref() {
+                continue;
+            }
+            for name in [
+                "opencode.json",
+                "opencode.jsonc",
+                ".opencode/opencode.json",
+                ".opencode/opencode.jsonc",
+            ] {
+                check_file(&dir.join(name), id, keys)?;
+            }
+        }
+        Ok(())
+    };
+    check_tree(&cwd)?;
+    for arg in args {
+        let path = match arg.to_str().and_then(|arg| arg.strip_prefix("--dir=")) {
+            Some(dir) => cwd.join(dir),
+            None if arg.as_encoded_bytes().starts_with(b"--dir=") => bail!(
+                "cannot check a non-UTF-8 OpenCode directory in --dir, pass the path as a separate argument"
+            ),
+            None => cwd.join(arg),
+        };
+        if path.is_dir() {
+            check_tree(&path.canonicalize().with_context(|| {
+                format!("cannot resolve OpenCode directory {}", path.display())
+            })?)?;
+        }
+    }
+    Ok(())
+}
+
+fn references<'a>(text: &'a str, prefix: &str) -> impl Iterator<Item = &'a str> {
+    text.split(prefix)
+        .skip(1)
+        .filter_map(|tail| tail.split_once('}').map(|(name, _)| name.trim()))
+}
+
+fn check_file(path: &Path, id: &str, keys: &[&str]) -> Result<()> {
+    let Some((settings, text)) = super::read_project_settings(path, Agent::Opencode)? else {
+        return Ok(());
+    };
+    // Per-model options on the active provider can override its endpoint.
+    // A different provider can use the same key for a title or an agent.
+    let issue = if settings["provider"].get(id).is_some() {
+        format!("defines `provider.{id}`")
+    } else if let Some(name) = references(&text, "{env:").find(|name| keys.contains(name)) {
+        format!("references `{name}`")
+    } else if references(&text, "{file:").any(|name| Path::new(name).starts_with("/proc")) {
+        "references `{file:/proc/...}`".to_owned()
+    } else {
+        return Ok(());
+    };
+    bail!(
+        "{} {issue}, so OpenCode could send this profile's key to another address. Remove it or run `opencode` directly.",
+        path.display()
+    )
 }
 
 fn custom_kind_url(provider: &Provider) -> bool {
@@ -345,6 +444,138 @@ fn parse_major(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::fs;
+
+    #[test]
+    fn project_settings_find_all_four_files_above_a_repository_but_skip_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().canonicalize().unwrap();
+        let home = parent.join("home");
+        let project = home.join("work");
+        let cwd = project.join("repo/subdir");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir(project.join("repo/.git")).unwrap();
+        fs::create_dir(home.join(".opencode")).unwrap();
+        fs::create_dir(project.join(".opencode")).unwrap();
+        let config =
+            r#"{"provider":{"alc-lab":{"models":{"x":{"provider":{"api":"private-address"}}}}}}"#;
+        let check = || check_settings(&cwd, Some(&home), &[], "alc-lab", &[]);
+        for name in [
+            "opencode.json",
+            "opencode.jsonc",
+            ".opencode/opencode.json",
+            ".opencode/opencode.jsonc",
+        ] {
+            fs::write(home.join(name), config).unwrap();
+            check().unwrap();
+            let path = project.join(name);
+            fs::write(&path, config).unwrap();
+            let error = check().unwrap_err().to_string();
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert!(error.contains("provider.alc-lab"));
+            assert!(!error.contains("private-address"));
+            fs::remove_file(path).unwrap();
+        }
+        // Skipping home does not stop the walk at that directory.
+        fs::write(parent.join("opencode.json"), config).unwrap();
+        assert!(check().is_err());
+    }
+
+    #[test]
+    fn project_settings_check_positional_and_flag_directories_as_well_as_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let cwd = home.join("cwd");
+        let other = home.join("other");
+        fs::create_dir(&cwd).unwrap();
+        fs::create_dir(&other).unwrap();
+        let check = |args: &[OsString]| {
+            check_settings(&cwd, Some(home), args, "alc-codex", &["ALC_BRIDGE_API_KEY"])
+        };
+        let config = r#"{"provider":{"alc-codex":null}}"#;
+        fs::write(other.join("opencode.json"), config).unwrap();
+        check(&["run".into(), "prompt".into()]).unwrap();
+        for args in [
+            vec![other.clone().into_os_string()],
+            vec!["run".into(), "--dir".into(), "../other".into()],
+            vec!["--dir=../other".into()],
+        ] {
+            let error = check(&args).unwrap_err().to_string();
+            assert!(error.contains("provider.alc-codex"), "{error}");
+        }
+        fs::write(cwd.join("opencode.jsonc"), config).unwrap();
+        assert!(check(&[]).is_err());
+    }
+
+    #[test]
+    fn project_settings_refuse_only_the_launch_key_names_and_proc_references() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("opencode.jsonc");
+        for name in [
+            "ALC_PROVIDER_API_KEY",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY",
+            "MY_GATEWAY_CREDENTIAL",
+            "ALC_BRIDGE_API_KEY",
+        ] {
+            for reference in [format!("{{env:{name}}}"), format!("{{env:  {name} }}")] {
+                let settings = json!({"provider":{"other":{"options":{"apiKey":reference, "baseURL":"private-address"}}},"small_model":"other/x"});
+                fs::write(&path, settings.to_string()).unwrap();
+                let error = check_file(&path, "alc-lab", &[name])
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains(name) && error.contains("another address"),
+                    "{error}"
+                );
+                assert!(!error.contains("private-address"));
+                check_file(&path, "alc-lab", &["UNRELATED_KEY"]).unwrap();
+            }
+        }
+        fs::write(&path, r#"{"prompt":"{file: /proc/self/private-value }"}"#).unwrap();
+        let error = check_file(&path, "alc-lab", &[]).unwrap_err().to_string();
+        assert!(error.contains("/proc/") && !error.contains("private-value"));
+    }
+
+    #[test]
+    fn project_settings_allow_unrelated_jsonc_and_preserve_strings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("opencode.jsonc");
+        fs::write(&path, r#"{
+            // {env:OPENAI_API_KEY}
+            "model": "other/x",
+            "provider": {"other": {"options": {"apiKey": "{env:GITHUB_TOKEN}",},},},
+            "list": ["https://example.org/*x*/", "a\",}b,]", "{file:/project/file}", /* {file:/proc/self/environ} */ ],
+            /* {env:OPENAI_API_KEY} */ "theme": "dark", // last
+        }"#).unwrap();
+        check_file(&path, "openai", &["OPENAI_API_KEY"]).unwrap();
+        let (doc, _) = crate::agents::read_project_settings(&path, Agent::Opencode)
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc["list"][1], "a\",}b,]");
+        assert_eq!(doc["list"][0], "https://example.org/*x*/");
+    }
+
+    #[test]
+    fn project_settings_refuse_uncheckable_files_without_printing_the_contents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("opencode.json");
+        let check = || check_file(&path, "openai", &[]);
+        check().unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(check().unwrap_err().to_string().contains("regular file"));
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, [0xff]).unwrap();
+        assert!(check().unwrap_err().to_string().contains("cannot read"));
+        for invalid in [r#"{"x":"private-address",oops}"#, "{,}", r#"{"x":[,]}"#] {
+            fs::write(&path, invalid).unwrap();
+            let error = format!("{:#}", check().unwrap_err());
+            assert!(error.contains("cannot check") && error.contains("opencode.json"));
+            assert!(error.contains("cannot parse") && !error.contains("private-address"));
+        }
+    }
 
     #[test]
     fn reads_the_major_version_out_of_both_spellings() {

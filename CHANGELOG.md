@@ -5,6 +5,19 @@ release commits.
 
 ## [Unreleased]
 
+### Security
+
+- In alc 3.16.1 and earlier, a project's settings could send the profile's
+  key to another address in OpenCode 2.4.5 or Qwen Code 0.31.0. This could
+  happen even on a title or fast-model request. alc now stops before launch
+  if an OpenCode project file defines the selected provider, references the
+  launch's key variables or reads from `/proc/`, or if Qwen Code's project
+  settings contain `modelProviders` entries. alc also stops if it cannot
+  read or parse one of these files.
+- Your own Qwen Code settings could do the same. alc now stops if they have
+  an entry with the same id as the model Qwen Code starts on, or if
+  `fastModel` selects an entry that has no key of its own.
+
 ## [3.16.1] - 2026-12-24
 
 `alc pi` now works on Pi older than 0.77.0. That is the version npm

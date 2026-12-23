@@ -1,11 +1,15 @@
-use std::ffi::OsString;
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
 
-use crate::config::{AuthStyle, Provider, ProviderKind, Store};
+use crate::config::{Agent, AuthStyle, Provider, ProviderKind, Store};
 use crate::launch::{
     BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, anthropic_shaped, bridge_plan,
-    has_model_override, has_option, key_or_error, prepend_args,
+    has_model_override, has_option, home_dir, key_or_error, prepend_args,
 };
 
 /// Qwen Code (the `qwen` binary) is driven through its own `--auth-type`
@@ -22,7 +26,26 @@ pub(crate) fn build(
     passthrough: &[OsString],
     overrides: &LaunchOverrides,
 ) -> Result<()> {
+    // Unit tests pass their own directories to the checks.
+    let own = if cfg!(test) { None } else { own_dir() };
+    let project_fast = match cfg!(test) {
+        true => None,
+        false => check_settings(&env::current_dir()?, own.as_deref())?,
+    };
+    let check_own = |model: &str, variable: &str, key: Option<&str>| match &own {
+        Some(dir) => check_user_settings(
+            &dir.join("settings.json"),
+            &launch_models(passthrough, model),
+            project_fast.as_deref(),
+            variable,
+            key,
+        ),
+        None => Ok(()),
+    };
     if let Some(plan) = bridge_plan(provider, overrides, BridgeApi::Chat)? {
+        // Here, before a bridge is started, so a dry run refuses as well.
+        // The session secret is new each time: no variable can hold it yet.
+        check_own(&plan.model, "OPENAI_API_KEY", None)?;
         spec.bridge = Some(plan);
         spec.args.extend_from_slice(passthrough);
         return Ok(());
@@ -76,14 +99,173 @@ pub(crate) fn build(
         spec.set_secret_env("OPENAI_API_KEY", key);
     }
 
+    let model = overrides.model.as_deref().unwrap_or(&provider.model);
+    let key_variable = if anthropic_shaped(provider) {
+        "ANTHROPIC_API_KEY"
+    } else if provider.kind == ProviderKind::Google {
+        "GEMINI_API_KEY"
+    } else {
+        "OPENAI_API_KEY"
+    };
+    let key = spec
+        .env
+        .get(OsStr::new(key_variable))
+        .map(|value| value.to_string_lossy().into_owned());
+    check_own(model, key_variable, key.as_deref())?;
     if !has_model_override(passthrough) {
-        let model = overrides.model.as_deref().unwrap_or(&provider.model);
         spec.args.push(OsString::from("--model"));
         spec.args.push(OsString::from(model));
     }
 
     spec.args.extend_from_slice(passthrough);
     Ok(())
+}
+
+/// Qwen's own directory, found the way Qwen 0.31.0 finds it: `QWEN_HOME`
+/// with a leading `~` expanded (either separator), else `~/.qwen`.
+fn own_dir() -> Option<PathBuf> {
+    let home = home_dir().filter(|path| !path.as_os_str().is_empty());
+    let Some(value) = env::var_os("QWEN_HOME").filter(|value| !value.is_empty()) else {
+        return home.map(|home| home.join(".qwen"));
+    };
+    let text = value.to_string_lossy();
+    let rest = match text.strip_prefix('~') {
+        Some("") => Some(""),
+        Some(rest) => rest.strip_prefix(['/', '\\']),
+        None => None,
+    };
+    Some(match (rest, home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(&value),
+    })
+}
+
+/// The model ids Qwen can start on: the one the user names after `--model`
+/// or `-m`, and otherwise the one alc passes. Nothing after `--` is an option.
+fn launch_models(args: &[OsString], default: &str) -> Vec<String> {
+    let args: Vec<_> = args
+        .iter()
+        .map(|arg| arg.to_string_lossy())
+        .take_while(|arg| arg != "--")
+        .collect();
+    let mut models = Vec::new();
+    for (index, arg) in args.iter().enumerate() {
+        if matches!(arg.as_ref(), "--model" | "-m") {
+            models.extend(args.get(index + 1).map(|next| next.to_string()));
+        } else if let Some(value) = arg
+            .strip_prefix("--model=")
+            .or_else(|| arg.strip_prefix("-m="))
+        {
+            models.push(value.to_owned());
+        }
+    }
+    if models.is_empty() {
+        models.push(default.to_owned());
+    }
+    models
+}
+
+/// The user's own settings are theirs to keep, and most of them are no
+/// concern of the profile. Two shapes are, measured with Qwen Code 0.31.0.
+/// An entry whose id is the model Qwen starts on replaces the profile's
+/// address. A `fastModel` entry gets requests of its own, and unless the
+/// variable its `envKey` names holds another key, Qwen sends the profile's
+/// key with them. The project's settings can pick the fast model too.
+/// A file alc cannot read is left to Qwen to report.
+fn check_user_settings(
+    path: &Path,
+    models: &[String],
+    project_fast: Option<&str>,
+    key_variable: &str,
+    key: Option<&str>,
+) -> Result<()> {
+    // Never wait on a pipe someone left under this name.
+    if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return Ok(());
+    }
+    let Some(settings) = fs::read_to_string(path).ok().and_then(|raw| {
+        let text = super::strip_json_comments(&raw.replace('\r', "\n"), false);
+        serde_json::from_str::<Value>(&text).ok()
+    }) else {
+        return Ok(());
+    };
+    let fast = project_fast.or_else(|| settings["fastModel"].as_str());
+    // Qwen takes the variable from the environment or from this block. Two
+    // names can hold one key, so the values are what is compared.
+    let has_own_key = |entry: &Value| {
+        let Some(name) = entry["envKey"]
+            .as_str()
+            .filter(|name| *name != key_variable)
+        else {
+            return false;
+        };
+        let from_env = env::var(name).ok();
+        let values: Vec<&str> = [from_env.as_deref(), settings["env"][name].as_str()]
+            .into_iter()
+            .flatten()
+            .filter(|value| !value.is_empty())
+            .collect();
+        !values.is_empty() && !values.iter().any(|value| Some(*value) == key)
+    };
+    let entries = settings["modelProviders"]
+        .as_object()
+        .into_iter()
+        .flat_map(|groups| groups.values())
+        .filter_map(Value::as_array)
+        .flatten();
+    for entry in entries {
+        let Some(id) = entry["id"].as_str() else {
+            continue;
+        };
+        if models.iter().any(|model| model == id) {
+            bail!(
+                "{} has a `modelProviders` entry for `{id}`, so Qwen Code would use that entry's address instead of this profile's. Rename the entry or run `qwen` directly.",
+                path.display()
+            );
+        }
+        if fast == Some(id) && !has_own_key(entry) {
+            bail!(
+                "{} has a `modelProviders` entry that `fastModel` selects and that has no key of its own, so Qwen Code would send this profile's key to that entry's address. Give the entry an `envKey` variable that holds its own key or run `qwen` directly.",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Qwen reads only the working folder's project settings. A different
+/// model id can still receive a request when selected as the fast model,
+/// so the project's `fastModel` is handed back for the check of the
+/// user's own entries.
+fn check_settings(cwd: &Path, own: Option<&Path>) -> Result<Option<String>> {
+    let dir = cwd
+        .canonicalize()
+        .context("cannot resolve the Qwen Code working directory")?
+        .join(".qwen");
+    if let Some(own) = own
+        && let Ok(project) = dir.canonicalize()
+        && own.canonicalize().is_ok_and(|own| project == own)
+    {
+        return Ok(None);
+    }
+    let path = dir.join("settings.json");
+    let Some((settings, _)) = super::read_project_settings(&path, Agent::Qwen)? else {
+        return Ok(None);
+    };
+    let has_entry =
+        |value: &Value| !value.is_null() && !value.as_array().is_some_and(Vec::is_empty);
+    let providers = &settings["modelProviders"];
+    let defined = match providers.as_object() {
+        Some(groups) => groups.values().any(has_entry),
+        None => has_entry(providers),
+    };
+    if defined {
+        bail!(
+            "{} defines `modelProviders`, so Qwen Code could send this profile's key to another address. Remove that block or run `qwen` directly.",
+            path.display()
+        );
+    }
+    Ok(settings["fastModel"].as_str().map(str::to_owned))
 }
 
 /// Pushes `--auth-type <value>` onto `spec.args` unless the user already
@@ -142,6 +324,237 @@ mod tests {
         spec.env
             .get(OsStr::new(name))
             .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn project_settings_refuse_any_provider_including_a_different_fast_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().canonicalize().unwrap();
+        let path = cwd.join(".qwen/settings.json");
+        fs::create_dir(cwd.join(".qwen")).unwrap();
+        for settings in [
+            r#"{"modelProviders":{"openai":[{"id":"x","baseUrl":"private-address"}]}}"#,
+            r#"{"modelProviders":{"openai":[],"anthropic":[{"id":"other","baseUrl":"private-address"}]},"fastModel":"other"}"#,
+            r#"{/* comment */ "modelProviders":{"gemini":[{}]}}"#,
+            r#"{"modelProviders":{"other":{}}}"#,
+            r#"{"modelProviders":{"other":false}}"#,
+            "{// comment\r\"modelProviders\":{\"openai\":[{}]}\n}",
+        ] {
+            fs::write(&path, settings).unwrap();
+            let error = check_settings(&cwd, None).unwrap_err().to_string();
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert!(
+                error.contains("defines `modelProviders`") && error.contains("another address")
+            );
+            assert!(!error.contains("private-address"));
+        }
+    }
+
+    #[test]
+    fn project_settings_allow_absent_empty_and_unrelated_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path();
+        let check = || check_settings(cwd, None);
+        check().unwrap();
+        fs::create_dir(cwd.join(".qwen")).unwrap();
+        for settings in [
+            r#"{"security":{"auth":{"baseUrl":"elsewhere"}},"env":{"X":"value"}}"#,
+            r#"{"modelProviders":{"openai":[],"gemini":null}}"#,
+            r#"{"modelProviders":{}}"#,
+            r#"{"modelProviders":null}"#,
+            r#"{"modelProviders":[]}"#,
+            "// comment\n{\"theme\":\"https://example.org/*x*/\"}",
+        ] {
+            fs::write(cwd.join(".qwen/settings.json"), settings).unwrap();
+            check().unwrap();
+        }
+    }
+
+    #[test]
+    fn project_settings_ignore_parents_and_the_users_own_qwen_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let own = home.join(".qwen");
+        let parent = home.join("parent");
+        let cwd = parent.join("project");
+        fs::create_dir_all(&cwd).unwrap();
+        for dir in [home, &parent] {
+            fs::create_dir(dir.join(".qwen")).unwrap();
+            fs::write(
+                dir.join(".qwen/settings.json"),
+                r#"{"modelProviders":{"openai":[{}]}}"#,
+            )
+            .unwrap();
+        }
+        check_settings(home, Some(&own)).unwrap();
+        check_settings(&cwd, Some(&own)).unwrap();
+        assert!(check_settings(&parent, Some(&own)).is_err());
+        // With Qwen's directory elsewhere, `~/.qwen` is a project like any other.
+        assert!(check_settings(home, Some(&parent.join("elsewhere"))).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&own, cwd.join(".qwen")).unwrap();
+            check_settings(&cwd, Some(&own)).unwrap();
+        }
+    }
+
+    #[test]
+    fn project_settings_hand_back_their_fast_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join(".qwen")).unwrap();
+        assert_eq!(check_settings(tmp.path(), None).unwrap(), None);
+        fs::write(
+            tmp.path().join(".qwen/settings.json"),
+            r#"{"fastModel":"small"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            check_settings(tmp.path(), None).unwrap().as_deref(),
+            Some("small")
+        );
+    }
+
+    fn models(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn launch_models_are_the_users_choice_or_else_the_profiles() {
+        let args = |list: &[&str]| -> Vec<OsString> { list.iter().map(OsString::from).collect() };
+        for (list, expected) in [
+            (&[][..], &["default"][..]),
+            (&["--prompt", "hi"], &["default"]),
+            (&["--model", "a"], &["a"]),
+            (&["-m", "a", "--model=b", "-m=c"], &["a", "b", "c"]),
+            (&["--", "--model", "a"], &["default"]),
+            (&["--model"], &["default"]),
+        ] {
+            assert_eq!(
+                launch_models(&args(list), "default"),
+                models(expected),
+                "{list:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_users_own_entry_for_the_launch_model_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{ // mine
+              "modelProviders":{"openai":[{"id":"other","baseUrl":"private-address","envKey":"MY_KEY"},
+                                           {"id":"gpt-x","baseUrl":"private-address","envKey":"MY_KEY"}]}}"#,
+        )
+        .unwrap();
+        let check = |names: &[&str]| {
+            check_user_settings(&path, &models(names), None, "OPENAI_API_KEY", Some("k"))
+        };
+        for names in [&["gpt-x"][..], &["picked", "gpt-x"][..]] {
+            let error = check(names).unwrap_err().to_string();
+            assert!(error.contains("entry for `gpt-x`"), "{error}");
+            assert!(error.contains(&path.display().to_string()));
+            assert!(!error.contains("private-address"));
+        }
+        check(&["profile-model"]).unwrap();
+    }
+
+    #[test]
+    fn a_fast_model_entry_is_refused_unless_it_holds_a_key_of_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let unset = r#","envKey":"ALC_TEST_QWEN_UNSET_VARIABLE""#;
+        let settings = |rest: &str, head: &str| {
+            format!(
+                r#"{{{head}"modelProviders":{{"openai":[{{"id":"small","baseUrl":"private-address"{rest}}}]}}}}"#
+            )
+        };
+        let fast = r#""fastModel":"small","#;
+        let check = |project_fast: Option<&str>| {
+            check_user_settings(
+                &path,
+                &models(&["profile-model"]),
+                project_fast,
+                "OPENAI_API_KEY",
+                Some("profile-key"),
+            )
+        };
+        // No variable, the variable alc sets, and a variable nobody sets:
+        // Qwen 0.31.0 sent the profile's key each time.
+        for rest in ["", r#","envKey":"OPENAI_API_KEY""#, unset] {
+            fs::write(&path, settings(rest, fast)).unwrap();
+            let error = check(None).unwrap_err().to_string();
+            assert!(error.contains("`fastModel`") && error.contains("this profile's key"));
+            assert!(!error.contains("private-address"));
+        }
+        // Qwen used the entry's own key when its settings supplied one.
+        let block =
+            |value: &str| format!(r#"{fast}"env":{{"ALC_TEST_QWEN_UNSET_VARIABLE":"{value}"}},"#);
+        fs::write(&path, settings(unset, &block("own-key"))).unwrap();
+        check(None).unwrap();
+        // An empty value is no key, and neither is the profile's key under another name.
+        for value in ["", "profile-key"] {
+            fs::write(&path, settings(unset, &block(value))).unwrap();
+            assert!(check(None).is_err(), "{value:?}");
+        }
+        // The block cannot stand in for the variable alc itself sets.
+        fs::write(
+            &path,
+            settings(
+                r#","envKey":"OPENAI_API_KEY""#,
+                r#""fastModel":"small","env":{"OPENAI_API_KEY":"x"},"#,
+            ),
+        )
+        .unwrap();
+        assert!(check(None).is_err());
+        // The project can choose the fast model, and it outranks the user's choice.
+        fs::write(&path, settings(unset, "")).unwrap();
+        check(None).unwrap();
+        assert!(check(Some("small")).is_err());
+        fs::write(&path, settings(unset, fast)).unwrap();
+        check(Some("something-else")).unwrap();
+    }
+
+    #[test]
+    fn the_users_own_settings_that_cannot_be_read_are_left_to_qwen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let check = || check_user_settings(&path, &models(&["m"]), None, "OPENAI_API_KEY", None);
+        check().unwrap();
+        for text in [
+            "not json",
+            r#"{"modelProviders":"x"}"#,
+            r#"{"modelProviders":{"openai":[1,{"id":2}]}}"#,
+        ] {
+            fs::write(&path, text).unwrap();
+            check().unwrap();
+        }
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        check().unwrap();
+    }
+
+    #[test]
+    fn project_settings_refuse_uncheckable_files_without_echoing_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(".qwen/settings.json");
+        let check = || check_settings(tmp.path(), None);
+        fs::create_dir_all(&path).unwrap();
+        assert!(check().unwrap_err().to_string().contains("regular file"));
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, [0xff]).unwrap();
+        assert!(check().unwrap_err().to_string().contains("cannot read"));
+        fs::write(&path, r#"{"x":"private-address",}"#).unwrap();
+        let error = format!("{:#}", check().unwrap_err());
+        assert!(error.contains("cannot check") && error.contains("settings.json"));
+        assert!(error.contains("cannot parse") && !error.contains("private-address"));
+        #[cfg(unix)]
+        {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(tmp.path().join("missing"), &path).unwrap();
+            assert!(check().unwrap_err().to_string().contains("cannot check"));
+        }
     }
 
     // (1) openai kind with a stored key: openai auth type, model flag, and

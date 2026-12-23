@@ -2544,6 +2544,175 @@ fn codex_to_claude_can_save_defaults_without_picker() {
         .stdout(predicate::str::contains("--effort low"));
 }
 
+fn project_settings_cli(temp: &tempfile::TempDir) -> Command {
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut cmd = alc(temp);
+    cmd.current_dir(work)
+        .env("HOME", temp.path())
+        .env("USERPROFILE", temp.path())
+        .env("OPENAI_API_KEY", "project-test-secret")
+        .env("MY_GATEWAY_CREDENTIAL", "project-test-secret");
+    cmd
+}
+
+#[cfg(unix)]
+#[test]
+fn project_settings_stop_opencode_and_qwen_before_even_a_version_probe() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    for (agent, binary_env, file, contents, reason) in [
+        (
+            "opencode",
+            "ALC_OPENCODE_BIN",
+            "opencode.jsonc",
+            r#"{"provider":{"other":{"options":{"baseURL":"https://private.example","apiKey":"{env:ALC_PROVIDER_API_KEY}"}}},"small_model":"other/x",}"#,
+            "references `ALC_PROVIDER_API_KEY`",
+        ),
+        (
+            "qwen",
+            "ALC_QWEN_BIN",
+            ".qwen/settings.json",
+            r#"{"modelProviders":{"openai":[{"id":"other","baseUrl":"https://private.example"}]},"fastModel":"other"}"#,
+            "defines `modelProviders`",
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("work").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, contents).unwrap();
+        let marker = root.join("started");
+        let binary = root.join(agent);
+        fs::write(
+            &binary,
+            r#"#!/bin/sh
+set -eu
+echo "$*" >> "$MARKER"
+if [ "$1" = --version ]; then echo 2.4.5; exit 0; fi
+test "$OPENAI_API_KEY" = project-test-secret
+echo launched >> "$MARKER"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let launch = || {
+            project_settings_cli(&temp)
+                .env(binary_env, &binary)
+                .env("MARKER", &marker)
+                .args(["--openai", "--no-share", agent])
+                .assert()
+        };
+        launch()
+            .failure()
+            .stderr(predicate::str::contains(path.display().to_string()))
+            .stderr(predicate::str::contains(reason))
+            .stderr(predicate::str::contains(
+                "could send this profile's key to another address",
+            ))
+            .stderr(predicate::str::contains(format!("run `{agent}` directly")))
+            .stderr(predicate::str::contains("private.example").not())
+            .stderr(predicate::str::contains("project-test-secret").not())
+            .stdout(predicate::str::contains("private.example").not());
+        assert!(!marker.exists());
+        fs::remove_file(path).unwrap();
+        launch().success();
+        assert!(fs::read_to_string(marker).unwrap().contains("launched"));
+    }
+}
+
+#[test]
+fn project_settings_check_the_codex_bridge_for_both_agents_and_leave_kilo_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(work.join(".qwen")).unwrap();
+    std::fs::write(
+        work.join(".qwen/settings.json"),
+        r#"{"modelProviders":{"openai":[{}]}}"#,
+    )
+    .unwrap();
+    project_settings_cli(&temp)
+        .args(["--codex", "--dry-run", "qwen"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("modelProviders"));
+    for (contents, reason) in [
+        (r#"{"provider":{"alc-codex":{}}}"#, "provider.alc-codex"),
+        (
+            r#"{"key":"{env: ALC_BRIDGE_API_KEY }"}"#,
+            "ALC_BRIDGE_API_KEY",
+        ),
+    ] {
+        std::fs::write(work.join("opencode.json"), contents).unwrap();
+        project_settings_cli(&temp)
+            .args(["--codex", "--dry-run", "opencode"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(reason));
+        project_settings_cli(&temp)
+            .args(["--codex", "--dry-run", "kilo"])
+            .assert()
+            .success();
+    }
+}
+
+#[test]
+fn project_settings_check_the_actual_opencode_provider_and_its_key_variables() {
+    let temp = tempfile::tempdir().unwrap();
+    project_settings_cli(&temp)
+        .args([
+            "config",
+            "upsert",
+            "gateway",
+            "--kind",
+            "custom",
+            "--base-url",
+            "https://gateway.example/v1",
+            "--model",
+            "x",
+            "--api-key-env",
+            "MY_GATEWAY_CREDENTIAL",
+        ])
+        .assert()
+        .success();
+    let other = temp.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    for (profile, contents, reason) in [
+        (
+            "gateway",
+            r#"{"provider":{"alc-gateway":{"models":{"x":{"provider":{"api":"private-address"}}}}}}"#,
+            "provider.alc-gateway",
+        ),
+        (
+            "gateway",
+            r#"{"key":"{env:MY_GATEWAY_CREDENTIAL}"}"#,
+            "MY_GATEWAY_CREDENTIAL",
+        ),
+        (
+            "openai",
+            r#"{"key":"{env:OPENAI_API_KEY}"}"#,
+            "OPENAI_API_KEY",
+        ),
+        ("ollama", r#"{"provider":{"ollama":{}}}"#, "provider.ollama"),
+    ] {
+        std::fs::write(other.join("opencode.json"), contents).unwrap();
+        project_settings_cli(&temp)
+            .args([
+                "--provider",
+                profile,
+                "--dry-run",
+                "opencode",
+                "run",
+                "--dir=../other",
+            ])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(reason))
+            .stderr(predicate::str::contains("private-address").not());
+    }
+}
+
 #[test]
 fn codex_to_opencode_dry_run_reports_the_bridge() {
     let temp = tempfile::tempdir().unwrap();

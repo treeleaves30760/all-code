@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 use reqwest::Url;
 use serde_json::Value;
 
+use super::strip_json_comments;
 use crate::config::{Provider, ProviderKind, Store};
 use crate::launch::{BridgePlan, LaunchOverrides, LaunchSpec, key_or_error};
 
@@ -379,7 +380,7 @@ fn check_field(
 
 fn read_auth_settings(path: &Path) -> Option<AuthSettings> {
     let raw = fs::read_to_string(path).ok()?;
-    let stripped = strip_json_comments(&raw);
+    let stripped = strip_json_comments(&raw, false);
     let value: Value = serde_json::from_str(&stripped).ok()?;
     let obj = value.as_object()?;
 
@@ -407,65 +408,6 @@ fn read_auth_settings(path: &Path) -> Option<AuthSettings> {
         selected_type,
         enforced_type,
     })
-}
-
-/// Strips `//` line comments and `/* */` block comments outside JSON double-quoted
-/// strings, preserving `//` and `/*` sequences inside string literals.
-fn strip_json_comments(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    let mut in_string = false;
-    let mut escaped = false;
-
-    while let Some(ch) = chars.next() {
-        if in_string {
-            out.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-
-        if ch == '"' {
-            in_string = true;
-            out.push(ch);
-            continue;
-        }
-
-        if ch == '/' {
-            match chars.peek() {
-                Some('/') => {
-                    chars.next();
-                    for next in chars.by_ref() {
-                        if next == '\n' {
-                            out.push('\n');
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                Some('*') => {
-                    chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '*' && chars.peek() == Some(&'/') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                _ => {}
-            }
-        }
-
-        out.push(ch);
-    }
-
-    out
 }
 
 #[cfg(test)]
@@ -918,7 +860,8 @@ mod tests {
         assert!(err.to_string().contains("oauth-personal"));
 
         // Verify the comment stripper preserves URL strings intact.
-        let stripped = strip_json_comments(r#"{"url": "https://a.example//b/*c*/"} // tail"#);
+        let stripped =
+            strip_json_comments(r#"{"url": "https://a.example//b/*c*/"} // tail"#, false);
         let parsed: Value = serde_json::from_str(&stripped).unwrap();
         assert_eq!(parsed["url"], "https://a.example//b/*c*/");
 
