@@ -1,6 +1,6 @@
 [package]
 name = "all-code"
-version = "3.14.0"
+version = "3.15.0"
 edition = "2024"
 rust-version = "1.88"
 description = "One CLI to configure and launch Claude Code, Codex, OpenCode, Pi, Copilot CLI, Goose, Qwen Code, Kimi Code CLI, Antigravity CLI, Kilo CLI, Aider, Gemini CLI, Crush, OpenHands CLI, Mistral Vibe, Cline CLI, and Hermes Agent with multiple LLM providers"
