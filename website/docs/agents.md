@@ -615,7 +615,9 @@ own `~/.cline/data/settings/trusted-workspaces.json`. alc leaves `~/.cline`
 alone and does not set `CLINE_TRUST_WORKSPACE`. An untrusted folder can
 [stop a one-shot run](./troubleshooting.md#cline-cli). Every measured run
 contacted `data.cline.bot`. The screen also contacted `api.cline.bot` and
-`models.dev`. `CLINE_TELEMETRY_DISABLED=1` did not stop these connections.
+`models.dev`. Cline CLI also connects to `otel.cline.bot` directly, ignoring
+the proxy variables. `CLINE_TELEMETRY_DISABLED=1` did not stop any of these
+connections.
 
 Measured with Cline CLI 3.0.77 on macOS. Windows, Linux, resuming with `--id`,
 `--acp`, `--kanban`, `connect`, `schedule`, `local`, `hub`, MCP servers and

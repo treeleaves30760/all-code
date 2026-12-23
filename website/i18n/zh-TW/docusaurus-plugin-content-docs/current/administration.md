@@ -216,7 +216,7 @@ Agent 也可能直接連到供應商、登入服務和工具。alc 會保留 `SS
 | [Crush](./agents.md#crush) | alc 設定 `CRUSH_CLIENT_SERVER=false`，讓本機行程使用啟動時的環境。請確認這個行程的代理伺服器與 CA 設定。 |
 | [OpenHands CLI](./agents.md#openhands-cli) | 啟動時也會連到 GitHub。LiteLLM 從 `raw.githubusercontent.com` 下載價格表，OpenHands 用 `git clone` 取得公開的技能。實測阻擋這些連線後，程式會記錄錯誤並繼續啟動，LiteLLM 改用內附的價格表。 |
 | [Mistral Vibe](./agents.md#mistral-vibe) | 設有 `MISTRAL_API_KEY` 時，即使使用其他供應商，Vibe 仍會嘗試連到 Mistral 的服務與 `pypi.org`。限制存取前，請先查看[對外連線](./security.md)。設定 `VIBE_ENABLE_TELEMETRY=false` 即可關閉遙測。 |
-| [Cline CLI](./agents.md#cline-cli) | 規劃網路存取時，請留意 Cline 會連到 `data.cline.bot`，互動畫面還會連到 `api.cline.bot` 和 `models.dev`。實測設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止這些連線。 |
+| [Cline CLI](./agents.md#cline-cli) | 規劃網路存取時，請留意 Cline 會連到 `data.cline.bot`，互動畫面還會連到 `api.cline.bot` 和 `models.dev`。Cline CLI 還會直接連到 `otel.cline.bot`，不經過代理伺服器變數指定的代理。實測設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止以上任何一項連線。 |
 | [Hermes Agent](./agents.md#hermes-agent) | 使用新家目錄時會連到 `api.github.com`、`github.com`、`hermes-agent.nousresearch.com` 和 `hermes-assets.nousresearch.com`。互動畫面還會從 `models.dev` 和 `raw.githubusercontent.com` 下載目錄資料。環境中有供應商金鑰時，也會向 `api.openai.com` 和 `api.anthropic.com` 查詢模型清單。Anthropic Messages 需要選用的 `anthropic` 套件，若缺少此套件，Hermes 可能會嘗試安裝。 |
 | [Antigravity CLI（agy）](https://antigravity.google/docs/cli/reference/) | 請確認 CLI 能登入並直接連到 Google。編輯器的代理伺服器和 CA 設定是否適用於 CLI，尚未確認。 |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | agent 目錄中的 `httpProxy` 設定會替 Pi 管理的用戶端設定 `HTTP_PROXY` 和 `HTTPS_PROXY`。請依供應商確認 CA 信任與 loopback 行為。 |
