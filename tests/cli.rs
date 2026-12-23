@@ -2956,6 +2956,7 @@ fn doctor_lists_every_agent() {
         "openhands",
         "vibe",
         "cline",
+        "hermes",
     ] {
         assert!(output.contains(agent), "{agent} missing from doctor output");
     }
@@ -6368,4 +6369,305 @@ printf '%s' "$2"
     assert_eq!(std::fs::read_to_string(neighbour).unwrap(), "keep me");
     assert_ne!(launch("--ollama", "alc"), dir);
     assert!(!temp.path().join("home/.cline").exists());
+}
+
+fn hermes_cli(temp: &tempfile::TempDir) -> Command {
+    let root = temp.path();
+    let mut cmd = alc(temp);
+    cmd.current_dir(root)
+        .env("HOME", root.join("home"))
+        .env("USERPROFILE", root.join("home"))
+        .env("ALC_HERMES_BIN", root.join("inspect-hermes"))
+        .env("ALC_TEST_HERMES_SYSTEM_DIR", root.join("etc/hermes"))
+        .env("HERMES_HOME", root.join("inherited"))
+        .env_remove("HERMES_MANAGED_DIR")
+        .env("OPENROUTER_API_KEY", "sk-hermes-chat")
+        .env("OPENAI_API_KEY", "sk-hermes-responses")
+        .env("ANTHROPIC_API_KEY", "sk-hermes-messages")
+        .env_remove("OLLAMA_API_KEY");
+    cmd
+}
+
+#[test]
+fn hermes_preview_masks_the_key_and_creates_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    for profile in ["--openrouter", "--openai", "--anthropic"] {
+        hermes_cli(&temp)
+            .args([
+                profile,
+                "--dry-run",
+                "hermes",
+                "-t",
+                "tools",
+                "chat",
+                "-q",
+                "setup",
+            ])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("agent: hermes"))
+            .stdout(
+                predicate::str::is_match(r"HERMES_HOME=.*hermes[/\\]data-[0-9a-f]{16}").unwrap(),
+            )
+            .stdout(
+                predicate::str::is_match(r"HERMES_MANAGED_DIR=.*hermes[/\\]managed-[0-9a-f]{16}")
+                    .unwrap(),
+            )
+            .stdout(predicate::str::is_match(r"ALC_HERMES_KEY_[A-F0-9]{16}=<redacted>").unwrap())
+            .stdout(predicate::str::contains("sk-hermes-").not())
+            .stdout(predicate::str::contains(
+                "config.yaml at launch and keep it after exit",
+            ))
+            .stdout(predicate::str::contains(" -t tools chat -q setup"));
+    }
+    hermes_cli(&temp)
+        .args(["--dry-run", "hermes", "--provider", "ollama", "-z", "auth"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ALC_HERMES_KEY_").not())
+        .stdout(predicate::str::contains("config.yaml"));
+    for args in [
+        &["sessions", "list"],
+        &["gateway", "stop"],
+        &["gateway", "status"],
+    ] {
+        hermes_cli(&temp)
+            .env_remove("OPENROUTER_API_KEY")
+            .args(["--dry-run", "hermes"])
+            .args(args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("HERMES_HOME="))
+            .stdout(predicate::str::contains("HERMES_MANAGED_DIR="))
+            .stdout(predicate::str::contains("ALC_HERMES_KEY_").not())
+            .stdout(predicate::str::contains("config.yaml").not());
+    }
+    assert!(!temp.path().join("hermes").exists());
+    assert!(!temp.path().join("inherited").exists());
+}
+
+#[test]
+fn hermes_rejects_overrides_untested_options_and_other_commands_without_echoing_a_key() {
+    let temp = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        ("-z x --provider other", "before `hermes`"),
+        ("chat --provider=other", "--provider"),
+        (
+            "chat --provider custom --base-url https://other.example",
+            "--provider",
+        ),
+        ("chat --base-url other", "--base-url"),
+        ("chat --base-url=other", "--base-url"),
+        ("--api-key private-value", "--api-key"),
+        ("chat --api-key private-value", "--api-key"),
+        ("chat --api-key=private-value", "--api-key"),
+        ("-v -- --api-key=private-value", "--api-key"),
+        ("chat --api=private-value", "--api-key"),
+        ("-z --api-key private-value", "--api-key"),
+        ("chat --base https://other.example", "--base-url"),
+        ("chat --prov custom", "--provider"),
+        ("chat -q -p other", "before `hermes`"),
+        ("chat --oneshot -- -p other", "before `hermes`"),
+        ("--yol", "in full"),
+        ("-p other", "before `hermes`"),
+        ("-pother", "--profile"),
+        ("--profile=other", "--profile"),
+        ("--ignore-user-config", "--ignore-user-config"),
+        ("--safe-mode", "--safe-mode"),
+        ("-t tools gateway run", "hermes gateway run"),
+        ("-c model", "hermes model"),
+        ("--continue name setup", "hermes setup"),
+        ("--oneshot model config", "hermes config"),
+    ] {
+        hermes_cli(&temp)
+            .args(["--dry-run", "hermes"])
+            .args(args.split_whitespace())
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(expected))
+            .stderr(predicate::str::contains("directly"))
+            .stderr(predicate::str::contains("private-value").not())
+            .stdout(predicate::str::contains("private-value").not());
+    }
+    hermes_cli(&temp)
+        .args(["--codex", "--dry-run", "hermes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("background process"))
+        .stderr(predicate::str::contains("address and secret"))
+        .stderr(predicate::str::contains("profile with its own address"));
+    hermes_cli(&temp)
+        .args(["--metrics", "--dry-run", "hermes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--metrics is unavailable for Hermes Agent yet",
+        ));
+    assert!(!temp.path().join("hermes").exists());
+}
+
+#[test]
+fn hermes_shared_preview_inserts_only_an_explicit_permission_flag() {
+    let temp = tempfile::tempdir().unwrap();
+    for (mode, args, expected) in [
+        ("ask", &["chat", "-Q"][..], "chat -Q"),
+        ("full", &["chat", "-Q"], "--yolo chat -Q"),
+        ("ask", &["chat", "--yolo"], "chat --yolo"),
+    ] {
+        hermes_cli(&temp)
+            .args(["--dry-run", "--share", "--permission", mode, "hermes"])
+            .args(args)
+            .assert()
+            .success()
+            .stdout(
+                predicate::str::is_match(format!(r#"inspect-hermes['"]? {expected}\r?\n"#))
+                    .unwrap(),
+            );
+    }
+    assert!(!temp.path().join("hermes").exists());
+}
+
+#[test]
+fn hermes_refuses_to_replace_an_administrators_managed_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    hermes_cli(&temp)
+        .env("HERMES_MANAGED_DIR", temp.path().join("org"))
+        .args(["--dry-run", "hermes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("HERMES_MANAGED_DIR"));
+    hermes_cli(&temp)
+        .env("HERMES_MANAGED_DIR", "")
+        .args(["--dry-run", "hermes"])
+        .assert()
+        .success();
+    #[cfg(unix)]
+    {
+        let system = temp.path().join("etc/hermes");
+        std::fs::create_dir_all(&system).unwrap();
+        hermes_cli(&temp)
+            .args(["--dry-run", "hermes"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(system.to_string_lossy().as_ref()));
+    }
+    assert!(!temp.path().join("hermes").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn hermes_stand_in_gets_the_private_paths_and_unchanged_args_and_respects_a_stale_gateway() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let stub = temp.path().join("inspect-hermes");
+    fs::write(
+        &stub,
+        r#"#!/bin/sh
+set -eu
+test -d "$HERMES_HOME"
+test -d "$HERMES_MANAGED_DIR"
+if [ "$1" = chat ]; then
+    test "$#" = 5
+    test "$2" = "-t"
+    test "$3" = "tools"
+    test "$4" = "-q"
+    test "$5" = "review the tests"
+    test -f "$HERMES_MANAGED_DIR/config.yaml"
+    key=$(env | sed -n 's/^\(ALC_HERMES_KEY_[0-9A-F]*\)=.*/\1/p')
+    test -n "$key"
+    test "$(printenv "$key")" = "$OPENROUTER_API_KEY"
+    grep -q "$key" "$HERMES_MANAGED_DIR/config.yaml"
+else
+    test "$#" = 2
+    test -z "$(env | grep '^ALC_HERMES_KEY_' || true)"
+fi
+printf '%s\n%s\n' "$HERMES_HOME" "$HERMES_MANAGED_DIR"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+    let launch = |key: &str| {
+        let mut cmd = hermes_cli(&temp);
+        cmd.env("OPENROUTER_API_KEY", key).args([
+            "--no-share",
+            "-p",
+            "openrouter",
+            "hermes",
+            "chat",
+            "-t",
+            "tools",
+            "-q",
+            "review the tests",
+        ]);
+        cmd
+    };
+    let first_key = "sk-first-hermes-key";
+    let next_key = "sk-next-hermes-key";
+    let output = launch(first_key)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let paths = std::str::from_utf8(&output)
+        .unwrap()
+        .lines()
+        .map(std::path::PathBuf::from)
+        .collect::<Vec<_>>();
+    let [home, managed] = paths.as_slice() else {
+        panic!("expected two paths")
+    };
+    let file = managed.join("config.yaml");
+    for (path, mode) in [(home, 0o700), (managed, 0o700), (&file, 0o600)] {
+        assert!(path.starts_with(temp.path().join("hermes")));
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+    }
+    assert_eq!(fs::read_dir(home).unwrap().count(), 0);
+    assert!(!temp.path().join("inherited").exists());
+    let original = fs::read_to_string(&file).unwrap();
+    assert!(!original.contains(first_key));
+    let pid = home.join("gateway.pid");
+    fs::write(&pid, "test pid file").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    launch(first_key).assert().success();
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    launch(next_key)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "still holds the previous settings",
+        ))
+        .stderr(predicate::str::contains(
+            "alc --provider openrouter hermes gateway stop",
+        ))
+        .stderr(predicate::str::contains(first_key).not())
+        .stderr(predicate::str::contains(next_key).not());
+    for args in [
+        ["gateway", "stop"],
+        ["gateway", "status"],
+        ["sessions", "list"],
+    ] {
+        hermes_cli(&temp)
+            .env("OPENROUTER_API_KEY", next_key)
+            .args(["--no-share", "-p", "openrouter", "hermes"])
+            .args(args)
+            .assert()
+            .success()
+            .stdout(output.clone());
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        assert_eq!(fs::read_to_string(&pid).unwrap(), "test pid file");
+    }
+    fs::remove_file(pid).unwrap();
+    launch(next_key).assert().success();
+    let changed = fs::read_to_string(file).unwrap();
+    assert_ne!(changed, original);
+    assert!(!changed.contains(next_key));
 }

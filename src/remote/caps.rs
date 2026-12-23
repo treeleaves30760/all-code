@@ -1,6 +1,6 @@
 //! What each coding agent can be told about permissions, and how.
 //!
-//! This is the crux of driving sixteen agents through one control. They do not
+//! This is the crux of driving seventeen agents through one control. They do not
 //! agree on what a permission mode is, what the modes are called, whether
 //! one can be changed mid-session, or even whether the concept exists - so
 //! the page cannot show one dropdown and hope. It shows whatever this table
@@ -733,6 +733,25 @@ const CLINE_MODES: &[NativeMode] = &[
     },
 ];
 
+const HERMES_MODES: &[NativeMode] = &[
+    NativeMode {
+        label: "ask",
+        cli: &[],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Ask,
+        escalation: false,
+    },
+    NativeMode {
+        label: "yolo",
+        cli: &["--yolo"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Full,
+        escalation: true,
+    },
+];
+
 /// Ordered as `Agent::ALL`, and a test asserts that.
 pub(crate) const CAPS: [AgentCaps; Agent::ALL.len()] = [
     AgentCaps {
@@ -976,6 +995,17 @@ pub(crate) const CAPS: [AgentCaps; Agent::ALL.len()] = [
         probe: &[],
         mobile_hint: None,
     },
+    AgentCaps {
+        agent: Agent::Hermes,
+        sandboxed: true,
+        flags_verified: false,
+        set_verified: false,
+        axes: &["approval"],
+        modes: HERMES_MODES,
+        set: SetMethod::RelaunchOnly,
+        probe: &[],
+        mobile_hint: None,
+    },
 ];
 
 pub(crate) fn caps(agent: Agent) -> &'static AgentCaps {
@@ -1089,6 +1119,7 @@ mod tests {
             Agent::Openhands,
             Agent::Vibe,
             Agent::Cline,
+            Agent::Hermes,
         ] {
             assert!(!caps(agent).flags_verified, "{agent} claims verification");
         }
@@ -1189,6 +1220,21 @@ mod tests {
                 ("auto-approve", &["--auto"][..], None, SafetyRung::Auto),
             ]
         );
+    }
+
+    #[test]
+    fn hermes_modes_are_unverified_and_restart_only() {
+        let row = caps(Agent::Hermes);
+        assert!(!row.flags_verified && !row.set_verified && row.probe.is_empty());
+        assert!(matches!(row.set, SetMethod::RelaunchOnly));
+        assert_eq!(row.modes.len(), 2);
+        let ask = row.mode(SafetyRung::Ask).unwrap();
+        assert_eq!(ask.label, "ask");
+        assert!(ask.cli.is_empty() && !ask.escalation);
+        let full = row.mode(SafetyRung::Full).unwrap();
+        assert_eq!(full.label, "yolo");
+        assert_eq!(full.cli, &["--yolo"]);
+        assert!(full.escalation);
     }
 
     #[test]

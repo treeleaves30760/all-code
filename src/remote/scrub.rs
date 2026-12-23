@@ -240,11 +240,10 @@ mod tests {
         let codex = store.config.providers.get_mut("codex").unwrap();
         codex.model = "test-model".into();
         codex.reasoning_effort = Some(ReasoningEffort::Medium);
-        // Gemini CLI speaks only the Gemini API and never goes through the
-        // bridge, so no session key is ever injected into its launch.
+        // Gemini CLI and Hermes Agent cannot use the Codex login.
         for agent in Agent::ALL
             .into_iter()
-            .filter(|agent| *agent != Agent::Gemini)
+            .filter(|agent| !matches!(agent, Agent::Gemini | Agent::Hermes))
         {
             let profile = match agent {
                 Agent::Claude => "openai",

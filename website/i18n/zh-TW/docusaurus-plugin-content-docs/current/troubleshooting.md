@@ -88,12 +88,39 @@ session 金鑰或金鑰錯誤，[本機轉接器](./security.md#個別-session-�
 | [OpenHands CLI](./agents.md#openhands-cli) | 執行 `alc --dry-run openhands`，保留 `--override-with-envs` 和三個 `LLM_` 環境變數。請檢查已儲存的額外標頭和備援模型，備援模型仍會使用自己的憑證。 |
 | [Mistral Vibe](./agents.md#mistral-vibe) | 用相同的 `--workdir` 和 `--add-dir` 選項執行 `alc --dry-run vibe`。確認 `VIBE_ACTIVE_MODEL=alc`，並查看 `VIBE_PROVIDERS` 裡的 API 格式。`--model` 指定的別名或個人 agent 可能選用不同的供應商。 |
 | [Cline CLI](./agents.md#cline-cli) | 執行 `alc --dry-run cline`，查看 `--data-dir` 和 `settings/providers.json` 的路徑。用相同的設定檔執行 `alc cline history` 就能查看執行紀錄。 |
+| [Hermes Agent](./agents.md#hermes-agent) | 用 `alc --dry-run hermes` 確認兩個專用目錄和已遮蔽金鑰的變數。變更金鑰或位址後，請[停止原有的閘道](#hermes-agent)。 |
 | Pi | 拿掉自行指定的 `--provider`，讓 alc 選用這個 session 的 `alc-codex-<port>`。`models.json` 裡的項目必須引用相同埠號的 `$ALC_BRIDGE_API_KEY_<port>`。 |
 | Copilot CLI | 檢查啟動腳本是否覆寫了 `COPILOT_PROVIDER_API_KEY`。alc 已移除繼承的 `COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。 |
 | Goose | 保留 alc 設定的 `OPENAI_API_KEY`。檢查 alc 清除 `OPENAI_CUSTOM_HEADERS` 後，啟動腳本是否又加了驗證標頭。 |
 | Qwen Code | 拿掉自行指定的 `--auth-type`，讓 alc 選用 `openai` 並傳入該 session 的 `OPENAI_API_KEY`。 |
 | Kimi Code CLI | 拿掉 `-m`／`--model`（這會改選 `~/.kimi-code/config.toml` 裡的別名並繞過 alc profile），並確認安裝的是 Kimi Code CLI（`@moonshot-ai/kimi-code`），而非已封存的 `kimi-cli`。 |
 | Antigravity CLI（`agy`） | 保留 `CLOUD_CODE_URL` 的網址路徑第一段，不能用標頭代替。分享 agy 的日誌前，請先遮蔽這段路徑。 |
+
+## Hermes Agent
+
+**背景程式仍保留原本的設定。** 變更設定檔後，alc 發現 `gateway.pid` 仍存在，
+且原有的 `config.yaml` 與新內容不同。請先關閉使用此設定檔的其他 `alc hermes`
+session，將下列指令中的 `lab` 換成設定檔名稱，停止閘道後再試。
+
+```sh
+alc --provider lab hermes gateway status
+alc --provider lab hermes gateway stop
+alc --provider lab hermes
+```
+
+若程式異常結束後留下 PID 檔案，也可以用同一個停止指令清除。alc 不會自行終止背景程式。
+
+**旗標遭拒。** `alc hermes --provider lab` 會選用 alc 的設定檔。
+在 `alc hermes chat --provider lab` 中，這個旗標則屬於 Hermes。
+請將設定檔選項移到 `hermes` 前面，簡寫為 `alc -p lab hermes`。
+若需要 Hermes 自己的 `--profile`、`--base-url`、`--api-key` 或
+[其他遭拒的選項](./agents.md#hermes-agent)，請直接執行 `hermes`。
+縮寫的選項（例如 `--base` 或 `--mod`）同樣會被拒絕，請寫出完整名稱。
+
+**看到「Managed by your administrator」。** 在 alc 指定 `HERMES_MANAGED_DIR`
+的專用家目錄中，這段提示指的是 alc 寫入的管理設定。如果組織已設定
+`HERMES_MANAGED_DIR`，或 Unix 上已有 `/etc/hermes` 目錄，alc 會拒絕取代
+既有的管理設定。請直接執行 `hermes` 以沿用組織的設定。
 
 ## Cline CLI
 
@@ -521,9 +548,9 @@ session 金鑰。agy 自己的日誌可能會記下網址路徑中的金鑰，�
 
 ## `alc doctor` 檢查哪些項目
 
-`alc doctor` 會回報環境與憑證路徑、全部十六個 agent 的執行檔（包括 Codex 的版本；
+`alc doctor` 會回報環境與憑證路徑、全部十七個 agent 的執行檔（包括 Codex 的版本；
 比 [alc 支援的最舊版本](#alc-supports-codex-01773-or-newer)還舊時會提出警告）、每個 provider
-profile 對照全部十六個 agent 的結果、解析後的各 agent 預設值、殘留在
+profile 對照全部十七個 agent 的結果、解析後的各 agent 預設值、殘留在
 `~/.claude/settings.json` 裡被釘住的 GPT 模型、Codex 橋接的模型、推理強度、
 context window 選擇與 `codex login` 狀態，以及 Antigravity CLI：agy 執行檔、
 profile、模型清單來源、一行說明其他 agent 透過 `alc mcp agy` 把任務交給 agy，

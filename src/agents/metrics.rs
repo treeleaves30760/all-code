@@ -177,6 +177,7 @@ pub fn plan(spec: &LaunchSpec, store: &Store) -> Result<ForwardPlan> {
         Agent::Openhands => bail!("--metrics is unavailable for OpenHands CLI yet"),
         Agent::Vibe => bail!("--metrics is unavailable for Mistral Vibe yet"),
         Agent::Cline => bail!("--metrics is unavailable for Cline CLI yet"),
+        Agent::Hermes => bail!("--metrics is unavailable for Hermes Agent yet"),
         Agent::Gemini => {
             // Gemini CLI with a custom `GOOGLE_GEMINI_BASE_URL` derives the
             // `gateway` auth type unless the user's own settings select
@@ -1793,6 +1794,14 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("unavailable for Cline CLI yet")
+        );
+
+        let spec = fixture.build(Agent::Hermes, &[]);
+        assert!(
+            plan(&spec, &fixture.store)
+                .unwrap_err()
+                .to_string()
+                .contains("unavailable for Hermes Agent yet")
         );
 
         let spec = fixture.build(Agent::Vibe, &[]);

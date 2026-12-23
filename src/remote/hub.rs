@@ -672,6 +672,7 @@ fn binary_override(agent: Agent) -> &'static str {
         Agent::Openhands => "ALC_OPENHANDS_BIN",
         Agent::Vibe => "ALC_VIBE_BIN",
         Agent::Cline => "ALC_CLINE_BIN",
+        Agent::Hermes => "ALC_HERMES_BIN",
     }
 }
 
@@ -2150,6 +2151,7 @@ mod allowlist_tests {
             assert!(accepted(r"C:\tools\openhands.exe", Agent::Openhands, &[]));
             assert!(accepted(r"C:\tools\vibe.exe", Agent::Vibe, &[]));
             assert!(accepted(r"C:\tools\cline.exe", Agent::Cline, &[]));
+            assert!(accepted(r"C:\tools\hermes.exe", Agent::Hermes, &[]));
         }
         #[cfg(not(windows))]
         {
@@ -2162,6 +2164,7 @@ mod allowlist_tests {
             assert!(accepted("/opt/bin/openhands", Agent::Openhands, &[]));
             assert!(accepted("/opt/bin/vibe", Agent::Vibe, &[]));
             assert!(accepted("/opt/bin/cline", Agent::Cline, &[]));
+            assert!(accepted("/opt/bin/hermes", Agent::Hermes, &[]));
         }
     }
 

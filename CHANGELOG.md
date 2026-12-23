@@ -5,6 +5,17 @@ release commits.
 
 ## [Unreleased]
 
+### Added
+
+- `alc hermes` launches Nous Research's Hermes Agent on a Chat Completions,
+  Responses or Anthropic Messages profile. Each profile gets a private home
+  so the background gateway keeps its own address and key. alc writes the
+  managed settings without the key and passes the key in the environment.
+  The settings also stop Hermes from borrowing the Claude Code and Codex
+  logins on the machine.
+  The gateway outlives the per-session bridge, so the Codex login is
+  unavailable for Hermes. (#51)
+
 ## [3.14.0] - 2026-12-23
 
 `alc cline` starts Cline CLI from the profiles you already have, the

@@ -53,8 +53,9 @@ alc --codex opencode                                 # 或 pi、copilot、goose�
 alc codex                                            # Codex CLI 本身，用它自己的登入
 ```
 
-十六個 agent 中，有十五個可以共用一次 `codex login`。Gemini CLI 使用 Google 的
-API。Claude Code 與 Antigravity CLI 有 Codex 模型選單，OpenCode、Pi、Copilot CLI、
+十七個 agent 中，有十五個可以共用一次 `codex login`。Gemini CLI 使用 Google 的
+API。Hermes Agent 的背景程式在 Codex 橋接結束後仍會執行，因此需要有自己位址的設定檔。
+Claude Code 與 Antigravity CLI 有 Codex 模型選單，OpenCode、Pi、Copilot CLI、
 Goose、Qwen Code、Kimi Code CLI、Kilo CLI、Aider、Crush、OpenHands CLI、Mistral Vibe 與 Cline CLI 則在啟動時取得一個 Codex 模型。
 
 alc 支援 Codex CLI **0.177.3 以上**的版本，並隨 Codex 為新模型更新而跟進，不為
@@ -79,6 +80,7 @@ alc --openai crush run "整理這個專案的架構"
 alc --openai openhands -t "說明這個專案的測試方式"
 alc --openai vibe -p "說明這個專案的測試方式"
 alc --openai cline -i --auto-approve false
+alc --openai hermes
 alc --ollama claude
 alc -p local-vllm opencode
 ```
@@ -121,6 +123,11 @@ profile 上執行。
 （`alc cline`）為每個設定檔使用獨立的資料目錄，避免共用的 Cline 背景程式混用連線設定。
 用 `alc cline history` 查看該設定檔的執行紀錄。Cline 預設會自動核准所有動作，
 可用 `--auto-approve false` 關閉。
+
+[Hermes Agent](https://treeleaves30760.github.io/all-code/zh-TW/agents#hermes-agent)
+（`alc hermes`）為每個設定檔使用獨立的家目錄和閘道。變更金鑰或位址後，
+請先關閉使用該設定檔的 session，再執行 `alc --provider <profile> hermes gateway stop`，
+然後重新啟動。
 
 → [Provider](https://treeleaves30760.github.io/all-code/zh-TW/providers) ·
 [Agent](https://treeleaves30760.github.io/all-code/zh-TW/agents) ·

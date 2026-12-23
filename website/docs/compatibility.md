@@ -63,6 +63,7 @@ your launch uses before rolling out a new CLI.
 | [OpenHands CLI](./agents.md#openhands-cli) (`openhands`) | Direct requests, saved settings and resume measured on macOS with CLI 1.16.0, SDK 1.21.0 and LiteLLM 1.114.2. Windows was not tested. The Codex bridge was not tested end to end. |
 | [Mistral Vibe](./agents.md#mistral-vibe) (`vibe`) | Direct requests, configuration precedence, folder trust and title requests measured with 3.2.7 on macOS. Windows, Linux and the end-to-end Codex bridge path were not tested. |
 | [Cline CLI](./agents.md#cline-cli) (`cline`) | Direct requests, daemon isolation, folder trust and history measured with npm package `cline` 3.0.77 on macOS. Windows, Linux and the end-to-end Codex bridge path were not tested. |
+| [Hermes Agent](./agents.md#hermes-agent) (`hermes`) | Measured with 1.0.8 on macOS using an isolated home. All three API formats and gateway isolation were tested. Windows, Linux and installations made with the Hermes installer were not tested. The Codex login is unsupported. |
 | Pi (`pi`) | Uses `models.json`, `--provider`, `--model` and, when configured, `--thinking`. On Codex, Pi must expand `$NAME` in `apiKey` and send the bearer token for `authHeader: true`. |
 | Copilot CLI (`copilot`) | Uses the `COPILOT_PROVIDER_*` and `COPILOT_MODEL` environment variables for provider keys and model selection. |
 | Goose (`goose`) | Uses `GOOSE_PROVIDER`, `GOOSE_MODEL` and the chosen provider's variables. |

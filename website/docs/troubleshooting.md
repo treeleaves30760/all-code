@@ -95,12 +95,42 @@ config files and bug reports.
 | [OpenHands CLI](./agents.md#openhands-cli) | Run `alc --dry-run openhands`. Keep `--override-with-envs` and all three `LLM_` variables. Check saved extra headers and fallback models, which can still use their own credentials. |
 | [Mistral Vibe](./agents.md#mistral-vibe) | Run `alc --dry-run vibe` with the same `--workdir` and `--add-dir` options. Check `VIBE_ACTIVE_MODEL=alc` and the API style in `VIBE_PROVIDERS`. A `--model` alias or a personal agent can select a different provider. |
 | [Cline CLI](./agents.md#cline-cli) | Run `alc --dry-run cline` and check `--data-dir` and the path to `settings/providers.json`. Use `alc cline history` with the same profile to see its runs. |
+| [Hermes Agent](./agents.md#hermes-agent) | Check the two private directories and the redacted key variable with `alc --dry-run hermes`. After a key or address change, [stop the previous gateway](#hermes-agent). |
 | Pi | Omit any `--provider` override so alc selects this session's `alc-codex-<port>`. Its `models.json` entry must reference `$ALC_BRIDGE_API_KEY_<port>` with the same port. |
 | Copilot CLI | Check whether a wrapper replaces `COPILOT_PROVIDER_API_KEY`. alc already removes inherited `COPILOT_PROVIDER_BEARER_TOKEN` and `COPILOT_PROVIDER_API_KEY_COMMAND`. |
 | Goose | Keep the launcher's `OPENAI_API_KEY`. Check for a wrapper adding an authorization header after alc clears `OPENAI_CUSTOM_HEADERS`. |
 | Qwen Code | Drop a custom `--auth-type` so alc can select `openai` and supply the session's `OPENAI_API_KEY`. |
 | Kimi Code CLI | Omit `-m`/`--model` (it picks an alias from `~/.kimi-code/config.toml` and bypasses the alc profile) and make sure you are running Kimi Code CLI (`@moonshot-ai/kimi-code`), not the archived `kimi-cli`. |
 | Antigravity CLI (`agy`) | Preserve the first path segment of `CLOUD_CODE_URL`. A header cannot replace it. Redact the path before sharing agy's logs. |
+
+## Hermes Agent
+
+**The background process still holds the previous settings.** After a
+profile change, alc found `gateway.pid` and a different saved `config.yaml`.
+Close the other `alc hermes` sessions using that profile. Replace `lab`
+below with its name, stop the gateway and retry.
+
+```sh
+alc --provider lab hermes gateway status
+alc --provider lab hermes gateway stop
+alc --provider lab hermes
+```
+
+The same stop command clears a leftover PID file after a crash. alc never
+kills the process itself.
+
+**A flag was refused.** `alc hermes --provider lab` selects an alc profile.
+In `alc hermes chat --provider lab` the flag belongs to Hermes. Move the
+selector before `hermes`. Use `alc -p lab hermes` for the short form.
+Run `hermes` directly for its own `--profile`, `--base-url`, `--api-key` or
+[other refused options](./agents.md#hermes-agent). A shortened option such as
+`--base` or `--mod` is refused too. Write the name in full.
+
+**“Managed by your administrator.”** In the private home with alc's
+`HERMES_MANAGED_DIR`, this refers to the settings alc writes. If your
+organization already sets `HERMES_MANAGED_DIR` or has a Unix `/etc/hermes`
+directory, alc refuses to replace that management layer. Run `hermes`
+directly to keep your organization's settings.
 
 ## Cline CLI
 
@@ -580,9 +610,9 @@ may contain it in a URL path, so redact that path before sharing logs.
 
 ## What `alc doctor` checks
 
-`alc doctor` reports the environment and credential paths, all sixteen agent
+`alc doctor` reports the environment and credential paths, all seventeen agent
 binaries (with Codex's version, and a warning when it is older than the
-[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all sixteen agents, the resolved
+[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all seventeen agents, the resolved
 per-agent defaults, a leftover GPT model pinned in `~/.claude/settings.json`,
 the Codex bridge's model, effort, context choice and `codex login` state, and
 the Antigravity CLI: agy's binary, the profile, the model source, a line on how

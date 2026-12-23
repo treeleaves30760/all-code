@@ -21,8 +21,11 @@ keywords:
 
 # Codex bridge
 
-One `codex login` serves fifteen of the sixteen agents. Gemini CLI uses Google's
-API. Codex CLI uses the login directly.
+One `codex login` serves fifteen of the seventeen agents. Gemini CLI uses Google's
+API. [Hermes Agent](./agents.md#hermes-agent) keeps a background gateway
+running after a session ends. It would keep the bridge's old address and
+secret, so use a profile with its own address for Hermes.
+Codex CLI uses the login directly.
 With `alc --codex <agent>`, Claude Code connects to a background host and the
 other thirteen agents each get a per-session loopback adapter. The Antigravity CLI
 keeps its own Google login for its own models and gains the Codex models next to

@@ -45,6 +45,7 @@ description: alc 將金鑰和用量紀錄存在哪裡，誰能連到橋接程式
 | 各世代 run 目錄或舊版設定目錄下的 `claude/settings-*.json` | 保留給背景 session 重新啟動時使用。session 金鑰只放在 agent 的環境變數裡，但合併的 `--settings` 可能含有其他機密資料。 | `0600` |
 | `crush/data-<hash>/crush.json` | 設定檔名稱、端點、模型與 `$ALC_CRUSH_API_KEY` 這串文字。alc 每次啟動都會重寫此檔。Crush 會在同一目錄保留該設定檔專用的 `projects.json`。 | alc 寫入的檔案為 `0600` |
 | `cline/data-<hash>/settings/providers.json` | alc 每次啟動都會重寫供應商 ID、模型、基底網址、時間戳記、權杖來源與上次選用的供應商。alc 寫入的檔案不含金鑰。Cline 會在該設定檔的資料目錄下保留 session、日誌與資料庫。 | 資料目錄和設定目錄為 `0700`，alc 寫入的檔案為 `0600` |
+| `hermes/managed-<hash>/config.yaml` | 每次啟動 session 時，alc 會重寫供應商、模型、位址、傳輸方式和選用的金鑰變數名稱，並停用借用其他工具的登入資料。檔案不含金鑰。`hermes/data-<hash>/` 內的狀態由 Hermes 管理。 | 兩個目錄均為 `0700`，檔案為 `0600` |
 
 Windows 檔案會繼承目錄的存取權限。請檢查整個目錄的存取控制清單（ACL），
 也要確認漫遊設定檔與備份政策。Windows 上的控制通道使用獨立的 `127.0.0.1` TCP
@@ -72,6 +73,8 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 | [OpenHands CLI](./agents.md#openhands-cli) | 子行程會收到 `--override-with-envs`、`LLM_MODEL`、`LLM_BASE_URL` 和 `LLM_API_KEY`。金鑰是設定檔的金鑰、橋接的 session 金鑰或佔位值 `alc`。alc 不會寫入任何 OpenHands 檔案。對話狀態會記錄模型和網址，並遮蔽金鑰。先前儲存的標頭仍會生效。依 SDK 原始碼，備援模型會從它自己儲存的設定載入，使用該設定的金鑰和位址（未經實測）。 |
 | [Mistral Vibe](./agents.md#mistral-vibe) | 子行程會收到 `VIBE_PROVIDERS`、`VIBE_MODELS`、`VIBE_ACTIVE_MODEL` 和 `VIBE_UTILITY_MODELS`。第五個變數 `ALC_VIBE_API_KEY` 帶有設定檔金鑰、橋接的 session 金鑰或佔位值 `alc`。JSON 裡只記錄金鑰的變數名稱。alc 不會寫入任何 Vibe 檔案。受信任專案的 agent 可能把金鑰送到別的位址，因此 alc 在授予信任前就會檢查專案的 agent 檔案。個人 agent、受管設定與組織政策仍能覆寫連線設定。 |
 | [Cline CLI](./agents.md#cline-cli) | `--data-dir` 讓 session 與 Cline 的共用背景程式隔離。子行程從 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY` 取得金鑰，免驗證時使用 `alc`。兩筆 OpenAI 設定都讀取同一個變數，因此 alc 會讓兩者指向同一個位址。使用 Codex 時，`OPENAI_API_KEY` 存放橋接的 session 金鑰。Cline 仍會從 `~/.cline` 讀取資料夾信任設定。 |
+| [Hermes Agent](./agents.md#hermes-agent) | `HERMES_HOME` 讓各設定檔的閘道彼此獨立。閘道在 session 結束後仍可能執行並保留原有的環境變數。子行程透過 `ALC_HERMES_KEY_<hash>` 取得金鑰，位址或金鑰變更時，變數名稱也會改變。若 `gateway.pid` 存在且管理設定不同，alc 會拒絕覆寫。Hermes 在對話前會用相同的金鑰探測端點。 |
+| Hermes 與其他登入資料 | Hermes 預設會借用電腦上 Claude Code 和 Codex 的登入資料。未加 alc 的設定時，互動畫面會從 macOS 鑰匙圈和檔案查找 Claude Code 的登入資料，並送到 `api.anthropic.com` 查詢模型清單。alc 會在管理設定中寫入 `auth.adopt_external_logins: false`，加上後重測，Hermes 沒有查找鑰匙圈，也沒有向 Anthropic 送出請求。您環境中的供應商金鑰則會保留，Hermes 會用它們向 `api.openai.com` 和 `api.anthropic.com` 查詢模型清單，並在 `/model` 列出這些供應商。對話請求只送到設定檔的位址。Qwen 和 `gh` 儲存的登入資料未測試。 |
 
 ### 對外連線
 
@@ -104,6 +107,7 @@ Ollama、vLLM 和自訂設定檔沒有預設的金鑰環境變數。檢查探測
 | OpenHands CLI 啟動時 | LiteLLM 會向 `raw.githubusercontent.com` 下載價格表。OpenHands 會從 GitHub 複製公開的技能儲存庫。這兩項連線都與模型請求分開。 |
 | Mistral Vibe | 設有 `MISTRAL_API_KEY` 時，Vibe 也會嘗試連到 `api.mistral.ai`、`chat.mistral.ai`、`console.mistral.ai`、`experiments.mistral.services`，並向 `pypi.org` 檢查更新。預設會啟用遙測，未測試傳送的內容。 |
 | Cline CLI | 實測每次執行都會連到 `data.cline.bot`，互動畫面也會連到 `api.cline.bot` 和 `models.dev`。設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止這些連線。 |
+| Hermes Agent | 首次執行時會連到 `api.github.com`、`github.com`、`hermes-agent.nousresearch.com` 和 `hermes-assets.nousresearch.com`。互動畫面還會從 `models.dev` 和 `raw.githubusercontent.com` 下載目錄資料。第一次進入互動畫面時會詢問是否分享資料。 |
 
 查詢額度會把各自的憑證送到供應商固定的端點。一次可能查詢多個已啟用的設定檔，
 在網頁開啟「用量」分頁時也一樣。`alc usage --offline` 會略過線上查詢。
