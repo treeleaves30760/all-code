@@ -122,6 +122,30 @@ For `alc --codex opencode`, the inline provider is `alc-codex` and
 `options.apiKey` is `{env:ALC_BRIDGE_API_KEY}`. The server needs the
 environment of this launch.
 
+alc also sets `small_model`, the model OpenCode writes session titles with.
+The title request carries your first prompt. With OpenCode 2.4.5 and alc
+3.16.2 or earlier, that request went to another provider in three cases: a
+`small_model` in your own OpenCode settings, a title agent's `model` in
+your own settings, and a `small_model` in a project's settings. With alc's
+`small_model` in place, all three stayed on the profile.
+
+Which model alc names depends on the profile:
+
+- The profile's small model, if it has one. If the endpoint does not serve
+  it, OpenCode 2.4.5 wrote the title with the main model.
+- The launch's model, for a provider that alc defines and on the Codex
+  login.
+- Nothing for Anthropic, OpenAI and OpenRouter on their own addresses.
+  OpenCode picks a small model of the same provider, and a `small_model`
+  of your own still applies there.
+
+alc sets neither model when you pass `--model` yourself.
+
+alc does not set the model of the other agents. With `agent.build.model`
+in your own settings, OpenCode 2.4.5 sent the main request to the provider
+named there, with that provider's key, and showed that model. A project's
+settings and agent files were not measured for this.
+
 Before launch, alc checks `opencode.json` and `opencode.jsonc` both directly
 and under `.opencode/` in the working folder, each directory passed as an
 argument (including `--dir`) and their parents up to the filesystem root.
@@ -282,6 +306,8 @@ Kilo's documentation, an organization's cloud configuration and managed
 configuration are applied **after** `KILO_CONFIG_CONTENT`, so those win over
 the alc profile. Passing
 `-m`/`--model` yourself picks the model for the run, as with OpenCode.
+alc sets `small_model` for Kilo as it does for OpenCode. Kilo's title
+requests were not measured.
 `alc usage` has no native history for Kilo yet.
 
 ```sh

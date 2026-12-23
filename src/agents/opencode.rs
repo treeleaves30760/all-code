@@ -113,9 +113,21 @@ pub(crate) fn build_with_env(
 
     let model = overrides.model.as_deref().unwrap_or(&provider.model);
     let model_reference = format!("{provider_id}/{model}");
+    let small = provider
+        .small_model
+        .as_deref()
+        .filter(|value| !value.is_empty());
     let mut inline = inline_document(&spec.env, config_env);
     if !has_model_override(passthrough) {
         inline["model"] = Value::String(model_reference);
+        // Measured with OpenCode 2.4.5: a `small_model` in the user's own or
+        // a project's settings took the title request, first prompt
+        // included, to that provider. The inline value wins. A provider
+        // OpenCode knows keeps its own choice of small model unless the
+        // profile names one.
+        if let Some(small) = small.or(needs_custom_config.then_some(model)) {
+            inline["small_model"] = Value::String(format!("{provider_id}/{small}"));
+        }
     }
 
     if needs_custom_config {
@@ -151,14 +163,16 @@ pub(crate) fn build_with_env(
                 Value::String("{env:ALC_PROVIDER_API_KEY}".to_owned()),
             );
         }
+        let mut models = Map::new();
+        for id in [Some(model), small].into_iter().flatten() {
+            models.insert(id.to_owned(), json!({ "name": id }));
+        }
         inline["provider"] = json!({
                 &provider_id: {
                     "npm": package,
                     "name": format!("alc: {profile_name}"),
                     "options": options,
-                    "models": {
-                        (model): { "name": model }
-                    }
+                    "models": models,
                 }
         });
     }
@@ -190,16 +204,16 @@ pub(crate) fn apply_bridge_with_env(
     plan: &BridgePlan,
     config_env: &str,
 ) -> Result<()> {
-    let models: Map<String, Value> = if plan.options.is_empty() {
-        let mut fallback = Map::new();
-        fallback.insert(plan.model.clone(), json!({ "name": plan.model }));
-        fallback
-    } else {
-        plan.options
-            .iter()
-            .map(|model| (model.id.clone(), json!({ "name": model.name })))
-            .collect()
-    };
+    let mut models: Map<String, Value> = plan
+        .options
+        .iter()
+        .map(|model| (model.id.clone(), json!({ "name": model.name })))
+        .collect();
+    // `model` and `small_model` both name the launch's model, so it is
+    // declared even when the catalogue does not list it.
+    models
+        .entry(plan.model.clone())
+        .or_insert_with(|| json!({ "name": plan.model }));
 
     // Merged rather than replaced: a shared session's `default_agent` was
     // written here before the bridge's port was known.
@@ -207,6 +221,9 @@ pub(crate) fn apply_bridge_with_env(
     let mut inline = inline_document(&spec.env, config_env);
     if !has_model_override(&spec.args) {
         inline["model"] = Value::String(format!("alc-codex/{}", plan.model));
+        // Titles stay on this login. The plan carries no small model, so
+        // they use the launch's.
+        inline["small_model"] = Value::String(format!("alc-codex/{}", plan.model));
     }
     inline["provider"] = json!({
         "alc-codex": {
@@ -688,6 +705,39 @@ mod tests {
                 .unwrap();
         assert_eq!(inline["default_agent"], "plan");
         assert_eq!(inline["model"], "alc-codex/gpt-6.1-sol");
+        assert_eq!(inline["small_model"], "alc-codex/gpt-6.1-sol");
         assert!(inline["provider"]["alc-codex"].is_object());
+    }
+
+    #[test]
+    fn the_launch_model_is_declared_even_when_the_catalogue_lacks_it() {
+        let listed = crate::model_catalog::ModelInfo {
+            id: "gpt-6.1-sol".to_owned(),
+            name: "GPT-6.1 Sol".to_owned(),
+            description: String::new(),
+            context_window: 400_000,
+            max_context_window: 0,
+            default_effort: crate::config::ReasoningEffort::Medium,
+            supported_efforts: Vec::new(),
+            priority: None,
+        };
+        let plan = BridgePlan {
+            model: "gpt-custom".to_owned(),
+            effort: None,
+            context_window: None,
+            options: vec![listed],
+            api: BridgeApi::Responses,
+            upstream: None,
+        };
+        let mut spec = LaunchSpec::for_test();
+        apply_bridge(&mut spec, "http://127.0.0.1:1", "test-session", &plan).unwrap();
+        let inline: Value =
+            serde_json::from_str(&spec.env[&OsString::from(INLINE_CONFIG)].to_string_lossy())
+                .unwrap();
+        let models = &inline["provider"]["alc-codex"]["models"];
+        assert_eq!(models["gpt-6.1-sol"]["name"], "GPT-6.1 Sol");
+        assert_eq!(models["gpt-custom"]["name"], "gpt-custom");
+        assert_eq!(inline["model"], "alc-codex/gpt-custom");
+        assert_eq!(inline["small_model"], "alc-codex/gpt-custom");
     }
 }

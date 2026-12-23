@@ -262,6 +262,88 @@ fn only_a_server_that_renders_the_models_chat_template_turns_capabilities_off() 
     );
 }
 
+/// Measured with OpenCode 2.4.5: left unset, a `small_model` in the user's
+/// own settings took the title request to that provider.
+#[test]
+fn opencode_and_kilo_keep_the_title_model_on_the_profile() {
+    let inline = |store: &Store, agent, profile: &str, args: &[&str]| -> Value {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let spec = build(
+            store,
+            agent,
+            Some(profile),
+            &args,
+            &LaunchOverrides::default(),
+        )
+        .unwrap();
+        let variable = match agent {
+            Agent::Kilo => "KILO_CONFIG_CONTENT",
+            _ => "OPENCODE_CONFIG_CONTENT",
+        };
+        serde_json::from_str(spec.env[OsStr::new(variable)].to_str().unwrap()).unwrap()
+    };
+
+    // A provider alc defines has nothing smaller to offer: the launch's model.
+    for agent in [Agent::Opencode, Agent::Kilo] {
+        let inline = inline(&vllm_store(Some("k")), agent, "brandy", &[]);
+        assert_eq!(inline["model"], json!("alc-brandy/qwen3.8-27b"));
+        assert_eq!(inline["small_model"], json!("alc-brandy/qwen3.8-27b"));
+    }
+
+    // The profile's own small model is used, and declared so it can load.
+    let mut config = Config::default();
+    let mut vllm = Provider::for_kind(ProviderKind::Vllm);
+    vllm.base_url = Some("http://127.0.0.1:8080/v1".into());
+    vllm.model = "qwen3.8-27b".into();
+    vllm.small_model = Some("qwen3.8-4b".into());
+    config.providers.insert("brandy".into(), vllm);
+    let named = inline(
+        &store(config, Credentials::default()),
+        Agent::Opencode,
+        "brandy",
+        &[],
+    );
+    assert_eq!(named["small_model"], json!("alc-brandy/qwen3.8-4b"));
+    let models = &named["provider"]["alc-brandy"]["models"];
+    assert_eq!(models["qwen3.8-27b"]["name"], json!("qwen3.8-27b"));
+    assert_eq!(models["qwen3.8-4b"]["name"], json!("qwen3.8-4b"));
+
+    // The user's own model: alc sets neither, so both stay the user's.
+    let own = inline(
+        &vllm_store(Some("k")),
+        Agent::Opencode,
+        "brandy",
+        &["--model", "other/x"],
+    );
+    assert!(own.get("model").is_none());
+    assert!(own.get("small_model").is_none());
+
+    // A provider OpenCode knows, on its own address, keeps OpenCode's choice
+    // of small model unless the profile names one.
+    let mut credentials = Credentials::default();
+    credentials.api_keys.insert("anthropic".into(), "k".into());
+    let mut config = Config::default();
+    let anthropic = config.providers.get_mut("anthropic").unwrap();
+    anthropic.api_key_env = None;
+    anthropic.small_model = None;
+    let known = inline(
+        &store(config.clone(), credentials.clone()),
+        Agent::Opencode,
+        "anthropic",
+        &[],
+    );
+    assert!(known["model"].as_str().unwrap().starts_with("anthropic/"));
+    assert!(known.get("small_model").is_none());
+    config.providers.get_mut("anthropic").unwrap().small_model = Some("claude-haiku-5".into());
+    let known = inline(
+        &store(config, credentials),
+        Agent::Opencode,
+        "anthropic",
+        &[],
+    );
+    assert_eq!(known["small_model"], json!("anthropic/claude-haiku-5"));
+}
+
 #[test]
 fn opencode_reads_llama_cpp_through_chat_completions() {
     let spec = build(
