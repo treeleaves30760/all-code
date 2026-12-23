@@ -21,12 +21,13 @@ keywords:
 
 # Codex bridge
 
-One `codex login` serves fifteen of the eighteen agents. Gemini CLI uses Google's
+One `codex login` serves fifteen of the nineteen agents. Gemini CLI uses Google's
 API. [Hermes Agent](./agents.md#hermes-agent) keeps a background gateway
 running after a session ends. It would keep the bridge's old address and
 secret, so use a profile with its own address for Hermes.
 [Grok Build](./agents.md#grok-build) also needs its own address. Otherwise
 a per-session bridge address would go in the profile's shared `config.toml`.
+[Junie CLI](./agents.md#junie-cli) also requires a profile with its own API address.
 Codex CLI uses the login directly.
 With `alc --codex <agent>`, Claude Code connects to a background host and the
 other thirteen agents each get a per-session loopback adapter. The Antigravity CLI

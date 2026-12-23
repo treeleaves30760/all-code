@@ -60,7 +60,7 @@ pub struct BridgePlan {
 }
 
 /// A file-system side effect a launch needs performed before the agent
-/// starts. Dry runs can show the settings alc supplies for Grok, never
+/// starts. Dry runs can show the settings alc supplies for Grok and Junie, never
 /// the existing document or other file contents.
 ///
 /// `UpsertJson` merges Pi's provider entry. `WriteTemp` writes a new file

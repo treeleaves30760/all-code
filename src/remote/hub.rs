@@ -674,6 +674,7 @@ fn binary_override(agent: Agent) -> &'static str {
         Agent::Cline => "ALC_CLINE_BIN",
         Agent::Hermes => "ALC_HERMES_BIN",
         Agent::Grok => "ALC_GROK_BIN",
+        Agent::Junie => "ALC_JUNIE_BIN",
     }
 }
 
@@ -2154,6 +2155,7 @@ mod allowlist_tests {
             assert!(accepted(r"C:\tools\cline.exe", Agent::Cline, &[]));
             assert!(accepted(r"C:\tools\hermes.exe", Agent::Hermes, &[]));
             assert!(accepted(r"C:\tools\grok.exe", Agent::Grok, &[]));
+            assert!(accepted(r"C:\tools\junie.exe", Agent::Junie, &[]));
         }
         #[cfg(not(windows))]
         {
@@ -2168,6 +2170,7 @@ mod allowlist_tests {
             assert!(accepted("/opt/bin/cline", Agent::Cline, &[]));
             assert!(accepted("/opt/bin/hermes", Agent::Hermes, &[]));
             assert!(accepted("/opt/bin/grok", Agent::Grok, &[]));
+            assert!(accepted("/opt/bin/junie", Agent::Junie, &[]));
         }
     }
 

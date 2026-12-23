@@ -240,11 +240,13 @@ mod tests {
         let codex = store.config.providers.get_mut("codex").unwrap();
         codex.model = "test-model".into();
         codex.reasoning_effort = Some(ReasoningEffort::Medium);
-        // Gemini CLI, Hermes Agent and Grok Build cannot use the Codex login.
-        for agent in Agent::ALL
-            .into_iter()
-            .filter(|agent| !matches!(agent, Agent::Gemini | Agent::Hermes | Agent::Grok))
-        {
+        // Gemini CLI, Hermes Agent, Grok Build and Junie CLI cannot use the Codex login.
+        for agent in Agent::ALL.into_iter().filter(|agent| {
+            !matches!(
+                agent,
+                Agent::Gemini | Agent::Hermes | Agent::Grok | Agent::Junie
+            )
+        }) {
             let profile = match agent {
                 Agent::Claude => "openai",
                 Agent::Codex => "groq",

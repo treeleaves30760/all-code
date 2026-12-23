@@ -64,6 +64,10 @@ pub(super) fn process_file_setup(spec: &LaunchSpec) -> Result<CleanupFiles> {
             } => {
                 if spec.agent == Agent::Cline {
                     crate::agents::cline::prepare_dirs(path)?;
+                } else if spec.agent == Agent::Junie {
+                    crate::remote::restricted_dir(
+                        path.parent().context("missing Junie models folder")?,
+                    )?;
                 }
                 atomic_write(path, contents.as_bytes(), *secret)?;
                 if *cleanup {

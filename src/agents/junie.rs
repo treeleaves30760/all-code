@@ -1,0 +1,601 @@
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::json;
+
+use crate::config::{Agent, ApiWire, AuthStyle, Provider, Store};
+use crate::launch::{
+    FileSetup, LaunchOverrides, LaunchSpec, home_dir, key_or_error, openai_style_base_url,
+};
+
+const KEY: &str = "ALC_JUNIE_API_KEY";
+const REFERENCE: &str = "${ALC_JUNIE_API_KEY}";
+const REMOVE: &[&str] = &[
+    "JUNIE_MODEL",
+    "JUNIE_MODEL_LOCATIONS",
+    "JUNIE_MODEL_DEFAULT_LOCATIONS",
+    "JUNIE_MODEL_CONFIG",
+    "JUNIE_LLM_PROVIDER",
+    "JUNIE_PROXY_CONFIG",
+    "JUNIE_SLOW_MODEL",
+    "JUNIE_API_KEY",
+    "JUNIE_OPENAI_API_KEY",
+    "JUNIE_ANTHROPIC_API_KEY",
+    "JUNIE_GOOGLE_API_KEY",
+    "JUNIE_GROK_API_KEY",
+    "JUNIE_META_API_KEY",
+    "JUNIE_OPENROUTER_API_KEY",
+    "JUNIE_LITELLM_URL",
+    "JUNIE_LITELLM_API_KEY",
+    "JUNIE_SERVICE_ACCOUNT_ID",
+    "JUNIE_SERVICE_ACCOUNT_SECRET",
+    "JUNIE_WORKSPACE_ID",
+    "JUNIE_SECRETS_JSON",
+    "JUNIE_STAGING",
+    "JUNIE_TBE_BEDROCK_BASE_URL",
+    "JUNIE_LOCAL_MODEL_TEST_MODE",
+];
+
+pub(crate) fn build(
+    spec: &mut LaunchSpec,
+    store: &Store,
+    profile_name: &str,
+    provider: &Provider,
+    passthrough: &[OsString],
+    overrides: &LaunchOverrides,
+) -> Result<()> {
+    let options = check_args(passthrough)?;
+    // Only remove these from the child. The profile itself may use one as its key.
+    spec.env_remove.extend(REMOVE.iter().map(OsString::from));
+    if options.maintenance {
+        spec.env_remove.push(KEY.into());
+        spec.args.extend_from_slice(passthrough);
+        return Ok(());
+    }
+
+    let id = overrides.model.as_deref().unwrap_or(&provider.model);
+    ensure!(
+        !id.trim().is_empty(),
+        "Junie CLI needs a model for provider '{profile_name}'"
+    );
+    let folder = super::profile_data_dir(&store.dir, Agent::Junie, profile_name)?;
+    let name = format!("alc-{}", super::profile_hash(profile_name));
+    let file = format!("{name}.json");
+    // Unit tests use explicit temporary homes and projects.
+    if !cfg!(test) {
+        let home = env::var_os("JUNIE_HOME")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                home_dir()
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .map(|path| path.join(".junie"))
+            })
+            .context("cannot check Junie's model folder without a home directory")?;
+        let projects = std::iter::once(env::current_dir()?)
+            .chain(options.projects)
+            .chain(env::var_os("JUNIE_PROJECT").map(PathBuf::from));
+        check_locations(&home, projects, &file)?;
+    }
+    spec.file_setup.push(FileSetup::WriteTemp {
+        path: folder.join(&file),
+        contents: model_settings(provider, id)
+            .with_context(|| format!("cannot build a Junie model for provider '{profile_name}'"))?,
+        secret: true,
+        cleanup: false,
+    });
+    if provider.auth == AuthStyle::None {
+        spec.env_remove.push(KEY.into());
+    } else {
+        let key = key_or_error(
+            profile_name,
+            provider,
+            store.credentials.key_for(profile_name, provider),
+        )?;
+        spec.set_secret_env(KEY, key);
+    }
+    let mut location = OsString::from("--model-location=");
+    location.push(folder);
+    spec.args.push(location);
+    spec.args.push(format!("--model=custom:{name}").into());
+    spec.args.extend_from_slice(passthrough);
+    Ok(())
+}
+
+fn model_settings(provider: &Provider, id: &str) -> Result<String> {
+    // Junie uses the full endpoint verbatim, including the resource path.
+    let wire = provider.api_wire().context("missing API base URL")?;
+    let (api_type, url) = match wire {
+        ApiWire::Chat | ApiWire::Responses => {
+            let base = openai_style_base_url(provider).context("missing OpenAI base URL")?;
+            if wire == ApiWire::Chat {
+                ("OpenAICompletion", format!("{base}/chat/completions"))
+            } else {
+                ("OpenAIResponses", format!("{base}/responses"))
+            }
+        }
+        ApiWire::Messages => {
+            let base = provider
+                .effective_anthropic_base_url()
+                .context("missing Anthropic base URL")?
+                .trim_end_matches('/');
+            let version = if base.ends_with("/v1") { "" } else { "/v1" };
+            ("Anthropic", format!("{base}{version}/messages"))
+        }
+    };
+    let mut model = json!({"id": id, "baseUrl": url, "apiType": api_type});
+    // Even for Anthropic, Junie sends apiKey as a Bearer token.
+    match (wire, provider.auth) {
+        (_, AuthStyle::None) => {}
+        (ApiWire::Messages, AuthStyle::ApiKey) => {
+            model["extraHeaders"] = json!({"x-api-key": REFERENCE});
+        }
+        _ => model["apiKey"] = json!(REFERENCE),
+    }
+    Ok(serde_json::to_string(&model)?)
+}
+
+// Junie gives both default locations priority over --model-location.
+// Check projects even before trust is granted in the interactive screen.
+fn check_locations(
+    home: &Path,
+    projects: impl IntoIterator<Item = PathBuf>,
+    file: &str,
+) -> Result<()> {
+    let locations = std::iter::once(home.to_owned())
+        .chain(projects.into_iter().map(|project| project.join(".junie")));
+    for location in locations {
+        let folder = location.join("models");
+        let path = folder.join(file);
+        let cannot_check = || {
+            anyhow::anyhow!(
+                "cannot check {}. Fix the location or run `junie` directly.",
+                path.display()
+            )
+        };
+        // A filename lookup alone can succeed even if the folder is unreadable.
+        if let Err(error) = fs::read_dir(&folder) {
+            if error.kind() == ErrorKind::NotFound && !folder.is_symlink() {
+                continue;
+            }
+            return Err(cannot_check());
+        }
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err(cannot_check()),
+            Ok(_) => bail!(
+                "{} would replace the model profile alc supplies. Remove it or run `junie` directly.",
+                path.display()
+            ),
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default, Debug)]
+struct Options {
+    maintenance: bool,
+    projects: Vec<PathBuf>,
+}
+
+fn check_args(args: &[OsString]) -> Result<Options> {
+    let mut options = Options::default();
+    let mut positional = false;
+    let mut expecting_value = false;
+    for (index, arg) in args.iter().enumerate() {
+        if arg == "--" {
+            break;
+        }
+        // Even in an option's value position, check for connection overrides
+        // and argument files. Never include the value in an error.
+        let text = arg.to_string_lossy();
+        if text.starts_with('@') {
+            bail!(
+                "cannot pass `@file` through `alc junie` because Junie reads more options from that file. \
+                 Put a task starting with `@` after `--` or in `--task=`."
+            );
+        }
+        let (mut flag, mut attached) = match text.split_once('=') {
+            Some((name, rest)) => (name, Some(rest)),
+            None => (text.as_ref(), None),
+        };
+        // In a cluster, -h takes no value. Everything after -p or -c
+        // belongs to its argument, even if it starts with an 'a'.
+        if let Some(short) = text.strip_prefix('-').filter(|s| !s.starts_with('-')) {
+            let rest = short.trim_start_matches('h');
+            if !expecting_value && rest.len() < short.len() {
+                options.maintenance = true;
+            }
+            if let Some(option @ ('p' | 'c' | 'a')) = rest.chars().next() {
+                flag = match option {
+                    'p' => "--project",
+                    'c' => "--cache-dir",
+                    _ => "-a",
+                };
+                // Junie keeps an `=` here: `-p=dir` names the folder `=dir`.
+                attached = (rest.len() > 1).then(|| &rest[1..]);
+            }
+        }
+        match flag {
+            "--model" | "--provider" | "--model-location" | "--model-default-locations" => {
+                super::refuse_flag(Agent::Junie, flag, "the alc profile supplies the model")?
+            }
+            "--auth"
+            | "-a"
+            | "--service-account-id"
+            | "--service-account-secret"
+            | "--workspace-id"
+            | "--openai-api-key"
+            | "--anthropic-api-key"
+            | "--grok-api-key"
+            | "--meta-api-key"
+            | "--openrouter-api-key"
+            | "--google-api-key"
+            | "--litellm-url"
+            | "--litellm-api-key" => super::refuse_flag(
+                Agent::Junie,
+                flag,
+                "the alc profile supplies the connection",
+            )?,
+            "--acp" | "--ship" | "--demo" | "--demo-host" => {
+                super::refuse_flag(Agent::Junie, flag, "it was not tested on an alc profile")?
+            }
+            _ => {}
+        }
+        if expecting_value {
+            expecting_value = false;
+            continue;
+        }
+        if flag == "--project" {
+            if let Some(path) = attached {
+                ensure!(
+                    arg.to_str().is_some(),
+                    "cannot check a non-UTF-8 Junie project argument"
+                );
+                options.projects.push(path.into());
+            } else if let Some(path) = args.get(index + 1) {
+                options.projects.push(path.into());
+            }
+        }
+        if text.starts_with('-') && text != "-" {
+            options.maintenance |= matches!(flag, "--help" | "--version");
+            expecting_value = attached.is_none() && takes_value(flag);
+        } else if !positional {
+            positional = true;
+            match text.as_ref() {
+                "update" | "continue-session" => bail!(
+                    "`alc junie` does not support this command on a profile. Run `junie {text}` directly"
+                ),
+                "help" | "list-models" | "cache" | "teleport-session" => options.maintenance = true,
+                _ => {}
+            }
+        }
+    }
+    Ok(options)
+}
+
+fn takes_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--task"
+            | "--prompt"
+            | "--system-prompt"
+            | "--session-id"
+            | "--share-anonymous-statistics"
+            | "--max-steps"
+            | "--allowed-tools"
+            | "--project"
+            | "--input-format"
+            | "--output-format"
+            | "--json-output-file"
+            | "--cache-dir"
+            | "--agent-mode"
+            | "--guidelines-filename"
+            | "--ide-guidelines"
+            | "--max-rounds"
+            | "--config-location"
+            | "--config-default-locations"
+            | "--effort"
+            | "--mcp-default-locations"
+            | "--mcp-location"
+            | "--extensions-default-location"
+            | "--skill-default-locations"
+            | "--skill-location"
+            | "--command-default-location"
+            | "--command-location"
+            | "--agent"
+            | "--agent-default-location"
+            | "--agent-location"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, Credentials, ProviderKind};
+    use crate::launch;
+    use std::ffi::OsStr;
+
+    fn args(words: &[&str]) -> Vec<OsString> {
+        words.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn junie_writes_full_endpoints_and_the_header_for_each_auth_style() {
+        let temp = tempfile::tempdir().unwrap();
+        for (kind, api, endpoint) in [
+            (
+                ProviderKind::Openrouter,
+                "OpenAICompletion",
+                "https://openrouter.ai/api/v1/chat/completions",
+            ),
+            (
+                ProviderKind::Openai,
+                "OpenAIResponses",
+                "https://api.openai.com/v1/responses",
+            ),
+            (
+                ProviderKind::Anthropic,
+                "Anthropic",
+                "https://api.anthropic.com/v1/messages",
+            ),
+        ] {
+            for auth in AuthStyle::ALL {
+                let mut provider = Provider::for_kind(kind);
+                provider.auth = auth;
+                provider.api_key_env = None;
+                let mut store = Store {
+                    dir: temp.path().to_owned(),
+                    config: Config::default(),
+                    credentials: Credentials::default(),
+                };
+                store.config.providers.insert("lab".into(), provider);
+                if auth != AuthStyle::None {
+                    store
+                        .credentials
+                        .api_keys
+                        .insert("lab".into(), "sk-junie-test".into());
+                }
+                let user = args(&["-p", "a project", "--skip-update-check", "my task"]);
+                let overrides = LaunchOverrides {
+                    model: Some("lab/\"model\"".into()),
+                    ..Default::default()
+                };
+                let spec =
+                    launch::build(&store, Agent::Junie, Some("lab"), &user, &overrides).unwrap();
+                let [
+                    FileSetup::WriteTemp {
+                        path,
+                        contents,
+                        secret: true,
+                        cleanup: false,
+                    },
+                ] = spec.file_setup.as_slice()
+                else {
+                    panic!("expected a private Junie model file")
+                };
+                let hash = super::super::profile_hash("lab");
+                let folder = temp.path().join("junie").join(format!("data-{hash}"));
+                assert_eq!(path, &folder.join(format!("alc-{hash}.json")));
+                assert_eq!(
+                    spec.args[0],
+                    OsString::from(format!("--model-location={}", folder.display()))
+                );
+                assert_eq!(
+                    spec.args[1],
+                    OsString::from(format!("--model=custom:alc-{hash}"))
+                );
+                assert_eq!(spec.args[2..], user);
+                let mut expected =
+                    json!({"id": "lab/\"model\"", "baseUrl":endpoint, "apiType":api});
+                if auth == AuthStyle::None {
+                    assert!(spec.env.is_empty());
+                    assert!(spec.env_remove.contains(&KEY.into()));
+                } else {
+                    assert_eq!(spec.env[OsStr::new(KEY)], "sk-junie-test");
+                    assert!(
+                        spec.redacted_command()
+                            .contains("ALC_JUNIE_API_KEY=<redacted>")
+                    );
+                    assert!(!spec.env_remove.contains(&KEY.into()));
+                    if kind == ProviderKind::Anthropic && auth == AuthStyle::ApiKey {
+                        expected["extraHeaders"] = json!({"x-api-key":"${ALC_JUNIE_API_KEY}"});
+                    } else {
+                        expected["apiKey"] = json!("${ALC_JUNIE_API_KEY}");
+                    }
+                }
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(contents).unwrap(),
+                    expected
+                );
+                assert!(!contents.contains("sk-junie-test"));
+                assert!(!spec.redacted_command().contains("sk-junie-test"));
+                assert!(!folder.exists());
+            }
+        }
+        let mut provider = Provider::for_kind(ProviderKind::Anthropic);
+        provider.anthropic_base_url = Some("https://gateway.test/custom/v1/".into());
+        let json: serde_json::Value =
+            serde_json::from_str(&model_settings(&provider, "m").unwrap()).unwrap();
+        assert_eq!(json["baseUrl"], "https://gateway.test/custom/v1/messages");
+    }
+
+    #[test]
+    fn junie_requires_a_nonempty_model_before_looking_up_the_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store {
+            dir: temp.path().to_owned(),
+            config: Config::default(),
+            credentials: Credentials::default(),
+        };
+        let overrides = LaunchOverrides {
+            model: Some("  ".into()),
+            ..Default::default()
+        };
+        let error = launch::build(&store, Agent::Junie, None, &[], &overrides)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Junie CLI needs a model for provider 'openrouter'"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn junie_refuses_overrides_even_in_value_positions_without_quoting_values() {
+        for flag in [
+            "--model",
+            "--provider",
+            "--model-location",
+            "--model-default-locations",
+            "--auth",
+            "-a",
+            "--service-account-id",
+            "--service-account-secret",
+            "--workspace-id",
+            "--openai-api-key",
+            "--anthropic-api-key",
+            "--grok-api-key",
+            "--meta-api-key",
+            "--openrouter-api-key",
+            "--google-api-key",
+            "--litellm-url",
+            "--litellm-api-key",
+            "--acp",
+            "--ship",
+            "--demo",
+            "--demo-host",
+        ] {
+            for words in [
+                args(&[flag, "hidden"]),
+                args(&["task", &format!("{flag}=hidden")]),
+                args(&["--prompt", flag, "hidden"]),
+            ] {
+                let error = check_args(&words).unwrap_err().to_string();
+                assert!(error.contains(flag) && !error.contains("hidden"), "{error}");
+            }
+        }
+        for option in ["-ahidden", "-ha", "-hahidden", "-hha=hidden", "@hidden"] {
+            let error = check_args(&args(&[option])).unwrap_err().to_string();
+            assert!(!error.contains("hidden"), "{error}");
+            assert!(
+                error.contains(if option.starts_with('@') {
+                    "--task="
+                } else {
+                    "-a"
+                }),
+                "{error}"
+            );
+        }
+        assert!(check_args(&args(&["--system-prompt", "@file"])).is_err());
+        assert!(check_args(&args(&["--task=@file", "--mod"])).is_ok());
+        let after = check_args(&args(&[
+            "--", "update", "@file", "-a", "--help", "--model", "-pdir",
+        ]))
+        .unwrap();
+        assert!(!after.maintenance && after.projects.is_empty());
+    }
+
+    #[test]
+    fn junie_recognizes_only_the_first_positional_and_keeps_all_project_paths() {
+        let opts = check_args(&args(&[
+            "--project",
+            "update",
+            "--project=two",
+            "-pthree",
+            "-p",
+            "a",
+            "-p=five",
+            "-cache",
+            "--task",
+            "help",
+            "task",
+            "update",
+        ]))
+        .unwrap();
+        assert!(!opts.maintenance);
+        assert_eq!(
+            opts.projects,
+            ["update", "two", "three", "a", "=five"].map(PathBuf::from)
+        );
+        for command in ["update", "continue-session"] {
+            let err = check_args(&args(&["--task", "anything", "-c", "cache", command]))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(&format!("junie {command}")), "{err}");
+        }
+        for option in [
+            "--task",
+            "--prompt",
+            "--system-prompt",
+            "--session-id",
+            "--share-anonymous-statistics",
+            "--max-steps",
+            "--allowed-tools",
+            "--project",
+            "--input-format",
+            "--output-format",
+            "--json-output-file",
+            "--cache-dir",
+            "--agent-mode",
+            "--guidelines-filename",
+            "--ide-guidelines",
+            "--max-rounds",
+            "--config-location",
+            "--config-default-locations",
+            "--effort",
+            "--mcp-default-locations",
+            "--mcp-location",
+            "--extensions-default-location",
+            "--skill-default-locations",
+            "--skill-location",
+            "--command-default-location",
+            "--command-location",
+            "--agent",
+            "--agent-default-location",
+            "--agent-location",
+            "-p",
+            "-c",
+        ] {
+            assert!(
+                check_args(&args(&[option, "update", "help"]))
+                    .unwrap()
+                    .maintenance,
+                "{option}"
+            );
+        }
+    }
+
+    #[test]
+    fn junie_checks_exact_names_and_reports_unreadable_locations() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let project = temp.path().join("project");
+        let check = || check_locations(&home, [project.clone()], "alc-test.json");
+        // Build the path the way the check does: Windows prints `\`, not `/`.
+        for folder in [home.join("models"), project.join(".junie").join("models")] {
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("other.json"), "other").unwrap();
+            check().unwrap();
+            let file = folder.join("alc-test.json");
+            fs::write(&file, "shadow-file-body").unwrap();
+            let err = check().unwrap_err().to_string();
+            assert!(
+                err.contains(&file.display().to_string()) && !err.contains("shadow-file-body"),
+                "{err}"
+            );
+            fs::remove_file(file).unwrap();
+        }
+        let bad = temp.path().join("unreadable");
+        fs::create_dir(&bad).unwrap();
+        fs::write(bad.join("models"), "file in place of directory").unwrap();
+        let err = check_locations(&bad, [], "alc-test.json")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("cannot check"), "{err}");
+    }
+}

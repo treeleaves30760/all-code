@@ -48,6 +48,7 @@ A runtime's **run directory** is `run/g/<shortid>/`, or `run/` for legacy.
 | `cline/data-<hash>/settings/providers.json` | alc replaces the provider IDs, model, base URLs, timestamps, token source and last provider at each launch. The file alc writes contains no key. Cline keeps its sessions, logs and database under that profile's data directory. | `0700` for the data and settings directories, `0600` for the file alc writes |
 | `hermes/managed-<hash>/config.yaml` | alc rewrites the provider, model, address, transport and optional key variable name at session launch, and switches off borrowed logins. The file contains no key. Hermes owns the state in `hermes/data-<hash>/`. | `0700` for both directories, `0600` for the file |
 | `grok/data-<hash>/config.toml` | alc atomically replaces the file at session launch. The `alc` entry contains the model, backend, address and key variable name. alc keeps other settings but drops comments. It writes no profile key. | `0700` for the private home, `0600` for the file |
+| `junie/data-<hash>/alc-<hash>.json` | alc replaces this custom model file on each session launch. It contains the model ID, API type, full endpoint and, when needed, a key variable reference. It contains no profile key. | `0700` for the folder, `0600` for the file |
 
 Windows uses the directory's inherited access controls. Check the ACLs and
 roaming or backup policy for the whole tree. The Windows control channel
@@ -83,6 +84,7 @@ environment variable reference for each bridged session.
 | [Hermes Agent](./agents.md#hermes-agent) | `HERMES_HOME` separates each profile's gateway. It can outlive a session and retain its environment. The child gets the key in `ALC_HERMES_KEY_<hash>`. Changing the address or key changes the variable name. alc refuses to replace different managed settings while `gateway.pid` exists. Hermes probes the endpoint with the same key before chatting. |
 | Hermes and other logins | By default Hermes borrows the Claude Code and Codex logins on the machine. Without alc's setting its interactive screen looked up the Claude Code login in the macOS Keychain and on disk and sent it to `api.anthropic.com` to list models. alc sets `auth.adopt_external_logins: false` in the managed settings. The same run then made no Keychain lookup and no request to Anthropic. Provider keys in your own environment stay. Hermes listed models at `api.openai.com` and `api.anthropic.com` with them and offered those providers in `/model`. Chat requests went only to the profile's address. Saved Qwen and `gh` logins were not tested. |
 | [Grok Build](./agents.md#grok-build) | `ALC_GROK_API_KEY` carries the profile key or `alc` for a keyless profile. Chat and Responses use Bearer authentication. For Messages, Grok sends the same key in both `Authorization: Bearer …` and `x-api-key` on the same request. alc removes inherited xAI keys and model overrides and sets the title model too. Otherwise a title request can take the prompt to `api.x.ai`. |
+| [Junie CLI](./agents.md#junie-cli) | The child receives the model folder and name on the command line. `ALC_JUNIE_API_KEY` carries the key. Junie uses `x-api-key` for Messages with `auth = "api-key"`. Other keyed profiles use Bearer authentication. Keyless launches omit the variable. alc clears Junie's own provider and login variables and checks for a same-named model in Junie's home and the project. |
 
 In tests on macOS, project settings could send the profile's key to another
 address with OpenCode 2.4.5 and Qwen Code 0.31.0, in alc 3.16.1 and earlier.
@@ -98,6 +100,11 @@ in the working folder for Hermes Agent 1.0.8, OpenHands CLI 1.16.0 and
 Cline CLI 3.0.77, and a `.grok/config.toml` for Grok Build 1.0.116. None
 redirected the key. Aider, Gemini CLI, Crush and Mistral Vibe read project
 settings, and the table above says what alc does about each.
+
+With Junie 26.12.2, a same-named model in Junie's home or a trusted
+project took priority over `--model-location`. Junie sent the key to the
+address in that file. An untrusted project's file was ignored. alc checks
+both locations before launch, regardless of trust, and refuses a match.
 
 These results cover the files that were tested. A newer agent version can
 read other files, and a project's plugins, hooks and MCP commands run with
@@ -136,6 +143,7 @@ following services when reviewing access for probes and downloads.
 | Cline CLI | Every measured run contacted `data.cline.bot`. The interactive screen also contacted `api.cline.bot` and `models.dev`. Cline CLI also connects to `otel.cline.bot` directly, ignoring the proxy variables. Setting `CLINE_TELEMETRY_DISABLED=1` did not stop any of these connections. |
 | Hermes Agent | The first run contacted `api.github.com`, `github.com`, `hermes-agent.nousresearch.com` and `hermes-assets.nousresearch.com`. The interactive screen also fetched catalogues from `models.dev` and `raw.githubusercontent.com`. The first interactive run asks whether to share data. |
 | Grok Build | Grok first requested `/` at the profile's origin without a key. A one-shot run without an xAI key contacted only that host. The interactive screen also fetched release information from `x.ai` and `storage.googleapis.com` without authorization headers. `grok sessions list`, and a `-m` naming a model the private home does not have, also contacted `cli-chat-proxy.grok.com` without an authorization header. |
+| Junie CLI | Without a login, Junie checked `junie.jetbrains.com` for updates and `ingrazzio-cloud-prod.labs.jb.gg` for feature flags. Neither request carried the prompt, key, model ID or profile address. `--skip-update-check` stopped the update check. The feature flag request continued even with `--share-anonymous-statistics=false` as well. Run without alc and with its own provider keys in the environment, Junie also contacted `openrouter.ai`. alc removes those variables from the child. |
 | Claude Code | A measured run of 2.1.352 on a custom Anthropic-format profile contacted `api.anthropic.com`. It fetched a server list and uploaded usage events. The upload had no authorization header. The prompt, the profile's address and the model name were not in it. Setting `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` stopped both requests. `DISABLE_TELEMETRY=1` stopped the upload only. |
 | Codex CLI | Measured runs of 0.177.3 sent metrics to `ab.chatgpt.com`, fetched the public `openai/plugins` repository from `github.com` and tried to reach `api.github.com`. |
 | OpenCode | A measured run of 2.4.5 fetched a model catalogue from `models.opencode.ai`. |
@@ -165,6 +173,10 @@ sessions. The launching shell had an xAI key. alc removed it from Grok's
 environment. No host received that key, and no connection bypassed the proxy.
 Longer sessions and other versions were not checked. Cursor Agent and the
 Antigravity CLI run on their own logins and were not checked.
+
+Junie 26.12.2 logged analytics events locally. No upload of those events
+was seen. The tests did not cover signed-in use or what Junie sends after
+JetBrains services respond.
 
 Quota checks use fixed vendor endpoints with the corresponding credential.
 They can cover several enabled profiles, including when someone opens the

@@ -241,6 +241,7 @@ For example, to give Claude Code the same PEM file, set
 | [Cline CLI](./agents.md#cline-cli) | Allow for connections to `data.cline.bot` and, in the interactive screen, `api.cline.bot` and `models.dev`. Cline CLI also connects to `otel.cline.bot` directly, ignoring the proxy variables. In testing, `CLINE_TELEMETRY_DISABLED=1` did not stop any of them. |
 | [Hermes Agent](./agents.md#hermes-agent) | A fresh home contacted `api.github.com`, `github.com`, `hermes-agent.nousresearch.com` and `hermes-assets.nousresearch.com`. The interactive screen also fetched catalogues from `models.dev` and `raw.githubusercontent.com`. With provider keys in the environment it also listed models at `api.openai.com` and `api.anthropic.com`. Anthropic Messages needs the optional `anthropic` package. Hermes may try to install it. |
 | [Grok Build](./agents.md#grok-build) | Grok first requested `/` at the profile's origin without a key. A one-shot run without an xAI key contacted only that host. The interactive screen also fetched release information from `x.ai` and `storage.googleapis.com` without authorization headers. `grok sessions list` also contacted `cli-chat-proxy.grok.com` without an authorization header. |
+| [Junie CLI](./agents.md#junie-cli) | Without a login, Junie contacted `junie.jetbrains.com` for updates and `ingrazzio-cloud-prod.labs.jb.gg` for feature flags. `--skip-update-check` stops only the update check. |
 | [Antigravity CLI (agy)](https://antigravity.google/docs/cli/reference/) | Check the CLI's login and direct Google access. The editor's proxy and CA settings aren't a verified CLI configuration. |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | The agent-directory `httpProxy` setting supplies `HTTP_PROXY` and `HTTPS_PROXY` for Pi-managed clients. Check CA trust and loopback handling for the selected provider. |
 | [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) proxy variables override `proxyUrl`. Check sandbox CA and destination rules separately. A sandbox proxy can still filter local requests. |
@@ -340,6 +341,11 @@ in the retention policy. On Unix, alc refuses to start Grok if
 `/etc/grok/requirements.toml` exists. An administrator can pin the model.
 Use `grok` directly in that environment.
 
+Junie keeps its own home and trust settings. alc rewrites
+`junie/data-<hash>/alc-<hash>.json` under its config directory on each
+session launch. The file holds a full endpoint and model ID. It references
+the key variable for keyed profiles.
+
 ```sh
 alc --config-dir "$HOME/private/alc" config path
 ```
@@ -391,6 +397,7 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 | `ALC_CLINE_BIN` | Override the `cline` executable. |
 | `ALC_HERMES_BIN` | Override the `hermes` executable. |
 | `ALC_GROK_BIN` | Override the `grok` executable. Use the path to xAI’s Grok Build. |
+| `ALC_JUNIE_BIN` | Override the `junie` executable. |
 | `ALC_NO_TUI` | If present, disables interactive doctor, usage and tps reports. |
 | `ALC_ASCII` | If present, selects ASCII for doctor and suppresses terminal QR drawing. |
 
@@ -431,6 +438,12 @@ bridge credentials unchanged.
 | `ALC_GROK_API_KEY` | Carries the profile's key to Grok Build, or `alc` for a keyless profile. |
 | `XAI_API_KEY`, `GROK_CODE_XAI_API_KEY`, `GROK_DEFAULT_MODEL`, `GROK_CONFIG`, `GROK_CONFIG_PATH` | alc removes these from the child after resolving the profile. |
 | `GROK_AUTH_PATH`, `GROK_DEPLOYMENT_KEY`, `GROK_WEB_SEARCH_MODEL` | alc removes these as a precaution. See the [test limits](./agents.md#grok-build). |
+| `ALC_JUNIE_API_KEY` | The Junie model file references this variable for keyed profiles. alc removes it for keyless profiles and maintenance commands. |
+| `JUNIE_HOME`, `JUNIE_PROJECT` | alc checks for a conflicting model file at these locations and leaves the variables unchanged. |
+| `JUNIE_MODEL`, `JUNIE_MODEL_LOCATIONS`, `JUNIE_MODEL_DEFAULT_LOCATIONS`, `JUNIE_MODEL_CONFIG`, `JUNIE_SLOW_MODEL` | alc removes these model settings from the child. |
+| `JUNIE_LLM_PROVIDER`, `JUNIE_PROXY_CONFIG`, `JUNIE_LITELLM_URL`, `JUNIE_TBE_BEDROCK_BASE_URL`, `JUNIE_STAGING`, `JUNIE_LOCAL_MODEL_TEST_MODE` | alc removes these provider and connection settings from the child. |
+| `JUNIE_API_KEY`, `JUNIE_OPENAI_API_KEY`, `JUNIE_ANTHROPIC_API_KEY`, `JUNIE_GOOGLE_API_KEY`, `JUNIE_GROK_API_KEY`, `JUNIE_META_API_KEY`, `JUNIE_OPENROUTER_API_KEY`, `JUNIE_LITELLM_API_KEY` | alc reads the profile key first, then removes these variables from the child. |
+| `JUNIE_SERVICE_ACCOUNT_ID`, `JUNIE_SERVICE_ACCOUNT_SECRET`, `JUNIE_WORKSPACE_ID`, `JUNIE_SECRETS_JSON` | alc removes these login settings from the child. |
 | `ALC_BRIDGE_API_KEY_<port>` | Pi's per-session secret. The suffix is the adapter's port, matching `alc-codex-<port>` in `models.json`. |
 | `ALC_CLAUDE_BRIDGE_TOKEN` | Per-session secret read by Claude Code's `apiKeyHelper` for translated API profiles. |
 

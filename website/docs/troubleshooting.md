@@ -97,6 +97,7 @@ config files and bug reports.
 | [Cline CLI](./agents.md#cline-cli) | Run `alc --dry-run cline` and check `--data-dir` and the path to `settings/providers.json`. Use `alc cline history` with the same profile to see its runs. |
 | [Hermes Agent](./agents.md#hermes-agent) | Check the two private directories and the redacted key variable with `alc --dry-run hermes`. After a key or address change, [stop the previous gateway](#hermes-agent). |
 | [Grok Build](./agents.md#grok-build) | Use `alc --dry-run grok` to check the private home, model entry and removed variables. See [Grok Build](#grok-build) for a refused launch. |
+| [Junie CLI](./agents.md#junie-cli) | `alc --dry-run junie` shows the full model endpoint and, for a profile with a key, the key reference. See [Junie CLI](#junie-cli) for same-named files and task arguments. |
 | Pi | Omit any `--provider` override so alc selects this session's `alc-codex-<port>`. Check that the `apiKey` in `models.json` refers to the environment variable `ALC_BRIDGE_API_KEY_<port>` with the same port. |
 | Copilot CLI | Check whether a wrapper replaces `COPILOT_PROVIDER_API_KEY`. alc already removes inherited `COPILOT_PROVIDER_BEARER_TOKEN` and `COPILOT_PROVIDER_API_KEY_COMMAND`. |
 | Goose | Keep the launcher's `OPENAI_API_KEY`. Check for a wrapper adding an authorization header after alc clears `OPENAI_CUSTOM_HEADERS`. |
@@ -155,6 +156,25 @@ accepts trailing commas. Retry with `alc --dry-run opencode` or
 If your provider returns HTTP 401 with alc 3.16.0 or earlier and Pi older
 than 0.77.0, upgrade alc. With those versions, Pi sends the literal text
 `$ALC_PROVIDER_API_KEY` in place of your key.
+
+## Junie CLI
+
+**`… would replace the model profile alc supplies`.** Junie gives a
+same-named model in its home or a trusted project priority over alc's
+file. The key could go to that file's address. Remove the file named in
+the error or run `junie` directly. alc checks even untrusted projects.
+
+**cannot pass `@file` through `alc junie`.** Junie reads more options
+from that file. To pass a task starting with `@`, use `alc junie -- @text`
+or `alc junie --task=@text`.
+
+**`Environment variable … is not set`.** Junie reports this for a missing
+variable in a custom model. alc sets `ALC_JUNIE_API_KEY` whenever its
+model references it. You do not need to export it yourself.
+
+**`The model returned an unexpected response format`.** The model
+answered without a tool call. Choose a model that supports tool calls.
+Junie ends the task by calling `submit`.
 
 ## Grok Build
 
@@ -675,9 +695,9 @@ may contain it in a URL path, so redact that path before sharing logs.
 
 ## What `alc doctor` checks
 
-`alc doctor` reports the environment and credential paths, all eighteen agent
+`alc doctor` reports the environment and credential paths, all nineteen agent
 binaries (with Codex's version, and a warning when it is older than the
-[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all eighteen agents, the resolved
+[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all nineteen agents, the resolved
 per-agent defaults, a leftover GPT model pinned in `~/.claude/settings.json`,
 the Codex bridge's model, effort, context choice and `codex login` state, and
 the Antigravity CLI: agy's binary, the profile, the model source, a line on how

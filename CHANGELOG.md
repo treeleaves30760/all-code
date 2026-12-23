@@ -5,6 +5,13 @@ release commits.
 
 ## [Unreleased]
 
+### Added
+
+- `alc junie` launches JetBrains' Junie CLI on a Chat Completions, Responses
+  or Anthropic Messages profile. alc writes a custom model file, passes the
+  key through the environment and refuses a same-named file in Junie's home
+  or the project. The Codex login is unavailable. (#56)
+
 ## [3.16.3] - 2026-12-24
 
 A fix for `alc opencode` and `alc kilo`. OpenCode writes a session title

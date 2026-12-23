@@ -3,7 +3,7 @@ id: agents
 title: Agent
 sidebar_label: Agent
 sidebar_position: 6
-description: alc 為十八個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
+description: alc 為十九個 coding agent 各自設定了什麼 —— 環境變數、旗標，或一份合併過的設定檔 —— 好讓你選的 provider 不必手動改任何東西就能用。
 keywords:
   - claude code
   - codex cli
@@ -23,6 +23,7 @@ keywords:
   - cline cli
   - hermes agent
   - grok build
+  - junie cli
   - 中文
 ---
 
@@ -32,10 +33,11 @@ keywords:
 provider 清單，翻譯成你正要啟動的那個 agent 聽得懂的樣子。這一頁就是它逐一
 設定了什麼。
 
-一次 [`codex login`](./codex-to-claude.md) 就能讓十八個 agent 裡的十五個共用同一個帳號。
+一次 [`codex login`](./codex-to-claude.md) 就能讓十九個 agent 裡的十五個共用同一個帳號。
 [Gemini CLI](#gemini-cli) 只支援 Gemini API，[Hermes Agent](#hermes-agent) 的閘道
 則在 Codex 橋接結束後仍會執行。[Grok Build](#grok-build) 若使用橋接，
-就得把個別 session 的位址寫進共用的 `config.toml`。Codex CLI 直接使用這個登入。
+就得把個別 session 的位址寫進共用的 `config.toml`。
+[Junie CLI](#junie-cli) 也需要有自己 API 位址的設定檔。Codex CLI 直接使用這個登入。
 執行 `alc --codex <agent>` 時，Claude Code 走[背景橋接](./background-sessions.md)，
 其餘十三個 agent 使用[個別 session 的轉接器](./security.md#個別-session-的轉接器)。
 [Antigravity CLI](#antigravity-cli-agy) 保留自己的 Google 登入，除了原有模型，
@@ -819,6 +821,84 @@ session、子代理程式、MCP 伺服器、外掛程式、掛鉤、匯入 Claud
 和 Cursor 的設定、`grok login`、背景服務和 leader 連線、`requirements.toml`
 和 MDM、網頁搜尋、圖片輸入、自動更新、`--sandbox`、權限模式，以及登入後的遙測。
 
+## Junie CLI
+
+實測 [JetBrains 的 `junie`](https://github.com/JetBrains/junie) 時，未登入 JetBrains 也能使用互動畫面和執行單次任務。
+請選用有自己 API 位址的設定檔。Junie CLI 不支援透過 alc 使用 Codex 登入。
+
+```sh
+alc junie
+alc -p lab junie -p ./project "說明這個專案的測試"
+alc --openai junie --skip-update-check --share-anonymous-statistics=false
+```
+
+**自訂模型。** alc 沿用 Junie 原本的家目錄。原有的 session、信任設定、MCP 伺服器、
+技能和自訂 agent 都會保留。每次啟動時，alc 會在自己的設定目錄下改寫一個檔案
+`junie/data-<hash>/alc-<hash>.json`，每個設定檔各有一份。alc 會在你的引數前面加上
+`--model-location=<資料夾>` 和 `--model=custom:alc-<hash>`。
+`alc --dry-run junie` 會顯示 JSON 內容，不會寫入檔案。
+
+Junie 直接使用檔案裡的完整 `baseUrl`。`id` 是設定檔指定的模型。
+
+| 設定檔的 API | Junie 的 `apiType` | 端點 |
+| --- | --- | --- |
+| Chat Completions | `OpenAICompletion` | OpenAI 基底網址加上 `/chat/completions` |
+| Responses | `OpenAIResponses` | OpenAI 基底網址加上 `/responses` |
+| Anthropic Messages | `Anthropic` | Anthropic 基底網址加上 `/v1/messages`，`/v1` 只保留一次 |
+
+檔案裡寫的是 `${ALC_JUNIE_API_KEY}`，金鑰透過環境變數傳入。即使用 Anthropic，
+Junie 也會把 `apiKey` 放在 `Authorization: Bearer …` 標頭中。
+若 Messages 設定檔使用 `auth = "api-key"`，alc 會省略 `apiKey`，改用
+`extraHeaders`，只透過 `x-api-key` 傳送金鑰。Junie 會自行加上
+`anthropic-version: 2023-06-01`。免金鑰的設定檔沒有金鑰欄位，也不會傳入金鑰變數。
+
+模型必須支援工具呼叫。Junie 會呼叫 `submit` 來結束任務。實測單次任務時，
+三個請求都使用設定檔指定的位址、模型和金鑰。Chat Completions 和 Messages 的請求
+沒有使用串流，Responses 的請求有。
+
+**同名模型檔。** Junie 家目錄的 `models/` 或受信任專案的 `.junie/models/`
+若有同名檔案，Junie 會優先使用它。實測時，設定檔的金鑰就送到了該檔案指定的位址。
+只要有同名檔案，即使你還沒信任該專案，alc 也會拒絕啟動。alc 會檢查
+`JUNIE_HOME` 或預設的 `.junie` 資料夾，以及目前工作目錄、`JUNIE_PROJECT`
+和每個 `--project` 或 `-p` 指定的專案目錄，不會往上檢查父目錄。
+Junie 預設使用作業系統帳號的家目錄，會忽略 `HOME`。若 shell 的 `HOME`
+指向別處，請設定 `JUNIE_HOME`，讓兩個程式檢查同一個資料夾。alc 會保留預設模型資料夾。
+實測時，如果 `config.json` 指定了這些資料夾中的自訂模型，停用預設資料夾
+會讓 Junie 無法啟動。
+
+**選項。** `junie` 前面的 `-p` 選擇 alc 設定檔，後面的 `-p` 指定專案。
+緊接在 `junie` 後的 `--provider` 仍用來選擇 alc 設定檔。開始傳入 Junie 的
+引數後，alc 會拒絕下列選項。
+
+- `--model`、`--provider`、`--model-location` 和 `--model-default-locations`
+  會改變 Junie 選擇模型的方式。
+- 連線資訊由設定檔提供。alc 不接受 `-a`／`--auth`、`--service-account-id`、
+  `--service-account-secret`、`--workspace-id`、`--openai-api-key`、
+  `--anthropic-api-key`、`--google-api-key`、`--grok-api-key`、`--meta-api-key`、
+  `--openrouter-api-key`、`--litellm-url` 和 `--litellm-api-key`。
+- 未測試在 alc 設定檔上使用 `--acp`、`--ship`、`--demo` 或 `--demo-host`。
+  請直接執行 `junie update` 和 `junie continue-session`。
+- Junie 會從 `@file` 讀取其他選項。若任務文字以 `@` 開頭，請放在 `--` 後面，
+  或使用 `--task=@文字`。
+
+執行 `help`、`list-models`、`cache`、`teleport-session`、`-h`、`--help`
+和 `--version` 時，alc 不會寫入模型檔、加上模型選項或傳入金鑰。alc 會從子行程
+移除 [Junie 的模型、供應商和登入環境變數](./administration.md)。
+不透過 alc 直接執行 Junie 時，設定 `JUNIE_LLM_PROVIDER=openai` 會讓 Junie 停下來要求登入；
+環境中有 Junie 自己的供應商金鑰時，Junie 還會連到 `openrouter.ai`。
+
+**其他連線。** 未登入時，Junie 會向 `junie.jetbrains.com` 檢查更新，傳送更新頻道、
+Junie 版本、作業系統、CPU 架構和執行個體 ID。你可以自行加上 `--skip-update-check`
+和 `--share-anonymous-statistics=false`，alc 不會代加。第一個選項會停用更新檢查。
+即使兩者都加上，Junie 仍會向 `ingrazzio-cloud-prod.labs.jb.gg` 查詢功能開關。
+這個請求沒有本文，也沒有驗證標頭。兩個請求都不含提示詞、金鑰、模型 ID 或設定檔
+指定的位址。Junie 會在本機日誌記錄分析事件。實測時沒有觀察到上傳這些事件的流量。
+第一次進入互動畫面時，Junie 會詢問是否分享匿名統計資料，預先選取的答案是「是」。
+
+在 macOS arm64 上以 Junie 26.12.2（4327.12）實測。未測試 Windows、Linux、
+指定自己模型的自訂 agent、在 session 中切換模型、登入 JetBrains 後的行為，
+以及 JetBrains 服務實際回應後 Junie 會傳送的內容。
+
 ## Antigravity CLI (agy)
 
 `agy` —— Google 的 Antigravity CLI · 跑在它自己的 Google 登入上；它也能透過
@@ -907,6 +987,7 @@ helper 憑證，不是原始服務商金鑰。不加旗標的一般直接啟動�
 | Cline CLI | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex cline` 的 Codex 請求會由橋接自動觀測。 |
 | Hermes Agent | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。 |
 | Grok Build | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。 |
+| Junie CLI | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。 |
 
 原生 OAuth／登入，以及超出這些設定位置的明確端點／helper／config／provider
 覆寫，不會被偷偷攔截；明確要求 `--metrics` 卻不安全或不支援時，會說明原因並
@@ -945,3 +1026,4 @@ session，不需要停止再重啟那些 session。
 | Cline CLI | `ALC_CLINE_BIN` |
 | Hermes Agent | `ALC_HERMES_BIN` |
 | Grok Build | `ALC_GROK_BIN` |
+| Junie CLI | `ALC_JUNIE_BIN` |

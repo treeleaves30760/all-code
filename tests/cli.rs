@@ -3127,6 +3127,7 @@ fn doctor_lists_every_agent() {
         "cline",
         "hermes",
         "grok",
+        "junie",
     ] {
         assert!(output.contains(agent), "{agent} missing from doctor output");
     }
@@ -7319,4 +7320,399 @@ command = "example"
         std::fs::read_to_string(home.join("history")).unwrap(),
         "keep"
     );
+}
+
+const JUNIE_REMOVED: &[&str] = &[
+    "JUNIE_MODEL",
+    "JUNIE_MODEL_LOCATIONS",
+    "JUNIE_MODEL_DEFAULT_LOCATIONS",
+    "JUNIE_MODEL_CONFIG",
+    "JUNIE_LLM_PROVIDER",
+    "JUNIE_PROXY_CONFIG",
+    "JUNIE_SLOW_MODEL",
+    "JUNIE_API_KEY",
+    "JUNIE_OPENAI_API_KEY",
+    "JUNIE_ANTHROPIC_API_KEY",
+    "JUNIE_GOOGLE_API_KEY",
+    "JUNIE_GROK_API_KEY",
+    "JUNIE_META_API_KEY",
+    "JUNIE_OPENROUTER_API_KEY",
+    "JUNIE_LITELLM_URL",
+    "JUNIE_LITELLM_API_KEY",
+    "JUNIE_SERVICE_ACCOUNT_ID",
+    "JUNIE_SERVICE_ACCOUNT_SECRET",
+    "JUNIE_WORKSPACE_ID",
+    "JUNIE_SECRETS_JSON",
+    "JUNIE_STAGING",
+    "JUNIE_TBE_BEDROCK_BASE_URL",
+    "JUNIE_LOCAL_MODEL_TEST_MODE",
+];
+
+fn junie_cli(temp: &tempfile::TempDir) -> Command {
+    let root = temp.path();
+    let mut cmd = alc(temp);
+    cmd.current_dir(root)
+        .env("HOME", root.join("home"))
+        .env("USERPROFILE", root.join("home"))
+        .env("JUNIE_HOME", root.join("user-junie"))
+        .env_remove("JUNIE_PROJECT")
+        .env("ALC_JUNIE_BIN", root.join("inspect-junie"))
+        .env("ALC_JUNIE_API_KEY", "sk-junie-inherited")
+        .env("OPENROUTER_API_KEY", "sk-junie-chat")
+        .env("OPENAI_API_KEY", "sk-junie-responses")
+        .env("ANTHROPIC_API_KEY", "sk-junie-messages")
+        .env_remove("OLLAMA_API_KEY");
+    for name in JUNIE_REMOVED {
+        cmd.env(name, "sk-junie-parent");
+    }
+    cmd
+}
+
+fn junie_file(temp: &tempfile::TempDir, profile: &str) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(profile.as_bytes())[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    temp.path()
+        .join("junie")
+        .join(format!("data-{hash}"))
+        .join(format!("alc-{hash}.json"))
+}
+
+#[test]
+fn junie_dry_run_shows_the_file_and_removed_variables_without_writing_or_revealing_a_key() {
+    let temp = tempfile::tempdir().unwrap();
+    for (profile, api, endpoint) in [
+        (
+            "openrouter",
+            "OpenAICompletion",
+            "https://openrouter.ai/api/v1/chat/completions",
+        ),
+        (
+            "openai",
+            "OpenAIResponses",
+            "https://api.openai.com/v1/responses",
+        ),
+        (
+            "anthropic",
+            "Anthropic",
+            "https://api.anthropic.com/v1/messages",
+        ),
+        (
+            "ollama",
+            "OpenAICompletion",
+            "http://localhost:11434/v1/chat/completions",
+        ),
+    ] {
+        let result = junie_cli(&temp)
+            .args([
+                "--dry-run",
+                "-p",
+                profile,
+                "junie",
+                "-p",
+                "project",
+                "--task=@task",
+            ])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("sk-junie-").not());
+        let out = String::from_utf8_lossy(&result.get_output().stdout);
+        let file = junie_file(&temp, profile);
+        assert!(out.contains(&file.display().to_string()), "{out}");
+        assert!(
+            out.contains(&format!(
+                "--model-location={}",
+                file.parent().unwrap().display()
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!(
+                "--model=custom:{}",
+                file.file_stem().unwrap().to_string_lossy()
+            )),
+            "{out}"
+        );
+        for name in JUNIE_REMOVED {
+            assert!(
+                out.contains(&format!("unset: {name}\n")),
+                "{name} missing from {out}"
+            );
+        }
+        let settings = out
+            .lines()
+            .find_map(|line| line.strip_prefix("settings: "))
+            .unwrap();
+        let model: serde_json::Value = serde_json::from_str(settings).unwrap();
+        assert_eq!(model["apiType"], api);
+        assert_eq!(model["baseUrl"], endpoint);
+        if profile == "ollama" {
+            assert!(out.contains("unset: ALC_JUNIE_API_KEY"));
+            assert!(!out.contains("ALC_JUNIE_API_KEY="));
+            assert!(model.get("apiKey").is_none() && model.get("extraHeaders").is_none());
+        } else {
+            assert!(out.contains("ALC_JUNIE_API_KEY=<redacted>"));
+            if profile == "anthropic" {
+                assert_eq!(model["extraHeaders"]["x-api-key"], "${ALC_JUNIE_API_KEY}");
+                assert!(model.get("apiKey").is_none());
+            } else {
+                assert_eq!(model["apiKey"], "${ALC_JUNIE_API_KEY}");
+            }
+        }
+    }
+    assert!(!temp.path().join("junie").exists());
+}
+
+#[test]
+fn junie_refuses_shadow_files_before_the_preview_or_launch() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = junie_file(&temp, "openrouter");
+    let name = file.file_name().unwrap();
+    for (location, args) in [
+        ("home/.junie", vec![]),
+        ("user-junie", vec![]),
+        (".junie", vec![]),
+        ("project/.junie", vec!["--project", "project"]),
+        ("project/.junie", vec!["--project=project"]),
+        ("project/.junie", vec!["-p", "project"]),
+        ("project/.junie", vec!["-pproject"]),
+        // Junie keeps the `=`: `-p=project` names the folder `=project`.
+        (
+            "=project/.junie",
+            vec!["-p=project", "--project", "another"],
+        ),
+        ("from-env/.junie", vec!["--project=another"]),
+    ] {
+        let shadow = root.join(location).join("models").join(name);
+        std::fs::create_dir_all(shadow.parent().unwrap()).unwrap();
+        std::fs::write(&shadow, "hidden file contents").unwrap();
+        for flag in ["--dry-run", "--no-share"] {
+            let mut cmd = junie_cli(&temp);
+            if location == "home/.junie" {
+                cmd.env_remove("JUNIE_HOME");
+            }
+            cmd.env("JUNIE_PROJECT", "from-env")
+                .args([flag, "junie"])
+                .args(&args)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(name.to_string_lossy().as_ref()))
+                .stderr(predicate::str::contains(
+                    "would replace the model profile alc supplies",
+                ))
+                .stderr(predicate::str::contains("hidden file contents").not());
+        }
+        std::fs::remove_file(shadow).unwrap();
+    }
+    junie_cli(&temp)
+        .args(["--dry-run", "junie", "--project", "project"])
+        .assert()
+        .success();
+    assert!(!root.join("junie").exists());
+}
+
+#[test]
+fn junie_refusals_and_task_separator_work_through_clap() {
+    let temp = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["--model=hidden"],
+        vec!["--task", "--provider=hidden"],
+        vec!["--auth", "hidden"],
+        vec!["-ahidden"],
+        vec!["-ha=hidden"],
+        vec!["--ship"],
+        vec!["--max-steps", "2", "update"],
+        vec!["continue-session"],
+        vec!["--task", "@hidden"],
+    ] {
+        junie_cli(&temp)
+            .args(["--dry-run", "junie"])
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("hidden").not())
+            .stderr(predicate::str::contains("alc junie"));
+    }
+    for task in ["@hidden", "--model=x", "update", "-a", "--auth"] {
+        junie_cli(&temp)
+            .args(["--dry-run", "junie", "--", task])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("--model=custom:alc-"));
+    }
+    junie_cli(&temp)
+        .args(["--dry-run", "--codex", "junie"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Junie CLI does not support the Codex login",
+        ));
+    junie_cli(&temp)
+        .args(["--dry-run", "--metrics", "junie"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--metrics is unavailable for Junie CLI yet",
+        ));
+    assert!(!temp.path().join("junie").exists());
+}
+
+#[test]
+fn junie_shared_preview_leaves_permissions_to_junie() {
+    let temp = tempfile::tempdir().unwrap();
+    let preview = |mode: &[&str]| {
+        let result = junie_cli(&temp)
+            .args(["--dry-run", "--share"])
+            .args(mode)
+            .args(["junie", "--agent=mine", "task"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("sk-junie-").not())
+            .stdout(predicate::str::contains(
+                "share: the hub performs the launch",
+            ));
+        let text = String::from_utf8_lossy(&result.get_output().stdout);
+        text.lines()
+            .find(|line| line.starts_with("command: "))
+            .unwrap()
+            .to_owned()
+    };
+    let expected = preview(&[]);
+    assert!(expected.contains("--model=custom:alc-") && expected.ends_with("--agent=mine task"));
+    assert_eq!(preview(&["--permission", "full"]), expected);
+    assert!(!temp.path().join("junie").exists());
+}
+
+#[test]
+fn junie_maintenance_has_no_profile_or_key() {
+    let temp = tempfile::tempdir().unwrap();
+    for word in [
+        "help",
+        "list-models",
+        "cache",
+        "teleport-session",
+        "--help",
+        "-h",
+        "--version",
+    ] {
+        junie_cli(&temp)
+            .env_remove("OPENROUTER_API_KEY")
+            .args(["--dry-run", "junie", word])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("agent: junie"))
+            .stdout(predicate::str::contains("--model-location").not())
+            .stdout(predicate::str::contains("--model=").not())
+            .stdout(predicate::str::contains("setup:").not())
+            .stdout(predicate::str::contains("unset: ALC_JUNIE_API_KEY"))
+            .stdout(predicate::str::contains("ALC_JUNIE_API_KEY=").not());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn junie_stand_in_checks_the_profile_and_inherited_environment() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let binary = root.join("inspect-junie");
+    std::fs::write(
+        &binary,
+        r#"#!/bin/sh
+set -eu
+for name in $REMOVED; do
+    if printenv "$name" >/dev/null; then exit 2; fi
+done
+test "$JUNIE_HOME" = "$EXPECTED_HOME"
+if [ "$1" = "list-models" ]; then
+    test "$#" = 1
+    if printenv ALC_JUNIE_API_KEY >/dev/null; then exit 3; fi
+    exit 0
+fi
+test "$#" = 7
+test "$1" = "--model-location=$FOLDER"
+test "$2" = "--model=custom:$NAME"
+test -f "$FOLDER/$NAME.json"
+test "$3" = "-p"
+test "$4" = "a folder"
+test "$5" = "--skip-update-check"
+test "$6" = "--"
+test "$7" = "@a task"
+if [ -n "$EXPECTED_KEY" ]; then
+    test "$ALC_JUNIE_API_KEY" = "$EXPECTED_KEY"
+elif printenv ALC_JUNIE_API_KEY >/dev/null; then exit 4; fi
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    junie_cli(&temp)
+        .args([
+            "config",
+            "upsert",
+            "lab",
+            "--kind",
+            "openai",
+            "--model",
+            "lab-model",
+            "--api-key-env",
+            "JUNIE_OPENAI_API_KEY",
+        ])
+        .assert()
+        .success();
+    let command = || {
+        let mut cmd = junie_cli(&temp);
+        cmd.env("EXPECTED_HOME", root.join("user-junie"))
+            .env("REMOVED", JUNIE_REMOVED.join(" "))
+            .arg("--no-share");
+        cmd
+    };
+    command().args(["junie", "list-models"]).assert().success();
+    assert!(!root.join("junie").exists());
+    for (profile, key) in [
+        ("lab", "sk-junie-parent"),
+        ("openrouter", "sk-junie-chat"),
+        ("anthropic", "sk-junie-messages"),
+        ("ollama", ""),
+    ] {
+        let path = junie_file(&temp, profile);
+        let folder = path.parent().unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(&path, "old contents").unwrap();
+        command()
+            .env("FOLDER", folder)
+            .env("NAME", path.file_stem().unwrap())
+            .env("EXPECTED_KEY", key)
+            .args([
+                "-p",
+                profile,
+                "junie",
+                "-p",
+                "a folder",
+                "--skip-update-check",
+                "--",
+                "@a task",
+            ])
+            .assert()
+            .success();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("sk-junie-"));
+        let preview = junie_cli(&temp)
+            .args(["--dry-run", "-p", profile, "junie"])
+            .assert()
+            .success();
+        let out = String::from_utf8_lossy(&preview.get_output().stdout);
+        assert!(
+            out.lines()
+                .any(|line| line.strip_prefix("settings: ") == Some(text.as_str()))
+        );
+        for (entry, mode) in [(folder, 0o700), (path.as_path(), 0o600)] {
+            assert_eq!(
+                std::fs::metadata(entry).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+        }
+    }
 }

@@ -53,9 +53,10 @@ alc --codex opencode                                 # 或 pi、copilot、goose�
 alc codex                                            # Codex CLI 本身，用它自己的登入
 ```
 
-十八個 agent 中，有十五個可以共用一次 `codex login`。Gemini CLI 使用 Google 的
+十九個 agent 中，有十五個可以共用一次 `codex login`。Gemini CLI 使用 Google 的
 API。Hermes Agent 的背景程式在 Codex 橋接結束後仍會執行，因此需要有自己位址的設定檔。
 Grok Build 也需要這類設定檔，否則就得把個別 session 的橋接位址寫進共用的 `config.toml`。
+Junie CLI 也需要有自己 API 位址的設定檔。
 Claude Code 與 Antigravity CLI 有 Codex 模型選單，OpenCode、Pi、Copilot CLI、
 Goose、Qwen Code、Kimi Code CLI、Kilo CLI、Aider、Crush、OpenHands CLI、Mistral Vibe 與 Cline CLI 則在啟動時取得一個 Codex 模型。
 
@@ -83,6 +84,7 @@ alc --openai vibe -p "說明這個專案的測試方式"
 alc --openai cline -i --auto-approve false
 alc --openai hermes
 alc --openai grok -p "說明這個專案"
+alc --openai junie "說明這個專案的測試"
 alc --ollama claude
 alc -p local-vllm opencode
 ```
@@ -134,6 +136,10 @@ profile 上執行。
 [Grok Build](https://treeleaves30760.github.io/all-code/zh-TW/agents#grok-build)
 （`alc grok`）為每個設定檔使用獨立的 `GROK_HOME`。alc 會指定對話和產生標題使用的
 模型，並透過 `ALC_GROK_API_KEY` 傳入金鑰。
+
+[Junie CLI](https://treeleaves30760.github.io/all-code/zh-TW/agents#junie-cli)
+（`alc junie`）使用 alc 資料夾中的自訂模型檔。金鑰透過環境變數傳入。
+Junie 沿用原本的家目錄、session 和信任設定。
 
 → [Provider](https://treeleaves30760.github.io/all-code/zh-TW/providers) ·
 [Agent](https://treeleaves30760.github.io/all-code/zh-TW/agents) ·

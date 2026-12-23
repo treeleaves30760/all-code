@@ -90,6 +90,7 @@ session 金鑰或金鑰錯誤，[本機轉接器](./security.md#個別-session-�
 | [Cline CLI](./agents.md#cline-cli) | 執行 `alc --dry-run cline`，查看 `--data-dir` 和 `settings/providers.json` 的路徑。用相同的設定檔執行 `alc cline history` 就能查看執行紀錄。 |
 | [Hermes Agent](./agents.md#hermes-agent) | 用 `alc --dry-run hermes` 確認兩個專用目錄和已遮蔽金鑰的變數。變更金鑰或位址後，請[停止原有的閘道](#hermes-agent)。 |
 | [Grok Build](./agents.md#grok-build) | 用 `alc --dry-run grok` 查看獨立家目錄、模型項目和移除的變數。若無法啟動，請參閱 [Grok Build](#grok-build)。 |
+| [Junie CLI](./agents.md#junie-cli) | `alc --dry-run junie` 會顯示完整的模型端點；設定檔有金鑰時，也會顯示金鑰變數的參照。同名檔案和任務引數的處理方式請見 [Junie CLI](#junie-cli)。 |
 | Pi | 拿掉自行指定的 `--provider`，讓 alc 選用這個 session 的 `alc-codex-<port>`。請確認 `models.json` 的 `apiKey` 引用的環境變數 `ALC_BRIDGE_API_KEY_<port>` 使用相同的連接埠號。 |
 | Copilot CLI | 檢查啟動腳本是否覆寫了 `COPILOT_PROVIDER_API_KEY`。alc 已移除繼承的 `COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。 |
 | Goose | 保留 alc 設定的 `OPENAI_API_KEY`。檢查 alc 清除 `OPENAI_CUSTOM_HEADERS` 後，啟動腳本是否又加了驗證標頭。 |
@@ -143,6 +144,22 @@ Qwen Code 啟動時要用的模型，Qwen Code 會改用該項目的網址，而
 如果你用的是 alc 3.16.0 或更早的版本，搭配低於 0.77.0 的 Pi，供應商可能會
 回傳 HTTP 401。這時 Pi 會把 `$ALC_PROVIDER_API_KEY` 這串文字當成金鑰送出。
 請升級 alc。
+
+## Junie CLI
+
+**`… would replace the model profile alc supplies`。** Junie 會優先使用自己家目錄
+或受信任專案中的同名模型檔，金鑰可能因此送到該檔案指定的位址。
+請移除錯誤訊息中列出的檔案，或直接執行 `junie`。即使專案尚未受信任，alc 也會檢查。
+
+**cannot pass `@file` through `alc junie`。** Junie 會從該檔案讀取其他選項。
+若任務文字以 `@` 開頭，請用 `alc junie -- @文字` 或 `alc junie --task=@文字`。
+
+**`Environment variable … is not set`。** 自訂模型引用的環境變數沒有設定時，
+Junie 會顯示這則訊息。alc 的模型檔若引用 `ALC_JUNIE_API_KEY`，alc 就會設定它，
+你不必自行設定。
+
+**`The model returned an unexpected response format`。** 模型回應時沒有呼叫工具。
+請選用支援工具呼叫的模型。Junie 會呼叫 `submit` 來結束任務。
 
 ## Grok Build
 
@@ -607,9 +624,9 @@ session 金鑰。agy 自己的日誌可能會記下網址路徑中的金鑰，�
 
 ## `alc doctor` 檢查哪些項目
 
-`alc doctor` 會回報環境與憑證路徑、全部十八個 agent 的執行檔（包括 Codex 的版本；
+`alc doctor` 會回報環境與憑證路徑、全部十九個 agent 的執行檔（包括 Codex 的版本；
 比 [alc 支援的最舊版本](#alc-supports-codex-01773-or-newer)還舊時會提出警告）、每個 provider
-profile 對照全部十八個 agent 的結果、解析後的各 agent 預設值、殘留在
+profile 對照全部十九個 agent 的結果、解析後的各 agent 預設值、殘留在
 `~/.claude/settings.json` 裡被釘住的 GPT 模型、Codex 橋接的模型、推理強度、
 context window 選擇與 `codex login` 狀態，以及 Antigravity CLI：agy 執行檔、
 profile、模型清單來源、一行說明其他 agent 透過 `alc mcp agy` 把任務交給 agy，

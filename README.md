@@ -54,10 +54,11 @@ alc --codex opencode                                 # or pi, copilot, goose, qw
 alc codex                                            # Codex CLI itself, on its own login
 ```
 
-One `codex login` works with fifteen of the eighteen agents. Gemini CLI uses
+One `codex login` works with fifteen of the nineteen agents. Gemini CLI uses
 Google's API. Hermes Agent needs a profile with its own address because its
 background process outlives the Codex bridge. Grok Build also needs its own
 address. Its shared `config.toml` would otherwise store a per-session bridge address.
+Junie CLI needs a profile with its own API address.
 Claude Code and the Antigravity CLI offer a Codex model picker.
 OpenCode, Pi, Copilot CLI, Goose, Qwen Code, Kimi Code CLI, Kilo CLI, Aider,
 Crush, OpenHands CLI, Mistral Vibe and Cline CLI get one Codex model at launch.
@@ -87,6 +88,7 @@ alc --openai vibe -p "Explain the test suite"
 alc --openai cline -i --auto-approve false
 alc --openai hermes
 alc --openai grok -p "Explain this project"
+alc --openai junie "Explain the test suite"
 alc --ollama claude
 alc -p local-vllm opencode
 ```
@@ -142,6 +144,10 @@ the key or address, close that profile's sessions and run
 [Grok Build](https://treeleaves30760.github.io/all-code/agents#grok-build)
 (`alc grok`) uses a private `GROK_HOME` per profile. alc sets the model
 for conversations and titles and passes the key through `ALC_GROK_API_KEY`.
+
+[Junie CLI](https://treeleaves30760.github.io/all-code/agents#junie-cli)
+(`alc junie`) uses a custom model file in alc's folder. The key stays in the
+environment. Junie keeps its own home, sessions and trust settings.
 
 → [Providers](https://treeleaves30760.github.io/all-code/providers) ·
 [Agents](https://treeleaves30760.github.io/all-code/agents) ·

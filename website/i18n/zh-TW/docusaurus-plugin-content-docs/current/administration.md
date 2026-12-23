@@ -219,6 +219,7 @@ Agent 也可能直接連到供應商、登入服務和工具。alc 會保留 `SS
 | [Cline CLI](./agents.md#cline-cli) | 規劃網路存取時，請留意 Cline 會連到 `data.cline.bot`，互動畫面還會連到 `api.cline.bot` 和 `models.dev`。Cline CLI 還會直接連到 `otel.cline.bot`，不經過代理伺服器變數指定的代理。實測設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止以上任何一項連線。 |
 | [Hermes Agent](./agents.md#hermes-agent) | 使用新家目錄時會連到 `api.github.com`、`github.com`、`hermes-agent.nousresearch.com` 和 `hermes-assets.nousresearch.com`。互動畫面還會從 `models.dev` 和 `raw.githubusercontent.com` 下載目錄資料。環境中有供應商金鑰時，也會向 `api.openai.com` 和 `api.anthropic.com` 查詢模型清單。Anthropic Messages 需要選用的 `anthropic` 套件，若缺少此套件，Hermes 可能會嘗試安裝。 |
 | [Grok Build](./agents.md#grok-build) | Grok 先向設定檔指定的主機請求 `/`，不帶金鑰。沒有 xAI 金鑰時，單次請求只連到該主機。互動畫面還會從 `x.ai` 和 `storage.googleapis.com` 取得版本資訊。`grok sessions list` 也會連到 `cli-chat-proxy.grok.com`。這些請求都沒有授權標頭。 |
+| [Junie CLI](./agents.md#junie-cli) | 未登入時，Junie 向 `junie.jetbrains.com` 檢查更新，向 `ingrazzio-cloud-prod.labs.jb.gg` 查詢功能開關。`--skip-update-check` 只會停用更新檢查。 |
 | [Antigravity CLI（agy）](https://antigravity.google/docs/cli/reference/) | 請確認 CLI 能登入並直接連到 Google。編輯器的代理伺服器和 CA 設定是否適用於 CLI，尚未確認。 |
 | [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) | agent 目錄中的 `httpProxy` 設定會替 Pi 管理的用戶端設定 `HTTP_PROXY` 和 `HTTPS_PROXY`。請依供應商確認 CA 信任與 loopback 行為。 |
 | [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) | HTTP(S) 代理伺服器變數優先於 `proxyUrl`。需另行確認沙箱的 CA 和目的地規則，沙箱代理伺服器仍可能過濾本機請求。 |
@@ -305,6 +306,10 @@ Grok Build 將每個設定檔的設定、session、日誌和登入檔案存放�
 若 `/etc/grok/requirements.toml` 存在，alc 會拒絕啟動 Grok，因為系統管理員
 可以指定必須使用的模型。請在這種環境中直接執行 `grok`。
 
+Junie 沿用自己的家目錄和信任設定。每次啟動 session 時，alc 都會改寫設定目錄下的
+`junie/data-<hash>/alc-<hash>.json`。檔案包含完整端點和模型 ID。需要金鑰時，
+檔案會引用存放金鑰的環境變數。
+
 ```sh
 alc --config-dir "$HOME/private/alc" config path
 ```
@@ -352,6 +357,7 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 | `ALC_CLINE_BIN` | 指定 `cline` 的執行檔。 |
 | `ALC_HERMES_BIN` | 指定 `hermes` 的執行檔。 |
 | `ALC_GROK_BIN` | 指定 `grok` 執行檔。請使用 xAI 的 Grok Build 路徑。 |
+| `ALC_JUNIE_BIN` | 指定 `junie` 執行檔。 |
 | `ALC_NO_TUI` | 只要有設定，doctor、usage 和 tps 就不開啟互動式報表。 |
 | `ALC_ASCII` | 只要有設定，doctor 就會採用 ASCII，終端機也不會繪製 QR Code。 |
 
@@ -388,6 +394,12 @@ alc 會從共享的 agent（包括 `--mux`）和通道程式的環境中移除�
 | `ALC_GROK_API_KEY` | 將設定檔的金鑰傳給 Grok Build，免金鑰的設定檔則傳入 `alc`。 |
 | `XAI_API_KEY`、`GROK_CODE_XAI_API_KEY`、`GROK_DEFAULT_MODEL`、`GROK_CONFIG`、`GROK_CONFIG_PATH` | alc 解析設定檔後，會從子行程的環境中移除這些變數。 |
 | `GROK_AUTH_PATH`、`GROK_DEPLOYMENT_KEY`、`GROK_WEB_SEARCH_MODEL` | 為了預防其他設定干擾，alc 會移除這些變數。詳見[測試範圍](./agents.md#grok-build)。 |
+| `ALC_JUNIE_API_KEY` | 需要金鑰時，Junie 的模型檔會引用這個變數。免金鑰或執行維護指令時，alc 會移除這個變數。 |
+| `JUNIE_HOME`、`JUNIE_PROJECT` | alc 會檢查這些位置是否有同名模型檔，保留變數原有的值。 |
+| `JUNIE_MODEL`、`JUNIE_MODEL_LOCATIONS`、`JUNIE_MODEL_DEFAULT_LOCATIONS`、`JUNIE_MODEL_CONFIG`、`JUNIE_SLOW_MODEL` | alc 會從子行程移除這些模型設定。 |
+| `JUNIE_LLM_PROVIDER`、`JUNIE_PROXY_CONFIG`、`JUNIE_LITELLM_URL`、`JUNIE_TBE_BEDROCK_BASE_URL`、`JUNIE_STAGING`、`JUNIE_LOCAL_MODEL_TEST_MODE` | alc 會從子行程移除這些供應商和連線設定。 |
+| `JUNIE_API_KEY`、`JUNIE_OPENAI_API_KEY`、`JUNIE_ANTHROPIC_API_KEY`、`JUNIE_GOOGLE_API_KEY`、`JUNIE_GROK_API_KEY`、`JUNIE_META_API_KEY`、`JUNIE_OPENROUTER_API_KEY`、`JUNIE_LITELLM_API_KEY` | alc 會先讀取設定檔指定的金鑰，再從子行程移除這些變數。 |
+| `JUNIE_SERVICE_ACCOUNT_ID`、`JUNIE_SERVICE_ACCOUNT_SECRET`、`JUNIE_WORKSPACE_ID`、`JUNIE_SECRETS_JSON` | alc 會從子行程移除這些登入設定。 |
 | `ALC_BRIDGE_API_KEY_<port>` | Pi 的 session 專屬金鑰。尾端是轉接器的埠號，對應 `models.json` 裡的 `alc-codex-<port>`。 |
 | `ALC_CLAUDE_BRIDGE_TOKEN` | Claude Code 使用需要轉譯的 API 設定檔時，由 `apiKeyHelper` 讀取的 session 專屬金鑰。 |
 
