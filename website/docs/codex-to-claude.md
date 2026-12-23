@@ -312,8 +312,8 @@ selectable entry. The Default row follows the alc default.
 
 OpenCode, Kilo CLI, Pi, Kimi Code CLI, Mistral Vibe and Cline CLI use OpenAI Responses. The inline
 `alc-codex` provider in OpenCode and Kilo reads `ALC_BRIDGE_API_KEY`. Pi's `models.json` has one
-`alc-codex-<port>` provider per session, each referencing its own
-`$ALC_BRIDGE_API_KEY_<port>`. Kimi reads the secret from the temporary
+`alc-codex-<port>` provider per session, each reading its key from the
+`ALC_BRIDGE_API_KEY_<port>` environment variable. Kimi reads the secret from the temporary
 `KIMI_MODEL_API_KEY` environment variable.
 
 For Mistral Vibe, alc sets the `alc` provider in `VIBE_PROVIDERS` to use the

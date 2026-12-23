@@ -3043,6 +3043,79 @@ fn bundled_antigravity_models_are_available_offline() {
         .stdout(predicate::str::contains("Codex bridge model catalog"));
 }
 
+#[cfg(unix)]
+#[test]
+fn pi_stand_in_gets_the_key_only_in_its_environment_and_the_matching_reference() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let bare = "ALC_PROVIDER_API_KEY";
+    let modern = "$ALC_PROVIDER_API_KEY";
+    for (probe, package, expected) in [
+        ("echo 0.74.2", None, bare),
+        // Pi before 0.77.0 prints its version on stderr.
+        ("echo 0.74.2 >&2", None, bare),
+        ("echo 'a notice' >&2; echo 1.11.0", None, modern),
+        ("echo 1.11.0", None, modern),
+        ("echo 'Pi v0.76.9'", None, bare),
+        ("echo 0.74.2; exit 1", None, modern),
+        ("exec sleep 30", None, modern),
+        ("echo 1.11.0", Some("0.74.2"), bare),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("pi");
+        let agent = temp.path().join("agent");
+        if let Some(version) = package {
+            let dir = temp
+                .path()
+                .join("node_modules/@earendil-works/pi-coding-agent");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("package.json"),
+                serde_json::json!({
+                    "name": "@earendil-works/pi-coding-agent", "version": version
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        fs::write(
+            &binary,
+            format!(
+                r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then
+    echo probed >> "$0.probes"
+    {probe}
+    exit 0
+fi
+test "$ALC_PROVIDER_API_KEY" = "stand-in-secret"
+file="$PI_CODING_AGENT_DIR/models.json"
+test -s "$file"
+if grep -Fq "$ALC_PROVIDER_API_KEY" "$file"; then exit 2; fi
+grep -Fq '"{expected}"' "$file"
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        alc(&temp)
+            .timeout(std::time::Duration::from_secs(12))
+            .env("ALC_PI_BIN", &binary)
+            .env("PI_CODING_AGENT_DIR", &agent)
+            .env("OPENROUTER_API_KEY", "stand-in-secret")
+            .args(["--openrouter", "--no-share", "pi", "--print", "hello"])
+            .assert()
+            .success();
+        let probes = fs::read_to_string(temp.path().join("pi.probes")).unwrap_or_default();
+        assert_eq!(probes, if package.is_some() { "" } else { "probed\n" });
+        let file = fs::read_to_string(agent.join("models.json")).unwrap();
+        assert!(!file.contains("stand-in-secret"));
+        let doc: serde_json::Value = serde_json::from_str(&file).unwrap();
+        assert_eq!(doc["providers"]["alc-openrouter"]["apiKey"], expected);
+    }
+}
+
 #[test]
 fn pi_dry_run_selects_the_alc_provider_entry() {
     let temp = tempfile::tempdir().unwrap();

@@ -5,6 +5,12 @@ release commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- `alc pi` and `alc --codex pi` now use bare environment variable names on Pi
+  versions before 0.77.0. Those versions sent the literal `$NAME` as the key,
+  causing authentication to fail.
+
 ## [3.16.0] - 2026-12-24
 
 `alc grok` starts xAI's Grok Build from the profiles you already have, the

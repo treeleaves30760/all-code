@@ -404,6 +404,35 @@ mod tests {
     }
 
     #[test]
+    fn pi_bridge_cleanup_compares_the_exact_key_reference_that_was_written() {
+        use crate::agents::pi::KeyStyle;
+
+        let name = "ALC_BRIDGE_API_KEY_9001";
+        let modern = "$ALC_BRIDGE_API_KEY_9001";
+        for (style, expected, edited) in [
+            (KeyStyle::Bare, name, modern),
+            (KeyStyle::Dollar, modern, name),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("models.json");
+            let mut spec = pi_spec(temp.path(), 9001, "bridge-secret");
+            style.apply(&mut spec);
+            let guard = process_file_setup(&spec).unwrap();
+            let mut doc = read_json(&path).unwrap();
+            let id = "alc-codex-9001";
+            assert_eq!(doc["providers"][id]["apiKey"], expected);
+            drop(guard);
+            assert!(read_json(&path).unwrap()["providers"].get(id).is_none());
+
+            let guard = process_file_setup(&spec).unwrap();
+            doc["providers"][id]["apiKey"] = json!(edited);
+            fs::write(&path, doc.to_string()).unwrap();
+            drop(guard);
+            assert_eq!(read_json(&path).unwrap(), doc);
+        }
+    }
+
+    #[test]
     fn overlapping_pi_bridges_survive_reloads_and_clean_up_only_their_own_entries() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("models.json");

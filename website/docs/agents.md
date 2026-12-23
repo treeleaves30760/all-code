@@ -137,13 +137,20 @@ alc merges an `alc-<profile>` entry into
 `$PI_CODING_AGENT_DIR/models.json` (default `~/.pi/agent/models.json`) and
 passes `--provider`, `--model` and, with an effort configured, `--thinking`.
 
+The entry's `apiKey` names the environment variable that holds the key.
+The key itself is never written. Pi 0.77.0 and later read that reference
+as `$NAME`. Earlier versions read the bare `NAME`. alc checks the installed
+Pi version at launch and writes the form that version reads. If alc cannot
+tell the version, it writes `$NAME`. On Node.js older than 22.19.0, npm
+installs Pi 0.74.2.
+
 alc updates only `alc-*` providers, writes `models.json` atomically and stops
 if it cannot parse the file. An `anthropic` profile with no stored key skips
 the merge and launches with `--provider anthropic` so Pi uses its own
 subscription login.
 
 For `alc --codex pi`, each running session has its own `alc-codex-<port>`
-entry. Its `apiKey` field references `$ALC_BRIDGE_API_KEY_<port>`.
+entry. Pi reads its key from the `ALC_BRIDGE_API_KEY_<port>` environment variable.
 Reloading `models.json` keeps each session on its own port. alc removes the
 entry on normal exit if it is still unchanged. If Pi saved that provider
 as the default in `settings.json`, alc restores the previous provider and

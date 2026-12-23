@@ -20,13 +20,58 @@ pub mod qwen;
 pub mod vibe;
 
 use std::ffi::OsString;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 
 use crate::config::{Agent, Provider, Store};
 use crate::launch::{BridgePlan, LaunchOverrides, LaunchSpec};
+
+/// What `<program> --version` printed, as (status, stdout, stderr).
+///
+/// Run without reading the caller's terminal. As in the updater, a
+/// wrapper's descendants must not keep a pipe open past the deadline, so
+/// both streams go to temporary files. Only a small version banner is
+/// useful. The two streams stay apart because agents differ: Pi before
+/// 0.77.0 prints its version on stderr.
+fn version_output(program: &Path, timeout: Duration) -> Option<(ExitStatus, String, String)> {
+    const OUTPUT_LIMIT: u64 = 64 * 1024;
+    let mut stdout = tempfile::tempfile().ok()?;
+    let mut stderr = tempfile::tempfile().ok()?;
+    let mut child = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone().ok()?)
+        .stderr(stderr.try_clone().ok()?)
+        .spawn()
+        .ok()?;
+    let small = |file: &std::fs::File| file.metadata().is_ok_and(|meta| meta.len() <= OUTPUT_LIMIT);
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline && small(&stdout) && small(&stderr) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let text = |file: &mut std::fs::File| {
+        file.rewind().ok()?;
+        let mut output = Vec::new();
+        file.take(OUTPUT_LIMIT + 1).read_to_end(&mut output).ok()?;
+        (output.len() as u64 <= OUTPUT_LIMIT).then(|| String::from_utf8_lossy(&output).into_owned())
+    };
+    Some((status, text(&mut stdout)?, text(&mut stderr)?))
+}
 
 fn profile_hash(profile: &str) -> String {
     Sha256::digest(profile.as_bytes())

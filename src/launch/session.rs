@@ -230,9 +230,14 @@ pub(crate) fn prepare(
         );
     }
 
+    let program = resolve_program(&spec.program, spec.agent)?;
+    if spec.agent == Agent::Pi {
+        // Finalize both direct and bridged entries before the cleanup guard
+        // captures the exact JSON that it will compare on exit.
+        agents::pi::finish_for_binary(&mut spec, &program);
+    }
     // Held until the child exits so a failed launch still cleans up.
     let cleanup = process_file_setup(&spec)?;
-    let program = resolve_program(&spec.program, spec.agent)?;
     if spec.agent == Agent::Opencode {
         crate::agents::opencode::finish_for_binary(&mut spec, &program);
     }

@@ -130,13 +130,18 @@ alc 會把一筆 `alc-<profile>` 項目合併進
 `$PI_CODING_AGENT_DIR/models.json`（預設為 `~/.pi/agent/models.json`），並
 傳入 `--provider`、`--model`，以及有設定 effort 時的 `--thinking`。
 
+這筆項目的 `apiKey` 只寫存放金鑰的環境變數名稱，不會寫入金鑰本身。
+Pi 0.77.0 以上的版本用 `$NAME` 引用環境變數，舊版則直接用變數名稱 `NAME`。
+alc 每次啟動時會檢查已安裝的 Pi 版本，寫入該版本看得懂的格式。無法判斷版本時，
+alc 會寫 `$NAME`。如果 Node.js 版本低於 22.19.0，npm 會安裝 Pi 0.74.2。
+
 alc 只會更新名稱為 `alc-*` 的 provider，並以原子方式寫入 `models.json`。
 若檔案解析失敗，alc 就會停止。沒有存金鑰的
 `anthropic` profile 會完全跳過合併，直接以 `--provider anthropic` 啟動，讓
 Pi 使用它自己的訂閱登入。
 
 執行 `alc --codex pi` 時，每個 session 都有自己的 `alc-codex-<port>` 項目，
-`apiKey` 欄位引用 `$ALC_BRIDGE_API_KEY_<port>`。重新載入 `models.json` 後，各個 session
+Pi 會從環境變數 `ALC_BRIDGE_API_KEY_<port>` 讀取金鑰。重新載入 `models.json` 後，各個 session
 仍會連到自己的連接埠。正常結束時，alc 會移除該項目，除非內容已經變更。
 如果 Pi 把這個項目存成 `settings.json` 裡的預設供應商，alc 會還原先前的
 預設供應商和模型。如果你改選了其他供應商，alc 會保留你的選擇。
