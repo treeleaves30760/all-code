@@ -111,10 +111,10 @@ Ollama、vLLM 和自訂設定檔沒有預設的金鑰環境變數。檢查探測
 | Cline CLI | 實測每次執行都會連到 `data.cline.bot`，互動畫面也會連到 `api.cline.bot` 和 `models.dev`。Cline CLI 還會直接連到 `otel.cline.bot`，不經過代理伺服器變數指定的代理。設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止以上任何一項連線。 |
 | Hermes Agent | 首次執行時會連到 `api.github.com`、`github.com`、`hermes-agent.nousresearch.com` 和 `hermes-assets.nousresearch.com`。互動畫面還會從 `models.dev` 和 `raw.githubusercontent.com` 下載目錄資料。第一次進入互動畫面時會詢問是否分享資料。 |
 | Grok Build | Grok 先向設定檔指定的主機請求 `/`，不帶金鑰。沒有 xAI 金鑰時，單次請求只連到該主機。互動畫面還會從 `x.ai` 和 `storage.googleapis.com` 取得版本資訊。執行 `grok sessions list`，或用 `-m` 指定這個私有目錄沒有的模型時，也會連到 `cli-chat-proxy.grok.com`。這些請求都沒有授權標頭。 |
-| Claude Code | 實測 2.1.352 搭配自訂的 Anthropic 格式設定檔時，會連到 `api.anthropic.com`，下載一份伺服器清單並上傳使用事件。上傳的請求沒有授權標頭，內容也不含提示文字、設定檔的位址和模型名稱。 |
+| Claude Code | 實測 2.1.352 搭配自訂的 Anthropic 格式設定檔時，會連到 `api.anthropic.com`，下載一份伺服器清單並上傳使用事件。上傳的請求沒有授權標頭，內容也不含提示文字、設定檔的位址和模型名稱。設定 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` 後，這兩個請求都不再送出。`DISABLE_TELEMETRY=1` 只會停止上傳。 |
 | Codex CLI | 實測 0.177.3 會把指標送到 `ab.chatgpt.com`，從 `github.com` 下載公開的 `openai/plugins` 儲存庫，並嘗試連到 `api.github.com`。 |
 | OpenCode | 實測 2.4.5 會從 `models.opencode.ai` 下載模型目錄。 |
-| Crush | 實測 1.1.0 會從 `catwalk.charm.land` 和 `hyper.charm.land` 下載供應商目錄，向 `api.github.com` 查詢最新版本，並把使用事件送到 `data.charm.land`。事件內容包含作業系統、終端機和模型名稱，不含提示文字和設定檔的位址。 |
+| Crush | 實測 1.1.0 會從 `catwalk.charm.land` 和 `hyper.charm.land` 下載供應商目錄，向 `api.github.com` 查詢最新版本，並把使用事件送到 `data.charm.land`。事件內容包含作業系統、終端機和模型名稱，不含提示文字和設定檔的位址。設定 `CRUSH_DISABLE_METRICS=1` 或 `DO_NOT_TRACK=1` 後不再送出事件。`CRUSH_DISABLE_PROVIDER_AUTO_UPDATE=1` 會停止下載目錄。查詢最新版本的請求仍會送出。 |
 | Aider | 實測 0.86.2 會向 `pypi.org` 查詢最新版本，並從 `raw.githubusercontent.com` 下載 LiteLLM 價格表。 |
 | Gemini CLI | 實測 0.24.0 搭配 Google 設定檔時，向 `play.googleapis.com` 上傳了兩次日誌，內容不含金鑰和提示文字。另有一次嘗試直接連到 `github.com`，未經環境變數指定的代理伺服器。 |
 | Pi | 實測 0.74.2 和 1.11.0 都沒有連到其他主機。 |
