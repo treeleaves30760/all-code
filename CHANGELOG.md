@@ -5,6 +5,15 @@ release commits.
 
 ## [Unreleased]
 
+## [3.14.0] - 2026-12-23
+
+`alc cline` starts Cline CLI from the profiles you already have, the
+sixteenth agent. Cline's interactive screen leaves a background process
+running, and in testing that process paired one launch's key and model with
+another launch's address. So alc gives each profile its own Cline data
+directory, which keeps a session off that shared process. The entry below
+says what follows from that and what was not tested.
+
 ### Added
 
 - `alc cline` launches Cline CLI on Chat Completions, Responses or Anthropic
@@ -457,7 +466,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.13.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.14.0...HEAD
+[3.14.0]: https://github.com/treeleaves30760/all-code/compare/v3.13.0...v3.14.0
 [3.13.0]: https://github.com/treeleaves30760/all-code/compare/v3.12.0...v3.13.0
 [3.12.0]: https://github.com/treeleaves30760/all-code/compare/v3.11.0...v3.12.0
 [3.11.0]: https://github.com/treeleaves30760/all-code/compare/v3.10.1...v3.11.0
