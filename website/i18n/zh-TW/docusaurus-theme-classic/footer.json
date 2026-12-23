@@ -111,6 +111,10 @@
     "message": "Grok Build",
     "description": "The label of footer link with label=Grok Build linking to https://x.ai/cli"
   },
+  "link.item.label.Junie CLI": {
+    "message": "Junie CLI",
+    "description": "The label of footer link with label=Junie CLI linking to /agents#junie-cli"
+  },
   "copyright": {
     "message": "採用 MIT 授權 · treeleaves30760",
     "description": "The footer copyright"

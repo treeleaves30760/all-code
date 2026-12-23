@@ -422,7 +422,7 @@ A page that types into a coding agent is remote code execution on your machine.
 
 ## Permission modes
 
-The eighteen agents disagree about what a permission mode is, what the modes are
+The nineteen agents disagree about what a permission mode is, what the modes are
 called, and whether one can change after launch. The page renders what the
 agent in front of it can actually do: a dropdown where a mode can be set
 outright, the current mode as a chip with a **Cycle** button where it can
@@ -452,6 +452,7 @@ the most permissive setting Goose has and a mid-tier one for Claude Code.
 | cline | `--plan` (plan), `--auto-approve false` (ask), `--auto-approve true` (full) | restart only |
 | hermes | `ask` (no flag), `--yolo` (full) | restart only |
 | grok | `--permission-mode` with `plan`, `default`, `acceptEdits`, `auto` or `bypassPermissions` (full) | restart only, unverified |
+| junie | — | No permission modes were tested. alc leaves them to Junie. |
 
 [Grok Build](./agents.md#grok-build) keeps its own settings unless you choose
 a mode. `bypassPermissions` is an escalation. If you pass `--permission-mode`,
@@ -773,12 +774,12 @@ A shared session with no `--permission` starts at **ask** on the six agents
 whose flags alc verified against the real program — Claude Code, Codex,
 OpenCode, Kilo CLI, and agy and Kimi Code CLI, whose own default already asks,
 so alc adds no flag to them — so a link opened on a phone is not looking at an
-autonomous agent there. Pi, Copilot CLI, Goose, Qwen Code, Aider, Gemini CLI, Crush, OpenHands CLI, Mistral Vibe, Cline CLI, Hermes Agent and Grok Build launch exactly
+autonomous agent there. Pi, Copilot CLI, Goose, Qwen Code, Aider, Gemini CLI, Crush, OpenHands CLI, Mistral Vibe, Cline CLI, Hermes Agent, Grok Build and Junie CLI launch exactly
 as they would on their own, because
 guessing an unverified flag name into argv produces a session that will not
 start rather than a tightened one; name the rung with `--permission` to have alc
-pass the documented flag anyway, except on Pi and Aider, which have no permission model to
-set. The page can request a change while the session runs. Set the ceiling
+pass the documented flag anyway, except on Pi, Aider and Junie CLI. alc has no mapped
+modes for these three agents. The page can request a change while the session runs. Set the ceiling
 for changes without confirmation (default `auto-edit`) on the
 **Sharing & remote** screen of `alc config`.
 

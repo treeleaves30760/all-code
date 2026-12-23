@@ -3,7 +3,7 @@ id: agents
 title: Agents
 sidebar_label: Agents
 sidebar_position: 6
-description: What alc sets for each of the eighteen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
+description: What alc sets for each of the nineteen coding agents — environment variables, flags, or a merged config file — so your chosen provider works without editing anything by hand.
 keywords:
   - claude code
   - codex cli
@@ -23,6 +23,7 @@ keywords:
   - cline cli
   - hermes agent
   - grok build
+  - junie cli
 ---
 
 # Agents
@@ -31,10 +32,11 @@ Each agent has its own idea of how a provider is configured, so alc translates
 one provider list into whatever the agent you are launching expects. This page
 is what it sets, agent by agent.
 
-One [`codex login`](./codex-to-claude.md) works with fifteen of the eighteen agents.
+One [`codex login`](./codex-to-claude.md) works with fifteen of the nineteen agents.
 [Gemini CLI](#gemini-cli) speaks only the Gemini API. [Hermes Agent](#hermes-agent)
 keeps a gateway running after the Codex bridge closes. [Grok Build](#grok-build)
 would have to save a per-session bridge address in a shared `config.toml`.
+[Junie CLI](#junie-cli) needs a profile with its own API address.
 Codex CLI uses the login directly.
 With `alc --codex <agent>`, Claude Code uses the [background
 bridge](./background-sessions.md) and the other thirteen agents use a
@@ -910,6 +912,96 @@ Codex or Cursor settings, `grok login`, daemon and leader routes,
 `requirements.toml` and MDM, web search, image input, auto-update,
 `--sandbox`, permission modes and telemetry while signed in were not tested.
 
+## Junie CLI
+
+[JetBrains' `junie`](https://github.com/JetBrains/junie) worked without a
+JetBrains sign-in in both interactive and one-shot runs. Use a profile with its own API address. The Codex login
+is unavailable.
+
+```sh
+alc junie
+alc -p lab junie -p ./project "Explain the test suite"
+alc --openai junie --skip-update-check --share-anonymous-statistics=false
+```
+
+**Custom model.** alc keeps Junie's home in place. Your sessions, trust
+decisions, MCP servers, skills and custom agents stay there. For each
+profile alc rewrites one file under its own config directory at launch,
+`junie/data-<hash>/alc-<hash>.json`. It passes `--model-location=<folder>`
+and `--model=custom:alc-<hash>` before your arguments. `alc --dry-run junie`
+shows the JSON without writing the file.
+
+Junie uses the full `baseUrl` in that file. The `id` is the profile's model.
+
+| Profile API | Junie `apiType` | Endpoint |
+| --- | --- | --- |
+| Chat Completions | `OpenAICompletion` | OpenAI base + `/chat/completions` |
+| Responses | `OpenAIResponses` | OpenAI base + `/responses` |
+| Anthropic Messages | `Anthropic` | Anthropic base + `/v1/messages`, with `/v1` only once |
+
+The file references `${ALC_JUNIE_API_KEY}`. The key travels in the environment.
+Junie sends `apiKey` as `Authorization: Bearer …` even for Anthropic.
+For Messages with `auth = "api-key"`, alc omits `apiKey` and sets
+`extraHeaders` to send the key only in `x-api-key`. Junie adds
+`anthropic-version: 2023-06-01` for Messages. Keyless profiles omit both
+the key field and the environment variable.
+
+The model must support tool calls. Junie finishes the task by calling
+`submit`. In the one-shot test, all three requests used the profile's
+address, model and key. On Chat Completions and Messages they were not
+streamed. On Responses they were.
+
+**Model files.** A file with the same name in Junie's home `models/` or
+a trusted project's `.junie/models/` takes priority over `--model-location`.
+In testing, Junie sent the profile's key to the address in that file.
+alc refuses a match even before you grant trust. It checks `JUNIE_HOME`
+or the default `.junie` folder, the working directory, `JUNIE_PROJECT`
+and every `--project` or `-p` directory. It does not search parent folders.
+Junie uses the OS account's home by default and ignores `HOME`. If your
+shell points `HOME` elsewhere, set `JUNIE_HOME` so both programs check
+the same folder. alc leaves the default model folders enabled because
+Junie could not start without them when `config.json` named a custom
+model from one of those folders.
+
+**Options.** Use `-p` before `junie` to choose an alc profile and after
+`junie` to choose the project. An immediate `--provider` still selects
+alc's profile. Once Junie's arguments start, alc refuses these options.
+
+- `--model`, `--provider`, `--model-location` and `--model-default-locations`
+  would change how Junie chooses the model.
+- The profile supplies the connection. alc refuses `-a`/`--auth`,
+  `--service-account-id`, `--service-account-secret`, `--workspace-id`,
+  `--openai-api-key`, `--anthropic-api-key`, `--google-api-key`,
+  `--grok-api-key`, `--meta-api-key`, `--openrouter-api-key`, `--litellm-url`
+  and `--litellm-api-key`.
+- `--acp`, `--ship`, `--demo` and `--demo-host` were not tested on a profile.
+  Run `junie update` and `junie continue-session` directly.
+- Junie reads more options from `@file`. Put a task starting with `@`
+  after `--` or use `--task=@text`.
+
+`help`, `list-models`, `cache`, `teleport-session`, `-h`, `--help` and
+`--version` run without alc's file, model flags or key. alc removes
+[Junie's model, provider and login variables](./administration.md) from
+the child. When Junie was run without alc, `JUNIE_LLM_PROVIDER=openai`
+made it stop and ask for a login, and its own provider keys in the
+environment made it contact `openrouter.ai`.
+
+**Other connections.** Without a login, Junie checked for updates at
+`junie.jetbrains.com`. The check included the channel, Junie version,
+OS, CPU architecture and an instance ID. You can add `--skip-update-check`
+and `--share-anonymous-statistics=false`. alc adds neither. The first
+switch stopped the update check. Even with both switches Junie requested
+feature flags from `ingrazzio-cloud-prod.labs.jb.gg` without a request
+body or authorization header. Neither request included the prompt, key,
+model ID or profile address. Junie logged analytics events locally.
+No upload of those events was seen. On its first interactive run Junie
+asks whether to share anonymous statistics. The preselected answer is yes.
+
+Measured with Junie 26.12.2 (4327.12) on macOS arm64. Windows and Linux
+were not tested. Neither were custom agents with their own model,
+switching models in a session, signed-in use or what Junie sends after
+the JetBrains services respond.
+
 ## Antigravity CLI (agy)
 
 `agy` — Google's Antigravity CLI · runs on its own Google login, and on the
@@ -1006,6 +1098,7 @@ automatically. Native Codex CLI login traffic is not bridge traffic.
 | Cline CLI | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex cline`. |
 | Hermes Agent | Direct `--metrics` and native `alc usage` history are unavailable. |
 | Grok Build | Direct `--metrics` and native `alc usage` history are unavailable. |
+| Junie CLI | Direct `--metrics` and native `alc usage` history are unavailable. |
 
 Native OAuth/login and explicit endpoint/helper/config/provider overrides
 outside these seams are not silently intercepted; explicit `--metrics` fails
@@ -1047,3 +1140,4 @@ Point any agent at a specific binary instead of resolving it from `PATH`:
 | Cline CLI | `ALC_CLINE_BIN` |
 | Hermes Agent | `ALC_HERMES_BIN` |
 | Grok Build | `ALC_GROK_BIN` |
+| Junie CLI | `ALC_JUNIE_BIN` |

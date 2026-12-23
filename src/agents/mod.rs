@@ -10,6 +10,7 @@ pub mod gemini;
 pub mod goose;
 pub mod grok;
 pub mod hermes;
+pub mod junie;
 pub mod kilo;
 pub mod kimi;
 pub(crate) mod metrics;
@@ -246,6 +247,7 @@ pub fn build(
         Agent::Cline => cline::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Hermes => hermes::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Grok => grok::build(spec, store, profile_name, provider, passthrough, overrides),
+        Agent::Junie => junie::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Codex => codex::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Crush => crush::build(spec, store, profile_name, provider, passthrough, overrides),
         Agent::Copilot => {
@@ -279,7 +281,7 @@ pub fn apply_bridge(
     match spec.agent {
         Agent::Claude => claude::apply_bridge(spec, base_url, token, plan),
         Agent::Cline => cline::apply_bridge(spec, base_url, token, plan),
-        Agent::Hermes | Agent::Grok => anyhow::bail!("{}", spec.agent.requirement()),
+        Agent::Hermes | Agent::Grok | Agent::Junie => anyhow::bail!("{}", spec.agent.requirement()),
         Agent::Codex => codex::apply_bridge(spec, base_url, token, plan),
         Agent::Copilot => copilot::apply_bridge(spec, base_url, token, plan),
         Agent::Crush => crush::apply_bridge(spec, base_url, token, plan),

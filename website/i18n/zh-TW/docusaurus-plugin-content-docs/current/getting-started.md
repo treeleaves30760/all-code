@@ -319,7 +319,7 @@ cargo test --all-targets
 
 | 指令 | 作用 |
 | --- | --- |
-| `alc claude`、`codex`、`opencode`、`pi`、`copilot`、`goose`、`qwen`、`kimi`、`agy`、`kilo`、`aider`、`gemini`、`crush`、`openhands`、`vibe`、`cline`、`hermes`、`grok` | 用該 agent 設定好的 provider 啟動它 |
+| `alc claude`、`codex`、`opencode`、`pi`、`copilot`、`goose`、`qwen`、`kimi`、`agy`、`kilo`、`aider`、`gemini`、`crush`、`openhands`、`vibe`、`cline`、`hermes`、`grok`、`junie` | 用該 agent 設定好的 provider 啟動它 |
 | `alc config` | 設定用的 TUI；另有 `init`、`show`、`path`、`upsert`、`key`、`set-default`、`remove`（見[設定](./configuration.md)） |
 | `alc doctor` | 執行檔、憑證、相容性、預設值，以及橋接與遠端狀態；在終端機上是互動畫面，`--plain`（見[`alc doctor` 檢查哪些項目](./troubleshooting.md#alc-doctor-檢查哪些項目)） |
 | `alc models` | Codex 橋接提供的 GPT 模型，加上 `--agy` 則是 Antigravity CLI 的模型；`--refresh`、`--json` |

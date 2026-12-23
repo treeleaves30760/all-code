@@ -997,6 +997,19 @@ mod launch_tests {
     }
 
     #[test]
+    fn junie_has_no_tested_permission_modes() {
+        let row = caps(Agent::Junie);
+        assert!(row.modes.is_empty() && row.probe.is_empty() && !row.set_verified);
+        assert!(matches!(row.set, SetMethod::Unsupported { .. }));
+        let mut spec = launch_spec(Agent::Junie);
+        spec.args = vec!["--agent=mine".into()];
+        for requested in [None, Some(SafetyRung::Ask), Some(SafetyRung::Full)] {
+            assert_eq!(arm_at_launch(&mut spec, requested), PermState::unknown());
+            assert_eq!(spec.args, ["--agent=mine"]);
+        }
+    }
+
+    #[test]
     fn grok_preserves_native_permissions_and_only_adds_an_explicit_mode() {
         let mut spec = launch_spec(Agent::Grok);
         spec.args = ["-m", "alc", "-p", "hi"].map(OsString::from).into();

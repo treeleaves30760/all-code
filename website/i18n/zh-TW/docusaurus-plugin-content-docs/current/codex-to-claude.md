@@ -22,12 +22,13 @@ keywords:
 
 # Codex 橋接
 
-十八個 agent 裡有十五個能共用一次 `codex login`。Gemini CLI 使用 Google 的 API。
+十九個 agent 裡有十五個能共用一次 `codex login`。Gemini CLI 使用 Google 的 API。
 [Hermes Agent](./agents.md#hermes-agent) 的背景閘道在 session 結束後仍會執行，
 會保留橋接原本的位址和金鑰。請為 Hermes 選用有自己位址的設定檔。
 [Grok Build](./agents.md#grok-build) 也需要這類設定檔，否則就得把個別 session
-的橋接位址寫進共用的 `config.toml`。Codex CLI 直接使用
-這個登入。執行 `alc --codex <agent>` 時，Claude Code 會連到背景橋接程式，
+的橋接位址寫進共用的 `config.toml`。
+[Junie CLI](./agents.md#junie-cli) 也需要有自己 API 位址的設定檔。
+Codex CLI 直接使用這個登入。執行 `alc --codex <agent>` 時，Claude Code 會連到背景橋接程式，
 其餘十三個 agent 的每個 session 都有自己的 loopback 轉接器。Antigravity CLI
 自己的模型仍用它自己的 Google 登入，再在旁邊多出 Codex 的模型（見[在 Codex
 登入上](./agents.md#在-codex-登入上)）。那個 Google 登入仍只屬於 agy，其他

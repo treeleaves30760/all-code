@@ -388,7 +388,7 @@ alc --no-share claude        # opt one launch out
 
 ## 權限模式
 
-這十八個 agent 對「權限模式是什麼」、「那些模式叫什麼名字」、「啟動之後還能不能
+這十九個 agent 對「權限模式是什麼」、「那些模式叫什麼名字」、「啟動之後還能不能
 改」，看法都不一樣。頁面畫出來的，是眼前這個 agent 真正做得到的事：可以直接
 指定模式的給下拉選單；只能循環切換的，顯示目前模式的小標籤加一顆「循環」按鈕
 （點一下標籤會展開循環的順序）；啟動後就不能改、或根本沒有這個概念的 agent，
@@ -416,6 +416,7 @@ alc --no-share claude        # opt one launch out
 | cline | `--plan`（plan）、`--auto-approve false`（ask）、`--auto-approve true`（full） | 只能重新啟動 |
 | hermes | `ask`（不加旗標）、`--yolo`（full） | 只能重新啟動 |
 | grok | `--permission-mode` 搭配 `plan`、`default`、`acceptEdits`、`auto` 或 `bypassPermissions`（full） | 只能重新啟動，未實測 |
+| junie | — | 未測試權限模式。alc 不會變更 Junie 的權限設定。 |
 
 [Grok Build](./agents.md#grok-build) 會沿用原有設定，除非你指定模式。
 `bypassPermissions` 會提升權限。若已傳入 `--permission-mode`、
@@ -698,11 +699,11 @@ alc 有五個層級，越後面越鬆：`plan`（只讀、只規劃，什麼都�
 沒有指定 `--permission` 的共享 session，在那六個 alc 拿真正的程式驗證過旗標的
 agent 上 —— Claude Code、Codex、OpenCode、Kilo CLI，以及 agy 和 Kimi Code CLI（這兩個
 自己的預設就會先問，所以 alc 不替它們加旗標）—— 會從 **ask** 開始，所以在手機上打開的
-連結，看到的不會是一個自行其是的 agent。Pi、Copilot CLI、Goose、Qwen Code、Aider、Gemini CLI、Crush、OpenHands CLI、Mistral Vibe、Cline CLI、Hermes Agent 與 Grok Build 則完全照
+連結，看到的不會是一個自行其是的 agent。Pi、Copilot CLI、Goose、Qwen Code、Aider、Gemini CLI、Crush、OpenHands CLI、Mistral Vibe、Cline CLI、Hermes Agent、Grok Build 與 Junie CLI 則完全照
 它們自己的預設啟動：
 把一個沒驗證過的旗標名稱猜進 argv，換來的不是更緊的 session，而是一個根本起不來的
-session。你還是可以用 `--permission` 指名層級，alc 就會照文件把旗標傳過去 —— Pi 與 Aider
-除外，它們沒有可設定的權限模型。session 執行時，網頁可以要求變更層級。
+session。你還是可以用 `--permission` 指名層級，alc 就會照文件把旗標傳過去 —— Pi、Aider 與 Junie CLI
+除外，alc 沒有對應的權限模式。session 執行時，網頁可以要求變更層級。
 免確認的層級上限預設為 `auto-edit`，可在 `alc config` 的 **Sharing & remote**
 畫面裡設定。
 

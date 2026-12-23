@@ -242,6 +242,8 @@ enum Command {
     Hermes(Passthrough),
     /// Launch Grok Build.
     Grok(Passthrough),
+    /// Launch Junie CLI.
+    Junie(Passthrough),
     /// Serve an agent as an MCP tool other agents can call, over stdio.
     Mcp(McpArgs),
 }
@@ -312,7 +314,7 @@ struct ClaudeArgs {
 
 #[derive(Debug, Args)]
 struct ShareArgs {
-    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, cline, hermes, or grok.
+    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, cline, hermes, grok, or junie.
     agent: Agent,
 
     /// Arguments passed unchanged to the coding agent.
@@ -632,7 +634,7 @@ enum ConfigCommand {
     },
     /// Change an agent's default provider profile.
     SetDefault {
-        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, cline, hermes, or grok.
+        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, cline, hermes, grok, or junie.
         agent: Agent,
         /// Provider profile name.
         provider: String,
@@ -1063,6 +1065,14 @@ pub fn run() -> Result<u8> {
             cli.dry_run,
             sharing,
         ),
+        Command::Junie(args) => run_agent(
+            &store,
+            Agent::Junie,
+            requested_provider.as_deref(),
+            args.args,
+            cli.dry_run,
+            sharing,
+        ),
     }
 }
 
@@ -1100,21 +1110,25 @@ fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
         }
     };
     // After the agent name, OpenHands uses -t for tasks, Vibe uses -p
-    // for prompts, and Cline, Hermes and Grok own both. The long --provider
-    // stays alc's own for every agent while clap still parses global flags.
+    // for prompts, Junie uses -p for projects, and Cline, Hermes and Grok
+    // own both. The long --provider stays alc's while clap parses globals.
     let shortcuts: &[&[u8]] = match command {
         "openhands" => &[b"-t"],
         "vibe" => &[b"-p"],
+        "junie" => &[b"-p", b"-h"],
         "cline" | "hermes" | "grok" => &[b"-p", b"-t"],
         _ => &[],
     };
     if !shortcuts.is_empty() {
         if let Some(offset) = args[index + 1..]
             .iter()
-            .take_while(|arg| *arg != "--")
+            // Junie needs a literal -- even before the first task. Otherwise
+            // clap consumes it and Junie expands a task starting with @.
+            .take_while(|arg| command == "junie" || *arg != "--")
             .position(|arg| {
                 let bytes = arg.as_encoded_bytes();
                 shortcuts.iter().any(|flag| bytes.starts_with(flag))
+                    || (command == "junie" && matches!(bytes, b"--" | b"--help" | b"--version"))
             })
         {
             let at = index + 1 + offset;
@@ -1127,7 +1141,8 @@ fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
                     | Command::Vibe(opts)
                     | Command::Cline(opts)
                     | Command::Hermes(opts)
-                    | Command::Grok(opts) => opts.args.is_empty(),
+                    | Command::Grok(opts)
+                    | Command::Junie(opts) => opts.args.is_empty(),
                     Command::Share(opts) => opts.args.is_empty(),
                     _ => false,
                 })
@@ -1750,7 +1765,7 @@ fn run_spec(
                 );
             }
         }
-        if spec.agent == Agent::Grok {
+        if matches!(spec.agent, Agent::Grok | Agent::Junie) {
             for name in &spec.env_remove {
                 println!("unset: {}", name.to_string_lossy());
             }
@@ -1772,12 +1787,16 @@ fn run_spec(
                 launch::FileSetup::WriteTemp {
                     path,
                     cleanup: false,
+                    contents,
                     ..
-                } if matches!(spec.agent, Agent::Cline | Agent::Hermes) => {
+                } if matches!(spec.agent, Agent::Cline | Agent::Hermes | Agent::Junie) => {
                     println!(
                         "setup: would rewrite {} at launch and keep it after exit",
                         path.display()
                     );
+                    if spec.agent == Agent::Junie {
+                        println!("settings: {contents}");
+                    }
                 }
                 launch::FileSetup::WriteTemp { path, .. } => {
                     println!(
@@ -2246,6 +2265,58 @@ fn non_empty(value: String) -> Option<String> {
 mod tests {
     use super::*;
     use crate::config::ContextChoice;
+
+    #[test]
+    fn junie_owns_project_and_needs_the_task_separator_but_mux_stays_global() {
+        for (input, provider, mux, expected) in [
+            ("alc junie -p here", None, false, "-p here"),
+            (
+                "alc -p lab -t share junie -pdir",
+                Some("lab"),
+                true,
+                "-pdir",
+            ),
+            (
+                "alc junie --provider lab -p here",
+                Some("lab"),
+                false,
+                "-p here",
+            ),
+            ("alc junie -t -p here", None, true, "-p here"),
+            ("alc junie -- @task", None, false, "-- @task"),
+            ("alc share junie -- --model=x", None, false, "-- --model=x"),
+            (
+                "alc junie --project here -- @task",
+                None,
+                false,
+                "--project here -- @task",
+            ),
+            (
+                "alc junie -p here -- --auth",
+                None,
+                false,
+                "-p here -- --auth",
+            ),
+            ("alc junie -ha", None, false, "-ha"),
+        ] {
+            let args = input.split_whitespace().map(OsString::from).collect();
+            let cli = Cli::try_parse_from(normalize_short_flags(args)).unwrap();
+            assert_eq!(cli.provider.as_deref(), provider, "{input}");
+            assert_eq!(cli.mux, mux, "{input}");
+            let passed = match cli.command {
+                Command::Junie(args) => args.args,
+                Command::Share(args) => args.args,
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                passed,
+                expected.split_whitespace().collect::<Vec<_>>(),
+                "{input}"
+            );
+            reject_swallowed_flags(&passed, Agent::Junie, false).unwrap();
+        }
+        assert!(reject_swallowed_flags(&["-t".into()], Agent::Junie, false).is_err());
+    }
 
     #[test]
     fn grok_takes_both_shortcuts_but_the_long_provider_stays_global() {

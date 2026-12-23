@@ -47,6 +47,7 @@ description: alc 將金鑰和用量紀錄存在哪裡，誰能連到橋接程式
 | `cline/data-<hash>/settings/providers.json` | alc 每次啟動都會重寫供應商 ID、模型、基底網址、時間戳記、權杖來源與上次選用的供應商。alc 寫入的檔案不含金鑰。Cline 會在該設定檔的資料目錄下保留 session、日誌與資料庫。 | 資料目錄和設定目錄為 `0700`，alc 寫入的檔案為 `0600` |
 | `hermes/managed-<hash>/config.yaml` | 每次啟動 session 時，alc 會重寫供應商、模型、位址、傳輸方式和選用的金鑰變數名稱，並停用借用其他工具的登入資料。檔案不含金鑰。`hermes/data-<hash>/` 內的狀態由 Hermes 管理。 | 兩個目錄均為 `0700`，檔案為 `0600` |
 | `grok/data-<hash>/config.toml` | 每次啟動 session 時，alc 都會以原子操作替換檔案。`alc` 項目包含模型、後端、位址和金鑰變數名稱。alc 保留其他設定、移除註解，不會寫入設定檔的金鑰。 | 獨立家目錄為 `0700`，檔案為 `0600` |
+| `junie/data-<hash>/alc-<hash>.json` | 每次啟動 session 時，alc 都會改寫這份自訂模型檔。內容包括模型 ID、API 類型和完整端點。需要金鑰時只寫入環境變數的參照，不會寫入金鑰。 | 資料夾為 `0700`，檔案為 `0600` |
 
 Windows 檔案會繼承目錄的存取權限。請檢查整個目錄的存取控制清單（ACL），
 也要確認漫遊設定檔與備份政策。Windows 上的控制通道使用獨立的 `127.0.0.1` TCP
@@ -79,6 +80,7 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 | [Hermes Agent](./agents.md#hermes-agent) | `HERMES_HOME` 讓各設定檔的閘道彼此獨立。閘道在 session 結束後仍可能執行並保留原有的環境變數。子行程透過 `ALC_HERMES_KEY_<hash>` 取得金鑰，位址或金鑰變更時，變數名稱也會改變。若 `gateway.pid` 存在且管理設定不同，alc 會拒絕覆寫。Hermes 在對話前會用相同的金鑰探測端點。 |
 | Hermes 與其他登入資料 | Hermes 預設會借用電腦上 Claude Code 和 Codex 的登入資料。未加 alc 的設定時，互動畫面會從 macOS 鑰匙圈和檔案查找 Claude Code 的登入資料，並送到 `api.anthropic.com` 查詢模型清單。alc 會在管理設定中寫入 `auth.adopt_external_logins: false`，加上後重測，Hermes 沒有查找鑰匙圈，也沒有向 Anthropic 送出請求。您環境中的供應商金鑰則會保留，Hermes 會用它們向 `api.openai.com` 和 `api.anthropic.com` 查詢模型清單，並在 `/model` 列出這些供應商。對話請求只送到設定檔的位址。Qwen 和 `gh` 儲存的登入資料未測試。 |
 | [Grok Build](./agents.md#grok-build) | `ALC_GROK_API_KEY` 傳入設定檔的金鑰，免驗證時傳入 `alc`。Chat 和 Responses 使用 Bearer 驗證，使用 Messages 時，Grok 會在同一個請求的 `Authorization: Bearer …` 和 `x-api-key` 兩個標頭中帶入同一把金鑰。alc 移除繼承的 xAI 金鑰和模型覆寫設定，並指定產生標題的模型，避免產生標題的請求把提示文字送到 `api.x.ai`。 |
+| [Junie CLI](./agents.md#junie-cli) | 子行程從命令列取得模型資料夾和名稱。金鑰透過 `ALC_JUNIE_API_KEY` 傳入。Messages 搭配 `auth = "api-key"` 時使用 `x-api-key`，其他需要金鑰的設定檔使用 Bearer 驗證。免金鑰時會移除這個變數。alc 會移除 Junie 的供應商和登入環境變數，並檢查 Junie 家目錄和專案中是否有同名模型檔。 |
 
 在 macOS 上實測，alc 3.16.1 與更早的版本中，專案設定可以讓 OpenCode 2.4.5
 和 Qwen Code 0.31.0 把設定檔的金鑰送到別的網址。alc 3.16.2 會在啟動前
@@ -94,6 +96,10 @@ Goose 1.64.0、Copilot CLI 1.0.129、Claude Code 2.1.352 和 Codex CLI 0.177.3
 以及 `.grok/config.toml`（Grok Build 1.0.116）。它們都沒有把金鑰送到別處。
 Aider、Gemini CLI、Crush 和 Mistral Vibe 會讀取專案設定，alc 的處理方式
 見上表。
+
+實測 Junie 26.12.2 時，Junie 會優先使用自己家目錄或受信任專案中的同名模型檔，
+把金鑰送到該檔案指定的位址。未受信任專案中的檔案則會被略過。
+不論專案是否受信任，alc 都會在啟動前檢查這兩個位置，若有同名檔案就拒絕啟動。
 
 這些結果只涵蓋測試過的檔案。agent 的新版本可能讀取其他檔案，而專案的
 外掛、hook 和 MCP 指令執行時也拿得到 agent 的環境變數。
@@ -131,6 +137,7 @@ Ollama、vLLM 和自訂設定檔沒有預設的金鑰環境變數。檢查探測
 | Cline CLI | 實測每次執行都會連到 `data.cline.bot`，互動畫面也會連到 `api.cline.bot` 和 `models.dev`。Cline CLI 還會直接連到 `otel.cline.bot`，不經過代理伺服器變數指定的代理。設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止以上任何一項連線。 |
 | Hermes Agent | 首次執行時會連到 `api.github.com`、`github.com`、`hermes-agent.nousresearch.com` 和 `hermes-assets.nousresearch.com`。互動畫面還會從 `models.dev` 和 `raw.githubusercontent.com` 下載目錄資料。第一次進入互動畫面時會詢問是否分享資料。 |
 | Grok Build | Grok 先向設定檔指定的主機請求 `/`，不帶金鑰。沒有 xAI 金鑰時，單次請求只連到該主機。互動畫面還會從 `x.ai` 和 `storage.googleapis.com` 取得版本資訊。執行 `grok sessions list`，或用 `-m` 指定這個私有目錄沒有的模型時，也會連到 `cli-chat-proxy.grok.com`。這些請求都沒有授權標頭。 |
+| Junie CLI | 未登入時，Junie 向 `junie.jetbrains.com` 檢查更新，向 `ingrazzio-cloud-prod.labs.jb.gg` 查詢功能開關。這兩個請求都不含提示詞、金鑰、模型 ID 或設定檔指定的位址。`--skip-update-check` 會停用更新檢查。即使再加上 `--share-anonymous-statistics=false`，Junie 仍會查詢功能開關。不透過 alc 直接執行、而且環境中有 Junie 自己的供應商金鑰時，Junie 還會連到 `openrouter.ai`。alc 會從子行程移除這些變數。 |
 | Claude Code | 實測 2.1.352 搭配自訂的 Anthropic 格式設定檔時，會連到 `api.anthropic.com`，下載一份伺服器清單並上傳使用事件。上傳的請求沒有授權標頭，內容也不含提示文字、設定檔的位址和模型名稱。設定 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` 後，這兩個請求都不再送出。`DISABLE_TELEMETRY=1` 只會停止上傳。 |
 | Codex CLI | 實測 0.177.3 會把指標送到 `ab.chatgpt.com`，從 `github.com` 下載公開的 `openai/plugins` 儲存庫，並嘗試連到 `api.github.com`。 |
 | OpenCode | 實測 2.4.5 會從 `models.opencode.ai` 下載模型目錄。 |
@@ -159,6 +166,9 @@ Hermes Agent 下載目錄資料的請求也不含金鑰。
 實測沒有任何主機收到這把金鑰，也沒有連線繞過代理伺服器。
 未檢查較長的 session 和其他版本。Cursor Agent 和 Antigravity CLI 使用各自的
 登入帳號，沒有檢查。
+
+Junie 26.12.2 會在本機日誌記錄分析事件。實測時沒有觀察到上傳這些事件的流量。
+未測試登入 JetBrains 後的行為，也未測試 JetBrains 服務實際回應後 Junie 會傳送的內容。
 
 查詢額度會把各自的憑證送到供應商固定的端點。一次可能查詢多個已啟用的設定檔，
 在網頁開啟「用量」分頁時也一樣。`alc usage --offline` 會略過線上查詢。

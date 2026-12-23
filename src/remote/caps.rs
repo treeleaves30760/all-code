@@ -1,6 +1,6 @@
 //! What each coding agent can be told about permissions, and how.
 //!
-//! This is the crux of driving eighteen agents through one control. They do not
+//! This is the crux of driving nineteen agents through one control. They do not
 //! agree on what a permission mode is, what the modes are called, whether
 //! one can be changed mid-session, or even whether the concept exists - so
 //! the page cannot show one dropdown and hope. It shows whatever this table
@@ -1062,6 +1062,20 @@ pub(crate) const CAPS: [AgentCaps; Agent::ALL.len()] = [
         probe: &[],
         mobile_hint: None,
     },
+    AgentCaps {
+        agent: Agent::Junie,
+        // No permission mode has been tested. Leave the native controls alone.
+        sandboxed: true,
+        flags_verified: false,
+        set_verified: false,
+        axes: &[],
+        modes: &[],
+        set: SetMethod::Unsupported {
+            reason: "Junie CLI permission modes have not been tested.",
+        },
+        probe: &[],
+        mobile_hint: None,
+    },
 ];
 
 pub(crate) fn caps(agent: Agent) -> &'static AgentCaps {
@@ -1177,6 +1191,7 @@ mod tests {
             Agent::Cline,
             Agent::Hermes,
             Agent::Grok,
+            Agent::Junie,
         ] {
             assert!(!caps(agent).flags_verified, "{agent} claims verification");
         }
