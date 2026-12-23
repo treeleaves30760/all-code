@@ -5,6 +5,14 @@ release commits.
 
 ## [Unreleased]
 
+## [3.16.2] - 2026-12-24
+
+A security release for `alc opencode` and `alc qwen`. A settings file in
+the project folder could send the profile's key to another address. alc
+now checks those files before launch and stops when it finds the settings
+that did this. Update if you run either agent in projects you did not
+write.
+
 ### Security
 
 - In alc 3.16.1 and earlier, a project's settings could send the profile's
@@ -539,7 +547,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.16.1...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.16.2...HEAD
+[3.16.2]: https://github.com/treeleaves30760/all-code/compare/v3.16.1...v3.16.2
 [3.16.1]: https://github.com/treeleaves30760/all-code/compare/v3.16.0...v3.16.1
 [3.16.0]: https://github.com/treeleaves30760/all-code/compare/v3.15.0...v3.16.0
 [3.15.0]: https://github.com/treeleaves30760/all-code/compare/v3.14.0...v3.15.0
