@@ -5,6 +5,15 @@ release commits.
 
 ## [Unreleased]
 
+## [3.16.0] - 2026-12-24
+
+`alc grok` starts xAI's Grok Build from the profiles you already have, the
+eighteenth agent. Grok Build falls back to xAI in several ways: a title
+request, an inherited model override, or an xAI key in the environment can
+each take a prompt or a key away from the profile. So alc gives each
+profile a private home, sets the model for conversations and for titles,
+and removes those variables before Grok starts.
+
 ### Added
 
 - `alc grok` launches xAI's Grok Build on Chat Completions, Responses or
@@ -503,7 +512,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.15.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.16.0...HEAD
+[3.16.0]: https://github.com/treeleaves30760/all-code/compare/v3.15.0...v3.16.0
 [3.15.0]: https://github.com/treeleaves30760/all-code/compare/v3.14.0...v3.15.0
 [3.14.0]: https://github.com/treeleaves30760/all-code/compare/v3.13.0...v3.14.0
 [3.13.0]: https://github.com/treeleaves30760/all-code/compare/v3.12.0...v3.13.0
