@@ -5,6 +5,16 @@ release commits.
 
 ## [Unreleased]
 
+### Added
+
+- `alc cline` launches Cline CLI on Chat Completions, Responses or Anthropic
+  Messages profiles, or through the Codex Responses bridge. A private data
+  directory per profile keeps sessions separate from Cline's shared daemon.
+  alc rewrites `settings/providers.json` at launch and passes the key in the
+  environment. `alc cline history` lists the profile's runs. `ALC_CLINE_BIN`
+  selects the executable. Direct `--metrics` and native `alc usage` history
+  are unavailable. [#52](https://github.com/treeleaves30760/all-code/issues/52)
+
 ## [3.13.0] - 2026-12-23
 
 Three more agents start from the profiles you already have: `alc crush`,

@@ -1,7 +1,7 @@
 # all-code (`alc`)
 
 **Run Claude Code on the Codex/ChatGPT subscription you already pay for** — and
-use the same login for thirteen other coding agents, including Crush, OpenHands CLI and Mistral Vibe. Choose
+use the same login for fourteen other coding agents, including Crush, OpenHands CLI, Mistral Vibe and Cline CLI. Choose
 a provider per agent. Mirror a session to a browser and drive it from your
 phone, and see what every login has left and what every request cost.
 
@@ -50,14 +50,14 @@ and if a session is killed before it can, the next `alc` command does it.
 ```sh
 alc --codex claude --model gpt-6-luna --effort low   # this run only
 alc --codex claude --context max                     # up to 872K; spends plan limits faster
-alc --codex opencode                                 # or pi, copilot, goose, qwen, kimi, kilo, aider, crush, openhands, vibe
+alc --codex opencode                                 # or pi, copilot, goose, qwen, kimi, kilo, aider, crush, openhands, vibe, cline
 alc codex                                            # Codex CLI itself, on its own login
 ```
 
-One `codex login` works with fourteen of the fifteen agents. Gemini CLI uses
+One `codex login` works with fifteen of the sixteen agents. Gemini CLI uses
 Google's API. Claude Code and the Antigravity CLI offer a Codex model picker.
 OpenCode, Pi, Copilot CLI, Goose, Qwen Code, Kimi Code CLI, Kilo CLI, Aider,
-Crush, OpenHands CLI and Mistral Vibe get one Codex model at launch.
+Crush, OpenHands CLI, Mistral Vibe and Cline CLI get one Codex model at launch.
 
 alc supports Codex CLI **0.177.3 or newer** and follows Codex forward as it adds
 models, rather than keeping older releases working: `codex update` upgrades it.
@@ -81,6 +81,7 @@ alc --deepseek pi
 alc --openai crush run "Summarise this project"
 alc --openai openhands -t "Explain the test suite"
 alc --openai vibe -p "Explain the test suite"
+alc --openai cline -i --auto-approve false
 alc --ollama claude
 alc -p local-vllm opencode
 ```
@@ -122,6 +123,11 @@ chooses Chat Completions or Responses from the model name.
 (`alc vibe`) gets the profile through its environment. alc checks project
 agent files before launch and keeps title, smart approval and prompt
 suggestion requests on the active model.
+
+[Cline CLI](https://treeleaves30760.github.io/all-code/agents#cline-cli)
+(`alc cline`) gets a private data directory per profile so the shared Cline
+daemon cannot mix connections. `alc cline history` lists that profile's runs.
+Cline approves all actions by default. Use `--auto-approve false` to opt out.
 
 → [Providers](https://treeleaves30760.github.io/all-code/providers) ·
 [Agents](https://treeleaves30760.github.io/all-code/agents) ·

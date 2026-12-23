@@ -99,6 +99,10 @@
     "message": "Mistral Vibe",
     "description": "The label of footer link with label=Mistral Vibe linking to https://github.com/mistralai/mistral-vibe"
   },
+  "link.item.label.Cline CLI": {
+    "message": "Cline CLI",
+    "description": "The label of footer link with label=Cline CLI linking to https://www.npmjs.com/package/cline"
+  },
   "copyright": {
     "message": "採用 MIT 授權 · treeleaves30760",
     "description": "The footer copyright"

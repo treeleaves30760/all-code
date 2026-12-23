@@ -94,12 +94,36 @@ config files and bug reports.
 | Crush | Run `alc --dry-run crush` in the same directory with the same `-c` and `-D` flags. Check the named file for a model selection or a `providers.alc` entry. Remove the conflict or launch Crush directly. See [Crush](./agents.md#crush). |
 | [OpenHands CLI](./agents.md#openhands-cli) | Run `alc --dry-run openhands`. Keep `--override-with-envs` and all three `LLM_` variables. Check saved extra headers and fallback models, which can still use their own credentials. |
 | [Mistral Vibe](./agents.md#mistral-vibe) | Run `alc --dry-run vibe` with the same `--workdir` and `--add-dir` options. Check `VIBE_ACTIVE_MODEL=alc` and the API style in `VIBE_PROVIDERS`. A `--model` alias or a personal agent can select a different provider. |
+| [Cline CLI](./agents.md#cline-cli) | Run `alc --dry-run cline` and check `--data-dir` and the path to `settings/providers.json`. Use `alc cline history` with the same profile to see its runs. |
 | Pi | Omit any `--provider` override so alc selects this session's `alc-codex-<port>`. Its `models.json` entry must reference `$ALC_BRIDGE_API_KEY_<port>` with the same port. |
 | Copilot CLI | Check whether a wrapper replaces `COPILOT_PROVIDER_API_KEY`. alc already removes inherited `COPILOT_PROVIDER_BEARER_TOKEN` and `COPILOT_PROVIDER_API_KEY_COMMAND`. |
 | Goose | Keep the launcher's `OPENAI_API_KEY`. Check for a wrapper adding an authorization header after alc clears `OPENAI_CUSTOM_HEADERS`. |
 | Qwen Code | Drop a custom `--auth-type` so alc can select `openai` and supply the session's `OPENAI_API_KEY`. |
 | Kimi Code CLI | Omit `-m`/`--model` (it picks an alias from `~/.kimi-code/config.toml` and bypasses the alc profile) and make sure you are running Kimi Code CLI (`@moonshot-ai/kimi-code`), not the archived `kimi-cli`. |
 | Antigravity CLI (`agy`) | Preserve the first path segment of `CLOUD_CODE_URL`. A header cannot replace it. Redact the path before sharing agy's logs. |
+
+## Cline CLI
+
+**The folder is untrusted.** Cline still reads
+`~/.cline/data/settings/trusted-workspaces.json` when alc supplies a data
+directory. If you trust the project, run `cline` there in a terminal to
+review the trust prompt, then retry the one-shot task. alc does not set
+`CLINE_TRUST_WORKSPACE=1`.
+
+**alc refuses a flag.** Put alc's `-p <profile>` or `--provider <profile>`
+before `cline`. After it, `-p` means plan and `-t` sets a timeout in seconds.
+`-P`/`--provider` and `-k`/`--key` would override the profile. A second
+`--data-dir` would move the settings file. Run `cline` directly if you need
+one of those options or [another refused command](./agents.md#cline-cli).
+
+**Anthropic returns a path error.** Cline appends only `/messages`. Check
+that `baseUrl` in the generated `anthropic` entry ends in a single `/v1`.
+alc adds it when missing. Fix the profile, since alc replaces the file on
+the next launch.
+
+**A task keeps making requests.** The model may be answering in plain text
+without calling Cline's completion tool. Limit the run with `-t 60` or
+`--timeout 60` for a 60-second timeout.
 
 ## Mistral Vibe
 
@@ -556,9 +580,9 @@ may contain it in a URL path, so redact that path before sharing logs.
 
 ## What `alc doctor` checks
 
-`alc doctor` reports the environment and credential paths, all fifteen agent
+`alc doctor` reports the environment and credential paths, all sixteen agent
 binaries (with Codex's version, and a warning when it is older than the
-[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all fifteen agents, the resolved
+[minimum alc supports](#alc-supports-codex-01773-or-newer)), every provider profile against all sixteen agents, the resolved
 per-agent defaults, a leftover GPT model pinned in `~/.claude/settings.json`,
 the Codex bridge's model, effort, context choice and `codex login` state, and
 the Antigravity CLI: agy's binary, the profile, the model source, a line on how

@@ -1,6 +1,6 @@
 //! What each coding agent can be told about permissions, and how.
 //!
-//! This is the crux of driving fifteen agents through one control. They do not
+//! This is the crux of driving sixteen agents through one control. They do not
 //! agree on what a permission mode is, what the modes are called, whether
 //! one can be changed mid-session, or even whether the concept exists - so
 //! the page cannot show one dropdown and hope. It shows whatever this table
@@ -704,6 +704,35 @@ const VIBE_MODES: &[NativeMode] = &[
     },
 ];
 
+// Cline CLI 3.0.77 can auto-approve by default. Only an explicit
+// permission request changes that behaviour for an unverified agent.
+const CLINE_MODES: &[NativeMode] = &[
+    NativeMode {
+        label: "plan",
+        cli: &["--plan"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Plan,
+        escalation: false,
+    },
+    NativeMode {
+        label: "ask",
+        cli: &["--auto-approve", "false"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Ask,
+        escalation: false,
+    },
+    NativeMode {
+        label: "auto-approve",
+        cli: &["--auto-approve", "true"],
+        env: None,
+        inline_config: None,
+        rung: SafetyRung::Full,
+        escalation: true,
+    },
+];
+
 /// Ordered as `Agent::ALL`, and a test asserts that.
 pub(crate) const CAPS: [AgentCaps; Agent::ALL.len()] = [
     AgentCaps {
@@ -936,6 +965,17 @@ pub(crate) const CAPS: [AgentCaps; Agent::ALL.len()] = [
         probe: &[],
         mobile_hint: None,
     },
+    AgentCaps {
+        agent: Agent::Cline,
+        sandboxed: true,
+        flags_verified: false,
+        set_verified: false,
+        axes: &["approval"],
+        modes: CLINE_MODES,
+        set: SetMethod::RelaunchOnly,
+        probe: &[],
+        mobile_hint: None,
+    },
 ];
 
 pub(crate) fn caps(agent: Agent) -> &'static AgentCaps {
@@ -1048,6 +1088,7 @@ mod tests {
             Agent::Crush,
             Agent::Openhands,
             Agent::Vibe,
+            Agent::Cline,
         ] {
             assert!(!caps(agent).flags_verified, "{agent} claims verification");
         }
@@ -1148,6 +1189,29 @@ mod tests {
                 ("auto-approve", &["--auto"][..], None, SafetyRung::Auto),
             ]
         );
+    }
+
+    #[test]
+    fn cline_offers_three_unverified_restart_only_modes() {
+        let row = caps(Agent::Cline);
+        assert!(!row.flags_verified && !row.set_verified && row.probe.is_empty());
+        assert!(matches!(row.set, SetMethod::RelaunchOnly));
+        assert_eq!(row.modes.len(), 3);
+        for (rung, label, cli, escalation) in [
+            (SafetyRung::Plan, "plan", &["--plan"][..], false),
+            (SafetyRung::Ask, "ask", &["--auto-approve", "false"], false),
+            (
+                SafetyRung::Full,
+                "auto-approve",
+                &["--auto-approve", "true"],
+                true,
+            ),
+        ] {
+            let mode = row.mode(rung).unwrap();
+            assert_eq!(mode.label, label);
+            assert_eq!(mode.cli, cli);
+            assert_eq!(mode.escalation, escalation);
+        }
     }
 
     #[test]

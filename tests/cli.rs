@@ -2955,6 +2955,7 @@ fn doctor_lists_every_agent() {
         "crush",
         "openhands",
         "vibe",
+        "cline",
     ] {
         assert!(output.contains(agent), "{agent} missing from doctor output");
     }
@@ -6122,4 +6123,249 @@ printf '%s\n' "$VIBE_PROVIDERS" "$VIBE_MODELS" "$VIBE_UTILITY_MODELS"
     assert!(!temp.path().join("personal").exists());
     assert!(!temp.path().join("vibe").exists());
     assert!(!temp.path().join("work/.vibe").exists());
+}
+
+fn cline_cli(temp: &tempfile::TempDir) -> Command {
+    let root = temp.path();
+    let mut cmd = alc(temp);
+    cmd.current_dir(root)
+        .env("HOME", root.join("home"))
+        .env("USERPROFILE", root.join("home"))
+        .env("ALC_CLINE_BIN", root.join("inspect-cline"))
+        .env("OPENAI_API_KEY", "sk-cline-openai")
+        .env("ANTHROPIC_API_KEY", "sk-cline-anthropic")
+        .env("OPENROUTER_API_KEY", "sk-cline-chat")
+        .env_remove("OLLAMA_API_KEY")
+        .env_remove("CLINE_TRUST_WORKSPACE");
+    cmd
+}
+
+fn cline_preview(temp: &tempfile::TempDir) -> Command {
+    let mut cmd = cline_cli(temp);
+    cmd.args(["--openai", "--dry-run", "cline"]);
+    cmd
+}
+
+#[test]
+fn cline_dry_run_redacts_the_key_and_leaves_no_state() {
+    let temp = tempfile::tempdir().unwrap();
+    for (profile, variable) in [
+        ("--openrouter", "OPENAI_API_KEY"),
+        ("--openai", "OPENAI_API_KEY"),
+        ("--anthropic", "ANTHROPIC_API_KEY"),
+    ] {
+        cline_cli(&temp)
+            .args([profile, "--dry-run", "cline", "-p", "-t", "60", "task"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("agent: cline"))
+            .stdout(predicate::str::contains("at launch and keep it after exit"))
+            .stdout(predicate::str::contains(format!("{variable}=<redacted>")))
+            .stdout(predicate::str::contains("sk-cline-").not())
+            .stdout(predicate::str::contains("--data-dir "))
+            .stdout(
+                predicate::str::is_match(
+                    r"cline[/\\]data-[a-f0-9]{16}[/\\]settings[/\\]providers\.json",
+                )
+                .unwrap(),
+            )
+            .stdout(predicate::str::contains(" -p -t 60 task"));
+    }
+    cline_cli(&temp)
+        .args(["--codex", "--dry-run", "cline", "-i"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("adapter: built in (alc native)"))
+        .stdout(predicate::str::contains("providers.json"));
+    cline_cli(&temp)
+        .args(["--openai", "--metrics", "--dry-run", "cline"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--metrics is unavailable for Cline CLI yet",
+        ));
+    assert!(!temp.path().join("cline").exists());
+    assert!(!temp.path().join("home/.cline").exists());
+}
+
+#[test]
+fn cline_refuses_provider_directory_daemon_and_unmeasured_flags_without_echoing_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    for (args, flag) in [
+        (&["--data-dir", "other"][..], "--data-dir"),
+        (&["--data-dir=other"], "--data-dir"),
+        (&["-P", "openai-native"], "-P"),
+        // Right after `cline` the long flag is alc's own. Once Cline's
+        // arguments have begun it is Cline's, and refused.
+        (&["-i", "--provider", "other"], "--provider"),
+        (&["-i", "--provider=other"], "--provider"),
+        (&["-k", "private-key"], "-k"),
+        (&["--key", "private-key"], "--key"),
+        (&["--key=private-key"], "--key"),
+        (&["-kprivate-key"], "-k"),
+        (&["explain this", "-z"], "-z"),
+        (&["--zen"], "--zen"),
+        (&["--acp"], "--acp"),
+        (&["--kanban"], "--kanban"),
+        (&["--update"], "--update"),
+    ] {
+        cline_preview(&temp)
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(flag))
+            .stderr(predicate::str::contains("cline"))
+            .stderr(predicate::str::contains("directly"))
+            .stderr(predicate::str::contains("private-key").not())
+            .stdout(predicate::str::contains("private-key").not());
+    }
+    assert!(!temp.path().join("cline").exists());
+}
+
+#[test]
+fn cline_recognizes_subcommands_without_mistaking_prompts_values_or_history_for_them() {
+    let temp = tempfile::tempdir().unwrap();
+    for command in [
+        "auth", "config", "plugin", "skill", "connect", "mcp", "doctor", "local", "hook",
+        "schedule", "hub",
+    ] {
+        cline_preview(&temp)
+            .args([
+                "-c",
+                "config",
+                "--system=auth",
+                "--id",
+                "hub",
+                "--thinking",
+                "-i",
+                command,
+            ])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!("cline {command}")))
+            .stderr(predicate::str::contains("directly"));
+    }
+    for args in [
+        &["history"][..],
+        &["h"],
+        &["-s", "auth", "-c", "hub", "explain the config command"],
+        &["--system", "--zen", "-m", "connect", "hello"],
+        &["--thinking", "doctor", "--config=hub", "task"],
+        &["explain", "auth"],
+        &["explain --provider and --data-dir"],
+    ] {
+        cline_preview(&temp).args(args).assert().success();
+    }
+}
+
+#[test]
+fn cline_shared_preview_keeps_the_directory_first_and_respects_native_permissions() {
+    let temp = tempfile::tempdir().unwrap();
+    for (mode, args, expected) in [
+        ("ask", &["-i"][..], "--auto-approve false -i"),
+        ("plan", &["-t", "5"], "--plan -t 5"),
+        ("full", &["task"], "--auto-approve true task"),
+        ("ask", &["-p", "-t", "5"], "-p -t 5"),
+        ("ask", &["--act"], "--act"),
+        ("ask", &["-y"], "-y"),
+        ("ask", &["--auto-approve=true"], "--auto-approve=true"),
+    ] {
+        cline_cli(&temp)
+            .args([
+                "-p",
+                "openai",
+                "--dry-run",
+                "--share",
+                "--permission",
+                mode,
+                "cline",
+            ])
+            .args(args)
+            .assert()
+            .success()
+            .stdout(
+                predicate::str::is_match(format!(
+                    r#"--data-dir [^\n]*data-[0-9a-f]{{16}}['"]? {expected}\r?\n"#
+                ))
+                .unwrap(),
+            );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cline_stand_in_gets_the_key_and_args_and_only_the_private_provider_file_is_reset() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let stub = temp.path().join("inspect-cline");
+    std::fs::write(
+        &stub,
+        r#"#!/bin/sh
+set -eu
+test "$#" = 8
+test "$1" = "--data-dir"
+test -f "$2/settings/providers.json"
+test "$3" = "-p"
+test "$4" = "-t"
+test "$5" = "60"
+test "$6" = "-m"
+test "$7" = "other"
+test "$8" = "review the tests"
+test -z "${CLINE_TRUST_WORKSPACE+x}"
+test "$OPENAI_API_KEY" = "$EXPECTED_KEY"
+printf '%s' "$2"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let launch = |profile: &str, key: &str| {
+        let output = cline_cli(&temp)
+            .env("EXPECTED_KEY", key)
+            .args([
+                "--no-share",
+                profile,
+                "cline",
+                "-p",
+                "-t",
+                "60",
+                "-m",
+                "other",
+                "review the tests",
+            ])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("sk-cline-").not());
+        std::path::PathBuf::from(String::from_utf8(output.get_output().stdout.clone()).unwrap())
+    };
+    let dir = launch("--openrouter", "sk-cline-chat");
+    assert_eq!(dir.parent().unwrap(), temp.path().join("cline"));
+    let settings = dir.join("settings");
+    let path = settings.join("providers.json");
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&settings), 0o700);
+    assert_eq!(mode(&path), 0o600);
+    let read = || {
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("sk-cline-") && !raw.contains("apiKey"));
+        serde_json::from_str::<serde_json::Value>(&raw).unwrap()
+    };
+    let first = read();
+    assert_eq!(first["lastUsedProvider"], "openai-compatible");
+    let neighbour = dir.join("history");
+    std::fs::write(&neighbour, "keep me").unwrap();
+    std::fs::write(&path, r#"{"lastUsedProvider":"picked","apiKey":"old"}"#).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(launch("--openrouter", "sk-cline-chat"), dir);
+    let reset = read();
+    for id in ["openai-compatible", "openai-native"] {
+        let settings = &reset["providers"][id]["settings"];
+        assert_eq!(settings, &first["providers"][id]["settings"]);
+        assert_ne!(settings["model"], "other");
+    }
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(std::fs::read_to_string(neighbour).unwrap(), "keep me");
+    assert_ne!(launch("--ollama", "alc"), dir);
+    assert!(!temp.path().join("home/.cline").exists());
 }

@@ -7,27 +7,12 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::config::{ApiWire, AuthStyle, Provider, Store};
 use crate::launch::{
     BridgeApi, BridgePlan, FileSetup, LaunchOverrides, LaunchSpec, bridge_plan, home_dir,
     key_or_error, openai_style_base_url,
 };
-
-/// Crush keeps projects.json here too. Hash the profile name, so even two
-/// profiles on the same endpoint have separate state, and a new bridge port
-/// doesn't give a profile a new project list. The hub needs an absolute path.
-fn global_data(config_dir: &Path, profile: &str) -> Result<PathBuf> {
-    let hash: String = Sha256::digest(profile.as_bytes())
-        .iter()
-        .take(8)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok(std::path::absolute(config_dir)?
-        .join("crush")
-        .join(format!("data-{hash}")))
-}
 
 /// Crush 1.1.0 can use the small model independently. Pin both, even when
 /// the user passes a model to `run`, and leave expansion of the key to Crush.
@@ -81,7 +66,7 @@ pub(crate) fn build(
             .insert("CRUSH_DATA_DIR".into(), workspace.into_os_string());
     }
 
-    let dir = global_data(&store.dir, profile_name)?;
+    let dir = super::profile_data_dir(&store.dir, spec.agent, profile_name)?;
     spec.env
         .insert("CRUSH_GLOBAL_DATA".into(), dir.clone().into_os_string());
     spec.env

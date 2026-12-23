@@ -422,7 +422,7 @@ A page that types into a coding agent is remote code execution on your machine.
 
 ## Permission modes
 
-The fifteen agents disagree about what a permission mode is, what the modes are
+The sixteen agents disagree about what a permission mode is, what the modes are
 called, and whether one can change after launch. The page renders what the
 agent in front of it can actually do: a dropdown where a mode can be set
 outright, the current mode as a chip with a **Cycle** button where it can
@@ -449,6 +449,14 @@ the most permissive setting Goose has and a mid-tier one for Claude Code.
 | crush | `--normal` (ask), `-y`/`--yolo` (auto), `--sysadmin` (full) | restart only |
 | openhands | default (ask), `--llm-approve` (auto), `--always-approve` / `--yolo` (full) | restart only |
 | vibe | `--approval-policy` with `ask` (ask), `accept-edits` (auto-edit), `smart-approve` (auto) or `auto-approve` (full) | restart only |
+| cline | `--plan` (plan), `--auto-approve false` (ask), `--auto-approve true` (full) | restart only |
+
+[Cline CLI](./agents.md#cline-cli) approves all actions by default, including
+in a shared session. Request `--permission ask` to start with auto-approval
+off. alc adds the requested flag after `--data-dir <dir>`. If you supply
+`-p`/`--plan`, `--act`, `-y`/`--yolo` or `--auto-approve`, alc adds no flag
+and leaves the mode unset on the page. Full approval is an escalation.
+Mode changes require a restart. Live remote control was not tested.
 
 [Mistral Vibe](./agents.md#mistral-vibe) uses your `default_approval_policy`
 unless you select a policy. alc passes `--approval-policy` only for an explicit
@@ -752,7 +760,7 @@ A shared session with no `--permission` starts at **ask** on the six agents
 whose flags alc verified against the real program — Claude Code, Codex,
 OpenCode, Kilo CLI, and agy and Kimi Code CLI, whose own default already asks,
 so alc adds no flag to them — so a link opened on a phone is not looking at an
-autonomous agent there. Pi, Copilot CLI, Goose, Qwen Code, Aider, Gemini CLI, Crush, OpenHands CLI and Mistral Vibe launch exactly
+autonomous agent there. Pi, Copilot CLI, Goose, Qwen Code, Aider, Gemini CLI, Crush, OpenHands CLI, Mistral Vibe and Cline CLI launch exactly
 as they would on their own, because
 guessing an unverified flag name into argv produces a session that will not
 start rather than a tightened one; name the rung with `--permission` to have alc
@@ -765,7 +773,7 @@ See [Permission modes](#permission-modes) for confirmation deadlines and the
 limits of the ceiling.
 
 For each agent alc records whether it verified the flags against a real
-`--help`, whether the mode can be changed mid-session at all (Kimi, agy, Kilo, Gemini CLI, Crush, OpenHands CLI and Mistral Vibe are
+`--help`, whether the mode can be changed mid-session at all (Kimi, agy, Kilo, Gemini CLI, Crush, OpenHands CLI, Mistral Vibe and Cline CLI are
 relaunch-only; Pi and Aider have no mapped permission modes and no sandbox), and whether the
 current mode was set at launch, read back off the screen, or merely assumed. The
 page shows the agent's own word beside alc's rung — `auto-edit · Accept edits`.

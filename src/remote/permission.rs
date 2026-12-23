@@ -36,6 +36,7 @@ use anyhow::{Result, bail};
 
 use std::ffi::OsString;
 
+use crate::config::Agent;
 use crate::launch::LaunchSpec;
 use crate::remote::caps::{AgentCaps, Applied, Confidence, SafetyRung, SetMethod, caps};
 use crate::remote::session::Session;
@@ -338,7 +339,16 @@ fn render(raw: &str) -> String {
 ///   alone entirely - including the claim about what it is.
 pub(crate) fn arm_at_launch(spec: &mut LaunchSpec, requested: Option<SafetyRung>) -> PermState {
     let caps = caps(spec.agent);
-    if user_already_set_the_mode(caps, &spec.args) {
+    // Claude's agent view takes its mode after `agents`. Keep OpenHands'
+    // override and Cline's isolated directory ahead of all other flags.
+    // Only the remaining arguments can contain the user's own mode.
+    let at = match (spec.agent, spec.args.as_slice()) {
+        (Agent::Claude, [first, ..]) if first == "agents" => 1,
+        (Agent::Openhands, [first, ..]) if first == crate::agents::openhands::OVERRIDE => 1,
+        (Agent::Cline, [first, _, ..]) if first == crate::agents::cline::DATA_DIR => 2,
+        _ => 0,
+    };
+    if user_already_set_the_mode(caps, &spec.args[at..]) {
         return PermState::unknown();
     }
     let rung = match (requested, caps.flags_verified) {
@@ -353,15 +363,6 @@ pub(crate) fn arm_at_launch(spec: &mut LaunchSpec, requested: Option<SafetyRung>
         return PermState::unknown();
     };
 
-    // After `agents` when that is the subcommand: there the flag is agent
-    // view's default for the sessions it dispatches, and in front of it the
-    // flag is not agent view's at all.
-    // OpenHands always receives its environment override first.
-    let at = usize::from(spec.args.first().is_some_and(|first| match spec.agent {
-        crate::config::Agent::Claude => first == "agents",
-        crate::config::Agent::Openhands => first == crate::agents::openhands::OVERRIDE,
-        _ => false,
-    }));
     for (offset, argument) in mode.cli.iter().enumerate() {
         spec.args.insert(at + offset, OsString::from(*argument));
     }
@@ -370,7 +371,7 @@ pub(crate) fn arm_at_launch(spec: &mut LaunchSpec, requested: Option<SafetyRung>
     }
     if let Some((key, value)) = mode.inline_config {
         match spec.agent {
-            crate::config::Agent::Kilo => {
+            Agent::Kilo => {
                 crate::agents::kilo::set_inline_key(&mut spec.env, key, value);
             }
             _ => {
@@ -384,14 +385,12 @@ pub(crate) fn arm_at_launch(spec: &mut LaunchSpec, requested: Option<SafetyRung>
 /// True when the user's own arguments already choose a mode, in which case
 /// alc must not add a second, contradictory one.
 fn user_already_set_the_mode(caps: &AgentCaps, args: &[OsString]) -> bool {
-    if caps.agent == crate::config::Agent::Crush {
-        return crate::agents::crush::has_own_permissions(args);
-    }
-    if caps.agent == crate::config::Agent::Openhands {
-        return crate::agents::openhands::has_own_permissions(args);
-    }
-    if caps.agent == crate::config::Agent::Vibe {
-        return crate::agents::vibe::has_own_permissions(args);
+    match caps.agent {
+        Agent::Crush => return crate::agents::crush::has_own_permissions(args),
+        Agent::Openhands => return crate::agents::openhands::has_own_permissions(args),
+        Agent::Vibe => return crate::agents::vibe::has_own_permissions(args),
+        Agent::Cline => return crate::agents::cline::has_own_permissions(args),
+        _ => {}
     }
     let flags: Vec<&str> = caps
         .modes
@@ -992,6 +991,56 @@ mod launch_tests {
         assert_eq!(spec.args.len(), 2, "alc added a contradictory flag");
         assert_eq!(state.rung, None);
         assert_eq!(state.confidence, Confidence::Assumed);
+    }
+
+    #[test]
+    fn cline_inserts_an_explicit_policy_after_the_data_directory() {
+        let mut spec = launch_spec(Agent::Cline);
+        spec.args = ["--data-dir", "dir", "-s", "--plan", "task"]
+            .map(OsString::from)
+            .into();
+        let original = spec.args.clone();
+        assert_eq!(arm_at_launch(&mut spec, None), PermState::unknown());
+        assert_eq!(spec.args, original);
+        let state = arm_at_launch(&mut spec, Some(SafetyRung::Ask));
+        assert_eq!(state.rung, Some(SafetyRung::Ask));
+        assert_eq!(state.confidence, Confidence::Launched);
+        assert_eq!(
+            spec.args,
+            [
+                "--data-dir",
+                "dir",
+                "--auto-approve",
+                "false",
+                "-s",
+                "--plan",
+                "task"
+            ]
+        );
+    }
+
+    #[test]
+    fn cline_respects_native_permissions_without_claiming_a_mode() {
+        for args in [
+            &["-p"][..],
+            &["--plan"],
+            &["--act"],
+            &["-y"],
+            &["--yolo"],
+            &["--auto-approve", "false"],
+            &["--auto-approve=true"],
+            &["-ipy"],
+        ] {
+            let mut spec = launch_spec(Agent::Cline);
+            spec.args = ["--data-dir", "dir"].map(OsString::from).into();
+            spec.args.extend(args.iter().map(OsString::from));
+            let original = spec.args.clone();
+            assert_eq!(
+                arm_at_launch(&mut spec, Some(SafetyRung::Ask)),
+                PermState::unknown()
+            );
+            assert_eq!(spec.args, original);
+        }
     }
 
     #[test]

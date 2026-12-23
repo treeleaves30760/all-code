@@ -1,4 +1,4 @@
-//! `POST /v1/responses` — OpenCode, Kilo, Pi, Kimi, Mistral Vibe and OpenHands CLI
+//! `POST /v1/responses` — OpenCode, Kilo, Pi, Kimi, Mistral Vibe, Cline CLI and OpenHands CLI
 //! when it chooses Responses.
 //!
 //! The thin surface. Its clients already speak the OpenAI Responses API, which

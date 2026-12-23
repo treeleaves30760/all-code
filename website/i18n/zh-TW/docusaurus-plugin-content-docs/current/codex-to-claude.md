@@ -3,7 +3,7 @@ id: codex-to-claude
 title: Codex 橋接
 sidebar_label: Codex 橋接
 sidebar_position: 3
-description: 一次 codex login，透過內建橋接就能讓 Claude Code 和另外十二個 coding agent 共用同一個帳號 —— Claude Code 與 Antigravity CLI 有 session 內的 GPT 模型選單，其他 agent 則是每個 session 用一個橋接過的模型。
+description: 一次 codex login，透過內建橋接就能讓 Claude Code 和另外十三個 coding agent 共用同一個帳號 —— Claude Code 與 Antigravity CLI 有 session 內的 GPT 模型選單，其他 agent 則是每個 session 用一個橋接過的模型。
 keywords:
   - claude code with gpt
   - codex subscription
@@ -22,9 +22,9 @@ keywords:
 
 # Codex 橋接
 
-十五個 agent 裡有十四個能共用一次 `codex login`。Gemini CLI 使用 Google 的 API。Codex CLI 直接使用
+十六個 agent 裡有十五個能共用一次 `codex login`。Gemini CLI 使用 Google 的 API。Codex CLI 直接使用
 這個登入。執行 `alc --codex <agent>` 時，Claude Code 會連到背景橋接程式，
-其餘十二個 agent 的每個 session 都有自己的 loopback 轉接器。Antigravity CLI
+其餘十三個 agent 的每個 session 都有自己的 loopback 轉接器。Antigravity CLI
 自己的模型仍用它自己的 Google 登入，再在旁邊多出 Codex 的模型（見[在 Codex
 登入上](./agents.md#在-codex-登入上)）。那個 Google 登入仍只屬於 agy，其他
 agent 都不能跑在上面（見 [Antigravity](./providers.md#antigravity)）。
@@ -32,14 +32,14 @@ agent 都不能跑在上面（見 [Antigravity](./providers.md#antigravity)）�
 ```sh
 codex login
 alc --codex claude
-alc --codex opencode      # or pi, copilot, goose, qwen, kimi, kilo, aider, crush, openhands, vibe
+alc --codex opencode      # or pi, copilot, goose, qwen, kimi, kilo, aider, crush, openhands, vibe, cline
 alc --codex agy           # the Codex models in agy's own /model picker
 ```
 
 | Agent | 橋接提供給它的協定 | 它怎麼選模型 |
 | --- | --- | --- |
 | Claude Code | Anthropic Messages | `/model` 選單，session 中途也能換 |
-| OpenCode、Kilo CLI、Pi、Kimi Code CLI、[Mistral Vibe](./agents.md#mistral-vibe) | OpenAI Responses | 一個模型，啟動時選定 |
+| OpenCode、Kilo CLI、Pi、Kimi Code CLI、[Mistral Vibe](./agents.md#mistral-vibe)、[Cline CLI](./agents.md#cline-cli) | OpenAI Responses | 一個模型，啟動時選定 |
 | Copilot CLI、Goose、Qwen Code、Aider、[Crush](./agents.md#crush) | OpenAI Chat Completions | 一個模型，啟動時選定 |
 | [OpenHands CLI](./agents.md#openhands-cli) | OpenHands 依模型名稱選擇 Chat Completions 或 Responses | 一個模型，啟動時選定 |
 | Antigravity CLI | 它自己的 Code Assist API，與它的 Google 模型並列 | `/model` 選單，session 中途也能換 |
@@ -280,7 +280,7 @@ alc 會透過 Claude Code 的
 
 ## 其他 agent 怎麼接上
 
-OpenCode、Kilo CLI、Pi、Kimi Code CLI 和 Mistral Vibe 使用 OpenAI Responses。OpenCode 與 Kilo 行內設定的
+OpenCode、Kilo CLI、Pi、Kimi Code CLI、Mistral Vibe 和 Cline CLI 使用 OpenAI Responses。OpenCode 與 Kilo 行內設定的
 `alc-codex` provider 會讀取 `ALC_BRIDGE_API_KEY`。Pi 的 `models.json` 裡，
 每個 session 都有一筆 `alc-codex-<port>`，各自引用 `$ALC_BRIDGE_API_KEY_<port>`。
 Kimi 則從 `KIMI_MODEL_API_KEY` 環境變數讀取 session 金鑰。
@@ -288,6 +288,10 @@ Kimi 則從 `KIMI_MODEL_API_KEY` 環境變數讀取 session 金鑰。
 啟動 Mistral Vibe 時，alc 在 `VIBE_PROVIDERS` 裡指定 `generic` 後端，將 API 格式設為
 `openai-responses`，基底網址設為 `<bridge>/v1`。Vibe 從 `ALC_VIBE_API_KEY` 讀取
 session 金鑰。這條路徑尚未做端對端測試。
+
+啟動 Cline CLI 時，alc 會在設定檔專用的 `settings/providers.json` 中，把 `openai-native`
+和 `openai-compatible` 都指向 `<bridge>/v1`，選用 `openai-native` 送出 Responses
+請求，並將 `OPENAI_API_KEY` 設為橋接的 session 金鑰。這條路徑尚未做端對端測試。
 
 Copilot CLI、Goose、Qwen Code、Aider 和 Crush 使用 OpenAI Chat Completions。alc 會透過
 `COPILOT_PROVIDER_API_KEY` 把 session 金鑰傳給 Copilot，透過 `OPENAI_API_KEY`

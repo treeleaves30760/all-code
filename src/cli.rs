@@ -236,6 +236,8 @@ enum Command {
     Openhands(Passthrough),
     /// Launch Mistral Vibe.
     Vibe(Passthrough),
+    /// Launch Cline CLI.
+    Cline(Passthrough),
     /// Serve an agent as an MCP tool other agents can call, over stdio.
     Mcp(McpArgs),
 }
@@ -306,7 +308,7 @@ struct ClaudeArgs {
 
 #[derive(Debug, Args)]
 struct ShareArgs {
-    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, or vibe.
+    /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, or cline.
     agent: Agent,
 
     /// Arguments passed unchanged to the coding agent.
@@ -626,7 +628,7 @@ enum ConfigCommand {
     },
     /// Change an agent's default provider profile.
     SetDefault {
-        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, or vibe.
+        /// claude, codex, opencode, pi, copilot, goose, qwen, kimi, agy, kilo, aider, gemini, crush, openhands, vibe, or cline.
         agent: Agent,
         /// Provider profile name.
         provider: String,
@@ -1033,6 +1035,14 @@ pub fn run() -> Result<u8> {
             cli.dry_run,
             sharing,
         ),
+        Command::Cline(args) => run_agent(
+            &store,
+            Agent::Cline,
+            requested_provider.as_deref(),
+            args.args,
+            cli.dry_run,
+            sharing,
+        ),
     }
 }
 
@@ -1069,18 +1079,24 @@ fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
             break arg;
         }
     };
-    // OpenHands uses alc's -t (--mux) for tasks. Vibe uses alc's -p
-    // (--provider) for prompts. Keep either shortcut with its agent.
-    let shortcut = match command {
-        "openhands" => Some(b"-t"),
-        "vibe" => Some(b"-p"),
-        _ => None,
+    // After the agent name, OpenHands uses -t for tasks, Vibe uses -p
+    // for prompts, and Cline uses both for timeout and plan. The long
+    // --provider stays alc's own for every agent while clap still parses
+    // global flags.
+    let shortcuts: &[&[u8]] = match command {
+        "openhands" => &[b"-t"],
+        "vibe" => &[b"-p"],
+        "cline" => &[b"-p", b"-t"],
+        _ => &[],
     };
-    if let Some(shortcut) = shortcut {
+    if !shortcuts.is_empty() {
         if let Some(offset) = args[index + 1..]
             .iter()
             .take_while(|arg| *arg != "--")
-            .position(|arg| arg.as_encoded_bytes().starts_with(shortcut))
+            .position(|arg| {
+                let bytes = arg.as_encoded_bytes();
+                shortcuts.iter().any(|flag| bytes.starts_with(flag))
+            })
         {
             let at = index + 1 + offset;
             // Once a passthrough argument has appeared, clap preserves
@@ -1088,7 +1104,9 @@ fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
             // global flags (e.g. `alc openhands --openai -t task`).
             if offset == 0
                 || Cli::try_parse_from(&args[..at]).is_ok_and(|cli| match cli.command {
-                    Command::Openhands(opts) | Command::Vibe(opts) => opts.args.is_empty(),
+                    Command::Openhands(opts) | Command::Vibe(opts) | Command::Cline(opts) => {
+                        opts.args.is_empty()
+                    }
                     Command::Share(opts) => opts.args.is_empty(),
                     _ => false,
                 })
@@ -1205,9 +1223,9 @@ fn reject_swallowed_flags(args: &[OsString], agent: Agent, escaped: bool) -> Res
             continue;
         };
         let name = text.split('=').next().unwrap_or(text);
-        // After `openhands`, -t supplies task text. The mux shortcut
-        // belongs before the agent name.
-        if agent == Agent::Openhands && name == "-t" {
+        // OpenHands and Cline own -t after their names. Cline's -p
+        // also belongs to it, and is not in ALC_OWNED_FLAGS.
+        if matches!(agent, Agent::Openhands | Agent::Cline) && name == "-t" {
             continue;
         }
         if ALC_OWNED_FLAGS.contains(&name) {
@@ -1712,6 +1730,16 @@ fn run_spec(
                 launch::FileSetup::UpsertJson { path, key, .. } => {
                     println!("setup: would update {} ({key})", path.display());
                 }
+                launch::FileSetup::WriteTemp {
+                    path,
+                    cleanup: false,
+                    ..
+                } if spec.agent == Agent::Cline => {
+                    println!(
+                        "setup: would rewrite {} at launch and keep it after exit",
+                        path.display()
+                    );
+                }
                 launch::FileSetup::WriteTemp { path, .. } => {
                     println!(
                         "setup: temporary config at {} (contents withheld)",
@@ -2179,6 +2207,49 @@ fn non_empty(value: String) -> Option<String> {
 mod tests {
     use super::*;
     use crate::config::ContextChoice;
+
+    #[test]
+    fn cline_owns_plan_timeout_and_provider_after_the_agent_name() {
+        for (args, provider, mux, expected) in [
+            ("alc cline -p -t 30 task", None, false, "-p -t 30 task"),
+            (
+                "alc -p lab -t share cline -t 10 -p",
+                Some("lab"),
+                true,
+                "-t 10 -p",
+            ),
+            (
+                "alc --provider lab cline -i -p -t 5",
+                Some("lab"),
+                false,
+                "-i -p -t 5",
+            ),
+            ("alc cline --openai -t 10 -p", None, false, "-t 10 -p"),
+            ("alc cline -- -p -t 5", None, false, "-p -t 5"),
+            // The long flag is alc's own right after the agent name, as
+            // for every other agent, and Cline's once its arguments began.
+            ("alc cline --provider lab", Some("lab"), false, ""),
+            ("alc share cline --provider=lab", Some("lab"), false, ""),
+            (
+                "alc cline -i --provider lab",
+                None,
+                false,
+                "-i --provider lab",
+            ),
+        ] {
+            let args = args.split_whitespace().map(OsString::from).collect();
+            let cli = Cli::try_parse_from(normalize_short_flags(args)).unwrap();
+            assert_eq!(cli.provider.as_deref(), provider);
+            assert_eq!(cli.mux, mux);
+            let passed = match cli.command {
+                Command::Cline(args) => args.args,
+                Command::Share(args) => args.args,
+                _ => unreachable!(),
+            };
+            assert_eq!(passed, expected.split_whitespace().collect::<Vec<_>>());
+            reject_swallowed_flags(&passed, Agent::Cline, false).unwrap();
+        }
+    }
 
     #[test]
     fn vibe_prompt_after_the_agent_is_not_alcs_provider_shortcut() {
