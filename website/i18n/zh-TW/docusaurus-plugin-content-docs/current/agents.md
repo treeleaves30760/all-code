@@ -115,6 +115,19 @@ alc 會設定一個行內的 `OPENCODE_CONFIG_CONTENT` JSON 變數，不寫任�
 執行 `alc --codex opencode` 時，行內設定的 provider 是 `alc-codex`，
 `options.apiKey` 的值是 `{env:ALC_BRIDGE_API_KEY}`。伺服器必須能讀到這次啟動的環境變數。
 
+alc 也會設定 `small_model`，也就是 OpenCode 用來產生對話標題的模型。
+產生標題的請求會帶著你的第一則提示。實測 OpenCode 2.4.5 搭配 alc 3.16.2
+或更早的版本時，你自己或專案的 OpenCode 設定裡若有 `small_model`，或替
+title agent 指定了 `model`，這個請求就會送到別的供應商。profile 有設定
+小模型時，alc 使用它；沒有的話，由 alc 定義的供應商使用這次啟動的模型，
+而使用預設網址的 Anthropic、OpenAI 與 OpenRouter 則交給 OpenCode 自己選。
+如果你自己傳了 `--model`，alc 兩個模型都不設定。
+
+alc 不會設定每個 agent 的模型。如果你的設定、專案的設定或 agent 檔案替
+`build` 這類 agent 指定了自己的 `model`，OpenCode 會把該 agent 的請求
+送到那個供應商，用的是那個供應商的金鑰，不會使用 profile。OpenCode 的
+畫面會顯示目前使用的模型。
+
 啟動前，alc 會檢查工作目錄、參數指定的目錄（含 `--dir`），以及往上直到根目錄的
 每一層，略過家目錄本身。每一層都會檢查該目錄和 `.opencode/` 裡的
 `opencode.json` 與 `opencode.jsonc`。如果檔案定義了這次使用的供應商、
@@ -262,6 +275,8 @@ alc 會透過 `KILO_CONFIG_CONTENT` 把這一次執行要用的 provider、模�
 忽略 alc 的 profile，改用 Kilo 自己代管的預設模型回答。依 Kilo 的文件，組織的雲端設定
 與受管理的設定會在 `KILO_CONFIG_CONTENT` **之後**才套用，所以它們會蓋過 alc 的
 profile。自己傳 `-m`／`--model` 可以指定這一次執行的模型，和 OpenCode 一樣。
+alc 也會替 Kilo 設定 `small_model`，做法和 OpenCode 相同。Kilo 產生標題的
+請求沒有實測。
 `alc usage` 目前還讀不到 Kilo 的原生歷史紀錄。
 
 ```sh

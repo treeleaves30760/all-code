@@ -113,9 +113,21 @@ pub(crate) fn build_with_env(
 
     let model = overrides.model.as_deref().unwrap_or(&provider.model);
     let model_reference = format!("{provider_id}/{model}");
+    let small = provider
+        .small_model
+        .as_deref()
+        .filter(|value| !value.is_empty());
     let mut inline = inline_document(&spec.env, config_env);
     if !has_model_override(passthrough) {
         inline["model"] = Value::String(model_reference);
+        // Measured with OpenCode 2.4.5: a `small_model` in the user's own or
+        // a project's settings took the title request, first prompt
+        // included, to that provider. The inline value wins. A provider
+        // OpenCode knows keeps its own choice of small model unless the
+        // profile names one.
+        if let Some(small) = small.or(needs_custom_config.then_some(model)) {
+            inline["small_model"] = Value::String(format!("{provider_id}/{small}"));
+        }
     }
 
     if needs_custom_config {
@@ -151,14 +163,16 @@ pub(crate) fn build_with_env(
                 Value::String("{env:ALC_PROVIDER_API_KEY}".to_owned()),
             );
         }
+        let mut models = Map::new();
+        for id in [Some(model), small].into_iter().flatten() {
+            models.insert(id.to_owned(), json!({ "name": id }));
+        }
         inline["provider"] = json!({
                 &provider_id: {
                     "npm": package,
                     "name": format!("alc: {profile_name}"),
                     "options": options,
-                    "models": {
-                        (model): { "name": model }
-                    }
+                    "models": models,
                 }
         });
     }
@@ -207,6 +221,8 @@ pub(crate) fn apply_bridge_with_env(
     let mut inline = inline_document(&spec.env, config_env);
     if !has_model_override(&spec.args) {
         inline["model"] = Value::String(format!("alc-codex/{}", plan.model));
+        // As on a keyed profile: titles stay on this login.
+        inline["small_model"] = Value::String(format!("alc-codex/{}", plan.model));
     }
     inline["provider"] = json!({
         "alc-codex": {
@@ -688,6 +704,7 @@ mod tests {
                 .unwrap();
         assert_eq!(inline["default_agent"], "plan");
         assert_eq!(inline["model"], "alc-codex/gpt-6.1-sol");
+        assert_eq!(inline["small_model"], "alc-codex/gpt-6.1-sol");
         assert!(inline["provider"]["alc-codex"].is_object());
     }
 }

@@ -122,6 +122,21 @@ For `alc --codex opencode`, the inline provider is `alc-codex` and
 `options.apiKey` is `{env:ALC_BRIDGE_API_KEY}`. The server needs the
 environment of this launch.
 
+alc also sets `small_model`, the model OpenCode writes session titles with.
+The title request carries your first prompt. With OpenCode 2.4.5 and alc
+3.16.2 or earlier, a `small_model` or a title agent's `model` in your own
+or a project's OpenCode settings sent that request to another provider.
+alc uses the profile's small model if it has one. If not, it uses the
+launch's model for a provider that alc defines, and leaves the choice to
+OpenCode for Anthropic, OpenAI and OpenRouter on their own addresses. alc
+sets neither model when you pass `--model` yourself.
+
+alc does not set the model of each agent. If your settings, a project's
+settings or an agent file give an agent such as `build` its own `model`,
+OpenCode sends that agent's requests to that provider with that provider's
+key, and the profile is not used for them. OpenCode shows the model in
+use.
+
 Before launch, alc checks `opencode.json` and `opencode.jsonc` both directly
 and under `.opencode/` in the working folder, each directory passed as an
 argument (including `--dir`) and their parents up to the filesystem root.
@@ -282,6 +297,8 @@ Kilo's documentation, an organization's cloud configuration and managed
 configuration are applied **after** `KILO_CONFIG_CONTENT`, so those win over
 the alc profile. Passing
 `-m`/`--model` yourself picks the model for the run, as with OpenCode.
+alc sets `small_model` for Kilo as it does for OpenCode. Kilo's title
+requests were not measured.
 `alc usage` has no native history for Kilo yet.
 
 ```sh
