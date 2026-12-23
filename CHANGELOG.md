@@ -5,6 +5,12 @@ release commits.
 
 ## [Unreleased]
 
+## [3.16.3] - 2026-12-24
+
+A fix for `alc opencode` and `alc kilo`. OpenCode writes a session title
+with a second request that carries your first prompt, and other settings
+could send it to another provider. alc now names the title model too.
+
 ### Fixed
 
 - `alc opencode` and `alc kilo` now set `small_model` as well as `model`.
@@ -560,7 +566,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.16.2...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.16.3...HEAD
+[3.16.3]: https://github.com/treeleaves30760/all-code/compare/v3.16.2...v3.16.3
 [3.16.2]: https://github.com/treeleaves30760/all-code/compare/v3.16.1...v3.16.2
 [3.16.1]: https://github.com/treeleaves30760/all-code/compare/v3.16.0...v3.16.1
 [3.16.0]: https://github.com/treeleaves30760/all-code/compare/v3.15.0...v3.16.0
