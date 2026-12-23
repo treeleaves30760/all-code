@@ -204,6 +204,12 @@ alc qwen
 alc --xai qwen
 ```
 
+Qwen Code uploads usage statistics by default. In a measured run of 0.31.0
+they included the profile's base URL and the model name. The key and the
+prompt were not in them. Set `QWEN_USAGE_STATISTICS_ENABLED=0` in your
+shell to turn them off. alc passes the variable through and does not set
+it for you. See [outbound connections](./security.md).
+
 ## Kimi Code CLI
 
 `kimi` — [install](https://github.com/MoonshotAI/kimi-code) (`npm i -g @moonshot-ai/kimi-code`) ·
@@ -225,6 +231,10 @@ alc kimi
 alc --moonshot kimi
 ```
 
+Kimi Code CLI sends session events to `telemetry-logs.kimi.ai` by default.
+In a measured run of 2.11.0 they held no key, prompt, address or model
+name. Set `KIMI_DISABLE_TELEMETRY=1` in your shell to turn them off.
+
 ## Kilo CLI
 
 `kilo` — [install](https://github.com/Kilo-Org/kilocode) (`npm i -g @kilocode/cli`,
@@ -245,6 +255,11 @@ the alc profile. Passing
 alc kilo
 alc --codex kilo
 ```
+
+Kilo sends usage events to `us.i.posthog.com` by default. In a measured
+run of 7.11.2 they named the provider as `alc-<profile>`, the model and
+the token counts. The key, the prompt and the profile's address were not
+in them. `DO_NOT_TRACK=1` did not stop them.
 
 ## Aider
 

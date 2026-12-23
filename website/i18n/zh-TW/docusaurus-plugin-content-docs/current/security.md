@@ -117,19 +117,28 @@ Ollama、vLLM 和自訂設定檔沒有預設的金鑰環境變數。檢查探測
 | Crush | 實測 1.1.0 會從 `catwalk.charm.land` 和 `hyper.charm.land` 下載供應商目錄，向 `api.github.com` 查詢最新版本，並把使用事件送到 `data.charm.land`。事件內容包含作業系統、終端機和模型名稱，不含提示文字和設定檔的位址。 |
 | Aider | 實測 0.86.2 會向 `pypi.org` 查詢最新版本，並從 `raw.githubusercontent.com` 下載 LiteLLM 價格表。 |
 | Gemini CLI | 實測 0.24.0 搭配 Google 設定檔時，向 `play.googleapis.com` 上傳了兩次日誌，內容不含金鑰和提示文字。另有一次嘗試直接連到 `github.com`，未經環境變數指定的代理伺服器。 |
+| Pi | 實測 0.74.2 和 1.11.0 都沒有連到其他主機。 |
+| Qwen Code | 實測 0.31.0 會從 `models.dev` 下載模型目錄，並把使用事件送到 `gb4w8c3ygj-default-sea.rum.aliyuncs.com`。事件內容包含設定檔的基底網址和模型名稱，不含金鑰和提示文字。設定 `QWEN_USAGE_STATISTICS_ENABLED=0` 後，這兩個請求都不再送出。 |
+| Kimi Code CLI | 實測 2.11.0 會把 session 事件送到 `telemetry-logs.kimi.ai`。事件內容不含金鑰、提示文字、設定檔的位址和模型名稱。設定 `KIMI_DISABLE_TELEMETRY=1` 後不再送出。 |
+| Kilo CLI | 實測 7.11.2 會從 `models.dev` 下載模型目錄，並把使用事件送到 `us.i.posthog.com`。事件內容包含供應商名稱 `alc-<profile>`、模型名稱和 token 數量，不含金鑰、提示文字和設定檔的位址。設定 `DO_NOT_TRACK=1` 無法停止這些事件。 |
+| Copilot CLI | 實測 1.0.129 搭配自訂設定檔時，會嘗試連到 `api.github.com`。它不接受測試用代理伺服器的憑證，因此無法讀取請求內容。 |
+| Goose | 實測 1.64.0 會嘗試連到 `models.dev`。它不接受測試用代理伺服器的憑證，因此無法讀取請求內容。 |
 
 以上各 agent 的資料來自 macOS 上的短時間執行。Claude Code、Codex CLI、OpenCode、
-Crush、Cline CLI、Aider、Gemini CLI、OpenHands CLI 和 Mistral Vibe 各做了一次非互動執行，並用
+Pi、Copilot CLI、Goose、Qwen Code、Kimi Code CLI、Kilo CLI、Aider、Gemini CLI、Crush、
+OpenHands CLI、Mistral Vibe 和 Cline CLI 各做了一次非互動執行，並用
 測試用的代理伺服器檢查 HTTPS 請求。在可檢查的流量中，設定檔的 API 金鑰只送到
 設定檔指定的位址。沙箱會阻擋直接連往網際網路的連線。Cline CLI 每次執行都嘗試
 直接連到 `otel.cline.bot`，Gemini CLI 則嘗試直接連到 `github.com` 一次。
 這些嘗試都未經代理伺服器，因此無法透過它檢查請求內容。
+Copilot CLI 和 Goose 會經過代理伺服器，但不接受它的憑證。
 Hermes Agent 下載目錄資料的請求也不含金鑰。
 
 `alc grok` 的測試使用 Grok Build 1.0.116，涵蓋單次請求和互動畫面。
 啟動 alc 的 shell 設有 xAI 金鑰，alc 會從 Grok 的環境中移除這把金鑰。
 實測沒有任何主機收到這把金鑰，也沒有連線繞過代理伺服器。
-未檢查較長的 session、其他版本和其餘的 agent。
+未檢查較長的 session 和其他版本。Cursor Agent 和 Antigravity CLI 使用各自的
+登入帳號，沒有檢查。
 
 查詢額度會把各自的憑證送到供應商固定的端點。一次可能查詢多個已啟用的設定檔，
 在網頁開啟「用量」分頁時也一樣。`alc usage --offline` 會略過線上查詢。
