@@ -50,7 +50,7 @@ PATH 上第一個找到的 pairmux。若有設定 `ALC_PAIRMUX`，也要確認�
 | Agent | 專案記載的版本或功能需求 |
 | --- | --- |
 | Claude Code（`claude`） | 透過 `--settings` 傳入設定，由 alc 管理憑證時會用 `apiKeyHelper`。[模型選單](./codex-to-claude.md)採用 2.1.243 加入的 `modelPicker`，舊版仍可選取啟動時的預設模型。 |
-| Codex CLI（`codex`） | 支援 0.177.3 以上。透過橋接使用 ChatGPT 帳號需要 `codex login` 寫入的 `auth.json`。原生的 `alc codex` 能處理 `persistent` 推理強度。 |
+| Codex CLI（`codex`） | 支援 0.177.3 以上。透過橋接使用 ChatGPT 帳號需要 `codex login` 寫入的 `auth.json`。原生的 `alc codex` 能處理 `persistent` 推理強度。另外在 macOS 上用 0.180.0 檢查過：在 Responses 設定檔上執行一次 `codex exec`，送出的請求和 0.177.3 相同，都只有一個；alc 為共享 session 傳入的沙箱與核准選項，Codex 也都接受。沒有用 0.180.0 測試透過橋接使用 ChatGPT 帳號。 |
 | OpenCode（`opencode`） | alc 會檢查主要版本號。一般 session 從第 2 版起會加上 `--standalone`，讓這次啟動的環境獨立運作。第 1 版不接受這個參數。 |
 | Kilo CLI（`kilo`） | 已以 7.10.0（`@kilocode/cli`）實測。透過 `KILO_CONFIG_CONTENT` 設定，並一律設定 `KILO_NO_DAEMON=1`，避免執行中的 Kilo daemon 接手 session 而忽略設定檔。 |
 | Aider（`aider`） | 以 0.86.2（`aider-chat`）實測。透過 LiteLLM 支援 Chat Completions 與 Anthropic Messages。alc 會用命令列參數和自己的模型設定檔指定端點，專案的 `.env`、`.aider.conf.yml` 或 `.aider.model.settings.yml` 都無法改變請求的去向；代價見 [Aider](agents.md#aider)。 |

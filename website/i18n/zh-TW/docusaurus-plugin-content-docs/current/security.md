@@ -86,8 +86,8 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 和 Qwen Code 0.31.0 把設定檔的金鑰送到別的網址。alc 3.16.2 會在啟動前
 擋下這些情況。
 
-同樣的測試中，Kilo CLI 7.11.2、Pi 0.74.2 與 1.11.0、Kimi Code 2.11.0、
-Goose 1.64.0、Copilot CLI 1.0.129、Claude Code 2.1.352 和 Codex CLI 0.177.3
+同樣的測試中，Kilo CLI 7.11.2 與 7.11.3、Pi 0.74.2 與 1.11.0、Kimi Code 2.11.0、
+Goose 1.64.0、Copilot CLI 1.0.129、Claude Code 2.1.352 和 Codex CLI 0.177.3 與 0.180.0
 都沒有把設定檔的金鑰送到別處。Kilo 連到專案指定的供應商時，用的是專案
 自己的金鑰。
 
@@ -139,7 +139,7 @@ Ollama、vLLM 和自訂設定檔沒有預設的金鑰環境變數。檢查探測
 | Grok Build | Grok 先向設定檔指定的主機請求 `/`，不帶金鑰。沒有 xAI 金鑰時，單次請求只連到該主機。互動畫面還會從 `x.ai` 和 `storage.googleapis.com` 取得版本資訊。執行 `grok sessions list`，或用 `-m` 指定這個私有目錄沒有的模型時，也會連到 `cli-chat-proxy.grok.com`。這些請求都沒有授權標頭。 |
 | Junie CLI | 未登入時，Junie 向 `junie.jetbrains.com` 檢查更新，向 `ingrazzio-cloud-prod.labs.jb.gg` 查詢功能開關。這兩個請求都不含提示詞、金鑰、模型 ID 或設定檔指定的位址。`--skip-update-check` 會停用更新檢查。即使再加上 `--share-anonymous-statistics=false`，Junie 仍會查詢功能開關。不透過 alc 直接執行、而且環境中有 Junie 自己的供應商金鑰時，Junie 還會連到 `openrouter.ai`。alc 會從子行程移除這些變數。 |
 | Claude Code | 實測 2.1.352 搭配自訂的 Anthropic 格式設定檔時，會連到 `api.anthropic.com`，下載一份伺服器清單並上傳使用事件。上傳的請求沒有授權標頭，內容也不含提示文字、設定檔的位址和模型名稱。設定 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` 後，這兩個請求都不再送出。`DISABLE_TELEMETRY=1` 只會停止上傳。 |
-| Codex CLI | 實測 0.177.3 會把指標送到 `ab.chatgpt.com`，從 `github.com` 下載公開的 `openai/plugins` 儲存庫，並嘗試連到 `api.github.com`。 |
+| Codex CLI | 實測 0.177.3 與 0.180.0 會把指標送到 `ab.chatgpt.com`。指標內容包含模型名稱、作業系統，以及哪些供應商設定被覆寫（只有設定名稱，沒有值），不含金鑰、提示文字和設定檔的位址。Codex 也會嘗試從 `github.com`、`api.github.com` 和 `chatgpt.com` 取得公開的外掛清單，後兩個請求沒有授權標頭。連到 `github.com` 時不接受測試用代理伺服器的憑證，因此無法讀取內容。加上 `-c analytics.enabled=false` 後不再送出指標，加上 `-c features.plugins=false` 後不再送出外掛相關的請求。 |
 | OpenCode | 實測 2.4.5 會從 `models.opencode.ai` 下載模型目錄。 |
 | Crush | 實測 1.1.0 會從 `catwalk.charm.land` 和 `hyper.charm.land` 下載供應商目錄，向 `api.github.com` 查詢最新版本，並把使用事件送到 `data.charm.land`。事件內容包含作業系統、終端機和模型名稱，不含提示文字和設定檔的位址。設定 `CRUSH_DISABLE_METRICS=1` 或 `DO_NOT_TRACK=1` 後不再送出事件。`CRUSH_DISABLE_PROVIDER_AUTO_UPDATE=1` 會停止下載目錄。查詢最新版本的請求仍會送出。 |
 | Aider | 實測 0.86.2 會向 `pypi.org` 查詢最新版本，並從 `raw.githubusercontent.com` 下載 LiteLLM 價格表。 |
@@ -147,7 +147,7 @@ Ollama、vLLM 和自訂設定檔沒有預設的金鑰環境變數。檢查探測
 | Pi | 實測 0.74.2 和 1.11.0 都沒有連到其他主機。 |
 | Qwen Code | 實測 0.31.0 會從 `models.dev` 下載模型目錄，並把使用事件送到 `gb4w8c3ygj-default-sea.rum.aliyuncs.com`。事件內容包含設定檔的基底網址和模型名稱，不含金鑰和提示文字。設定 `QWEN_USAGE_STATISTICS_ENABLED=0` 後，這兩個請求都不再送出。 |
 | Kimi Code CLI | 實測 2.11.0 會把 session 事件送到 `telemetry-logs.kimi.ai`。事件內容不含金鑰、提示文字、設定檔的位址和模型名稱。設定 `KIMI_DISABLE_TELEMETRY=1` 後不再送出。 |
-| Kilo CLI | 實測 7.11.2 會從 `models.dev` 下載模型目錄，並把使用事件送到 `us.i.posthog.com`。事件內容包含供應商名稱 `alc-<profile>`、模型名稱和 token 數量，不含金鑰、提示文字和設定檔的位址。設定 `DO_NOT_TRACK=1` 無法停止這些事件。 |
+| Kilo CLI | 實測 7.11.2 與 7.11.3 會從 `models.dev` 下載模型目錄，並把使用事件送到 `us.i.posthog.com`。事件內容包含供應商名稱 `alc-<profile>`、模型名稱和 token 數量，不含金鑰、提示文字和設定檔的位址。在 7.11.2 設定 `DO_NOT_TRACK=1` 無法停止這些事件。 |
 | Copilot CLI | 實測 1.0.129 搭配自訂設定檔時，會嘗試連到 `api.github.com`。它不接受測試用代理伺服器的憑證，因此無法讀取請求內容。 |
 | Goose | 實測 1.64.0 會嘗試連到 `models.dev`。它不接受測試用代理伺服器的憑證，因此無法讀取請求內容。 |
 

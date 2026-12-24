@@ -90,9 +90,9 @@ In tests on macOS, project settings could send the profile's key to another
 address with OpenCode 2.4.5 and Qwen Code 0.31.0, in alc 3.16.1 and earlier.
 alc 3.16.2 stops those launches.
 
-The same test did not redirect the profile's key with Kilo CLI 7.11.2, Pi
+The same test did not redirect the profile's key with Kilo CLI 7.11.2 and 7.11.3, Pi
 0.74.2 and 1.11.0, Kimi Code 2.11.0, Goose 1.64.0, Copilot CLI 1.0.129,
-Claude Code 2.1.352 or Codex CLI 0.177.3. Kilo sent requests to the
+Claude Code 2.1.352 or Codex CLI 0.177.3 and 0.180.0. Kilo sent requests to the
 project's provider using the project's own key.
 
 A shorter test put a `.env` and files named like the agent's own settings
@@ -145,7 +145,7 @@ following services when reviewing access for probes and downloads.
 | Grok Build | Grok first requested `/` at the profile's origin without a key. A one-shot run without an xAI key contacted only that host. The interactive screen also fetched release information from `x.ai` and `storage.googleapis.com` without authorization headers. `grok sessions list`, and a `-m` naming a model the private home does not have, also contacted `cli-chat-proxy.grok.com` without an authorization header. |
 | Junie CLI | Without a login, Junie checked `junie.jetbrains.com` for updates and `ingrazzio-cloud-prod.labs.jb.gg` for feature flags. Neither request carried the prompt, key, model ID or profile address. `--skip-update-check` stopped the update check. The feature flag request continued even with `--share-anonymous-statistics=false` as well. Run without alc and with its own provider keys in the environment, Junie also contacted `openrouter.ai`. alc removes those variables from the child. |
 | Claude Code | A measured run of 2.1.352 on a custom Anthropic-format profile contacted `api.anthropic.com`. It fetched a server list and uploaded usage events. The upload had no authorization header. The prompt, the profile's address and the model name were not in it. Setting `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` stopped both requests. `DISABLE_TELEMETRY=1` stopped the upload only. |
-| Codex CLI | Measured runs of 0.177.3 sent metrics to `ab.chatgpt.com`, fetched the public `openai/plugins` repository from `github.com` and tried to reach `api.github.com`. |
+| Codex CLI | Measured runs of 0.177.3 and 0.180.0 sent metrics to `ab.chatgpt.com`. The metrics named the model, the operating system and which provider settings were overridden, without their values. The key, the prompt and the profile's address were not in them. Codex also tried to fetch its public plugin list from `github.com`, `api.github.com` and `chatgpt.com`. Those last two requests had no authorization header. The `github.com` connection refused the test proxy's certificate, so it could not be read. Passing `-c analytics.enabled=false` stopped the metrics, and `-c features.plugins=false` stopped the plugin requests. |
 | OpenCode | A measured run of 2.4.5 fetched a model catalogue from `models.opencode.ai`. |
 | Crush | A measured run of 1.1.0 fetched provider catalogues from `catwalk.charm.land` and `hyper.charm.land`, asked `api.github.com` for the latest release, and sent usage events to `data.charm.land`. The events named the operating system, the terminal and the model. The prompt and the profile's address were not in them. Setting `CRUSH_DISABLE_METRICS=1` or `DO_NOT_TRACK=1` stopped the events. `CRUSH_DISABLE_PROVIDER_AUTO_UPDATE=1` stopped the catalogue requests. The release check remained. |
 | Aider | A measured run of 0.86.2 asked `pypi.org` for the latest version and fetched the LiteLLM price table from `raw.githubusercontent.com`. |
@@ -153,7 +153,7 @@ following services when reviewing access for probes and downloads.
 | Pi | Measured runs of 0.74.2 and 1.11.0 contacted no other host. |
 | Qwen Code | A measured run of 0.31.0 fetched a model catalogue from `models.dev` and sent usage events to `gb4w8c3ygj-default-sea.rum.aliyuncs.com`. The events held the profile's base URL and the model name. The key and the prompt were not in them. Setting `QWEN_USAGE_STATISTICS_ENABLED=0` stopped both requests. |
 | Kimi Code CLI | A measured run of 2.11.0 sent session events to `telemetry-logs.kimi.ai`. The key, the prompt, the profile's address and the model name were not in them. Setting `KIMI_DISABLE_TELEMETRY=1` stopped them. |
-| Kilo CLI | A measured run of 7.11.2 fetched a model catalogue from `models.dev` and sent usage events to `us.i.posthog.com`. The events named the provider as `alc-<profile>`, the model and the token counts. The key, the prompt and the profile's address were not in them. Setting `DO_NOT_TRACK=1` did not stop them. |
+| Kilo CLI | Measured runs of 7.11.2 and 7.11.3 fetched a model catalogue from `models.dev` and sent usage events to `us.i.posthog.com`. The events named the provider as `alc-<profile>`, the model and the token counts. The key, the prompt and the profile's address were not in them. Setting `DO_NOT_TRACK=1` did not stop them in 7.11.2. |
 | Copilot CLI | A measured run of 1.0.129 on a custom profile tried to reach `api.github.com`. It did not accept the test proxy's certificate, so the request could not be read. |
 | Goose | A measured run of 1.64.0 tried to reach `models.dev`. It did not accept the test proxy's certificate, so the request could not be read. |
 
