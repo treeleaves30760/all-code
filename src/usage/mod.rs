@@ -135,6 +135,23 @@ pub(crate) struct Account {
     pub fetched_at: Option<u64>,
     /// The sentence a person reads when the row is not a number.
     pub error: Option<String>,
+    /// Nobody signed in, on a profile that came with alc and nothing uses.
+    #[serde(skip)]
+    pub idle: bool,
+}
+
+impl Account {
+    fn status(&self) -> Status {
+        if self.idle {
+            Status::Off
+        } else {
+            self.state.status()
+        }
+    }
+
+    fn needs_attention(&self) -> bool {
+        self.state.is_actionable() && !self.idle
+    }
 }
 
 /// What `alc usage --json` prints and `GET /api/usage` answers.
@@ -178,9 +195,7 @@ impl UsageReport {
     }
 
     pub(crate) fn needs_attention(&self) -> bool {
-        self.accounts
-            .iter()
-            .any(|account| account.state.is_actionable())
+        self.accounts.iter().any(Account::needs_attention)
     }
 }
 
@@ -262,7 +277,11 @@ fn fetch_accounts(
             .iter()
             .zip(duplicates)
             .map(|(discovered, duplicate)| {
-                scope.spawn(move || account_for(discovered, duplicate, env, stores, now_ms))
+                let idle = requested.is_none()
+                    && store
+                        .config
+                        .is_idle_starter(&discovered.profile, &env.installed);
+                scope.spawn(move || account_for(discovered, duplicate, idle, env, stores, now_ms))
             })
             .collect();
         pending
@@ -279,6 +298,7 @@ fn fetch_accounts(
 fn account_for(
     discovered: &Discovered,
     duplicate_of: Option<String>,
+    idle: bool,
     env: &Env,
     stores: ClaudeStores,
     now_ms: u64,
@@ -297,6 +317,7 @@ fn account_for(
         credits: None,
         fetched_at: None,
         error: None,
+        idle: false,
     };
 
     // A second profile on one login is a fact about the configuration, not a
@@ -318,27 +339,33 @@ fn account_for(
                     account.label = login.label.clone();
                     quota::fetch_codex(&login, now_ms)
                 }
-                Err(error) => quota::Outcome {
-                    state: Some(AccountState::SignedOut),
-                    error: Some(error),
-                    ..quota::Outcome::default()
-                },
+                Err(error) => {
+                    account.idle = idle;
+                    quota::Outcome {
+                        state: Some(AccountState::SignedOut),
+                        error: Some(error),
+                        ..quota::Outcome::default()
+                    }
+                }
             }
         }
         Credential::Claude { config_dir } => {
             let label = Some(elide_home(config_dir, env.home.as_deref()));
             match accounts::read_claude_login(config_dir, env.home.as_deref(), stores) {
                 Ok(login) => quota::fetch_claude(&login, label, now_ms),
-                Err(refusal) => quota::Outcome {
-                    label,
-                    state: Some(if refusal.actionable {
-                        AccountState::SignedOut
-                    } else {
-                        AccountState::Unavailable
-                    }),
-                    error: Some(refusal.message),
-                    ..quota::Outcome::default()
-                },
+                Err(refusal) => {
+                    account.idle = idle;
+                    quota::Outcome {
+                        label,
+                        state: Some(if refusal.actionable {
+                            AccountState::SignedOut
+                        } else {
+                            AccountState::Unavailable
+                        }),
+                        error: Some(refusal.message),
+                        ..quota::Outcome::default()
+                    }
+                }
             }
         }
         Credential::ApiKey { key, vendor } => {
@@ -520,7 +547,7 @@ pub(crate) fn render(report: &UsageReport, theme: &Theme) -> String {
     out.push_str(&heading_text(theme, "Accounts"));
     let mut table = Table::new(vec!["", "PROFILE", "ACCOUNT", "PLAN", "LEFT", "REMAINING"]);
     for account in &report.accounts {
-        let status = account.state.status();
+        let status = account.status();
         table.push(vec![
             Cell::left(theme.mark(status), Tone::Plain),
             Cell::left(account.profile.clone(), Tone::Plain),
@@ -541,7 +568,7 @@ pub(crate) fn render(report: &UsageReport, theme: &Theme) -> String {
             Cell::left(quota_bar(account, theme), status.tone()),
             Cell::left(remaining_text(account, theme), status.tone()),
         ]);
-        if account.state.is_actionable() {
+        if account.needs_attention() {
             issues.push(Issue::new(
                 account.profile.clone(),
                 account
@@ -805,7 +832,7 @@ pub(crate) fn cache_read_percent(input_tokens: u64, cached_tokens: u64) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Agent;
+    use crate::config::{Agent, Config, Credentials, Provider};
     use ledger::LedgerRow;
 
     fn theme() -> Theme {
@@ -833,6 +860,7 @@ mod tests {
             balance: None,
             credits: None,
             fetched_at: Some(1_000),
+            idle: false,
             error: None,
         }
     }
@@ -890,6 +918,36 @@ mod tests {
         assert!(text.contains("no Codex credentials"), "{text}");
         assert!(text.contains("codex login"), "{text}");
         assert!(text.contains("needs attention"), "{text}");
+    }
+
+    #[test]
+    fn a_login_nobody_made_for_a_profile_nobody_uses_is_not_an_issue() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = Store {
+            dir: temp.path().to_owned(),
+            config: Config::default(),
+            credentials: Credentials::default(),
+        };
+        // Its own login is absent as well, and the user did set it up.
+        let mut work = Provider::for_kind(ProviderKind::Codex);
+        work.codex_home = Some(temp.path().join("work").to_string_lossy().into_owned());
+        store.config.providers.insert("work".to_owned(), work);
+        let attention = |installed: &[Agent], requested| {
+            let env = Env {
+                home: Some(temp.path().to_owned()),
+                installed: installed.to_vec(),
+                ..Env::default()
+            };
+            fetch_accounts(&store, requested, &env, ClaudeStores::FileOnly)
+                .into_iter()
+                .filter(Account::needs_attention)
+                .map(|account| account.profile)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(attention(&[], None), ["work"]);
+        assert_eq!(attention(&[Agent::Codex], None), ["codex", "work"]);
+        // Asked for by name or kind, it is reported.
+        assert_eq!(attention(&[], Some("codex")), ["codex", "work"]);
     }
 
     #[test]

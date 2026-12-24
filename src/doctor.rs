@@ -38,6 +38,7 @@ pub fn run_interactive(store: &Store) -> Result<u8> {
 pub fn run(store: &Store) -> Result<bool> {
     let theme = Theme::detect();
     let mut issues = Vec::new();
+    let installed = installed_agents();
     let codex_bridge_enabled = store
         .config
         .providers
@@ -74,7 +75,7 @@ pub fn run(store: &Store) -> Result<bool> {
         environment(store, &theme, &mut issues);
         network(&theme, &mut issues);
         binaries(store, &theme, &mut issues, probes.codex_version);
-        profiles(store, &theme, &mut issues);
+        profiles(store, &theme, &mut issues, &installed);
         defaults(store, &theme);
         if let Some(login) = probes.codex_login {
             codex_bridge(store, &theme, &mut issues, login);
@@ -84,7 +85,7 @@ pub fn run(store: &Store) -> Result<bool> {
         if damaged.is_none() {
             background_sessions(store, &theme);
         }
-        local_models(&theme, &mut issues, probes.ollama);
+        local_models(store, &theme, &mut issues, probes.ollama, &installed);
         openai_servers(&theme, &mut issues, probes.openai);
         if let Some(report) = probes.remote {
             remote(&theme, &mut issues, report);
@@ -382,14 +383,17 @@ fn binaries(
     marked(theme, &rows);
 }
 
-fn profiles(store: &Store, theme: &Theme, issues: &mut Vec<Issue>) {
+fn profiles(store: &Store, theme: &Theme, issues: &mut Vec<Issue>, installed: &[Agent]) {
     heading(theme, "Provider profiles");
     let mut headers = vec!["PROFILE".to_owned(), "KIND".to_owned(), "KEY".to_owned()];
     headers.extend(Agent::ALL.map(|agent| agent.as_str().to_uppercase()));
     let mut table = Table::new(headers);
 
     for (name, provider) in &store.config.providers {
-        let (key, tone) = key_status(store, name, provider);
+        let (key, mut tone) = key_status(store, name, provider);
+        if tone == Tone::Bad && store.config.is_idle_starter(name, installed) {
+            tone = Tone::Dim;
+        }
         if tone == Tone::Bad {
             issues.push(Issue::new(
                 name.clone(),
@@ -477,6 +481,18 @@ fn default_row(config: &Config, theme: &Theme, agent: Agent) -> Row {
                 ),
             }
         }
+        // The starter configuration has no profile for this built-in default.
+        None if !config.defaults.is_explicit(agent) => Row::new(
+            Status::Warn,
+            agent,
+            format!(
+                "{name}{GUTTER}{}",
+                theme.paint(
+                    Tone::Warn,
+                    &format!("(no such profile; run `alc config upsert {name} --kind {name}`)")
+                )
+            ),
+        ),
         None => Row::new(
             Status::Bad,
             agent,
@@ -995,9 +1011,11 @@ const MIN_LOCAL_CONTEXT_TOKENS: u64 = 65_536;
 /// does it really get. All three answers come from local metadata calls that
 /// give up after a moment, so a stopped server only costs a warning.
 fn local_models(
+    store: &Store,
     theme: &Theme,
     issues: &mut Vec<Issue>,
     profiles: Vec<(&str, &Provider, Pending<'_, Option<OllamaAnswer>>)>,
+    installed: &[Agent],
 ) {
     if profiles.is_empty() {
         return;
@@ -1031,6 +1049,14 @@ fn local_models(
                     theme.paint(Tone::Dim, &format!("  Ollama {version}"))
                 ),
             )),
+            Err(_) if store.config.is_idle_starter(&name, installed) => {
+                rows.push(Row::new(
+                    Status::Off,
+                    name,
+                    theme.paint(Tone::Dim, &format!("not running at {root}")),
+                ));
+                continue;
+            }
             Err(error) => {
                 rows.push(Row::new(
                     Status::Bad,
@@ -1765,6 +1791,13 @@ pub(crate) fn binary_for(agent: Agent) -> std::ffi::OsString {
         Agent::Junie => "ALC_JUNIE_BIN",
     };
     env::var_os(override_name).unwrap_or_else(|| agent.as_str().into())
+}
+
+pub(crate) fn installed_agents() -> Vec<Agent> {
+    Agent::ALL
+        .into_iter()
+        .filter(|agent| resolve(&binary_for(*agent)).is_some())
+        .collect()
 }
 
 pub(crate) fn resolve(binary: &std::ffi::OsStr) -> Option<PathBuf> {

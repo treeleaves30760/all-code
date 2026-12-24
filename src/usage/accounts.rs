@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::auth::{self, AuthManager};
-use crate::config::{Provider, ProviderKind, Store};
+use crate::config::{Agent, Provider, ProviderKind, Store};
 
 /// Where a credential was found, so a report can say whether it came from
 /// something durable (the profile) or from whichever shell happened to be
@@ -135,6 +135,9 @@ pub(crate) struct Env {
     pub codex_home: Option<OsString>,
     pub claude_config_dir: Option<OsString>,
     pub home: Option<PathBuf>,
+    /// The agents on this machine, which decide whether a profile that came
+    /// with alc is in use.
+    pub installed: Vec<Agent>,
 }
 
 impl Env {
@@ -144,6 +147,7 @@ impl Env {
             codex_home: std::env::var_os("CODEX_HOME"),
             claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
             home: crate::launch::home_dir(),
+            installed: crate::doctor::installed_agents(),
         }
     }
 
