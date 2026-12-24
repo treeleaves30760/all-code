@@ -5,6 +5,14 @@ release commits.
 
 ## [Unreleased]
 
+## [3.18.0] - 2026-12-24
+
+`alc --metrics` covers three more agents on a direct profile: Kilo CLI,
+OpenHands CLI and Mistral Vibe. A session resumed with OpenCode, Kilo or
+Goose now runs on the profile you selected. Measured on macOS with Kilo
+7.11.3, OpenHands 1.16.0, Vibe 3.2.7, OpenCode 2.4.5 and Goose 1.64.0;
+Windows and Linux were not tested with the real agents.
+
 ### Added
 
 - `alc --metrics` now works with Kilo CLI, OpenHands CLI and Mistral Vibe on
@@ -598,7 +606,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.17.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.18.0...HEAD
+[3.18.0]: https://github.com/treeleaves30760/all-code/compare/v3.17.0...v3.18.0
 [3.17.0]: https://github.com/treeleaves30760/all-code/compare/v3.16.3...v3.17.0
 [3.16.3]: https://github.com/treeleaves30760/all-code/compare/v3.16.2...v3.16.3
 [3.16.2]: https://github.com/treeleaves30760/all-code/compare/v3.16.1...v3.16.2
