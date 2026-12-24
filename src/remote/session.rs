@@ -1676,13 +1676,7 @@ impl Session {
         }
     }
 
-    /// What a viewer joining now should draw: the private modes the agent
-    /// turned on, then the screen contents.
-    ///
-    /// The modes come first and separately because `avt::Vt::dump` emits
-    /// cells only. Without the prelude a late joiner loses bracketed paste -
-    /// and would then paste a multi-line prompt into Claude Code line by
-    /// line, submitting the first line on its own.
+    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> String {
         self.screen_at().1
     }
@@ -1695,16 +1689,40 @@ impl Session {
     /// every output frame at or below that sequence then draws nothing
     /// twice, whichever of them were still queued for it.
     fn screen_at(&self) -> (u64, String) {
+        self.screen_after(ModeScanner::prelude)
+    }
+
+    /// The same for a terminal somebody types at, which is told more
+    /// (`ModeScanner::terminal_prelude`).
+    pub(crate) fn terminal_screen(&self) -> (u64, String) {
+        self.screen_after(ModeScanner::terminal_prelude)
+    }
+
+    /// What a viewer joining now should draw: the private modes the agent
+    /// turned on, then the screen contents.
+    ///
+    /// The modes come first and separately because `avt::Vt::dump` emits
+    /// cells only. Without the prelude a late joiner loses bracketed paste -
+    /// and would then paste a multi-line prompt into Claude Code line by
+    /// line, submitting the first line on its own.
+    fn screen_after(&self, prelude: fn(&ModeScanner) -> String) -> (u64, String) {
         let prelude = self
             .modes
             .lock()
-            .map(|modes| modes.prelude())
+            .map(|modes| prelude(&modes))
             .unwrap_or_default();
         let (seq, screen) = match self.vt.lock() {
             Ok(vt) => (self.seq(), vt.dump()),
             Err(_) => (self.seq(), String::new()),
         };
         (seq, format!("{prelude}{}", semicolon_colours(&screen)))
+    }
+
+    /// Everything the agent has written, and the sequence that is; `None`
+    /// once the oldest of it is no longer kept.
+    pub(crate) fn output_from_start(&self) -> Option<(u64, Vec<u8>)> {
+        let ring = self.ring.lock().ok()?;
+        ring.since(0).map(|output| (ring.seq(), output))
     }
 
     /// The binary frame that brings a viewer up to date: an exact delta when
@@ -2086,6 +2104,11 @@ impl Session {
         fit.terminal = (cols, rows);
         let was_held = fit.holder.take().is_some();
         self.set_size_noting(cols, rows, was_held, None)
+    }
+
+    /// The height a terminal last stated, whoever holds the size now.
+    pub(crate) fn terminal_rows(&self) -> u16 {
+        self.fit.lock().map_or(0, |fit| fit.terminal.1)
     }
 
     /// Resizes the pty and tells every viewer, ahead of anything drawn for

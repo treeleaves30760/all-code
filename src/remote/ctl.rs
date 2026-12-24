@@ -69,6 +69,10 @@ pub(crate) enum CtlRequest {
         id: String,
         cols: u16,
         rows: u16,
+        /// This terminal has just launched the session, so it is shown the
+        /// agent's output from the first byte rather than a screen.
+        #[serde(default)]
+        launched: bool,
     },
     /// A local terminal's size, which takes the session's size from a page
     /// holding it (`Session::resize_from_terminal`). Out of band, because the

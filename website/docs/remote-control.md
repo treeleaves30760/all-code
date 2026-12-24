@@ -30,6 +30,7 @@ alc session claude-7QK2M9XB4T (claude@all-code)
   hub   127.0.0.1:8787 · loopback only (pid 48213) · this link grants input; keep it to yourself
   phone loopback-only; `alc remote tunnel tailscale|cloudflare` or `--bind-lan` reaches it from a phone
   keys  ctrl-\ then d detaches; the session keeps running
+  again `alc remote url` prints the link once the agent covers these lines
 ```
 
 Remote control works on Windows 10 and 11 as it does on macOS and Linux,
@@ -564,6 +565,22 @@ Ids look like `claude-7QK2M9XB4T`; any unambiguous prefix or the tail alone
 works, case-insensitively. `attach`, `kill`, and `rename` locate the actual owner
 across namespaces. A prefix matching several owners is refused; use a full ID
 or global `--runtime <id|legacy>` to target an owner.
+
+Many agents clear the screen as they start, and the link goes with it. `alc
+remote url` prints it again at any time, `alc remote qr` adds a code for a
+phone, and detaching prints it too:
+
+```text
+detached; the session is still running.
+  back  `alc attach claude-7QK2M9XB4T`
+  page  http://127.0.0.1:8787/#k=…
+```
+
+Detaching also switches off the mouse, focus and keyboard modes the agent had
+switched on, so the shell gets the terminal back as it was. `alc attach` scrolls
+what the terminal shows into its scrollback, then draws the session's screen. A
+terminal that falls behind, as one on a slow connection can, skips to the
+session's current screen.
 
 New runtime files live under `<config>/run/g/<shortid>`; legacy keeps
 `<config>/run`. Configuration, credentials, usage records, and `remote.toml`

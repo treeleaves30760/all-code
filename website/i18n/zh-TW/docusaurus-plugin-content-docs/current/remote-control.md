@@ -30,6 +30,7 @@ alc session claude-7QK2M9XB4T (claude@all-code)
   hub   127.0.0.1:8787 · loopback only (pid 48213) · this link grants input; keep it to yourself
   phone loopback-only; `alc remote tunnel tailscale|cloudflare` or `--bind-lan` reaches it from a phone
   keys  ctrl-\ then d detaches; the session keeps running
+  again `alc remote url` prints the link once the agent covers these lines
 ```
 
 遠端控制在 macOS、Linux 與 Windows 10／11 上都能用，`--mux` 也一樣。
@@ -514,6 +515,19 @@ alc hub stop --all           # 停掉所有 owner 與它們全部的 session（-
 id 長得像 `claude-7QK2M9XB4T`；任何不會有歧義的前綴，或者只寫後面那一段，
 都可以，大小寫不拘。`attach`、`kill`、`rename` 會跨命名空間找到真正的 owner。
 前綴符合多個 owner 就拒絕；請用完整 ID 或全域 `--runtime <id|legacy>` 指定 owner。
+
+許多 agent 一啟動就會清除畫面，連結也會跟著消失。`alc remote url` 隨時可以再印
+一次連結，`alc remote qr` 會再加上給手機掃的 QR code；卸離時也會印出連結：
+
+```text
+detached; the session is still running.
+  back  `alc attach claude-7QK2M9XB4T`
+  page  http://127.0.0.1:8787/#k=…
+```
+
+卸離時，alc 會關掉 agent 開啟的滑鼠、焦點與鍵盤模式，把終端機還原後交回給 shell。
+`alc attach` 會先把終端機目前的內容捲進捲動紀錄，再畫出 session 的畫面。終端機如果
+跟不上輸出（例如連線很慢），會直接跳到 session 目前的畫面。
 
 新 runtime 檔放在 `<config>/run/g/<shortid>`；legacy 保留 `<config>/run`。
 設定、憑證、用量紀錄與 `remote.toml` 共享政策仍共用。既有 listener 保留綁定的

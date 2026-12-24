@@ -27,6 +27,13 @@
 //! one payload it does read is OSC 52, to notice a clipboard read request; see
 //! `saw_clipboard_read`.
 //!
+//! The user's own terminal needs the opposite as well. It outlives the session
+//! it shows - the detach keys give it back to a shell - and whatever the agent
+//! had switched on stays on: a shell under `CSI > 4 ; 2 m` is sent
+//! `ESC [ 27 ; 5 ; 99 ~` for a Ctrl+C. So the scanner also follows the
+//! keyboard protocols and any other private mode, and `undo()` says how to
+//! switch off what it saw switched on, and nothing else.
+//!
 //! Every sequence can arrive split across `feed` calls. A PTY read ends
 //! wherever the kernel buffer did, so the boundary lands between the `?` and
 //! the `h` often enough to matter, and the parser state therefore lives in the
@@ -66,6 +73,11 @@ const OSC_KEEP: usize = 64;
 /// direction too: the payloads that legitimately run long are base64 or plain
 /// text, neither of which contains the ESC this resynchronises on.
 const OSC_ABANDON: usize = 8 * 1024;
+
+/// How many modes outside `TRACKED` are remembered for `undo`, and how many
+/// keyboard flags per screen. A program uses a handful; the bound is for a
+/// stream that is not one, such as a binary file printed to the terminal.
+const OTHERS_MAX: usize = 32;
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -138,9 +150,27 @@ pub(crate) struct ModeScanner {
     /// How long that string has actually run, counting what `osc` dropped.
     osc_len: usize,
     clipboard_read: bool,
+    /// Private modes outside `TRACKED` that are not at their default: on,
+    /// except for the two that start on (see `starts_on`), which are off.
+    others: Vec<u16>,
+    /// The kitty keyboard flags pushed and not yet popped (`CSI > … u`), for
+    /// the normal and the alternate screen: a terminal keeps one stack each.
+    keyboard: [Vec<u16>; 2],
+    /// `CSI > 4 ; <n> m`, xterm's modifyOtherKeys, when it is not at 0.
+    other_keys: Option<u16>,
+    /// A scroll region narrower than the screen is set (`CSI … r`).
+    region: bool,
+    /// The cursor's shape was changed (`CSI … SP q`).
+    cursor_shape: bool,
 }
 
 impl ModeScanner {
+    /// Switches off every `TRACKED` mode, for a terminal that missed some of
+    /// the stream and may hold any of them. `prelude` then sets the ones that
+    /// are on. The alternate screen first: leaving it moves the cursor.
+    pub(crate) const RESET: &'static str = "\x1b[?1049l\x1b[?47l\x1b[?1047l\x1b[?2004l\x1b[?1000l\
+         \x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?1l";
+
     pub(crate) fn new() -> Self {
         Self::default()
     }
@@ -177,6 +207,87 @@ impl ModeScanner {
             if on {
                 out.push_str(&format!("\x1b[?{mode}h"));
             }
+        }
+        out
+    }
+
+    /// `prelude` for a terminal somebody types at, which adds the keyboard
+    /// protocols the agent asked for: without them Shift+Enter is a plain
+    /// Enter once more after `alc attach`. A page is not told, because its
+    /// terminal implements neither.
+    pub(crate) fn terminal_prelude(&self) -> String {
+        let mut out = String::new();
+        if let Some(level) = self.other_keys {
+            out.push_str(&format!("\x1b[>4;{level}m"));
+        }
+        for flags in &self.keyboard[0] {
+            out.push_str(&format!("\x1b[>{flags}u"));
+        }
+        out.push_str(&self.prelude());
+        if self.modes().alt {
+            for flags in &self.keyboard[1] {
+                out.push_str(&format!("\x1b[>{flags}u"));
+            }
+        }
+        out
+    }
+
+    /// Whether the agent has a keyboard protocol switched on.
+    #[cfg(unix)]
+    pub(crate) fn keyboard_changed(&self) -> bool {
+        self.other_keys.is_some() || self.keyboard.iter().any(|pushed| !pushed.is_empty())
+    }
+
+    /// The sequences that put a terminal back the way it was before it was
+    /// shown this stream, however abruptly the stream stopped.
+    ///
+    /// Only what was seen switched on is switched off. `?1049l` is why it
+    /// matters: it also moves the cursor to where it was last saved, whether
+    /// or not the alternate screen was in use, and a shell prompt then lands
+    /// on top of the agent's last lines.
+    pub(crate) fn undo(&self) -> String {
+        let mut out = String::new();
+        // A stream cut inside a string would swallow what follows it. One cut
+        // inside a CSI is abandoned by the ESC that comes next.
+        if matches!(
+            self.state,
+            State::Osc | State::OscEscape | State::Str | State::StrEscape
+        ) {
+            out.push_str("\x1b\\");
+        }
+        out.push_str("\x1b[m");
+        if self.region {
+            // Resetting the region also homes the cursor.
+            out.push_str("\x1b7\x1b[r\x1b8");
+        }
+        if self.cursor_shape {
+            out.push_str("\x1b[0 q");
+        }
+        for (&mode, on) in TRACKED.iter().zip(self.on) {
+            if on && !ALT_SCREEN.contains(&mode) {
+                out.push_str(&format!("\x1b[?{mode}l"));
+            }
+        }
+        for &mode in &self.others {
+            let back = if starts_on(mode) { 'h' } else { 'l' };
+            out.push_str(&format!("\x1b[?{mode}{back}"));
+        }
+        let pop = |out: &mut String, pushed: &[u16]| {
+            if !pushed.is_empty() {
+                out.push_str(&format!("\x1b[<{}u", pushed.len()));
+            }
+        };
+        if self.modes().alt {
+            pop(&mut out, &self.keyboard[1]);
+            for (&mode, on) in TRACKED.iter().zip(self.on) {
+                if on && ALT_SCREEN.contains(&mode) {
+                    out.push_str(&format!("\x1b[?{mode}l"));
+                }
+            }
+        }
+        pop(&mut out, &self.keyboard[0]);
+        if self.other_keys.is_some() {
+            out.push_str("\x1b[>4m");
         }
         out
     }
@@ -283,6 +394,19 @@ impl ModeScanner {
         let enable = match final_byte {
             b'h' => true,
             b'l' => false,
+            b'u' => return self.keyboard_flags(),
+            b'm' => return self.other_keys(),
+            // `CSI r` alone is the whole screen again. A private `CSI ? … r`
+            // restores saved modes, which nothing alc launches uses.
+            b'r' if !self.csi.starts_with(b"?") => {
+                self.region = !self.csi.is_empty();
+                return;
+            }
+            // `CSI <n> SP q`; 0 is the shape the user chose.
+            b'q' if self.csi.ends_with(b" ") => {
+                self.cursor_shape = !matches!(self.csi.as_slice(), b" " | b"0 ");
+                return;
+            }
             _ => return,
         };
         // Without the `?` this is an ANSI mode — `CSI 4 h` is insert mode —
@@ -297,6 +421,11 @@ impl ModeScanner {
             // method the borrow checker would reject.
             if let Some(index) = index_of(mode) {
                 self.on[index] = enable;
+            } else {
+                self.others.retain(|&other| other != mode);
+                if enable != starts_on(mode) && self.others.len() < OTHERS_MAX {
+                    self.others.push(mode);
+                }
             }
             // A reset through any one of ?47/?1047/?1049 returns to the normal
             // screen whichever of them the program entered through, so the
@@ -311,6 +440,46 @@ impl ModeScanner {
                     }
                 }
             }
+        }
+    }
+
+    /// The kitty keyboard protocol: `CSI > <flags> u` pushes, `CSI < <n> u`
+    /// pops, and `CSI = <flags> ; <how> u` changes the flags in use. `CSI ? u`
+    /// only asks.
+    fn keyboard_flags(&mut self) {
+        let screen = usize::from(self.modes().alt);
+        let stack = &mut self.keyboard[screen];
+        let Some((&kind, params)) = self.csi.split_first() else {
+            return;
+        };
+        let first = params
+            .split(|&byte| byte == b';')
+            .next()
+            .and_then(parse_mode);
+        match kind {
+            b'>' if stack.len() < OTHERS_MAX => stack.push(first.unwrap_or(0)),
+            b'<' => {
+                let popped = usize::from(first.unwrap_or(1));
+                stack.truncate(stack.len().saturating_sub(popped));
+            }
+            // Changed in place, so there may be nothing to pop. Counted as a
+            // push: popping an empty stack also clears the flags.
+            b'=' => {
+                stack.pop();
+                stack.extend(first.filter(|&flags| flags != 0));
+            }
+            _ => {}
+        }
+    }
+
+    /// `CSI > 4 ; <n> m`. Without the `>` an `m` is a colour.
+    fn other_keys(&mut self) {
+        let Some(params) = self.csi.strip_prefix(b">") else {
+            return;
+        };
+        let mut params = params.split(|&byte| byte == b';').map(parse_mode);
+        if params.next() == Some(Some(4)) {
+            self.other_keys = params.next().flatten().filter(|&level| level != 0);
         }
     }
 
@@ -367,6 +536,12 @@ impl ModeScanner {
 
 fn index_of(mode: u16) -> Option<usize> {
     TRACKED.iter().position(|&tracked| tracked == mode)
+}
+
+/// The private modes a terminal has on from the start: line wrapping and the
+/// cursor.
+fn starts_on(mode: u16) -> bool {
+    matches!(mode, 7 | 25)
 }
 
 /// A DEC private mode number, or `None` for an empty or non-numeric parameter.
@@ -456,6 +631,105 @@ mod tests {
         let mut scanner = ModeScanner::new();
         scanner.feed(bytes);
         scanner
+    }
+
+    /// What Claude Code 2.1.352 switches on in a terminal it knows, in the
+    /// order it was recorded.
+    const CLAUDE_CODE: &[u8] =
+        b"\x1b7\x1b8\x1b[?25h\x1b[?2004h\x1b[?2031h\x1b[?1004h\x1b[<u\x1b[>5u\
+        \x1b[>4;2m\x1b[?1049h\x1b[H\x1b[<u\x1b[>5u\x1b[>4;2m\x1b[?1000h\x1b[?1002h\x1b[?1003h\
+        \x1b[?1006h\x1b[?25l\x1b[?2026h\x1b[H\x1b[?2026l\x1b[>0q\x1b[?u";
+
+    /// Detaching leaves the agent running, so nothing but alc ends what it
+    /// started: every mode, both keyboard protocols, and the flags pushed on
+    /// the alternate screen before it is left.
+    #[test]
+    fn undo_ends_everything_a_running_agent_switched_on() {
+        assert_eq!(
+            scan(CLAUDE_CODE).undo(),
+            "\x1b[m\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\
+             \x1b[?2031l\x1b[?25h\x1b[<1u\x1b[?1049l\x1b[<1u\x1b[>4m"
+        );
+    }
+
+    /// `?1049l` moves the cursor even when the alternate screen is not in
+    /// use, so a terminal that was never on it must not be sent it.
+    #[test]
+    fn undo_says_nothing_about_what_was_never_switched_on() {
+        assert_eq!(scan(b"").undo(), "\x1b[m");
+        assert_eq!(
+            scan(b"\x1b7plain \x1b[1;31mtext\x1b[m\r\n").undo(),
+            "\x1b[m"
+        );
+        assert_eq!(scan(b"\x1b[?1049h\x1b[?1049l").undo(), "\x1b[m");
+        assert_eq!(
+            scan(b"\x1b[>5u\x1b[<u\x1b[>4;2m\x1b[>4;0m").undo(),
+            "\x1b[m"
+        );
+        assert_eq!(scan(b"\x1b[?25l\x1b[?7l\x1b[?25h\x1b[?7h").undo(), "\x1b[m");
+        assert_eq!(scan(b"\x1b[2;9r\x1b[r\x1b[5 q\x1b[0 q").undo(), "\x1b[m");
+        // A question, an answer to one, and two colours that only look alike.
+        assert_eq!(scan(b"\x1b[?u\x1b[?5u\x1b[4;2m\x1b[4m").undo(), "\x1b[m");
+    }
+
+    #[test]
+    fn undo_leaves_nothing_to_undo_wherever_the_stream_stopped() {
+        let mut stream = CLAUDE_CODE.to_vec();
+        stream.extend_from_slice(
+            b"\x1b[3;20r\x1b[5 q\x1b[?7l\x1b[=3;1u\x1b]0;a title\x07\x1bPq#0\x1b\\",
+        );
+        for end in 0..=stream.len() {
+            let mut scanner = scan(&stream[..end]);
+            let undo = scanner.undo();
+            scanner.feed(undo.as_bytes());
+            assert_eq!(scanner.undo(), "\x1b[m", "after {end} bytes: {undo:?}");
+            assert_eq!(scanner.modes(), ScreenModes::default());
+        }
+    }
+
+    /// A string the stream was cut inside would swallow the undo.
+    #[test]
+    fn undo_ends_a_string_the_stream_was_cut_inside() {
+        for cut in [&b"\x1b]0;a tit"[..], b"\x1b]0;a\x1b", b"\x1bP1;2q#0"] {
+            assert_eq!(scan(cut).undo(), "\x1b\\\x1b[m", "{cut:?}");
+        }
+        assert_eq!(scan(b"\x1b[?20").undo(), "\x1b[m");
+    }
+
+    #[test]
+    fn a_stream_that_is_not_one_cannot_make_the_scanner_grow() {
+        let mut scanner = ModeScanner::new();
+        for mode in 3000..4000 {
+            scanner.feed(format!("\x1b[?{mode}h\x1b[>1u").as_bytes());
+        }
+        assert_eq!(scanner.others.len(), OTHERS_MAX);
+        assert_eq!(scanner.keyboard[0].len(), OTHERS_MAX);
+    }
+
+    #[test]
+    fn a_terminal_is_told_the_keyboard_protocol_and_a_page_is_not() {
+        let scanner = scan(CLAUDE_CODE);
+        assert_eq!(
+            scanner.terminal_prelude(),
+            format!("\x1b[>4;2m\x1b[>5u{}\x1b[>5u", scanner.prelude())
+        );
+        assert!(!scanner.prelude().contains('u') && !scanner.prelude().contains('>'));
+        // Told that, a second terminal has the same to undo as the first,
+        // less the modes neither prelude replays.
+        assert_eq!(
+            scan(scanner.terminal_prelude().as_bytes()).undo(),
+            scanner.undo().replace("\x1b[?2031l\x1b[?25h", "")
+        );
+    }
+
+    #[test]
+    fn the_reset_switches_off_every_tracked_mode() {
+        for mode in TRACKED {
+            let mut scanner = scan(format!("\x1b[?{mode}h").as_bytes());
+            scanner.feed(ModeScanner::RESET.as_bytes());
+            assert_eq!(scanner.prelude(), "", "?{mode}");
+        }
+        assert_eq!(scan(ModeScanner::RESET.as_bytes()).undo(), "\x1b[m");
     }
 
     #[test]
