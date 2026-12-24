@@ -36,6 +36,95 @@ pub fn run_interactive(store: &Store) -> Result<u8> {
 }
 
 pub fn run(store: &Store) -> Result<bool> {
+    Ok(report(store).is_empty())
+}
+
+/// `alc doctor --json`: what the checks found, for a script to read.
+///
+/// The same checks run and the same issues decide the exit status. Only what
+/// is settled enough to promise is in here: a row's wording may change, and a
+/// script that needs one can read `problem`. No key or token is in it.
+#[derive(serde::Serialize)]
+struct Findings {
+    schema: &'static str,
+    alc: &'static str,
+    os: &'static str,
+    arch: &'static str,
+    config: String,
+    ok: bool,
+    issues: Vec<Issue>,
+    agents: Vec<AgentFinding>,
+    profiles: Vec<ProfileFinding>,
+}
+
+#[derive(serde::Serialize)]
+struct AgentFinding {
+    name: &'static str,
+    /// The program alc would start; `null` when it is not on PATH.
+    path: Option<String>,
+    /// The profile it starts on; `null` when there is no such profile, or it
+    /// cannot run this agent.
+    profile: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct ProfileFinding {
+    name: String,
+    kind: String,
+    enabled: bool,
+    key: String,
+}
+
+pub fn run_json(store: &Store) -> Result<bool> {
+    let issues = {
+        // Nobody reads the text, and nobody needs to: a closed channel
+        // swallows it.
+        let (swallow, _) = std::sync::mpsc::channel();
+        let _quiet = crate::dashboard::capture(swallow);
+        report(store)
+    };
+    let findings = findings(store, issues);
+    println!("{}", serde_json::to_string_pretty(&findings)?);
+    Ok(findings.ok)
+}
+
+fn findings(store: &Store, issues: Vec<Issue>) -> Findings {
+    Findings {
+        schema: "alc.doctor.v1",
+        alc: env!("CARGO_PKG_VERSION"),
+        os: env::consts::OS,
+        arch: env::consts::ARCH,
+        config: store.config_path().display().to_string(),
+        ok: issues.is_empty(),
+        issues,
+        agents: Agent::ALL
+            .iter()
+            .map(|&agent| AgentFinding {
+                name: agent.as_str(),
+                path: resolve(&binary_for(agent)).map(|path| path.display().to_string()),
+                profile: store
+                    .config
+                    .resolve(agent, None)
+                    .ok()
+                    .map(|(name, _)| name.to_owned()),
+            })
+            .collect(),
+        profiles: store
+            .config
+            .providers
+            .iter()
+            .map(|(name, provider)| ProfileFinding {
+                name: name.clone(),
+                kind: provider.kind.to_string(),
+                enabled: provider.enabled,
+                key: key_status(store, name, provider).0,
+            })
+            .collect(),
+    }
+}
+
+/// Runs every check, writes the report, and answers with what needs fixing.
+fn report(store: &Store) -> Vec<Issue> {
     let theme = Theme::detect();
     let mut issues = Vec::new();
     let installed = installed_agents();
@@ -93,7 +182,7 @@ pub fn run(store: &Store) -> Result<bool> {
         summary(&theme, &issues);
     });
 
-    Ok(issues.is_empty())
+    issues
 }
 
 /// An answer being gathered on its own thread.
@@ -1474,6 +1563,7 @@ impl Row {
 }
 
 /// One reason `alc doctor` reports failure, with the command that clears it.
+#[derive(serde::Serialize)]
 pub(crate) struct Issue {
     subject: String,
     problem: String,

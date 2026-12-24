@@ -25,6 +25,17 @@ Antigravity CLI 的執行檔與 profile。
 檢視](./usage.md#互動式檢視)）。導向管線或檔案、`--plain` 或 `ALC_NO_TUI=1` 則
 改印文字報告，兩種情況的結束碼都一樣：有問題時為非零。
 
+要給腳本讀，或一次檢查很多台機器，請用 `--json`：
+
+```sh
+alc doctor --json | jq '.ok, .issues'
+```
+
+沒有需要處理的事時，`ok` 是 true。`issues` 的每一項都有 `subject` 與 `problem`，
+alc 知道怎麼修時還有 `fix`。`agents` 列出每個 agent 會啟動的程式與設定檔，沒有就是
+`null`。`profiles` 只說金鑰從哪裡來（`env`、`saved`、`missing`），不含金鑰本身。
+`config.toml` 讀不了時不會有 JSON：錯誤訊息會寫到 stderr，結束碼是 1。
+
 alc 內建的設定檔在沒人使用時不算問題。等你改過它、把它設成預設或備援，或是裝了
 預設使用它的 agent，缺金鑰或 Ollama 伺服器沒有執行才會列為問題。
 

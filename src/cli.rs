@@ -159,6 +159,10 @@ pub(crate) struct DoctorArgs {
     /// Print the plain report instead of opening the interactive view.
     #[arg(long)]
     pub plain: bool,
+
+    /// Print the result as JSON, for scripts. The exit status is the same.
+    #[arg(long, conflicts_with = "plain")]
+    pub json: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -906,6 +910,7 @@ pub fn run() -> Result<u8> {
 
     match cli.command {
         Command::Config(args) => run_config(&mut store, args),
+        Command::Doctor(args) if args.json => Ok(if doctor::run_json(&store)? { 0 } else { 1 }),
         Command::Doctor(args) if crate::dashboard::wanted(args.plain) => {
             doctor::run_interactive(&store)
         }
