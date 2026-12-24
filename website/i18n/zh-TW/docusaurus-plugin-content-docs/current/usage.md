@@ -278,10 +278,10 @@ loopback HTTP 轉送 route，保留 agent 的 SDK、協定、模型、參數與*
 | OpenCode / Kilo CLI / Copilot CLI | 支援的、由 alc 管理的 Anthropic 或 OpenAI 相容端點設定。 |
 | Qwen Code / Goose | 支援的、由 alc 管理的 Anthropic 或 OpenAI 分支。Qwen 的 Google/Gemini 分支與 Goose 的原生 OpenRouter/Ollama 整合不在觀測範圍內。Goose 的 OpenAI 分拆端點若含 query 或 fragment，量測會被拒絕；一般啟動維持不變。 |
 | Kimi Code CLI | alc 產生的暫存設定裡的 provider 端點，不是使用者自帶的設定。 |
-| OpenHands CLI | alc 為這次啟動設定的基底網址。 |
+| OpenHands CLI / Mistral Vibe | alc 為這次啟動設定的基底網址。 |
 | Pi | 不支援直接觀測：alc 不會把短命的 listener 寫進持續共用的 `models.json`。 |
 | Antigravity CLI | 不支援直接觀測：agy 跑在它自己的登入上。`alc --codex agy` 下 agy 在 Codex 模型上的請求，會由 alc 的橋接自動觀測；透過 `alc mcp agy` 的執行不會記錄。 |
-| Aider / Crush / Mistral Vibe / Cline CLI | 尚未支援直連觀測與原生歷史紀錄。透過 Codex 橋接的請求會由 alc 自動觀測。 |
+| Aider / Crush / Cline CLI | 尚未支援直連觀測與原生歷史紀錄。透過 Codex 橋接的請求會由 alc 自動觀測。 |
 | Gemini CLI / Hermes Agent / Grok Build / Junie CLI | 尚未支援直連觀測與原生歷史紀錄。 |
 
 Codex 產生的 provider ID 是 `alc_` 加上 alc profile 名稱，連字號改成底線：
@@ -293,7 +293,8 @@ Codex 產生的 provider ID 是 `alc_` 加上 alc profile 名稱，連字號改�
 provider 覆寫，都保持原樣。明確要求 `--metrics` 卻無法安全觀測時，alc 會說明
 原因並拒絕，不會偷偷切換 provider、驗證或傳輸方式。`--dry-run` 只檢查並描述
 計畫，不啟動 listener，也不寫入任何東西。這張表描述的是支援的設定位置，不代表
-涵蓋所有 SDK、傳輸方式或服務商自訂的回應擴充。持續 Claude 量測也會拒絕所選
+涵蓋所有 SDK、傳輸方式或服務商自訂的回應擴充。agent 送到其他位址的請求不會被
+觀測，例如專案 agent 自選的模型，或已儲存的備援模型。持續 Claude 量測也會拒絕所選
 `api_key_env` 為 `ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN`、且已匯出非空值的
 profile，因為用戶端會繞過密封 helper：請用 `alc config key <profile>` 存金鑰、
 取消匯出該變數，再重新啟動；一般沒加 metrics 的驗證行為不變。

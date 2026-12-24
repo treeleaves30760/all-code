@@ -13,7 +13,8 @@ use crate::launch::{
     openai_style_base_url,
 };
 
-const KEY: &str = "ALC_VIBE_API_KEY";
+pub(crate) const KEY: &str = "ALC_VIBE_API_KEY";
+pub(crate) const PROVIDERS: &str = "VIBE_PROVIDERS";
 
 pub(crate) fn build(
     spec: &mut LaunchSpec,
@@ -35,9 +36,26 @@ pub(crate) fn build(
     }
 
     let model = overrides.model.as_deref().unwrap_or(&provider.model);
-    let wire = provider
-        .api_wire()
+    let (wire, base) = direct_endpoint(provider)?
         .with_context(|| format!("Mistral Vibe needs a base URL for provider '{profile_name}'"))?;
+    let key = if provider.auth == AuthStyle::None {
+        "alc".to_owned()
+    } else {
+        key_or_error(
+            profile_name,
+            provider,
+            store.credentials.key_for(profile_name, provider),
+        )?
+    };
+    set_connection(spec, wire, &base, model, &key)
+}
+
+/// The API format and base URL of a direct launch, or `None` for a provider
+/// without an address.
+pub(crate) fn direct_endpoint(provider: &Provider) -> Result<Option<(ApiWire, String)>> {
+    let Some(wire) = provider.api_wire() else {
+        return Ok(None);
+    };
     let base = match wire {
         ApiWire::Chat | ApiWire::Responses => {
             openai_style_base_url(provider).context("missing OpenAI base URL")?
@@ -51,16 +69,7 @@ pub(crate) fn build(
             base.strip_suffix("/v1").unwrap_or(base).to_owned()
         }
     };
-    let key = if provider.auth == AuthStyle::None {
-        "alc".to_owned()
-    } else {
-        key_or_error(
-            profile_name,
-            provider,
-            store.credentials.key_for(profile_name, provider),
-        )?
-    };
-    set_connection(spec, wire, &base, model, &key)
+    Ok(Some((wire, base)))
 }
 
 pub(crate) fn apply_bridge(
@@ -113,7 +122,7 @@ fn set_connection(
         "prompt_suggestion": "active",
     });
     spec.env
-        .insert("VIBE_PROVIDERS".into(), providers.to_string().into());
+        .insert(PROVIDERS.into(), providers.to_string().into());
     spec.env
         .insert("VIBE_MODELS".into(), models.to_string().into());
     spec.env.insert("VIBE_ACTIVE_MODEL".into(), "alc".into());

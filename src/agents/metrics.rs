@@ -14,7 +14,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::agents::{claude_settings, kilo, opencode, openhands};
+use crate::agents::{claude_settings, kilo, opencode, openhands, vibe};
 use crate::config::{Agent, AuthStyle, Provider, ProviderKind, Store};
 use crate::launch::{
     LaunchSpec, anthropic_shaped, openai_style_base_url, split_chat_url, toml_string,
@@ -64,6 +64,10 @@ pub enum EndpointPatch {
         file: usize,
         path: PathBuf,
         fields: Vec<String>,
+        original: String,
+    },
+    /// The address of the one provider in `VIBE_PROVIDERS`.
+    VibeProvider {
         original: String,
     },
 }
@@ -119,6 +123,10 @@ impl std::fmt::Debug for EndpointPatch {
                 .field("fields", fields)
                 .field("original", &debug_endpoint(original))
                 .finish(),
+            Self::VibeProvider { original } => f
+                .debug_struct("VibeProvider")
+                .field("original", &debug_endpoint(original))
+                .finish(),
         }
     }
 }
@@ -156,6 +164,7 @@ pub fn plan(spec: &LaunchSpec, store: &Store) -> Result<ForwardPlan> {
         Agent::Goose => goose_plan(spec, provider)?,
         Agent::Kimi => kimi_plan(spec, provider)?,
         Agent::Openhands => openhands_plan(spec, provider)?,
+        Agent::Vibe => vibe_plan(spec, provider)?,
         Agent::Pi => bail!(
             "--metrics is unavailable for direct Pi launches: its endpoint lives in a persistent shared models.json; alc will not leave an ephemeral metrics endpoint there"
         ),
@@ -169,7 +178,6 @@ pub fn plan(spec: &LaunchSpec, store: &Store) -> Result<ForwardPlan> {
             bail!("--metrics is unavailable for Aider yet")
         }
         Agent::Crush => bail!("--metrics is unavailable for Crush yet"),
-        Agent::Vibe => bail!("--metrics is unavailable for Mistral Vibe yet"),
         Agent::Cline => bail!("--metrics is unavailable for Cline CLI yet"),
         Agent::Hermes => bail!("--metrics is unavailable for Hermes Agent yet"),
         Agent::Grok => bail!("--metrics is unavailable for Grok Build yet"),
@@ -294,6 +302,21 @@ pub fn apply(spec: &mut LaunchSpec, base_url: &str, plan: &ForwardPlan) -> Resul
                 .insert(OsString::from("OPENAI_HOST"), OsString::from(origin));
             spec.env
                 .insert(OsString::from("OPENAI_BASE_PATH"), OsString::from(path));
+        }
+        EndpointPatch::VibeProvider { original } => {
+            if spec.agent != Agent::Vibe {
+                bail!("--metrics: the Mistral Vibe endpoint patch does not match this launch");
+            }
+            let mut providers = vibe_providers(spec)?;
+            let endpoint = vibe_endpoint(&mut providers)?;
+            if endpoint.as_str() != Some(original) {
+                bail!("--metrics: Mistral Vibe's endpoint changed after planning");
+            }
+            *endpoint = Value::String(base_url.to_owned());
+            spec.env.insert(
+                OsString::from(vibe::PROVIDERS),
+                OsString::from(providers.to_string()),
+            );
         }
         EndpointPatch::KimiConfig { .. } => {
             // Kept on `EndpointPatch` for wire compatibility with older
@@ -830,6 +853,38 @@ fn openhands_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan>
         &expected,
         env_digests(spec, "LLM_API_KEY", false)?,
     )
+}
+
+fn vibe_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
+    let (_, expected) = vibe::direct_endpoint(provider)?
+        .context("--metrics: the Mistral Vibe provider has no endpoint")?;
+    let mut providers = vibe_providers(spec)?;
+    if vibe_endpoint(&mut providers)?.as_str() != Some(&expected) {
+        bail!("--metrics is unavailable: Mistral Vibe's provider endpoint was overridden");
+    }
+    Ok(ForwardPlan {
+        upstream: expected.clone(),
+        key_digests: env_digests(spec, vibe::KEY, false)?,
+        patch: EndpointPatch::VibeProvider { original: expected },
+        durable: false,
+        coverage_reason: None,
+    })
+}
+
+fn vibe_providers(spec: &LaunchSpec) -> Result<Value> {
+    let contents = env_text(spec, vibe::PROVIDERS)?
+        .context("--metrics is unavailable: Mistral Vibe has no alc-managed provider")?;
+    serde_json::from_str(contents)
+        .map_err(|_| anyhow::anyhow!("--metrics: Mistral Vibe's provider list is not valid JSON"))
+}
+
+/// The address field, only where the list holds alc's one provider.
+fn vibe_endpoint(providers: &mut Value) -> Result<&mut Value> {
+    match providers.as_array_mut().map(Vec::as_mut_slice) {
+        Some([provider]) => provider.get_mut("api_base"),
+        _ => None,
+    }
+    .context("--metrics: Mistral Vibe's provider list is not the one alc wrote")
 }
 
 fn environment_plan(
@@ -1721,6 +1776,65 @@ mod tests {
     }
 
     #[test]
+    fn vibe_patch_changes_only_the_address_of_alcs_one_provider() {
+        for (protocol, upstream) in [
+            (Protocol::OpenaiChat, "https://gateway.example.com/api/v1"),
+            (
+                Protocol::AnthropicMessages,
+                "https://gateway.example.com/anthropic",
+            ),
+        ] {
+            let mut fixture = Fixture::new(ProviderKind::Custom, true);
+            let provider = fixture.store.config.providers.get_mut(PROFILE).unwrap();
+            provider.protocol = protocol;
+            // Vibe adds /v1 to an Anthropic address, so the adapter drops it.
+            provider.anthropic_base_url =
+                Some("https://gateway.example.com/anthropic/v1/".to_owned());
+            let mut spec = fixture.build(Agent::Vibe, &[]);
+            let before = spec.clone();
+            let route = plan(&spec, &fixture.store).unwrap();
+            assert_eq!(route.upstream, upstream);
+            assert_eq!(route.key_digests, vec![key_digest(KEY)]);
+            assert_eq!(spec, before);
+            let wire = serde_json::to_string(&route).unwrap();
+            assert!(!wire.contains(KEY));
+            let mut expected = vibe_providers(&spec).unwrap();
+            apply(&mut spec, LOCAL, &serde_json::from_str(&wire).unwrap()).unwrap();
+            expected[0]["api_base"] = json!(LOCAL);
+            assert_eq!(vibe_providers(&spec).unwrap(), expected);
+            let providers = OsStr::new(vibe::PROVIDERS);
+            spec.env
+                .insert(providers.to_owned(), before.env[providers].clone());
+            assert_eq!(spec, before);
+        }
+    }
+
+    #[test]
+    fn vibe_with_a_changed_provider_list_is_refused_and_left_alone() {
+        let fixture = Fixture::new(ProviderKind::Custom, true);
+        let built = fixture.build(Agent::Vibe, &[]);
+        let route = plan(&built, &fixture.store).unwrap();
+        let entry = vibe_providers(&built).unwrap()[0].clone();
+        let mut moved = entry.clone();
+        moved["api_base"] = json!("https://user.example.com");
+        for list in [json!([moved]), json!([entry, entry]), json!([]), json!({})] {
+            let mut spec = built.clone();
+            spec.env.insert(
+                OsString::from(vibe::PROVIDERS),
+                OsString::from(list.to_string()),
+            );
+            let before = spec.clone();
+            assert!(plan(&spec, &fixture.store).is_err());
+            assert!(apply(&mut spec, LOCAL, &route).is_err());
+            assert_eq!(spec, before);
+        }
+        let mut other = fixture.build(Agent::Crush, &[]);
+        let before = other.clone();
+        assert!(apply(&mut other, LOCAL, &route).is_err());
+        assert_eq!(other, before);
+    }
+
+    #[test]
     fn openhands_without_its_override_or_with_another_address_is_unavailable() {
         let fixture = Fixture::new(ProviderKind::Custom, true);
         let built = fixture.build(Agent::Openhands, &[]);
@@ -1970,14 +2084,6 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("unavailable for Grok Build yet")
-        );
-
-        let spec = fixture.build(Agent::Vibe, &[]);
-        assert!(
-            plan(&spec, &fixture.store)
-                .unwrap_err()
-                .to_string()
-                .contains("unavailable for Mistral Vibe yet")
         );
 
         let spec = fixture.build(Agent::Crush, &[]);

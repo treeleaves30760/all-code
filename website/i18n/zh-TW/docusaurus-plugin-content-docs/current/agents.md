@@ -983,7 +983,7 @@ helper 憑證，不是原始服務商金鑰。不加旗標的一般直接啟動�
 | Gemini CLI | 目前尚未支援。 |
 | Crush | 目前尚未支援直連觀測。`alc --codex crush` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
 | OpenHands CLI | alc 為這次啟動設定的基底網址。尚未支援原生 `alc usage` 歷史紀錄。`alc --codex openhands` 的 Codex 請求會由橋接自動觀測。 |
-| Mistral Vibe | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex vibe` 的 Codex 請求會由橋接自動觀測。 |
+| Mistral Vibe | alc 為這次啟動設定的基底網址。尚未支援原生 `alc usage` 歷史紀錄。`alc --codex vibe` 的 Codex 請求會由橋接自動觀測。 |
 | Cline CLI | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex cline` 的 Codex 請求會由橋接自動觀測。 |
 | Hermes Agent | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。 |
 | Grok Build | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。 |

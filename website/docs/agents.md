@@ -1094,7 +1094,7 @@ automatically. Native Codex CLI login traffic is not bridge traffic.
 | Gemini CLI | Unavailable for Gemini CLI yet. |
 | Crush | Unavailable for direct launches yet. Codex turns under `alc --codex crush` are observed by alc's bridge automatically. |
 | OpenHands CLI | The base URL alc sets for the launch. Native `alc usage` history is unavailable. The bridge automatically observes Codex turns under `alc --codex openhands`. |
-| Mistral Vibe | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex vibe`. |
+| Mistral Vibe | The base URL alc sets for the launch. Native `alc usage` history is unavailable. The bridge automatically observes Codex turns under `alc --codex vibe`. |
 | Cline CLI | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex cline`. |
 | Hermes Agent | Direct `--metrics` and native `alc usage` history are unavailable. |
 | Grok Build | Direct `--metrics` and native `alc usage` history are unavailable. |
