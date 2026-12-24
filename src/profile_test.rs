@@ -47,6 +47,8 @@ pub fn run(store: &Store, name: &str, out: &mut impl Write) -> Result<bool> {
     if model.is_empty() {
         bail!("'{name}' has no model; set one with `alc config upsert {name} --model <id>`");
     }
+    // A file edited by hand was not checked when it was saved.
+    provider.validate_addresses(name)?;
     let network = Network::current()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
