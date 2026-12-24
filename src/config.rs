@@ -888,8 +888,33 @@ impl Provider {
         Ok(())
     }
 
+    /// The main address. A gateway that offers only the Anthropic API has one
+    /// address, whichever of the two fields it was written in.
     pub fn effective_base_url(&self) -> Option<&str> {
-        self.base_url.as_deref().filter(|value| !value.is_empty())
+        let anthropic_only =
+            self.kind == ProviderKind::Custom && self.protocol == Protocol::AnthropicMessages;
+        [
+            self.base_url.as_deref(),
+            self.anthropic_base_url
+                .as_deref()
+                .filter(|_| anthropic_only),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty())
+    }
+
+    /// Why a custom profile cannot be used yet, when it has no main address.
+    pub fn missing_base_url(&self) -> Option<&'static str> {
+        if self.kind != ProviderKind::Custom || self.effective_base_url().is_some() {
+            return None;
+        }
+        let anthropic = self.anthropic_base_url.as_deref();
+        Some(if anthropic.is_some_and(|url| !url.is_empty()) {
+            "needs a base_url; if the server offers only the Anthropic API, set protocol to anthropic-messages"
+        } else {
+            "needs a base_url"
+        })
     }
 
     /// The root of the Anthropic API: every client appends `/v1/messages` to it.
@@ -1131,8 +1156,8 @@ impl Config {
             if provider.kind != ProviderKind::Codex && provider.model.trim().is_empty() {
                 bail!("provider '{name}' needs a model");
             }
-            if provider.kind == ProviderKind::Custom && provider.effective_base_url().is_none() {
-                bail!("custom provider '{name}' needs a base_url");
+            if let Some(problem) = provider.missing_base_url() {
+                bail!("custom provider '{name}' {problem}");
             }
             if provider.context != ContextChoice::Standard
                 && !matches!(
@@ -2037,6 +2062,45 @@ mod tests {
         );
         // SAFETY: same process-unique test variable as above.
         unsafe { env::remove_var(&env_name) };
+    }
+
+    /// The CLI calls `--anthropic-base-url` the address Claude Code uses, so
+    /// that is where the address of an Anthropic-only gateway goes.
+    #[test]
+    fn an_anthropic_only_gateway_needs_one_address_in_either_field() {
+        let problem = |protocol, base: &str, anthropic: &str| {
+            let mut provider = Provider::for_kind(ProviderKind::Custom);
+            provider.model = "m".into();
+            provider.protocol = protocol;
+            provider.base_url = Some(base.into());
+            provider.anthropic_base_url = Some(anthropic.into());
+            let mut config = Config::default();
+            config.providers.insert("gw".into(), provider.clone());
+            let refused = config.validate().err().map(|error| error.to_string());
+            (provider, refused)
+        };
+        let url = "https://gw.example/anthropic";
+        for (base, anthropic) in [("", url), (url, ""), (url, url)] {
+            let (provider, refused) = problem(Protocol::AnthropicMessages, base, anthropic);
+            assert_eq!(refused, None);
+            assert_eq!(provider.effective_base_url(), Some(url));
+            assert_eq!(provider.effective_anthropic_base_url(), Some(url));
+        }
+        let (_, refused) = problem(Protocol::OpenaiChat, "", url);
+        assert!(
+            refused
+                .unwrap()
+                .contains("set protocol to anthropic-messages")
+        );
+        for protocol in [Protocol::OpenaiChat, Protocol::AnthropicMessages] {
+            let (_, refused) = problem(protocol, "", "");
+            assert_eq!(refused.unwrap(), "custom provider 'gw' needs a base_url");
+        }
+        // The address of another kind is its vendor's, never the other field's.
+        let mut openai = Provider::for_kind(ProviderKind::Openai);
+        openai.base_url = None;
+        openai.anthropic_base_url = Some(url.into());
+        assert_eq!(openai.effective_base_url(), None);
     }
 
     #[test]

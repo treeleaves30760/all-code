@@ -91,6 +91,9 @@ alc -p work claude
   `<去掉 /v1 的位址>/v1/messages`。
 - **Chat Completions 與 Responses。** alc 直接使用你填的位址，所以閘道的路徑若有
   `/v1`，就要一起填。請求會送到 `<位址>/chat/completions` 或 `<位址>/responses`。
+- **兩個位址。** 閘道若另有 Anthropic API 專用的位址，請用 `--anthropic-base-url`
+  指定。使用該 API 的 agent 會連到這個位址，不會連到供應商自己的位址。使用
+  `--protocol anthropic-messages` 時，兩個位址填一個就夠。
 - 結尾多一個斜線沒有影響。
 - **只提供 Responses 的閘道。** 自訂設定檔選 `openai-responses` 時，Pi、Copilot CLI、
   Goose、Qwen Code、Kimi Code CLI 和 Aider 仍然使用 Chat Completions，OpenHands 則依

@@ -835,10 +835,8 @@ impl EditForm {
         if self.provider.kind != ProviderKind::Codex && self.provider.model.trim().is_empty() {
             bail!("Model is required for non-Codex profiles.");
         }
-        if self.provider.kind == ProviderKind::Custom
-            && self.provider.effective_base_url().is_none()
-        {
-            bail!("Custom providers need a base URL.");
+        if let Some(problem) = self.provider.missing_base_url() {
+            bail!("A custom provider {problem}.");
         }
         if config.providers.contains_key(&self.name)
             && self.original_name.as_deref() != Some(self.name.as_str())

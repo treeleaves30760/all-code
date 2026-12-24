@@ -94,6 +94,10 @@ and says whether the address, the key and the model name work.
 - **Chat Completions and Responses.** alc uses the address as you give it, so
   include `/v1` if the gateway's paths have it. Requests go to
   `<address>/chat/completions` or `<address>/responses`.
+- **Two addresses.** When the gateway has a separate address for the Anthropic
+  API, give it with `--anthropic-base-url`. Agents that use that API get this
+  address, and never the provider's own. On `--protocol anthropic-messages`
+  one of the two is enough.
 - A trailing slash does not matter.
 - **Responses only.** On a custom `openai-responses` profile, Pi, Copilot CLI,
   Goose, Qwen Code, Kimi Code CLI and Aider still use Chat Completions, and

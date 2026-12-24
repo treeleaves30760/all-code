@@ -543,12 +543,8 @@ fn opencode_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> 
     let builtin = matches!(
         provider.kind,
         ProviderKind::Anthropic | ProviderKind::Openai | ProviderKind::Openrouter
-    ) && provider
-        .effective_base_url()
-        .zip(provider.kind.default_base_url())
-        .is_some_and(|(actual, default)| {
-            actual.trim_end_matches('/') == default.trim_end_matches('/')
-        });
+    ) && opencode::inline_base_url(provider).is_some()
+        && !opencode::custom_kind_url(provider);
     let upstream = if let Some(original) = original {
         let expected = opencode::inline_base_url(provider)
             .with_context(|| format!("--metrics: the {product} provider has no endpoint"))?;
