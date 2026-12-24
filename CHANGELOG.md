@@ -9,7 +9,8 @@ release commits.
 
 - `alc --metrics` now works with Kilo CLI, OpenHands CLI and Mistral Vibe on
   a direct profile, so their requests appear in `alc usage` and `alc tps`.
-  Each launch needs the option, as for the other agents.
+  Each launch needs the option, as for the other agents. Kilo and Vibe are
+  refused when `--model` after the agent name can select another provider.
 
 ## [3.17.0] - 2026-12-24
 

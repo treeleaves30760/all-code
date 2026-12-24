@@ -15,6 +15,8 @@ use crate::launch::{
 
 pub(crate) const KEY: &str = "ALC_VIBE_API_KEY";
 pub(crate) const PROVIDERS: &str = "VIBE_PROVIDERS";
+/// The name of the provider and the alias of the model alc adds.
+pub(crate) const NAME: &str = "alc";
 
 pub(crate) fn build(
     spec: &mut LaunchSpec,
@@ -102,7 +104,7 @@ fn set_connection(
         ApiWire::Messages => "anthropic",
     };
     let providers = json!([{
-        "name": "alc",
+        "name": NAME,
         "api_base": base,
         "api_key_env_var": KEY,
         "api_style": style,
@@ -110,8 +112,8 @@ fn set_connection(
     }]);
     let models = json!([{
         "name": model,
-        "provider": "alc",
-        "alias": "alc",
+        "provider": NAME,
+        "alias": NAME,
         "display_name": format!("{model} (alc)"),
     }]);
     // A separate title model can receive the conversation text even when
@@ -125,7 +127,7 @@ fn set_connection(
         .insert(PROVIDERS.into(), providers.to_string().into());
     spec.env
         .insert("VIBE_MODELS".into(), models.to_string().into());
-    spec.env.insert("VIBE_ACTIVE_MODEL".into(), "alc".into());
+    spec.env.insert("VIBE_ACTIVE_MODEL".into(), NAME.into());
     spec.env
         .insert("VIBE_UTILITY_MODELS".into(), utilities.to_string().into());
     spec.set_secret_env(KEY, key);
