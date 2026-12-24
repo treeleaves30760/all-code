@@ -978,12 +978,12 @@ helper 憑證，不是原始服務商金鑰。不加旗標的一般直接啟動�
 | Kimi Code CLI | alc 產生的暫存 provider 設定裡的端點，不是使用者的 config／model／provider 覆寫。 |
 | Pi | 不支援直接啟動觀測：端點存在持續共用的 `models.json`，alc 不會讓它指向短命的觀測器。 |
 | Antigravity CLI | 不支援：agy 跑在它自己的登入上。`alc --codex agy` 下 agy 在 Codex 模型上的請求，會由 alc 的橋接自動觀測；透過 `alc mcp agy` 的執行不會記錄。 |
-| Kilo CLI | 目前尚未支援直連觀測。`alc --codex kilo` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
+| Kilo CLI | 選取的 alc 管理 provider 的行內端點／設定，與 OpenCode 相同。`alc --codex kilo` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
 | Aider | 目前尚未支援直連觀測。`alc --codex aider` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
 | Gemini CLI | 目前尚未支援。 |
 | Crush | 目前尚未支援直連觀測。`alc --codex crush` 下在 Codex 模型上的請求，會由 alc 的橋接自動觀測。 |
-| OpenHands CLI | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex openhands` 的 Codex 請求會由橋接自動觀測。 |
-| Mistral Vibe | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex vibe` 的 Codex 請求會由橋接自動觀測。 |
+| OpenHands CLI | alc 為這次啟動設定的基底網址。尚未支援原生 `alc usage` 歷史紀錄。`alc --codex openhands` 的 Codex 請求會由橋接自動觀測。 |
+| Mistral Vibe | alc 為這次啟動設定的基底網址。尚未支援原生 `alc usage` 歷史紀錄。`alc --codex vibe` 的 Codex 請求會由橋接自動觀測。 |
 | Cline CLI | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。`alc --codex cline` 的 Codex 請求會由橋接自動觀測。 |
 | Hermes Agent | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。 |
 | Grok Build | 尚未支援直連時的 `--metrics` 與原生 `alc usage` 歷史紀錄。 |

@@ -44,10 +44,27 @@ pub(crate) fn build(
         return Ok(());
     }
 
-    let wire = provider
-        .api_wire()
+    let (prefix, base) = direct_endpoint(provider)?
         .with_context(|| format!("OpenHands CLI needs a base URL for provider '{profile_name}'"))?;
-    let (prefix, base) = match wire {
+    let key = if provider.auth == AuthStyle::None {
+        "alc".to_owned()
+    } else {
+        key_or_error(
+            profile_name,
+            provider,
+            store.credentials.key_for(profile_name, provider),
+        )?
+    };
+    set_connection(spec, format!("{prefix}/{model}"), base, key)
+}
+
+/// The LiteLLM model prefix and base URL of a direct launch, or `None` for a
+/// provider without an address.
+pub(crate) fn direct_endpoint(provider: &Provider) -> Result<Option<(&'static str, String)>> {
+    let Some(wire) = provider.api_wire() else {
+        return Ok(None);
+    };
+    Ok(Some(match wire {
         // OpenHands chooses Chat or Responses from the model name.
         ApiWire::Chat | ApiWire::Responses => (
             "openai",
@@ -64,17 +81,7 @@ pub(crate) fn build(
                 base.strip_suffix("/v1").unwrap_or(base).to_owned(),
             )
         }
-    };
-    let key = if provider.auth == AuthStyle::None {
-        "alc".to_owned()
-    } else {
-        key_or_error(
-            profile_name,
-            provider,
-            store.credentials.key_for(profile_name, provider),
-        )?
-    };
-    set_connection(spec, format!("{prefix}/{model}"), base, key)
+    }))
 }
 
 pub(crate) fn apply_bridge(

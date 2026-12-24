@@ -5868,10 +5868,11 @@ fn openhands_dry_run_replaces_all_three_fields_and_redacts_the_key() {
     openhands_cli(&temp)
         .args(["--openai", "--metrics", "--dry-run", "openhands"])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "unavailable for OpenHands CLI yet",
-        ));
+        .success()
+        .stdout(predicate::str::contains(
+            "metrics: would observe native API requests",
+        ))
+        .stdout(predicate::str::contains("sk-openhands-cli-secret").not());
     assert!(!temp.path().join("openhands").exists());
     assert!(!temp.path().join("saved").exists());
 }
@@ -6091,8 +6092,11 @@ fn vibe_dry_run_sets_the_generic_provider_models_and_utilities_without_the_key()
     vibe_cli(&temp)
         .args(["--openai", "--metrics", "--dry-run", "vibe"])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("unavailable for Mistral Vibe yet"));
+        .success()
+        .stdout(predicate::str::contains(
+            "metrics: would observe native API requests",
+        ))
+        .stdout(predicate::str::contains("sk-vibe-cli-secret").not());
     assert!(!temp.path().join("vibe").exists());
 }
 

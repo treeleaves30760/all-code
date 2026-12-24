@@ -1089,12 +1089,12 @@ automatically. Native Codex CLI login traffic is not bridge traffic.
 | Kimi Code CLI | The endpoint in alc's generated temporary provider config, not a user config/model/provider override. |
 | Pi | Unavailable for direct launches: its endpoint is in a persistent shared `models.json`, which alc will not point at an ephemeral observer. |
 | Antigravity CLI | Unavailable: agy runs on its own login. agy's Codex turns under `alc --codex agy` are observed by alc's bridge automatically; runs through `alc mcp agy` are not recorded. |
-| Kilo CLI | Unavailable for direct launches yet. Codex turns under `alc --codex kilo` are observed by alc's bridge automatically. |
+| Kilo CLI | The selected alc-managed provider's inline endpoint/configuration, as for OpenCode. Codex turns under `alc --codex kilo` are observed by alc's bridge automatically. |
 | Aider | Unavailable for direct launches yet. Codex turns under `alc --codex aider` are observed by alc's bridge automatically. |
 | Gemini CLI | Unavailable for Gemini CLI yet. |
 | Crush | Unavailable for direct launches yet. Codex turns under `alc --codex crush` are observed by alc's bridge automatically. |
-| OpenHands CLI | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex openhands`. |
-| Mistral Vibe | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex vibe`. |
+| OpenHands CLI | The base URL alc sets for the launch. Native `alc usage` history is unavailable. The bridge automatically observes Codex turns under `alc --codex openhands`. |
+| Mistral Vibe | The base URL alc sets for the launch. Native `alc usage` history is unavailable. The bridge automatically observes Codex turns under `alc --codex vibe`. |
 | Cline CLI | Direct `--metrics` and native `alc usage` history are unavailable. The bridge automatically observes Codex turns under `alc --codex cline`. |
 | Hermes Agent | Direct `--metrics` and native `alc usage` history are unavailable. |
 | Grok Build | Direct `--metrics` and native `alc usage` history are unavailable. |

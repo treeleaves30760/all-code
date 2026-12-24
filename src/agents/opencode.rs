@@ -361,7 +361,7 @@ pub(crate) fn inline_base_url(provider: &Provider) -> Option<String> {
     })
 }
 
-const INLINE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
+pub(crate) const INLINE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 
 /// The inline config document a spec already carries under `config_env`, or a fresh one.
 pub(crate) fn inline_document(env: &BTreeMap<OsString, OsString>, config_env: &str) -> Value {

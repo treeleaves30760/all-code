@@ -5,6 +5,12 @@ release commits.
 
 ## [Unreleased]
 
+### Added
+
+- `alc --metrics` now works with Kilo CLI, OpenHands CLI and Mistral Vibe on
+  a direct profile, so their requests appear in `alc usage` and `alc tps`.
+  Each launch needs the option, as for the other agents.
+
 ## [3.17.0] - 2026-12-24
 
 Junie CLI joins the agents alc can launch, which makes nineteen. It runs

@@ -303,12 +303,13 @@ launch behavior is unchanged; the translation bridge is already observed and nee
 | --- | --- |
 | Claude Code with an alc-managed API-key helper | Anthropic-compatible HTTP endpoint. The durable host/helper uses a route/instance-bound sealed local credential while preserving upstream API-key authentication; [background sessions](./background-sessions.md#api-key-metrics-in-background-sessions) can restart it. |
 | Codex CLI with an alc-generated API endpoint | HTTP Responses requests only, and only when you explicitly select HTTP-only with `--config model_providers.alc_<profile-normalized>.supports_websockets=false`. Missing/true is refused. WebSocket traffic is not observed; alc does not force-disable it. Native Codex login and native Ollama integration are not observed. |
-| OpenCode / Copilot CLI | Supported alc-managed Anthropic- or OpenAI-compatible endpoint configuration. |
+| OpenCode / Kilo CLI / Copilot CLI | Supported alc-managed Anthropic- or OpenAI-compatible endpoint configuration. |
 | Qwen Code / Goose | Supported alc-managed Anthropic or OpenAI branches. Qwen's Google/Gemini branch and Goose's native OpenRouter/Ollama integrations are not observed. Goose's OpenAI split endpoint with a query or fragment is refused for metrics; ordinary launches are unchanged. |
 | Kimi Code CLI | The provider endpoint in alc's generated temporary config, not a user-supplied config. |
+| OpenHands CLI / Mistral Vibe | The base URL alc sets for the launch. |
 | Pi | Direct observation is unavailable: alc will not put an ephemeral listener into its persistent shared `models.json`. |
 | Antigravity CLI | Direct observation is unavailable: agy runs on its own login. agy's Codex turns under `alc --codex agy` are observed by alc's bridge automatically; runs through `alc mcp agy` are not recorded. |
-| Kilo CLI / Aider / Crush / OpenHands CLI / Mistral Vibe / Cline CLI | Direct observation and native history are unavailable. alc automatically observes turns through its Codex bridge. |
+| Aider / Crush / Cline CLI | Direct observation and native history are unavailable. alc automatically observes turns through its Codex bridge. |
 | Gemini CLI / Hermes Agent / Grok Build / Junie CLI | Direct observation and native history are unavailable. |
 
 Codex's generated provider ID is `alc_` plus the alc profile name with hyphens
@@ -323,7 +324,9 @@ provider overrides outside the supported seam are left untouched. An explicit
 rather than silently switching provider, auth, or transport. `--dry-run` checks
 and describes the plan but starts no listener and writes nothing. This matrix
 describes supported configuration seams, not universal coverage of every SDK,
-transport, or provider-specific response extension. Durable Claude metrics also
+transport, or provider-specific response extension. Requests an agent sends to
+an address of its own, such as a model picked by a project agent or a saved
+fallback model, are not observed. Durable Claude metrics also
 refuses a profile whose selected `api_key_env` is `ANTHROPIC_API_KEY` or
 `ANTHROPIC_AUTH_TOKEN` and exported nonempty, because the client would bypass the
 sealed helper: save the key with `alc config key <profile>`, unset that exported
