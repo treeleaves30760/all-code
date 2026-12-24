@@ -1694,6 +1694,7 @@ mod tests {
         }
 
         /// What an 80x24 terminal shows: its rows, and where the cursor is.
+        #[cfg(not(windows))]
         fn shown(vt: &avt::Vt) -> (Vec<String>, (usize, usize)) {
             let cursor = vt.cursor();
             (vt.text(), (cursor.col, cursor.row))
