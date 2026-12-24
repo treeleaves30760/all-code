@@ -79,7 +79,9 @@ pub(crate) fn missing_key(profile_name: &str, provider: &Provider) -> Result<()>
         .as_deref()
         .map(|name| format!("set {name} or "))
         .unwrap_or_default();
-    bail!("provider '{profile_name}' has no API key; {hint}run `alc config` to save one")
+    bail!(
+        "provider '{profile_name}' has no API key; {hint}save one with `alc config key {profile_name}`"
+    )
 }
 
 pub(crate) fn toml_string(value: &str) -> String {

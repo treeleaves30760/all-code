@@ -5,6 +5,11 @@ release commits.
 
 ## [Unreleased]
 
+### Changed
+
+- Messages for a missing agent, provider, key or Codex CLI name the install page
+  or the command to run next.
+
 ## [3.20.0] - 2026-12-25
 
 `alc config test` helps you pick a model when the provider refuses the one in

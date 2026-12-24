@@ -2,10 +2,10 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::config::{Agent, Store};
 
@@ -92,9 +92,10 @@ pub(super) fn resolve_program(program: &OsStr, agent: Agent) -> Result<PathBuf> 
             );
         }
     } else {
-        which::which(program).with_context(|| {
-            format!(
-                "'{agent}' is not installed or not on PATH; install it first, then retry `alc {agent}`"
+        which::which(program).map_err(|_| {
+            anyhow!(
+                "'{agent}' is not installed or not on PATH; install it from {}, then retry `alc {agent}`",
+                agent.install_page()
             )
         })?
     };
@@ -102,6 +103,23 @@ pub(super) fn resolve_program(program: &OsStr, agent: Agent) -> Result<PathBuf> 
         crate::agents::kimi::reject_archived_cli(&resolved)?;
     }
     Ok(resolved)
+}
+
+/// Signing in to Codex takes Codex CLI, which someone who came for another
+/// agent may not have.
+pub(super) fn codex_login_missing(auth_file: &Path) -> anyhow::Error {
+    let codex = agent_binary_override(Agent::Codex).unwrap_or_else(|| "codex".into());
+    let install = match which::which(codex) {
+        Ok(_) => String::new(),
+        Err(_) => format!(
+            "install Codex CLI from {}, then ",
+            Agent::Codex.install_page()
+        ),
+    };
+    anyhow!(
+        "Codex credentials were not found at {}; {install}run `codex login` and retry",
+        auth_file.display()
+    )
 }
 
 pub(super) fn exit_code(status: ExitStatus) -> u8 {

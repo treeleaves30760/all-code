@@ -911,7 +911,8 @@ Junie 版本、作業系統、CPU 架構和執行個體 ID。你可以自行加�
 
 ## Antigravity CLI (agy)
 
-`agy` —— Google 的 Antigravity CLI · 跑在它自己的 Google 登入上；它也能透過
+`agy` —— Google 的 Antigravity CLI ·
+[安裝](https://antigravity.google/docs/install/?tab=cli) · 跑在它自己的 Google 登入上；它也能透過
 alc 的橋接跑在 Codex 登入或任何 API provider 上。
 
 使用初始設定內附的 `antigravity` profile 時，agy 會自行登入 Google。

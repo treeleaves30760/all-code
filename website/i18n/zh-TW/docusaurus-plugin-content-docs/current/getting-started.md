@@ -106,7 +106,7 @@ alc --codex claude
 
 ```text
 error: Codex credentials were not found at ~/.codex/auth.json; run `codex login` and retry
-error: 'claude' is not installed or not on PATH; install it first, then retry `alc claude`: cannot find binary path
+error: 'claude' is not installed or not on PATH; install it from https://code.claude.com/docs/en/setup, then retry `alc claude`
 ```
 
 Claude Code 會以 `gpt-6.3-astra` 搭配 `medium` 推理強度啟動 —— 或是你自己
