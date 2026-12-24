@@ -5,6 +5,11 @@ release commits.
 
 ## [Unreleased]
 
+## [3.20.1] - 2026-12-25
+
+Setting up a new machine is clearer: errors name the next step, and
+`alc doctor` passes once the providers you use work.
+
 ### Changed
 
 - Messages for a missing agent, provider, key or Codex CLI name the install page
@@ -670,7 +675,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.20.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.20.1...HEAD
+[3.20.1]: https://github.com/treeleaves30760/all-code/compare/v3.20.0...v3.20.1
 [3.20.0]: https://github.com/treeleaves30760/all-code/compare/v3.19.1...v3.20.0
 [3.19.1]: https://github.com/treeleaves30760/all-code/compare/v3.19.0...v3.19.1
 [3.19.0]: https://github.com/treeleaves30760/all-code/compare/v3.18.1...v3.19.0
