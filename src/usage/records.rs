@@ -344,7 +344,7 @@ impl UsageRecord {
                 };
                 let span = terminal.checked_sub(first)?;
                 let tokens = stream_tokens?.checked_sub(1)?;
-                (span > 0 && tokens > 0).then(|| tokens as f64 * 1_000_000.0 / span as f64)
+                (span > 0 && tokens > 0).then_some(tokens as f64 * 1_000_000.0 / span as f64)
             })
         } else {
             None
