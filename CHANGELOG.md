@@ -11,9 +11,16 @@ release commits.
   a direct profile, so their requests appear in `alc usage` and `alc tps`.
   Each launch needs the option, as for the other agents. Kilo and Vibe are
   refused when `--model` after the agent name can select another provider.
-- An observed launch that resumes an OpenCode, Kilo or Vibe session now says
-  that the session keeps the model it was made with. If that model belongs to
-  another provider, its requests are not in `alc usage`.
+  A launch that resumes a Vibe session says that the session keeps its own
+  model, whose requests may go to another provider and not be counted.
+
+### Fixed
+
+- A session resumed with `opencode run`, `kilo` or `goose` now runs on the
+  selected profile's model. OpenCode and Kilo asked the provider the session
+  was made with, or failed if that was another alc profile. Goose asked the
+  selected profile for the old session's model. No key went to a wrong
+  address. Your own `--model` still wins.
 
 ## [3.17.0] - 2026-12-24
 

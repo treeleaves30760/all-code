@@ -30,7 +30,8 @@ pub(crate) use codex::{
 pub(crate) use files::unix_mode;
 pub(crate) use helpers::{
     anthropic_shaped, has_effort_override, has_model_override, has_option, home_dir, key_or_error,
-    openai_style_base_url, prepend_args, split_chat_url, toml_string,
+    name_model_on_resume, openai_style_base_url, prepend_args, resumes, split_chat_url,
+    toml_string,
 };
 pub(crate) use preview::settings_preview;
 use process::agent_binary_override;

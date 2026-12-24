@@ -134,6 +134,11 @@ alc 指定哪個模型，依 profile 而定：
 
 如果你自己傳了 `--model`，alc 兩個模型都不設定。
 
+**接續對話。** `opencode run` 搭配 `--continue` 或 `--session` 時，會沿用建立對話
+當時的模型，即使那個模型屬於別的供應商。alc 會替這種執行補上 `--model`，指定
+這次啟動的模型；你自己傳了 `--model` 就不補。OpenCode 自己的畫面會自動切換到這次
+啟動的模型。
+
 alc 不會設定其他 agent 的模型。實測 OpenCode 2.4.5 時，你自己的設定若有
 `agent.build.model`，主要請求會送到它指定的供應商，用的是那個供應商的
 金鑰，畫面也會顯示那個模型。專案的設定和 agent 檔案沒有針對這點實測。
@@ -208,7 +213,8 @@ alc 會設定 `GOOSE_PROVIDER`、`GOOSE_MODEL`、選用的 `GOOSE_FAST_MODEL`，
 session 金鑰，並移除繼承的 `OPENAI_CUSTOM_HEADERS`。
 
 你自己沒有帶參數時，alc 會補上 goose 互動式的 `session` 子指令；帶了參數就
-原樣轉發。
+照樣轉發，只有一個例外：goose 接續對話時會沿用舊的模型名稱，所以 `run` 或
+`session` 搭配 `--resume` 時，alc 會補上 `--model`，指定這次啟動的模型。
 
 ```sh
 alc goose
@@ -285,6 +291,8 @@ alc 會透過 `KILO_CONFIG_CONTENT` 把這一次執行要用的 provider、模�
 忽略 alc 的 profile，改用 Kilo 自己代管的預設模型回答。依 Kilo 的文件，組織的雲端設定
 與受管理的設定會在 `KILO_CONFIG_CONTENT` **之後**才套用，所以它們會蓋過 alc 的
 profile。自己傳 `-m`／`--model` 可以指定這一次執行的模型，和 OpenCode 一樣。
+接續對話時，不論是 `kilo run` 還是 Kilo 自己的畫面，alc 都會補上 `--model`，指定
+這次啟動的模型。
 alc 也會替 Kilo 設定 `small_model`，做法和 OpenCode 相同。Kilo 產生標題的
 請求沒有實測。
 `alc usage` 目前還讀不到 Kilo 的原生歷史紀錄。
@@ -521,6 +529,8 @@ alc --codex vibe
 
 **實際使用的模型。** 你原本的 Vibe 設定仍然生效，也能選用自己的模型。
 指定 `--model <你的別名>` 時，Vibe 會使用該模型自己的供應商和金鑰。
+用 `--resume` 或 `--continue` 接續對話時，會沿用建立對話當時的模型，所以不是透過
+alc 建立的對話會走它原本的供應商。Vibe 這時不接受 `--model`，alc 無法改變這一點。
 產生標題、智慧核准和提示詞建議都會使用目前的模型。實測未覆寫這三項設定時，
 主要請求送到設定檔指定的端點，產生標題的請求卻把對話內容送到使用者原先指定的另一家供應商。
 

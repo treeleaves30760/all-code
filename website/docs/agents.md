@@ -143,6 +143,11 @@ Which model alc names depends on the profile:
 
 alc sets neither model when you pass `--model` yourself.
 
+**Resumed sessions.** `opencode run` with `--continue` or `--session` keeps the
+model the session was made with, even when that belongs to another provider.
+alc adds `--model` with the launch's model to such a run, unless you pass your
+own. OpenCode's own screen switches to the launch's model by itself.
+
 alc does not set the model of the other agents. With `agent.build.model`
 in your own settings, OpenCode 2.4.5 sent the main request to the provider
 named there, with that provider's key, and showed that model. A project's
@@ -222,7 +227,9 @@ default), or the `OPENAI_*` set. On the Codex bridge, alc puts the session
 secret in `OPENAI_API_KEY` and removes inherited `OPENAI_CUSTOM_HEADERS`.
 
 With no arguments of your own, alc appends goose's interactive `session`
-subcommand; pass your own and they are forwarded exactly as given.
+subcommand; pass your own and they are forwarded as given, with one addition.
+A resumed goose session keeps its old model name, so for `run` or `session`
+with `--resume`, alc adds `--model` with the launch's model.
 
 ```sh
 alc goose
@@ -308,6 +315,8 @@ Kilo's documentation, an organization's cloud configuration and managed
 configuration are applied **after** `KILO_CONFIG_CONTENT`, so those win over
 the alc profile. Passing
 `-m`/`--model` yourself picks the model for the run, as with OpenCode.
+When you resume a session, alc adds `--model` with the launch's model, for
+`kilo run` and for Kilo's own screen.
 alc sets `small_model` for Kilo as it does for OpenCode. Kilo's title
 requests were not measured.
 `alc usage` has no native history for Kilo yet.
@@ -565,7 +574,10 @@ The two OpenAI styles use the OpenAI-compatible base, usually ending in
 `/v1`. alc strips a trailing `/v1` from the Anthropic base.
 
 **Which model runs.** Your Vibe settings and models remain available.
-`--model <your alias>` uses that model's own provider and key. The three
+`--model <your alias>` uses that model's own provider and key. A session
+resumed with `--resume` or `--continue` keeps the model it was made with, so
+one you made outside alc runs on its own provider. Vibe refuses `--model`
+there, so alc cannot change that. The three
 helpers follow the active model. In a test without the utility override,
 the main turn went to the profile but a title request sent the conversation
 text to a different provider selected in the user's settings.

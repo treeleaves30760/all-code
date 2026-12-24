@@ -326,9 +326,9 @@ and describes the plan but starts no listener and writes nothing. This matrix
 describes supported configuration seams, not universal coverage of every SDK,
 transport, or provider-specific response extension. Requests an agent sends to
 an address of its own, such as a model picked by a project agent or a saved
-fallback model, are not observed. OpenCode, Kilo and Mistral Vibe also keep the
-model a resumed session was made with, so such a session can run on another
-provider; alc says so at the start of a resumed launch. Durable Claude metrics also
+fallback model, are not observed. Mistral Vibe also keeps the model a resumed
+session was made with, which can belong to another provider; alc says so when
+such a launch starts. Durable Claude metrics also
 refuses a profile whose selected `api_key_env` is `ANTHROPIC_API_KEY` or
 `ANTHROPIC_AUTH_TOKEN` and exported nonempty, because the client would bypass the
 sealed helper: save the key with `alc config key <profile>`, unset that exported

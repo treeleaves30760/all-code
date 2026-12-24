@@ -294,9 +294,9 @@ provider 覆寫，都保持原樣。明確要求 `--metrics` 卻無法安全觀�
 原因並拒絕，不會偷偷切換 provider、驗證或傳輸方式。`--dry-run` 只檢查並描述
 計畫，不啟動 listener，也不寫入任何東西。這張表描述的是支援的設定位置，不代表
 涵蓋所有 SDK、傳輸方式或服務商自訂的回應擴充。agent 送到其他位址的請求不會被
-觀測，例如專案 agent 自選的模型，或已儲存的備援模型。OpenCode、Kilo 與 Mistral Vibe
-接續舊對話時，會沿用建立對話當時的模型，因此可能走其他服務商；接續對話的啟動
-開頭，alc 會提示這件事。持續 Claude 量測也會拒絕所選
+觀測，例如專案 agent 自選的模型，或已儲存的備援模型。Mistral Vibe 接續舊對話時，
+會沿用建立對話當時的模型，那個模型可能屬於其他服務商；這種啟動一開始，alc 會
+提示這件事。持續 Claude 量測也會拒絕所選
 `api_key_env` 為 `ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN`、且已匯出非空值的
 profile，因為用戶端會繞過密封 helper：請用 `alc config key <profile>` 存金鑰、
 取消匯出該變數，再重新啟動；一般沒加 metrics 的驗證行為不變。

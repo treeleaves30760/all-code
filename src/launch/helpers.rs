@@ -95,6 +95,40 @@ pub(crate) fn has_model_override(args: &[OsString]) -> bool {
     })
 }
 
+/// Names the launch's model where a session is resumed and the user named none.
+///
+/// Some agents run a resumed session on the model it was made with, which can
+/// belong to another provider than the profile this launch is for. `commands`
+/// are the subcommands that take both options; an empty one stands for the
+/// agent's own screen.
+pub(crate) fn name_model_on_resume(
+    args: &mut Vec<OsString>,
+    commands: &[&str],
+    resume: &[&str],
+    model: &str,
+) {
+    let options = args
+        .iter()
+        .take_while(|arg| arg.as_encoded_bytes().starts_with(b"-"))
+        .count();
+    let at = match args.get(options).and_then(|arg| arg.to_str()) {
+        Some(command) if commands.contains(&command) => options + 1,
+        _ if options > 0 && commands.contains(&"") => 0,
+        _ => return,
+    };
+    if resumes(args, resume) && !has_model_override(args) {
+        args.splice(at..at, ["--model".into(), model.into()]);
+    }
+}
+
+/// Whether one of the options stands before `--`, alone or as `name=value`.
+pub(crate) fn resumes(args: &[OsString], names: &[&str]) -> bool {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .filter_map(|arg| arg.to_str())
+        .any(|arg| names.contains(&arg.split_once('=').map_or(arg, |(name, _)| name)))
+}
+
 pub(crate) fn has_effort_override(args: &[OsString]) -> bool {
     args.iter().enumerate().any(|(index, arg)| {
         let value = arg.to_string_lossy();
@@ -132,6 +166,45 @@ pub(crate) fn prepend_args(spec: &mut LaunchSpec, args: &[&str]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resumed_session_gets_the_launch_model_only_where_both_options_are_taken() {
+        let named = |args: &[&str], commands: &[&str]| {
+            let mut args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            name_model_on_resume(&mut args, commands, &["--continue", "-s"], "alc/m");
+            args.into_iter()
+                .map(|arg| arg.into_string().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let run = ["run", "--model", "alc/m"];
+        assert_eq!(
+            named(&["run", "--continue", "hi"], &["run"]),
+            [&run[..], &["--continue", "hi"]].concat()
+        );
+        assert_eq!(
+            named(&["run", "-s=id", "--", "hi"], &["run"]),
+            [&run[..], &["-s=id", "--", "hi"]].concat()
+        );
+        assert_eq!(
+            named(&["--continue"], &["run", ""]),
+            ["--model", "alc/m", "--continue"]
+        );
+        assert_eq!(
+            named(&["--print-logs", "run", "-s", "id"], &["run", ""]),
+            ["--print-logs", "run", "--model", "alc/m", "-s", "id"]
+        );
+        for (args, commands) in [
+            (&["--continue"][..], &["run"][..]),
+            (&["export", "-s", "id"], &["run", ""]),
+            (&["run", "hi"], &["run", ""]),
+            (&["run", "--", "--continue"], &["run", ""]),
+            (&["run", "--continue", "--model", "other/m"], &["run", ""]),
+            (&["run", "-m=other/m", "--continue"], &["run", ""]),
+            (&[], &["run", ""]),
+        ] {
+            assert_eq!(named(args, commands), args, "{commands:?}");
+        }
+    }
 
     #[test]
     fn anthropic_shaped_is_true_for_anthropic_kind() {

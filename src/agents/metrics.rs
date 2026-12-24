@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 use crate::agents::{claude_settings, kilo, opencode, openhands, vibe};
 use crate::config::{Agent, AuthStyle, Provider, ProviderKind, Store};
 use crate::launch::{
-    LaunchSpec, anthropic_shaped, openai_style_base_url, split_chat_url, toml_string,
+    LaunchSpec, anthropic_shaped, openai_style_base_url, resumes, split_chat_url, toml_string,
 };
 use crate::usage::forward::{key_digest, sanitized_endpoint};
 
@@ -540,13 +540,6 @@ fn opencode_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> 
     }) {
         bail!("--metrics is unavailable: {product}'s model argument selects a different provider");
     }
-    // Measured with OpenCode 2.4.5 and Kilo 7.11.3: a resumed session ran on
-    // the provider it was made with, and on alc's once `--model` named it.
-    let resumed = (models.is_empty()
-        && has_option(&spec.args, &["--continue", "-c", "--session", "-s"]))
-    .then(|| {
-        format!("{product} keeps the model a resumed session was made with. Requests to another provider are not observed; add `--model {prefix}<model>` to run the session on this profile.")
-    });
     let pointer = opencode_pointer(&id);
     let original = json_endpoint(&inline, &pointer)?;
     check_json_objects(&inline, &pointer)?;
@@ -645,7 +638,7 @@ fn opencode_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> 
             original: original.map(str::to_owned),
         },
         durable: false,
-        coverage_reason: resumed,
+        coverage_reason: None,
     })
 }
 
@@ -875,7 +868,7 @@ fn vibe_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
         );
     }
     // Vibe refuses `--model` for a resumed session, so alc can only say this.
-    let resumed = has_option(&spec.args, &["--resume", "--continue", "-c"]).then(|| {
+    let resumed = resumes(&spec.args, &["--resume", "--continue", "-c"]).then(|| {
         "Mistral Vibe keeps the model a resumed session was made with. If that was not this profile's, its requests go to the other provider and are not observed.".to_owned()
     });
     let (_, expected) = vibe::direct_endpoint(provider)?
@@ -1134,14 +1127,6 @@ fn insert_json_endpoint(document: &mut Value, pointer: &str, endpoint: &str) -> 
 }
 
 /// Returns only real option values (not prompt text after `--`).
-/// Whether an option is present before `--`, alone or as `name=value`.
-fn has_option(args: &[OsString], names: &[&str]) -> bool {
-    args.iter()
-        .take_while(|arg| *arg != "--")
-        .filter_map(|arg| arg.to_str())
-        .any(|arg| names.contains(&arg.split_once('=').map_or(arg, |(name, _)| name)))
-}
-
 fn option_values<'a>(args: &'a [OsString], names: &[&str]) -> Result<Vec<&'a OsStr>> {
     let mut values = Vec::new();
     let mut index = 0;
@@ -1901,24 +1886,9 @@ mod tests {
                 .unwrap()
                 .coverage_reason
         };
-        let model = format!("{}/model", opencode_id(ProviderKind::Custom, PROFILE));
-        for (agent, product) in [(Agent::Opencode, "OpenCode"), (Agent::Kilo, "Kilo")] {
-            for args in [
-                &["run", "--continue", "work"][..],
-                &["-c"],
-                &["run", "--session=saved", "work"],
-                &["-s", "saved"],
-            ] {
-                let text = reason(agent, args).unwrap();
-                assert!(text.starts_with(product), "{text}");
-                assert!(text.contains(model.trim_end_matches("model")), "{text}");
-            }
-            assert_eq!(reason(agent, &["run", "work"]), None);
-            assert_eq!(
-                reason(agent, &["run", "-c", "--model", &model, "work"]),
-                None
-            );
-            assert_eq!(reason(agent, &["run", "--", "-c"]), None);
+        // Their adapter names alc's model for the resumed session instead.
+        for agent in [Agent::Opencode, Agent::Kilo] {
+            assert_eq!(reason(agent, &["run", "--continue", "work"]), None);
         }
         for args in [&["--resume", "saved"][..], &["--continue"], &["-c"]] {
             assert!(

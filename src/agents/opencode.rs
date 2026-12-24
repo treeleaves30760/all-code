@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::config::{Agent, AuthStyle, Protocol, Provider, ProviderKind, Store};
 use crate::launch::{
     BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, bridge_plan, has_model_override, home_dir,
-    openai_style_base_url,
+    name_model_on_resume, openai_style_base_url,
 };
 
 pub(crate) fn build(
@@ -119,7 +119,7 @@ pub(crate) fn build_with_env(
         .filter(|value| !value.is_empty());
     let mut inline = inline_document(&spec.env, config_env);
     if !has_model_override(passthrough) {
-        inline["model"] = Value::String(model_reference);
+        inline["model"] = Value::String(model_reference.clone());
         // Measured with OpenCode 2.4.5: a `small_model` in the user's own or
         // a project's settings took the title request, first prompt
         // included, to that provider. The inline value wins. A provider
@@ -182,7 +182,22 @@ pub(crate) fn build_with_env(
         OsString::from(serde_json::to_string(&inline)?),
     );
     spec.args.extend_from_slice(passthrough);
+    name_model_on_resume(&mut spec.args, commands(agent), RESUME, &model_reference);
     Ok(())
+}
+
+/// The options that resume a session, in OpenCode and Kilo alike. Measured
+/// with OpenCode 2.4.5 and Kilo 7.11.3: `run` with one of them asked the
+/// provider the session was made with.
+const RESUME: &[&str] = &["--continue", "-c", "--session", "-s"];
+
+/// Where `--model` is accepted next to those. OpenCode's own screen does not
+/// take it, and moves a resumed session to the inline model by itself.
+fn commands(agent: Agent) -> &'static [&'static str] {
+    match agent {
+        Agent::Kilo => &["run", ""],
+        _ => &["run"],
+    }
 }
 
 /// Wires the bundled bridge (listening on `base_url`) into an OpenCode
@@ -240,6 +255,13 @@ pub(crate) fn apply_bridge_with_env(
     spec.env.insert(
         OsString::from(config_env),
         OsString::from(serde_json::to_string(&inline)?),
+    );
+    let agent = spec.agent;
+    name_model_on_resume(
+        &mut spec.args,
+        commands(agent),
+        RESUME,
+        &format!("alc-codex/{}", plan.model),
     );
     Ok(())
 }
@@ -683,6 +705,35 @@ mod tests {
         assert!(!wants_private_server(&args(&["--version"])));
         assert!(!wants_private_server(&args(&["--standalone"])));
         assert!(!wants_private_server(&args(&["--server", "http://x"])));
+    }
+
+    #[test]
+    fn a_resumed_session_runs_on_the_codex_login() {
+        let plan = BridgePlan {
+            model: "gpt-6.1-sol".to_owned(),
+            effort: None,
+            context_window: None,
+            options: Vec::new(),
+            api: BridgeApi::Responses,
+            upstream: None,
+        };
+        let after = |agent, given: &[&str]| {
+            let mut spec = LaunchSpec::for_test();
+            spec.agent = agent;
+            spec.args = given.iter().map(OsString::from).collect();
+            apply_bridge(&mut spec, "http://127.0.0.1:1", "test-session", &plan).unwrap();
+            spec.args
+        };
+        let model = "alc-codex/gpt-6.1-sol";
+        for agent in [Agent::Opencode, Agent::Kilo] {
+            assert_eq!(
+                after(agent, &["run", "-c", "hi"]),
+                ["run", "--model", model, "-c", "hi"]
+            );
+            assert_eq!(after(agent, &["run", "hi"]), ["run", "hi"]);
+        }
+        assert_eq!(after(Agent::Opencode, &["-c"]), ["-c"]);
+        assert_eq!(after(Agent::Kilo, &["-c"]), ["--model", model, "-c"]);
     }
 
     #[test]
