@@ -5,6 +5,12 @@ release commits.
 
 ## [Unreleased]
 
+## [3.18.1] - 2026-12-25
+
+Two fixes for profiles that point to your own gateway: `alc --metrics claude`
+answered 401, and six agents asked for a wrong address when the Anthropic
+address ended in `/v1`. The docs have a new section, "Your own gateway".
+
 ### Fixed
 
 - `alc --metrics claude` works again on a profile with its own address. Claude
@@ -615,7 +621,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.18.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.18.1...HEAD
+[3.18.1]: https://github.com/treeleaves30760/all-code/compare/v3.18.0...v3.18.1
 [3.18.0]: https://github.com/treeleaves30760/all-code/compare/v3.17.0...v3.18.0
 [3.17.0]: https://github.com/treeleaves30760/all-code/compare/v3.16.3...v3.17.0
 [3.16.3]: https://github.com/treeleaves30760/all-code/compare/v3.16.2...v3.16.3
