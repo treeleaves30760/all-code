@@ -1,6 +1,6 @@
 # Roadmap
 
-The latest release is **3.18.1**. See the [changelog](CHANGELOG.md) for
+The latest release is **3.19.0**. See the [changelog](CHANGELOG.md) for
 user-facing changes since 3.0.0 and [Next](#next) for planned work.
 
 ## Now: the macOS and Linux front follows updates (work package 22)

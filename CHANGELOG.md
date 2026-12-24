@@ -5,6 +5,11 @@ release commits.
 
 ## [Unreleased]
 
+## [3.19.0] - 2026-12-25
+
+A new command, `alc config test <profile>`, tells you whether a profile's
+address, key and model name work before you start an agent on it.
+
 ### Added
 
 - `alc config test <profile>` sends one short request to each API a profile
@@ -627,7 +632,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.18.1...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.19.0...HEAD
+[3.19.0]: https://github.com/treeleaves30760/all-code/compare/v3.18.1...v3.19.0
 [3.18.1]: https://github.com/treeleaves30760/all-code/compare/v3.18.0...v3.18.1
 [3.18.0]: https://github.com/treeleaves30760/all-code/compare/v3.17.0...v3.18.0
 [3.17.0]: https://github.com/treeleaves30760/all-code/compare/v3.16.3...v3.17.0
