@@ -1170,7 +1170,7 @@ pub(crate) fn publish_generation(
                 .prefix(REPLACED_PREFIX)
                 .tempdir_in(&generations)
                 .context("could not prepare to replace the damaged generation")?;
-            fs::rename(&directory, aside.path().join(&record.digest)).with_context(|| {
+            rename_generation(&directory, &aside.path().join(&record.digest)).with_context(|| {
                 format!(
                     "could not move the damaged generation {} aside; nothing was changed. Close \
                      whatever has a file in it open and try again",
@@ -1182,10 +1182,10 @@ pub(crate) fn publish_generation(
         }
         None => None,
     };
-    if let Err(error) = fs::rename(stage.path(), &directory) {
+    if let Err(error) = rename_generation(stage.path(), &directory) {
         if let Some(aside) = &aside {
             // Put the damaged one back rather than leave none.
-            let _ = fs::rename(aside.path().join(&record.digest), &directory);
+            let _ = rename_generation(&aside.path().join(&record.digest), &directory);
         }
         return Err(error).context("could not publish immutable generation");
     }
@@ -1299,6 +1299,22 @@ pub(crate) fn generation_damage(root: &Path, digest: &str) -> Result<Option<Stri
     }
 }
 
+/// Renames a generation's directory. Windows refuses while anything has a
+/// file in it open, and a virus scan opens a new or changed executable for a
+/// moment, so there this waits up to a second for it to let go.
+fn rename_generation(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    for wait in [10, 30, 60, 100, 200, 300, 300] {
+        match fs::rename(from, to) {
+            Err(error) if crate::config::refused_while_open(&error) => {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+            }
+            done => return done,
+        }
+    }
+    fs::rename(from, to)
+}
+
 /// Moves the generation `digest` under the swept prefix, if it is there and
 /// fails its full check now *by itself* - its executable against its digest
 /// and its own manifest, not against any record `active.json` holds for it;
@@ -1325,7 +1341,7 @@ pub(crate) fn set_aside_damaged(root: &Path, digest: &str) -> Result<bool> {
     let aside = tempfile::Builder::new()
         .prefix(REPLACED_PREFIX)
         .tempdir_in(&generations)?;
-    fs::rename(&directory, aside.path().join(digest))
+    rename_generation(&directory, &aside.path().join(digest))
         .with_context(|| format!("could not move {} aside", shown(&directory)))?;
     sync_directory(&generations)?;
     // Removed now unless a process runs its executable; the sweep then
@@ -1984,6 +2000,30 @@ mod tests {
         let repaired = publish_generation(&root, &source, &record).unwrap();
         assert!(repaired.replaced.is_some());
         assert_eq!(fs::read(&repaired.exe).unwrap(), b"a test executable");
+    }
+
+    /// A scan that has a file open for a moment does not stop a damaged
+    /// generation from being set aside.
+    #[cfg(windows)]
+    #[test]
+    fn a_briefly_held_generation_is_set_aside_once_it_is_let_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_temp, source, root, record) = generation_setup(b"a test executable");
+        let _lock = FileLock::acquire(&root.join("publish.lock")).unwrap();
+        let published = publish_generation(&root, &source, &record).unwrap();
+        fs::write(&published.exe, b"corrupt").unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&published.exe)
+            .unwrap();
+        let scan = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        assert!(set_aside_damaged(&root, &record.digest).unwrap());
+        scan.join().unwrap();
+        assert!(!root.join("generations").join(&record.digest).exists());
     }
 
     /// A link at `link` to the directory `target`: a junction on Windows,

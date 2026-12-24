@@ -5,6 +5,12 @@ release commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, `alc update` waits up to a second when a virus scan has a file
+  of an installed copy open. It used to give up at once, so repairing a damaged
+  copy could fail.
+
 ## [3.19.0] - 2026-12-25
 
 A new command, `alc config test <profile>`, tells you whether a profile's
