@@ -40,6 +40,8 @@ pub(crate) enum Frame {
     Binary(Vec<u8>),
     /// A JSON control frame.
     Text(String),
+    /// Nothing to write: look at the lagging flag again. See `fell_behind`.
+    Nudge,
     /// The session is over; the writer should close the socket.
     Close,
 }
@@ -92,6 +94,16 @@ impl Subscriber {
                 TrySendError::Disconnected(_) => TrySendError::Disconnected(()),
             }
         })
+    }
+
+    /// Notes that a frame was dropped, and sees to it that the viewer looks.
+    ///
+    /// It may have emptied its queue since the offer failed, and be asleep on
+    /// it with the flag unseen until the agent next writes. A queue that is
+    /// still full wakes it without the nudge.
+    fn fell_behind(&self) {
+        self.lagging.store(true, Ordering::Release);
+        let _ = self.offer(&Arc::new(Frame::Nudge));
     }
 
     /// Takes the lagging flag, clearing it. A `true` means this viewer
@@ -225,9 +237,7 @@ impl Fanout {
         for subscriber in targets {
             match subscriber.offer(&frame) {
                 Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    subscriber.lagging.store(true, Ordering::Release);
-                }
+                Err(TrySendError::Full(_)) => subscriber.fell_behind(),
                 Err(TrySendError::Disconnected(_)) => dead.push(subscriber.id),
             }
         }
@@ -277,6 +287,19 @@ mod tests {
         assert!(stalled.handle.take_lagging());
         // And taking it clears it, so one missed burst asks for one resync.
         assert!(!stalled.handle.take_lagging());
+    }
+
+    /// The offer fails, the viewer empties its queue and goes to sleep, and
+    /// only then is the flag set. Without something to read the viewer would
+    /// show an old screen until the agent wrote again.
+    #[test]
+    fn a_viewer_that_emptied_its_queue_before_the_flag_was_set_is_woken() {
+        let fanout = Fanout::new();
+        let viewer = fanout.subscribe();
+        viewer.handle.fell_behind();
+        assert!(matches!(*viewer.rx.try_recv().unwrap(), Frame::Nudge));
+        assert!(viewer.handle.take_lagging());
+        assert!(viewer.rx.try_recv().is_err());
     }
 
     #[test]

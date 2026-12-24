@@ -61,6 +61,11 @@ impl Utf8Chunker {
         &self.decoded
     }
 
+    /// The start of a character whose rest has not arrived.
+    pub(crate) fn held_back(&self) -> &[u8] {
+        &self.carry
+    }
+
     /// Decodes whatever is still held back. Anything there is a sequence the
     /// stream ended in the middle of, which can never be completed now, so it
     /// becomes a single replacement character. Called once when the stream

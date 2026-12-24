@@ -537,6 +537,9 @@ pub(crate) struct Session {
     /// masked by the same rule as the screen (`files::read`).
     secrets: Vec<String>,
     fanout: Fanout,
+    /// The start of a character whose rest the agent has not written yet:
+    /// counted by `seq` and not in `vt`. Written under `vt`'s lock.
+    split: Mutex<Vec<u8>>,
 
     perm: Mutex<PermState>,
     size: Mutex<(u16, u16)>,
@@ -676,6 +679,7 @@ impl Session {
             scrubber: Mutex::new(SecretScrubber::new(&spec.secret_values)),
             secrets: spec.secret_values.clone(),
             fanout: Fanout::new(),
+            split: Mutex::new(Vec::new()),
             perm: Mutex::new(session.permission),
             size: Mutex::new((cols, rows)),
             fit: Mutex::new(Fit {
@@ -1092,11 +1096,33 @@ impl Session {
                 continue;
             }
 
-            let clipboard_read = if let Ok(mut modes) = self.modes.lock() {
-                modes.feed(&masked);
-                modes.saw_clipboard_read()
-            } else {
-                false
+            // The emulator's lock is held until the modes, the held-back
+            // bytes and the sequence all count these bytes, so a snapshot
+            // (`screen_after`) is one moment of the stream. A viewer drops
+            // every frame at or below a snapshot's sequence: anything counted
+            // but not in the snapshot would be lost, and the reverse drawn
+            // twice.
+            let mut clipboard_read = false;
+            let seq = {
+                let Ok(mut vt) = self.vt.lock() else {
+                    break;
+                };
+                if let Ok(mut modes) = self.modes.lock() {
+                    modes.feed(&masked);
+                    clipboard_read = modes.saw_clipboard_read();
+                }
+                let text = chunker.push(&masked);
+                if !text.is_empty() {
+                    vt.feed_str(text);
+                }
+                self.note_split(&chunker);
+                let Ok(mut ring) = self.ring.lock() else {
+                    break;
+                };
+                ring.push(&masked);
+                let seq = ring.seq();
+                self.seq.store(seq, Ordering::Release);
+                seq
             };
             // OSC 52's read form asks the terminal to type the viewer's
             // clipboard back into the agent's stdin. alc never answers one -
@@ -1109,26 +1135,6 @@ impl Session {
                     "this session asked to read the clipboard; alc refused",
                 );
             }
-            // The emulator's lock is held until the sequence names these
-            // bytes too, so a snapshot (`screen_at`) never holds output its
-            // sequence does not count: a page drops every frame at or below a
-            // snapshot's sequence, and one counted short would be drawn twice.
-            let seq = {
-                let Ok(mut vt) = self.vt.lock() else {
-                    break;
-                };
-                let text = chunker.push(&masked);
-                if !text.is_empty() {
-                    vt.feed_str(text);
-                }
-                let Ok(mut ring) = self.ring.lock() else {
-                    break;
-                };
-                ring.push(&masked);
-                let seq = ring.seq();
-                self.seq.store(seq, Ordering::Release);
-                seq
-            };
             self.screen.mark();
             self.output_watch.mark();
             self.fanout
@@ -1151,10 +1157,14 @@ impl Session {
             // sequence must count exactly what its screen holds.
             let mut vt = self.vt.lock();
             if let Ok(vt) = vt.as_mut() {
+                if let Ok(mut modes) = self.modes.lock() {
+                    modes.feed(&tail);
+                }
                 let text = chunker.push(&tail);
                 if !text.is_empty() {
                     vt.feed_str(text);
                 }
+                self.note_split(&chunker);
             }
             let seq = match self.ring.lock() {
                 Ok(mut ring) => {
@@ -1173,6 +1183,7 @@ impl Session {
             if !rest.is_empty() {
                 vt.feed_str(rest);
             }
+            self.note_split(&chunker);
         }
 
         // A `--mux` session's pty child is a `pairmux attach` client, and a
@@ -1676,15 +1687,19 @@ impl Session {
         }
     }
 
-    /// What a viewer joining now should draw: the private modes the agent
-    /// turned on, then the screen contents.
-    ///
-    /// The modes come first and separately because `avt::Vt::dump` emits
-    /// cells only. Without the prelude a late joiner loses bracketed paste -
-    /// and would then paste a multi-line prompt into Claude Code line by
-    /// line, submitting the first line on its own.
+    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> String {
-        self.screen_at().1
+        String::from_utf8_lossy(&self.screen_at().1).into_owned()
+    }
+
+    /// Records what `chunker` holds back; called with the emulator's lock.
+    fn note_split(&self, chunker: &Utf8Chunker) {
+        if let Ok(mut split) = self.split.lock()
+            && split.as_slice() != chunker.held_back()
+        {
+            split.clear();
+            split.extend_from_slice(chunker.held_back());
+        }
     }
 
     /// The snapshot and the sequence it is exactly up to date with.
@@ -1694,17 +1709,49 @@ impl Session {
     /// every byte up to the sequence and none after it. A page that drops
     /// every output frame at or below that sequence then draws nothing
     /// twice, whichever of them were still queued for it.
-    fn screen_at(&self) -> (u64, String) {
-        let prelude = self
-            .modes
-            .lock()
-            .map(|modes| modes.prelude())
-            .unwrap_or_default();
-        let (seq, screen) = match self.vt.lock() {
-            Ok(vt) => (self.seq(), vt.dump()),
-            Err(_) => (self.seq(), String::new()),
+    fn screen_at(&self) -> (u64, Vec<u8>) {
+        self.screen_after(ModeScanner::prelude)
+    }
+
+    /// The same for a terminal somebody types at, which is told more
+    /// (`ModeScanner::terminal_prelude`).
+    pub(crate) fn terminal_screen(&self) -> (u64, Vec<u8>) {
+        self.screen_after(ModeScanner::terminal_prelude)
+    }
+
+    /// What a viewer joining now should draw: the private modes the agent
+    /// turned on, then the screen contents.
+    ///
+    /// The modes come first and separately because `avt::Vt::dump` emits
+    /// cells only. Without the prelude a late joiner loses bracketed paste -
+    /// and would then paste a multi-line prompt into Claude Code line by
+    /// line, submitting the first line on its own.
+    ///
+    /// Last comes the start of a character the agent is in the middle of
+    /// writing, whose rest is the first thing the next frame holds. The dump
+    /// ends with an unfinished escape sequence for the same reason.
+    fn screen_after(&self, prelude: fn(&ModeScanner) -> String) -> (u64, Vec<u8>) {
+        // Held across all of it: the pump changes each of these under it.
+        let vt = self.vt.lock();
+        let mut screen = match self.modes.lock() {
+            Ok(modes) => prelude(&modes),
+            Err(_) => String::new(),
         };
-        (seq, format!("{prelude}{}", semicolon_colours(&screen)))
+        if let Ok(vt) = &vt {
+            screen.push_str(&semicolon_colours(&vt.dump()));
+        }
+        let mut screen = screen.into_bytes();
+        if let Ok(split) = self.split.lock() {
+            screen.extend_from_slice(&split);
+        }
+        (self.seq(), screen)
+    }
+
+    /// Everything the agent has written, and the sequence that is; `None`
+    /// once the oldest of it is no longer kept.
+    pub(crate) fn output_from_start(&self) -> Option<(u64, Vec<u8>)> {
+        let ring = self.ring.lock().ok()?;
+        ring.since(0).map(|output| (ring.seq(), output))
     }
 
     /// The binary frame that brings a viewer up to date: an exact delta when
@@ -1717,7 +1764,7 @@ impl Session {
             return encode_binary(OP_OUTPUT, ring.seq(), &delta);
         }
         let (seq, screen) = self.screen_at();
-        encode_binary(OP_SNAPSHOT, seq, screen.as_bytes())
+        encode_binary(OP_SNAPSHOT, seq, &screen)
     }
 
     /// Delivers a viewer's keystrokes to the agent.
@@ -2086,6 +2133,11 @@ impl Session {
         fit.terminal = (cols, rows);
         let was_held = fit.holder.take().is_some();
         self.set_size_noting(cols, rows, was_held, None)
+    }
+
+    /// The height a terminal last stated, whoever holds the size now.
+    pub(crate) fn terminal_rows(&self) -> u16 {
+        self.fit.lock().map_or(0, |fit| fit.terminal.1)
     }
 
     /// Resizes the pty and tells every viewer, ahead of anything drawn for

@@ -22,6 +22,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use crossterm::terminal;
 
+use crate::remote::screen::ModeScanner;
+
 /// How often the local terminal is asked whether it changed size. A poll
 /// rather than SIGWINCH: it is a handful of syscalls a second, it needs no
 /// signal handler, and it behaves the same on Windows.
@@ -30,6 +32,9 @@ const RESIZE_POLL: Duration = Duration::from_millis(250);
 /// Puts the terminal in raw mode for as long as it is held.
 pub(crate) struct TerminalGuard {
     restored: bool,
+    /// What the session's output has switched on in this terminal, which has
+    /// to be off again before a shell has it back.
+    modes: ModeScanner,
     /// What raw mode means on a unix terminal has to be asked for separately
     /// on a Windows console: escape sequences interpreted rather than
     /// printed, and keys delivered as the bytes a terminal would send. See
@@ -57,24 +62,41 @@ impl TerminalGuard {
         terminal::enable_raw_mode().context("failed to put the terminal into raw mode")?;
         Ok(Self {
             restored: false,
+            modes: ModeScanner::new(),
             #[cfg(windows)]
             console,
         })
     }
 
-    fn restore(&mut self) {
+    /// Where the session's output is written.
+    pub(crate) fn output(&mut self) -> SessionOutput<'_, io::Stdout> {
+        SessionOutput {
+            inner: io::stdout(),
+            modes: &mut self.modes,
+        }
+    }
+
+    /// Gives the terminal back. An agent that exited has left it in order; one
+    /// the user detached from is still drawing and has not.
+    pub(crate) fn release(mut self, detached: bool) {
+        self.restore(detached);
+    }
+
+    fn restore(&mut self, detached: bool) {
         if self.restored {
             return;
         }
         self.restored = true;
         let _ = terminal::disable_raw_mode();
         let mut stdout = io::stdout();
-        // The agent may have left the alternate screen active or the cursor
-        // hidden; the shell the user returns to should have neither. Written
-        // while the console still interprets escape sequences, which on
-        // Windows it stops doing below.
-        let _ = stdout.write_all(b"\x1b[?1049l\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1006l");
+        // Written while the console still interprets escape sequences, which
+        // on Windows it stops doing below.
+        let _ = stdout.write_all(goodbye(&self.modes, detached, size().1).as_bytes());
         let _ = stdout.flush();
+        #[cfg(unix)]
+        if detached {
+            unix_signals::discard_input();
+        }
         #[cfg(windows)]
         self.console.restore();
     }
@@ -82,7 +104,41 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        self.restore();
+        self.restore(false);
+    }
+}
+
+/// What to write to a terminal whose session this process stops showing.
+fn goodbye(modes: &ModeScanner, detached: bool, rows: u16) -> String {
+    let mut out = modes.undo();
+    // On the normal screen the cursor is wherever in its interface the agent
+    // keeps it, with more of that interface below. What is printed next goes
+    // under all of it.
+    if detached && !modes.modes().alt {
+        out.push_str(&format!("\x1b[{rows};1H\r\n"));
+    }
+    out
+}
+
+/// This terminal while it shows a session: the agent's bytes as they are, and
+/// a note of the modes they change.
+pub(crate) struct SessionOutput<'a, W> {
+    inner: W,
+    modes: &'a mut ModeScanner,
+}
+
+impl<W: Write> Write for SessionOutput<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // Noted first: bytes a failed write may have delivered count.
+        self.modes.feed(bytes);
+        #[cfg(unix)]
+        unix_signals::note(self.modes);
+        self.inner.write_all(bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
     }
 }
 
@@ -140,7 +196,7 @@ pub(crate) fn pump_stdin<W, F>(
             #[cfg(not(windows))]
             let mut stdin = io::stdin();
             let mut buffer = [0_u8; 1024];
-            let mut armed = false;
+            let mut keys = DetachKeys::default();
             while !finished.load(Ordering::Relaxed) {
                 let read = match stdin.read(&mut buffer) {
                     Ok(0) => break,
@@ -149,7 +205,7 @@ pub(crate) fn pump_stdin<W, F>(
                     Err(_) => break,
                 };
 
-                let (forward, detach) = split_detach(&buffer[..read], &mut armed);
+                let (forward, detach) = keys.split(&buffer[..read]);
                 if !forward.is_empty()
                     && (sink.write_all(&forward).is_err() || sink.flush().is_err())
                 {
@@ -165,33 +221,178 @@ pub(crate) fn pump_stdin<W, F>(
         .ok();
 }
 
-/// Splits a read into the bytes that belong to the agent and whether the
-/// detach sequence completed.
+/// Watches what is typed for the detach sequence.
 ///
-/// `armed` carries the half-typed sequence across reads: a keystroke pair
-/// can land in two different `read` calls, and a state machine that reset
+/// Everything here is kept across reads: two keystrokes, or the bytes of one,
+/// can land in different `read` calls, and a state machine that started over
 /// between them would make detaching work only by luck.
-fn split_detach(chunk: &[u8], armed: &mut bool) -> (Vec<u8>, bool) {
-    let mut forward = Vec::with_capacity(chunk.len());
-    for &byte in chunk {
-        if *armed {
-            *armed = false;
-            if byte == DETACH_KEY {
-                return (forward, true);
+#[derive(Debug, Default)]
+struct DetachKeys {
+    /// The lead key as the terminal sent it, and any key let go of since:
+    /// held back until the next key says what the lead was. Empty when none is
+    /// waiting.
+    held: Vec<u8>,
+    /// A control sequence whose end has not been read yet.
+    cut: Vec<u8>,
+    /// Inside a bracketed paste, how much of its end marker has gone by. Text
+    /// is pasted as it is, the two bytes that detach included.
+    paste: Option<usize>,
+}
+
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
+/// What one keystroke, or one report from the terminal, is to `DetachKeys`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Typed {
+    Lead,
+    Detach,
+    AnotherKey,
+    /// A key let go of, or a modifier on its own.
+    LetGo,
+    /// Not a key at all: a mouse movement, a change of focus, the answer to a
+    /// question the agent asked.
+    Report,
+}
+
+impl DetachKeys {
+    /// Splits a read into the bytes that belong to the agent and whether the
+    /// detach sequence completed.
+    fn split(&mut self, chunk: &[u8]) -> (Vec<u8>, bool) {
+        let mut forward = Vec::with_capacity(chunk.len());
+        let whole = [std::mem::take(&mut self.cut).as_slice(), chunk].concat();
+        let mut rest = whole.as_slice();
+        while !rest.is_empty() {
+            if self.paste.is_some() {
+                let (byte, after) = rest.split_at(1);
+                forward.extend_from_slice(byte);
+                self.pasted(byte[0]);
+                rest = after;
+                continue;
             }
-            // Not the detach key, so the lead was a real keystroke after all
-            // and both bytes belong to the agent.
-            forward.push(DETACH_LEAD);
-            forward.push(byte);
-            continue;
+            let length = match control_sequence(rest) {
+                Sequence::Whole(length) => length,
+                Sequence::Cut => {
+                    self.cut = rest.to_vec();
+                    break;
+                }
+                Sequence::Not => 1,
+            };
+            let (token, after) = rest.split_at(length);
+            rest = after;
+            match (typed(token), self.held.is_empty()) {
+                (Typed::Detach, false) => {
+                    self.held.clear();
+                    return (forward, true);
+                }
+                (Typed::Lead, true) | (Typed::LetGo, false) => self.held.extend_from_slice(token),
+                (Typed::Report, _) => forward.extend_from_slice(token),
+                // Whatever was held was a real keystroke after all, and both
+                // belong to the agent.
+                _ => {
+                    forward.append(&mut self.held);
+                    forward.extend_from_slice(token);
+                }
+            }
+            if token == PASTE_START {
+                self.paste = Some(0);
+            }
         }
-        if byte == DETACH_LEAD {
-            *armed = true;
-            continue;
-        }
-        forward.push(byte);
+        (forward, false)
     }
-    (forward, false)
+
+    fn pasted(&mut self, byte: u8) {
+        let seen = self.paste.unwrap_or(0);
+        let seen = if byte == PASTE_END[seen] {
+            seen + 1
+        } else {
+            usize::from(byte == PASTE_END[0])
+        };
+        self.paste = (seen < PASTE_END.len()).then_some(seen);
+    }
+}
+
+/// Whether some bytes start with a control sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sequence {
+    /// All of one, this many bytes.
+    Whole(usize),
+    /// One that goes on in the next read.
+    Cut,
+    Not,
+}
+
+fn control_sequence(bytes: &[u8]) -> Sequence {
+    /// The longest key report is some thirty bytes. A longer run is not one.
+    const LONGEST: usize = 64;
+    let Some(body) = bytes.strip_prefix(b"\x1b[") else {
+        return Sequence::Not;
+    };
+    match body.iter().position(|byte| !(0x20..=0x3f).contains(byte)) {
+        Some(last) if (0x40..=0x7e).contains(&body[last]) => Sequence::Whole(last + 3),
+        // `ESC [` alone is Alt+[, and waiting for more would hold it back.
+        None if !body.is_empty() && body.len() < LONGEST => Sequence::Cut,
+        _ => Sequence::Not,
+    }
+}
+
+/// Reads one keystroke in each of the ways a terminal may send it.
+///
+/// Ctrl-\\ is the byte 0x1c only until the agent asks for more than bytes can
+/// say, as Claude Code does at once. It is then `CSI 92 ; 5 u` under the kitty
+/// keyboard protocol and `CSI 27 ; 5 ; 92 ~` under xterm's modifyOtherKeys,
+/// and a terminal that knows neither goes on sending the byte.
+fn typed(token: &[u8]) -> Typed {
+    const CTRL: u16 = 4;
+    /// Caps Lock and Num Lock, which are reported like held modifiers.
+    const LOCKS: u16 = 64 | 128;
+    /// Shift, Control and the other modifiers as keys of their own, and the
+    /// three lock keys.
+    const MODIFIERS: [std::ops::RangeInclusive<u16>; 2] = [57358..=57360, 57441..=57454];
+    const RELEASED: u16 = 3;
+
+    let Some((&last, params)) = token.strip_prefix(b"\x1b[").and_then(<[u8]>::split_last) else {
+        return match token {
+            [DETACH_LEAD] => Typed::Lead,
+            [DETACH_KEY] => Typed::Detach,
+            _ => Typed::AnotherKey,
+        };
+    };
+    let report = matches!(params.first(), Some(b'<' | b'?' | b'>'))
+        || (params.is_empty() && matches!(last, b'I' | b'O'))
+        || last == b'R';
+    if report {
+        return Typed::Report;
+    }
+    // `<code>:<shifted>:<on a US keyboard> ; <modifiers + 1>:<event> ; …`
+    let fields: Vec<Vec<Option<u16>>> = params
+        .split(|&byte| byte == b';')
+        .map(|field| {
+            field
+                .split(|&byte| byte == b':')
+                .map(|number| std::str::from_utf8(number).ok()?.parse().ok())
+                .collect()
+        })
+        .collect();
+    let number = |field: usize, part: usize| *fields.get(field)?.get(part)?;
+    let (codes, modifiers, event) = match last {
+        b'u' => ([number(0, 0), number(0, 2)], number(1, 0), number(1, 1)),
+        b'~' if number(0, 0) == Some(27) => ([number(2, 0), None], number(1, 0), None),
+        // An arrow or a function key, which reports being let go of too.
+        _ => ([None, None], None, number(1, 1)),
+    };
+    if event == Some(RELEASED)
+        || codes[0].is_some_and(|code| MODIFIERS.iter().any(|range| range.contains(&code)))
+    {
+        return Typed::LetGo;
+    }
+    let held = modifiers.unwrap_or(1).saturating_sub(1) & !LOCKS;
+    let is = |key: u8| codes.contains(&Some(u16::from(key)));
+    match held {
+        CTRL if is(b'\\') => Typed::Lead,
+        0 if is(DETACH_KEY) => Typed::Detach,
+        _ => Typed::AnotherKey,
+    }
 }
 
 /// Writes the relayed session to a Windows console one whole character at a
@@ -262,14 +463,17 @@ mod unix_signals {
     //! The handler runs in a signal context, so it may only call
     //! async-signal-safe functions. `tcsetattr` is one; allocating,
     //! formatting or locking are not. It therefore restores the termios
-    //! saved before raw mode was entered, writes one fixed escape string,
-    //! and re-raises the signal with the default disposition so the exit
+    //! saved before raw mode was entered, writes fixed escape strings chosen
+    //! by two flags, and re-raises the signal with the default disposition so the exit
     //! status still says the process was signalled.
 
     use std::os::fd::AsRawFd;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Once, OnceLock};
 
     use anyhow::{Context, Result};
+
+    use crate::remote::screen::ModeScanner;
 
     /// `libc::termios` is a plain C struct with no interior mutability, and
     /// this one is written once before any handler can run and only read
@@ -281,6 +485,25 @@ mod unix_signals {
 
     static INSTALL: Once = Once::new();
     static SAVED: OnceLock<Saved> = OnceLock::new();
+
+    /// What the handler cannot work out for itself: whether the session is on
+    /// the alternate screen, and whether it changed the keyboard protocol.
+    static ALTERNATE: AtomicBool = AtomicBool::new(false);
+    static KEYBOARD: AtomicBool = AtomicBool::new(false);
+
+    /// Tells the handler what a session's output has changed.
+    pub(super) fn note(modes: &ModeScanner) {
+        ALTERNATE.store(modes.modes().alt, Ordering::Relaxed);
+        KEYBOARD.store(modes.keyboard_changed(), Ordering::Relaxed);
+    }
+
+    /// Drops what the terminal has sent and nobody has read: mouse movement
+    /// and answers to the agent's questions, which a shell would take for
+    /// typing.
+    pub(super) fn discard_input() {
+        // SAFETY: a plain call on this process's stdin.
+        unsafe { libc::tcflush(std::io::stdin().as_raw_fd(), libc::TCIFLUSH) };
+    }
 
     pub(super) fn save_and_install() -> Result<()> {
         let fd = std::io::stdin().as_raw_fd();
@@ -316,8 +539,21 @@ mod unix_signals {
             if let Some(saved) = SAVED.get() {
                 libc::tcsetattr(0, libc::TCSANOW, &saved.0);
             }
-            const RESET: &[u8] = b"\x1b[?1049l\x1b[?25h\x1b[?2004l";
-            libc::write(1, RESET.as_ptr().cast(), RESET.len());
+            let say = |bytes: &[u8]| libc::write(1, bytes.as_ptr().cast(), bytes.len());
+            // More pops than an agent pushes: the shell's own are not there
+            // while a command it started runs.
+            const KEYS: &[u8] = b"\x1b[<9u\x1b[>4m";
+            let keyboard = KEYBOARD.load(Ordering::Relaxed);
+            say(b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?25h");
+            if keyboard {
+                say(KEYS);
+            }
+            if ALTERNATE.load(Ordering::Relaxed) {
+                say(b"\x1b[?1049l");
+                if keyboard {
+                    say(KEYS);
+                }
+            }
             libc::signal(signal, libc::SIG_DFL);
             libc::raise(signal);
         }
@@ -342,55 +578,190 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_detach_sequence_is_recognised_and_not_forwarded() {
-        let mut armed = false;
-        let (forward, detach) = split_detach(b"abc\x1cd", &mut armed);
-        assert_eq!(forward, b"abc".to_vec());
-        assert!(detach);
+    /// What reaches the agent and whether the terminal detaches, for reads
+    /// that arrive one after the other.
+    fn type_in(reads: &[&[u8]]) -> (Vec<u8>, bool) {
+        let mut keys = DetachKeys::default();
+        let mut forward = Vec::new();
+        for read in reads {
+            let (bytes, detach) = keys.split(read);
+            forward.extend(bytes);
+            if detach {
+                return (forward, true);
+            }
+        }
+        (forward, false)
     }
 
-    #[test]
-    fn a_detach_sequence_split_across_two_reads_still_works() {
-        // The two keystrokes routinely land in different reads; a machine
-        // that reset between them would detach only by luck.
-        let mut armed = false;
-        let (first, detach) = split_detach(b"hi\x1c", &mut armed);
-        assert_eq!(first, b"hi".to_vec());
-        assert!(!detach);
-        assert!(armed);
+    /// Ctrl-\ as terminals send it: the byte, the kitty protocol with and
+    /// without its optional parts, with Caps or Num Lock on, on a keyboard
+    /// whose own layout has something else there, and modifyOtherKeys.
+    const LEADS: [&[u8]; 8] = [
+        b"\x1c",
+        b"\x1b[92;5u",
+        b"\x1b[92;5:1u",
+        b"\x1b[92;69u",
+        b"\x1b[92;133u",
+        b"\x1b[1105::92;5u",
+        b"\x1b[92;5;92u",
+        b"\x1b[27;5;92~",
+    ];
 
-        let (second, detach) = split_detach(b"d", &mut armed);
-        assert!(second.is_empty());
-        assert!(detach);
+    /// The same for `d`; all but the first need an agent that asked for every
+    /// key to be reported.
+    const DETACHES: [&[u8]; 4] = [b"d", b"\x1b[100u", b"\x1b[100;1:1u", b"\x1b[1074::100;129u"];
+
+    /// Claude Code switches the kitty protocol and modifyOtherKeys on as it
+    /// starts, and Ctrl-\ is no longer one byte from then on. Only the byte
+    /// was looked for, so in Ghostty, kitty, WezTerm or iTerm2 there was no
+    /// way to detach.
+    #[test]
+    fn the_detach_sequence_is_recognised_however_the_terminal_sends_it() {
+        for lead in LEADS {
+            for key in DETACHES {
+                let whole = [b"abc", lead, key].concat();
+                let seen = format!("{lead:?} {key:?}");
+                assert_eq!(type_in(&[&whole]), (b"abc".to_vec(), true), "{seen}");
+                // The two keystrokes routinely land in different reads.
+                assert_eq!(
+                    type_in(&[b"abc", lead, key]),
+                    (b"abc".to_vec(), true),
+                    "{seen}"
+                );
+            }
+        }
+    }
+
+    /// Between the two keys the terminal may say that the mouse moved, that
+    /// the window lost focus, or answer the agent. The agent gets those, and
+    /// the sequence still works.
+    #[test]
+    fn a_report_between_the_two_keys_does_not_break_the_sequence() {
+        let reports: [&[u8]; 6] = [
+            b"\x1b[<35;80;12M",
+            b"\x1b[<0;80;12m",
+            b"\x1b[I",
+            b"\x1b[O",
+            b"\x1b[?1u",
+            b"\x1b[12;40R",
+        ];
+        for (lead, report) in LEADS
+            .iter()
+            .flat_map(|lead| reports.map(|report| (lead, report)))
+        {
+            assert_eq!(
+                type_in(&[lead, report, b"d"]),
+                (report.to_vec(), true),
+                "{report:?}"
+            );
+        }
+    }
+
+    /// Or that the first key was let go of. That is part of the keystroke: the
+    /// agent hears of it after the key itself, or not at all.
+    #[test]
+    fn a_key_let_go_of_goes_where_the_key_goes() {
+        let ups: [&[u8]; 3] = [b"\x1b[92;5:3u", b"\x1b[57442;5:3u", b"\x1b[57442;5u"];
+        for (lead, up) in LEADS.iter().flat_map(|lead| ups.map(|up| (lead, up))) {
+            assert_eq!(type_in(&[lead, up, b"d"]), (Vec::new(), true), "{up:?}");
+            let typed = [lead, up, b"x"].concat();
+            assert_eq!(type_in(&[lead, up, b"x"]), (typed, false), "{up:?}");
+            assert_eq!(type_in(&[up]), (up.to_vec(), false), "{up:?}");
+        }
+    }
+
+    /// The bytes of one key can arrive in two reads, over a slow connection
+    /// above all. Only its first two are not waited for: they are what the
+    /// Escape key and Alt+[ send.
+    #[test]
+    fn a_key_cut_between_two_reads_is_still_that_key() {
+        for lead in LEADS {
+            for cut in 3..lead.len() {
+                let (one, two) = lead.split_at(cut);
+                assert_eq!(
+                    type_in(&[one, two, b"d"]),
+                    (Vec::new(), true),
+                    "{one:?} {two:?}"
+                );
+            }
+        }
+        assert_eq!(type_in(&[b"\x1b", b"[A"]), (b"\x1b[A".to_vec(), false));
+        assert_eq!(type_in(&[b"\x1b["]), (b"\x1b[".to_vec(), false));
+        let endless = [b"\x1b[".to_vec(), vec![b'1'; 200]].concat();
+        assert_eq!(type_in(&[&endless]), (endless.clone(), false));
+    }
+
+    /// Text is the agent's whatever is in it, and the keys work again after.
+    #[test]
+    fn a_paste_is_never_the_detach_sequence() {
+        let paste: &[u8] = b"\x1b[200~abc\x1cdxyz \x1b[92;5ud \x1b[20\x1b\x1b[201~";
+        let cuts: Vec<&[u8]> = paste.chunks(1).collect();
+        assert_eq!(type_in(&[paste]), (paste.to_vec(), false));
+        // Marked as one from the first piece that is not held back.
+        assert_eq!(
+            type_in(&[&paste[..6], &paste[6..9], &paste[9..]]),
+            (paste.to_vec(), false)
+        );
+        assert_eq!(cuts.len(), paste.len());
+        assert_eq!(type_in(&[paste, b"\x1cd"]), (paste.to_vec(), true));
+        for end in 6..paste.len() {
+            let (one, two) = paste.split_at(end);
+            assert_eq!(
+                type_in(&[one, two, b"\x1cd"]),
+                (paste.to_vec(), true),
+                "cut at {end}"
+            );
+        }
     }
 
     #[test]
     fn the_lead_key_alone_still_reaches_the_agent() {
-        // Ctrl-\\ followed by anything else was a real keystroke, and a
+        // Ctrl-\ followed by anything else was a real keystroke, and a
         // terminal program has a use for nearly every one of them.
-        let mut armed = false;
-        let (forward, detach) = split_detach(b"\x1cx", &mut armed);
-        assert_eq!(forward, b"\x1cx".to_vec());
-        assert!(!detach);
+        let others: [&[u8]; 9] = [
+            b"x",
+            b"D",
+            b"\x04",
+            b"\x1b[100;5u",
+            b"\x1b[A",
+            b"\x1b[1;2B",
+            b"\x1b[27;5;100~",
+            b"\x1b",
+            "é".as_bytes(),
+        ];
+        for lead in LEADS {
+            for other in others {
+                let typed = [lead, other].concat();
+                assert_eq!(type_in(&[lead, other]), (typed, false), "{other:?}");
+            }
+            // Twice is a keystroke for the agent, and `d` after it a letter.
+            let twice = [lead, lead, b"d"].concat();
+            assert_eq!(type_in(&[lead, lead, b"d"]), (twice, false), "{lead:?}");
+        }
     }
 
     #[test]
     fn ordinary_input_passes_through_untouched() {
-        let mut armed = false;
-        let typed = b"git commit -m 'fix'\r";
-        let (forward, detach) = split_detach(typed, &mut armed);
-        assert_eq!(forward, typed.to_vec());
-        assert!(!detach);
-        assert!(!armed);
-    }
-
-    #[test]
-    fn bytes_before_the_detach_still_reach_the_agent() {
-        let mut armed = false;
-        let (forward, detach) = split_detach(b"done\r\x1cd", &mut armed);
-        assert_eq!(forward, b"done\r".to_vec());
-        assert!(detach);
+        let inputs: [&[u8]; 8] = [
+            b"git commit -m 'fix'\r",
+            "中文 d é".as_bytes(),
+            b"\x1b",
+            b"\x1b[",
+            b"\x1b[200~d\x1b[201~",
+            b"\x1b[92u\x1b[92;2ud",
+            b"\x1b]11;rgb:0000/0000/0000\x07\x1bP>|ghostty 1.2\x1b\\",
+            b"\x1b[;;u\x1b[99999999;5u\x1b[~\x1b[27;5~\xff\x9c",
+        ];
+        for typed in inputs {
+            for size in 1..=typed.len() {
+                let reads: Vec<&[u8]> = typed.chunks(size).collect();
+                assert_eq!(
+                    type_in(&reads),
+                    (typed.to_vec(), false),
+                    "{typed:?} by {size}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -415,5 +786,45 @@ mod tests {
             console.write_all(b"\xadc").unwrap();
         }
         assert_eq!(String::from_utf8(written).unwrap(), "a中b\u{fffd}c");
+    }
+
+    fn after(stream: &[u8]) -> ModeScanner {
+        let mut modes = ModeScanner::new();
+        let mut shown = Vec::new();
+        let mut output = SessionOutput {
+            inner: &mut shown,
+            modes: &mut modes,
+        };
+        output.write_all(stream).unwrap();
+        output.flush().unwrap();
+        assert_eq!(
+            shown, stream,
+            "the agent's bytes reach the terminal unchanged"
+        );
+        modes
+    }
+
+    /// An agent that exits has put the terminal in order itself. `?1049l`
+    /// sent regardless moved the cursor back up to where the agent had last
+    /// saved it, and the shell's prompt overwrote the agent's last words.
+    #[test]
+    fn an_agent_that_never_left_the_normal_screen_keeps_its_cursor() {
+        let modes = after(b"\x1b7Claude Code didn't start\r\n");
+        assert_eq!(goodbye(&modes, false, 40), "\x1b[m");
+    }
+
+    #[test]
+    fn detaching_ends_the_agents_modes_and_prints_below_its_interface() {
+        let inline = after(b"\x1b[?1004h\x1b[>4;2m a prompt box");
+        assert_eq!(
+            goodbye(&inline, true, 40),
+            "\x1b[m\x1b[?1004l\x1b[>4m\x1b[40;1H\r\n"
+        );
+        // Leaving the alternate screen puts the cursor back by itself.
+        let full_screen = after(b"\x1b[?1049h\x1b[?1003h");
+        assert_eq!(
+            goodbye(&full_screen, true, 40),
+            "\x1b[m\x1b[?1003l\x1b[?1049l"
+        );
     }
 }

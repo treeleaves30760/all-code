@@ -170,7 +170,7 @@ pub fn share(
     let requested = requested_rung(permission.as_deref())?;
     // Checked before any work: a scripted `alc claude -p … > out.txt` must
     // fail loudly here rather than fill that file with escape sequences.
-    require_terminal()?;
+    require_terminal("sharing a session")?;
     // Resolved here rather than in the hub, even though the hub is what
     // starts the session: a missing or too-old pairmux is the user's own
     // machine answering, and they should hear it from the command they
@@ -295,6 +295,7 @@ pub fn share(
         }
         None => println!("  keys  ctrl-\\ then d detaches; the session keeps running"),
     }
+    println!("  again `alc remote url` prints the link once the agent covers these lines");
     std::io::stdout().flush().ok();
 
     attach(
@@ -364,8 +365,9 @@ pub(crate) fn attach(
     }
 
     let secret = Secrets::read_ctl_at(run_dir, scope)?;
-    let stream = hub::attach_stream_at(run_dir, &secret, session_id, cols, rows)?;
-    let terminal = local::TerminalGuard::acquire()?;
+    let launched = arrival == Arrival::Launch;
+    let stream = hub::attach_stream_at(run_dir, &secret, session_id, cols, rows, launched)?;
+    let mut terminal = local::TerminalGuard::acquire()?;
 
     let detached = Arc::new(AtomicBool::new(false));
     let finished = Arc::new(AtomicBool::new(false));
@@ -397,15 +399,15 @@ pub(crate) fn attach(
     // This thread owns the terminal until the session ends or the user
     // detaches, which is what keeps the process alive.
     #[cfg(windows)]
-    hub::relay(stream, local::WholeCharacters::new(std::io::stdout()));
+    hub::relay(stream, local::WholeCharacters::new(terminal.output()));
     #[cfg(not(windows))]
-    hub::relay(stream, std::io::stdout());
+    hub::relay(stream, terminal.output());
     finished.store(true, Ordering::Release);
-    drop(terminal);
+    let detached = detached.load(Ordering::Acquire);
+    terminal.release(detached);
 
-    if detached.load(Ordering::Acquire) {
-        println!("detached; the session is still running.");
-        println!("reattach with `alc attach {session_id}`");
+    if detached {
+        say_detached(run_dir, scope, session_id);
         return Ok(0);
     }
 
@@ -415,6 +417,19 @@ pub(crate) fn attach(
         .as_ref()
         .map(exit_code)
         .unwrap_or(0))
+}
+
+/// What a terminal that let go of a session is told: that it runs on, and the
+/// two ways back to it. The link is repeated because the agent covered the
+/// lines it was first printed on.
+fn say_detached(run_dir: &Path, scope: &RuntimeScope, session_id: &str) {
+    println!("detached; the session is still running.");
+    println!("  back  `alc attach {session_id}`");
+    if let Ok(Some(hub)) = ctl::read_hub_record_at(run_dir)
+        && let Ok(operator) = Secrets::read_operator_at(run_dir, scope)
+    {
+        println!("  page  {}", server::page_url(hub.port, &operator, hub.lan));
+    }
 }
 
 /// A terminal may outlive a rotation. Keep its owner, not a copy of the
@@ -513,8 +528,7 @@ fn attach_mux(
     match host.probe(&found.binary) {
         Some(snapshot) if !snapshot.dead => {
             if status.success() {
-                println!("detached; the session is still running.");
-                println!("reattach with `alc attach {session_id}`");
+                say_detached(run_dir, scope, session_id);
                 return Ok(0);
             }
             bail!(
@@ -610,13 +624,14 @@ pub fn can_share() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
-fn require_terminal() -> Result<()> {
-    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+/// `doing` names what the user asked for: "sharing a session".
+fn require_terminal(doing: &str) -> Result<()> {
+    if can_share() {
         return Ok(());
     }
     bail!(
-        "sharing a session needs an interactive terminal; \
-         `--share` cannot be combined with redirected input or output"
+        "{doing} needs an interactive terminal; \
+         it cannot be combined with redirected input or output"
     )
 }
 
@@ -1017,7 +1032,7 @@ pub fn run_hub(store: &Store, command: HubCommand) -> Result<u8> {
             Ok(0)
         }
         HubCommand::Attach { id } => {
-            require_terminal()?;
+            require_terminal("attaching to a session")?;
             let owners = owners(store)?;
             let (owner, id) = resolve_owned(&owners, &id)?;
             let (cols, rows) = local::size();

@@ -53,9 +53,11 @@ use crate::remote::ctl::{
     self, CreateRequest, CtlReply, CtlRequest, CtlStream, HubRecord, WireSpec,
 };
 use crate::remote::pty::PtyCommand;
+use crate::remote::screen::ModeScanner;
 use crate::remote::server::{Registry, Server, ServerControl};
 use crate::remote::session::{MuxHost, Session, SessionSpec};
 use crate::remote::settings::{RemoteSettings, Secrets};
+use crate::remote::wire::decode_binary;
 use crate::remote::{id, mux};
 
 /// How long a client waits for a hub it just started to publish itself.
@@ -315,7 +317,12 @@ impl Hub {
                     ),
                 };
             }
-            CtlRequest::Attach { id, cols, rows } => {
+            CtlRequest::Attach {
+                id,
+                cols,
+                rows,
+                launched,
+            } => {
                 let Some(session) = self.registry.get(&id) else {
                     let _ = reply(
                         &peer,
@@ -331,7 +338,7 @@ impl Hub {
                 if reply(&peer, &CtlReply::Ok).is_err() {
                     return;
                 }
-                relay_terminal(&session, peer, reader);
+                relay_terminal(&session, peer, reader, rows, launched);
             }
             CtlRequest::RotateTokens => {
                 let answer = match self.server.guard().rotate(&self.config_dir) {
@@ -1188,7 +1195,13 @@ fn step_note(id: &str, step: &str, since: Instant) {
 /// The attached terminal is a viewer like any browser, so it goes
 /// through the same fan-out - which is what keeps a lagging phone from
 /// ever slowing the local terminal down, and vice versa.
-fn relay_terminal(session: &Arc<Session>, peer: CtlStream, mut reader: BufReader<CtlStream>) {
+fn relay_terminal(
+    session: &Arc<Session>,
+    peer: CtlStream,
+    mut reader: BufReader<CtlStream>,
+    rows: u16,
+    launched: bool,
+) {
     let crate::remote::fanout::Subscription { rx: feed, handle } = session.subscribe();
     let viewer = handle.id();
     // A session whose agent has already ended sent its one `Close` before
@@ -1204,19 +1217,35 @@ fn relay_terminal(session: &Arc<Session>, peer: CtlStream, mut reader: BufReader
         handle.close();
     }
 
+    // The terminal that launched the session gets the agent's own bytes from
+    // the first one, so it looks as it would have without `--share`: an agent
+    // that does not clear the screen draws below the lines alc has just
+    // printed, the page's link among them. A snapshot starts from the
+    // top-left corner and was drawn over them. The bytes also carry a
+    // question the agent asked before this terminal arrived, such as where
+    // the cursor is, which a snapshot does not and nobody then answered.
+    //
     // A terminal joining an existing session needs the screen, not the
-    // backlog - the same snapshot a browser gets. For a session that has
-    // ended it is the agent's last screen, which is all of its output a
-    // terminal arriving now can see.
-    let mut out = peer;
-    let snapshot = session.snapshot();
-    if out.write_all(snapshot.as_bytes()).is_err() {
+    // backlog - the same snapshot a browser gets, on a screen made ready for
+    // it. For a session that has ended it is the agent's last screen, which
+    // is all of its output a terminal arriving now can see.
+    let mut out = Shown::on(peer);
+    let from_start = launched.then(|| session.output_from_start()).flatten();
+    let (drawn, opening) = match from_start {
+        Some(opening) => opening,
+        None => {
+            let (seq, screen) = session.terminal_screen();
+            (seq, [make_room(rows).into_bytes(), screen].concat())
+        }
+    };
+    if out.write_all(&opening).is_err() {
         session.unsubscribe(viewer);
         return;
     }
     let _ = out.flush();
 
     let input = Arc::clone(session);
+    let lagging = Arc::clone(&handle);
     let pump = thread::Builder::new()
         .name("alc-hub-attach-in".to_owned())
         .spawn(move || {
@@ -1246,7 +1275,15 @@ fn relay_terminal(session: &Arc<Session>, peer: CtlStream, mut reader: BufReader
             let _ = reader.get_ref().shutdown(std::net::Shutdown::Write);
         });
 
-    relay_frames(&feed, &mut out);
+    let repair = |shown: &ModeScanner| {
+        lagging.take_lagging().then(|| {
+            let (seq, screen) = session.terminal_screen();
+            let room = make_room(rows.max(session.terminal_rows()));
+            let ready = shown.undo() + &room;
+            (seq, [ready.into_bytes(), screen].concat())
+        })
+    };
+    relay_frames(&feed, &mut out, drawn, repair);
     // Nothing reads the queue from here on, so a `close` still to come
     // from the pump finds it gone rather than full.
     drop(feed);
@@ -1263,11 +1300,44 @@ fn relay_terminal(session: &Arc<Session>, peer: CtlStream, mut reader: BufReader
     // and the terminal lost the agent's last output - measured, 0 of 4000
     // bytes arriving. The pump reads on until the terminal closes its
     // end, which is what the join below waits for.
-    let _ = out.shutdown(std::net::Shutdown::Write);
+    let _ = out.to.shutdown(std::net::Shutdown::Write);
     drop(out);
     if let Ok(handle) = pump {
         let _ = handle.join();
     }
+}
+
+/// An attached terminal's connection, and the modes it has been told to be
+/// in: what has to be undone before a new screen can start from nothing.
+struct Shown<W> {
+    to: W,
+    modes: ModeScanner,
+}
+
+impl<W: Write> Shown<W> {
+    fn on(to: W) -> Self {
+        let modes = ModeScanner::new();
+        Self { to, modes }
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.modes.feed(bytes);
+        self.to.write_all(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
+/// Scrolls whatever a terminal of `rows` rows shows into its scrollback and
+/// leaves the cursor at the top-left of an empty screen, where a snapshot
+/// starts. Line feeds from the last row, wherever that is, rather than an
+/// erase alone, which several terminals do not keep the text of. The erase is
+/// for a terminal that has grown since it last said its size.
+fn make_room(rows: u16) -> String {
+    let feeds = "\r\n".repeat(usize::from(rows));
+    format!("\x1b[m\x1b[999;1H{feeds}\x1b[H\x1b[J")
 }
 
 /// Writes one attached terminal's queue to it until the queue says the
@@ -1280,18 +1350,36 @@ fn relay_terminal(session: &Arc<Session>, peer: CtlStream, mut reader: BufReader
 /// keystrokes - and the fanout keeps a slot free for `Close`, so it is heard
 /// even by a terminal that had fallen a whole queue behind. A hub told to
 /// stop ends its sessions, which is the first of those.
-fn relay_frames(feed: &crate::remote::fanout::Feed, out: &mut impl Write) -> u64 {
+///
+/// `drawn` is the sequence the terminal already shows, and a frame at or
+/// below it is one that was queued before the opening screen was taken: drawn
+/// again, it would be on the terminal twice. `repair` answers with a screen
+/// and its sequence when output was dropped because the queue was full, as a
+/// slow connection's can be; the fanout sees to it that a frame follows to
+/// ask it.
+fn relay_frames<W: Write>(
+    feed: &crate::remote::fanout::Feed,
+    out: &mut Shown<W>,
+    mut drawn: u64,
+    repair: impl Fn(&ModeScanner) -> Option<(u64, Vec<u8>)>,
+) -> u64 {
     let mut wakes = 0_u64;
     while let Ok(frame) = feed.recv() {
         wakes += 1;
-        let written = match &*frame {
-            crate::remote::fanout::Frame::Binary(bytes) if bytes.len() > 9 => {
-                // Strip the wire header: a terminal wants the bytes, not the
-                // sequence number a browser uses to resynchronise.
-                out.write_all(&bytes[9..])
+        if let Some((seq, screen)) = repair(&out.modes) {
+            drawn = seq;
+            if out.write_all(&screen).is_err() {
+                break;
             }
-            crate::remote::fanout::Frame::Binary(_) => Ok(()),
-            crate::remote::fanout::Frame::Text(_) => Ok(()),
+        }
+        let written = match &*frame {
+            crate::remote::fanout::Frame::Binary(bytes) => match decode_binary(bytes) {
+                // A terminal wants the bytes, not the sequence number a
+                // browser uses to resynchronise.
+                Some((seq, output)) if seq > drawn => out.write_all(output),
+                _ => Ok(()),
+            },
+            crate::remote::fanout::Frame::Text(_) | crate::remote::fanout::Frame::Nudge => Ok(()),
             crate::remote::fanout::Frame::Close => break,
         };
         if written.is_err() || out.flush().is_err() {
@@ -1312,11 +1400,14 @@ pub(crate) fn attach_stream_at(
     id: &str,
     cols: u16,
     rows: u16,
+    launched: bool,
 ) -> Result<CtlStream> {
     let mut stream = ctl::connect_at(run_dir)?;
     let envelope = serde_json::json!({
         "secret": secret,
-        "request": { "op": "attach", "id": id, "cols": cols, "rows": rows },
+        "request": {
+            "op": "attach", "id": id, "cols": cols, "rows": rows, "launched": launched,
+        },
     });
     let mut line = serde_json::to_string(&envelope)?;
     line.push('\n');
@@ -1400,9 +1491,9 @@ mod tests {
         ) -> std::sync::mpsc::Receiver<(Vec<u8>, u64, Instant)> {
             let (done, finished) = std::sync::mpsc::channel();
             thread::spawn(move || {
-                let mut out = Vec::new();
-                let wakes = relay_frames(&feed, &mut out);
-                let _ = done.send((out, wakes, Instant::now()));
+                let mut out = Shown::on(Vec::new());
+                let wakes = relay_frames(&feed, &mut out, 0, |_| None);
+                let _ = done.send((out.to, wakes, Instant::now()));
             });
             finished
         }
@@ -1442,7 +1533,7 @@ mod tests {
         fn a_session_that_ends_reaches_a_terminal_that_fell_behind() {
             let fanout = Fanout::new();
             let subscription = fanout.subscribe();
-            for seq in 0..(QUEUE_DEPTH as u64 + 20) {
+            for seq in 1..=(QUEUE_DEPTH as u64 + 20) {
                 output(&fanout, seq, b"x");
             }
             fanout.broadcast(Frame::Close);
@@ -1518,10 +1609,16 @@ mod tests {
         /// Puts a terminal on `session` the way the hub does, and hands back
         /// the terminal's end of the connection.
         fn relay_to(session: &Arc<Session>) -> (CtlStream, thread::JoinHandle<()>) {
+            relay_as(session, false)
+        }
+
+        /// `launched`: as the terminal that started the session.
+        fn relay_as(session: &Arc<Session>, launched: bool) -> (CtlStream, thread::JoinHandle<()>) {
             let (client, served) = ctl_pair();
             let reader = BufReader::new(served.try_clone().unwrap());
             let relayed = Arc::clone(session);
-            let relay = thread::spawn(move || relay_terminal(&relayed, served, reader));
+            let relay =
+                thread::spawn(move || relay_terminal(&relayed, served, reader, 24, launched));
             // Generous: a process start can take seconds on a loaded machine.
             client
                 .set_read_timeout(Some(Duration::from_secs(60)))
@@ -1619,6 +1716,161 @@ mod tests {
             assert_eq!(crate::remote::exit_code(&exit), 3);
         }
 
+        /// What an 80x24 terminal shows: its rows, and where the cursor is.
+        #[cfg(not(windows))]
+        fn shown(vt: &avt::Vt) -> (Vec<String>, (usize, usize)) {
+            let cursor = vt.cursor();
+            (vt.text(), (cursor.col, cursor.row))
+        }
+
+        /// The terminal that launches a session has just been given its
+        /// link, and the agent's output follows under it exactly as the
+        /// agent wrote it. It used to be sent a screen, which starts from the
+        /// top-left corner: whatever did not clear the screen itself was
+        /// drawn over the link, and a question the agent had asked before
+        /// the terminal arrived was gone.
+        #[cfg(not(windows))]
+        #[test]
+        fn the_terminal_that_launched_a_session_keeps_what_alc_printed() {
+            let said = "\x1b[6nWelcome\x1b[1m to the\x1b[m agent\r\n";
+            let session =
+                session_running("printf '\\033[6nWelcome\\033[1m to the\\033[m agent\\n'; exit 3");
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !session.has_exited() {
+                assert!(Instant::now() < deadline, "the stand-in agent never ended");
+                thread::sleep(Duration::from_millis(20));
+            }
+            let (client, relay) = relay_as(&session, true);
+            let (seen, _) = read_to_end(&client);
+            drop(client);
+            relay.join().unwrap();
+            assert_eq!(String::from_utf8(seen.clone()).unwrap(), said);
+
+            let mut terminal = avt::Vt::new(80, 24);
+            terminal.feed_str("alc session\r\n  open  http://127.0.0.1:8787/#k=x\r\n");
+            terminal.feed_str(std::str::from_utf8(&seen).unwrap());
+            let (rows, cursor) = shown(&terminal);
+            assert_eq!(
+                rows[..3],
+                [
+                    "alc session",
+                    "  open  http://127.0.0.1:8787/#k=x",
+                    "Welcome to the agent"
+                ]
+            );
+            assert_eq!(cursor, (0, 3));
+        }
+
+        /// An agent's write can end in the middle of a character. A terminal
+        /// that attaches right then is given the first half with the screen,
+        /// as the second half is all the next frame holds.
+        #[cfg(not(windows))]
+        #[test]
+        fn a_character_cut_in_two_by_an_attach_is_whole_on_the_terminal() {
+            let session = session_running(
+                "stty -echo; printf 'READY \\344\\270'; read go; printf '\\255\\n'; exit 0",
+            );
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !session.terminal_screen().1.ends_with(b"\xe4\xb8") {
+                assert!(Instant::now() < deadline, "the half character never came");
+                thread::sleep(Duration::from_millis(20));
+            }
+            let (client, relay) = relay_to(&session);
+            let mut seen = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while !seen.ends_with(b"\xe4\xb8") {
+                let read = (&client).read(&mut chunk).unwrap();
+                assert!(read > 0, "the relay ended before the agent spoke");
+                seen.extend_from_slice(&chunk[..read]);
+            }
+            session.input(b"\n").unwrap();
+            let (rest, _) = read_to_end(&client);
+            seen.extend_from_slice(&rest);
+            drop(client);
+            relay.join().unwrap();
+            let seen = String::from_utf8(seen).expect("whole characters only");
+            assert!(seen.ends_with("中\r\n"), "{seen:?}");
+        }
+
+        /// `alc attach` from a shell with output on its screen shows the
+        /// session's screen, not a mixture of the two, and the shell's output
+        /// is in the scrollback rather than gone.
+        #[cfg(not(windows))]
+        #[test]
+        fn a_terminal_with_something_on_it_shows_the_sessions_screen_alone() {
+            let session =
+                session_running("printf 'title\\n\\n> \\033[10;5Hbox'; echo READY; sleep 120");
+            let (client, relay) = relay_to(&session);
+            let mut seen = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while !String::from_utf8_lossy(&seen).contains("READY") {
+                let read = (&client).read(&mut chunk).unwrap();
+                assert!(read > 0, "the relay ended before the agent spoke");
+                seen.extend_from_slice(&chunk[..read]);
+            }
+            client.shutdown(std::net::Shutdown::Both).unwrap();
+            drop(client);
+            relay.join().unwrap();
+
+            let mut fresh = avt::Vt::new(80, 24);
+            fresh.feed_str(&session.snapshot());
+            for before in [
+                "$ ",
+                "one\r\ntwo\r\n$ alc attach\r\n",
+                &"line\r\n".repeat(60),
+            ] {
+                let mut used = avt::Vt::new(80, 24);
+                used.feed_str(before);
+                used.feed_str(&make_room(24));
+                used.feed_str(&session.snapshot());
+                let (rows, cursor) = shown(&used);
+                let (wanted, wanted_cursor) = shown(&fresh);
+                assert_eq!(rows[rows.len() - 24..], wanted[wanted.len() - 24..]);
+                assert_eq!(cursor, wanted_cursor);
+                let first = before.lines().next().unwrap();
+                assert_eq!(rows[0].trim_end(), first.trim_end(), "scrolled, not erased");
+            }
+            let _ = session.kill();
+        }
+
+        /// Output queued between the terminal subscribing and its screen being
+        /// taken is on that screen already.
+        #[test]
+        fn output_the_opening_screen_already_holds_is_not_drawn_twice() {
+            let fanout = Fanout::new();
+            let subscription = fanout.subscribe();
+            output(&fanout, 3, b"old");
+            output(&fanout, 6, b"new");
+            fanout.broadcast(Frame::Close);
+            let mut out = Shown::on(Vec::new());
+            relay_frames(&subscription.rx, &mut out, 3, |_| None);
+            assert_eq!(out.to, b"new");
+        }
+
+        /// A terminal on a slow connection falls behind and output for it is
+        /// dropped. It gets the current screen instead of a hole, and none of
+        /// the output that was still queued and is on that screen.
+        #[test]
+        fn a_terminal_that_fell_behind_is_shown_the_current_screen() {
+            let fanout = Fanout::new();
+            let subscription = fanout.subscribe();
+            let last = QUEUE_DEPTH as u64 + 20;
+            for seq in 1..=last {
+                output(&fanout, seq, b"x");
+            }
+            fanout.broadcast(Frame::Close);
+            let mut out = Shown::on(Vec::new());
+            out.write_all(b"\x1b[>5u").unwrap();
+            out.to.clear();
+            relay_frames(&subscription.rx, &mut out, 0, |shown| {
+                let screen = [shown.undo().as_bytes(), b"the screen"].concat();
+                subscription.handle.take_lagging().then_some((last, screen))
+            });
+            // What it had been told is undone before it is told again: a
+            // second push would outlive the agent's one pop.
+            assert_eq!(out.to, b"\x1b[m\x1b[<1uthe screen");
+        }
+
         /// The terminal detaching ends the relay at once while the agent is
         /// quiet, and the session carries on.
         #[test]
@@ -1669,7 +1921,8 @@ mod tests {
             let fanout = Fanout::new();
             let subscription = fanout.subscribe();
             output(&fanout, 1, b"lost");
-            assert_eq!(relay_frames(&subscription.rx, &mut Broken), 1);
+            let mut broken = Shown::on(Broken);
+            assert_eq!(relay_frames(&subscription.rx, &mut broken, 0, |_| None), 1);
         }
     }
 

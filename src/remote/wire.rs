@@ -238,6 +238,12 @@ pub(crate) fn encode_binary(opcode: u8, seq: u64, payload: &[u8]) -> Vec<u8> {
     frame
 }
 
+/// The sequence and payload of a frame `encode_binary` made.
+pub(crate) fn decode_binary(frame: &[u8]) -> Option<(u64, &[u8])> {
+    let (seq, payload) = frame.get(1..)?.split_first_chunk()?;
+    Some((u64::from_be_bytes(*seq), payload))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,5 +378,18 @@ mod tests {
         assert_eq!(frame[0], OP_OUTPUT);
         assert_eq!(&frame[1..9], &[1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(&frame[9..], b"hi");
+    }
+
+    #[test]
+    fn a_binary_frame_reads_back() {
+        let frame = encode_binary(OP_OUTPUT, 0x0102_0304_0506, b"text");
+        assert_eq!(
+            decode_binary(&frame),
+            Some((0x0102_0304_0506, &b"text"[..]))
+        );
+        let empty = encode_binary(OP_SNAPSHOT, 7, b"");
+        assert_eq!(decode_binary(&empty), Some((7, &b""[..])));
+        assert_eq!(decode_binary(&empty[..8]), None);
+        assert_eq!(decode_binary(b""), None);
     }
 }
