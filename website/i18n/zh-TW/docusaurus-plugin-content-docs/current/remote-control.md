@@ -300,7 +300,7 @@ agent 一畫出自己的介面，那個連結就捲走了。
 ```sh
 alc remote url        # 列出 alc 找到的各個 hub 的連結
 alc remote qr         # 同上，手機連得到的每條連結都附上 QR code
-alc sessions          # 所有 owner、各自的連結與 session
+alc sessions          # 所有 owner、各自的連結與 session，也可以打 alc ls
 ```
 
 ```text

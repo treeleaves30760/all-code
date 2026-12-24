@@ -228,12 +228,17 @@ pub(crate) fn pump_stdin<W, F>(
 /// between them would make detaching work only by luck.
 #[derive(Debug, Default)]
 struct DetachKeys {
-    /// The lead key as the terminal sent it, and any key let go of since:
-    /// held back until the next key says what the lead was. Empty when none is
-    /// waiting.
+    /// The last key was the lead.
+    armed: bool,
+    /// The lead key as the terminal sent it, and its release: held back until
+    /// the next key says what the lead was.
     held: Vec<u8>,
     /// A control sequence whose end has not been read yet.
     cut: Vec<u8>,
+    /// How many bytes of `cut` the agent has been given. `ESC` and `ESC [` can
+    /// be the start of a sequence, and are also all that Escape and Alt+[
+    /// send, so they are not held back.
+    sent: usize,
     /// Inside a bracketed paste, how much of its end marker has gone by. Text
     /// is pasted as it is, the two bytes that detach included.
     paste: Option<usize>,
@@ -247,11 +252,12 @@ const PASTE_END: &[u8] = b"\x1b[201~";
 enum Typed {
     Lead,
     Detach,
+    /// The lead key let go of.
+    LeadUp,
     AnotherKey,
-    /// A key let go of, or a modifier on its own.
-    LetGo,
-    /// Not a key at all: a mouse movement, a change of focus, the answer to a
-    /// question the agent asked.
+    /// Nothing that ends the sequence: a mouse movement, a change of focus,
+    /// the answer to a question the agent asked, another key let go of, or a
+    /// modifier on its own.
     Report,
 }
 
@@ -260,38 +266,72 @@ impl DetachKeys {
     /// detach sequence completed.
     fn split(&mut self, chunk: &[u8]) -> (Vec<u8>, bool) {
         let mut forward = Vec::with_capacity(chunk.len());
+        let mut sent = std::mem::take(&mut self.sent);
         let whole = [std::mem::take(&mut self.cut).as_slice(), chunk].concat();
+        let begun = if sent > 0 { whole.len() } else { 0 };
         let mut rest = whole.as_slice();
+        // Gives the agent what it does not have of a token, and says whether
+        // it had the start.
+        let mut give = |forward: &mut Vec<u8>, token: &[u8]| {
+            let had = sent.min(token.len());
+            sent -= had;
+            forward.extend_from_slice(&token[had..]);
+            had > 0
+        };
         while !rest.is_empty() {
             if self.paste.is_some() {
                 let (byte, after) = rest.split_at(1);
-                forward.extend_from_slice(byte);
+                give(&mut forward, byte);
                 self.pasted(byte[0]);
                 rest = after;
                 continue;
             }
             let length = match control_sequence(rest) {
                 Sequence::Whole(length) => length,
-                Sequence::Cut => {
+                Sequence::Not => 1,
+                Sequence::Cut { maybe_a_key } => {
                     self.cut = rest.to_vec();
+                    if maybe_a_key {
+                        forward.append(&mut self.held);
+                    }
+                    // `rest` is what the last read began: the agent has the
+                    // start of it. Someone who types Escape, `[` and a digit
+                    // sees each at once.
+                    if maybe_a_key || rest.len() == begun {
+                        give(&mut forward, rest);
+                        self.sent = rest.len();
+                    }
                     break;
                 }
-                Sequence::Not => 1,
             };
             let (token, after) = rest.split_at(length);
             rest = after;
-            match (typed(token), self.held.is_empty()) {
-                (Typed::Detach, false) => {
-                    self.held.clear();
+            match typed(token) {
+                Typed::Detach if self.armed => {
+                    *self = Self::default();
                     return (forward, true);
                 }
-                (Typed::Lead, true) | (Typed::LetGo, false) => self.held.extend_from_slice(token),
-                (Typed::Report, _) => forward.extend_from_slice(token),
+                // One the agent has the start of is given to it whole: half a
+                // key would spoil the next.
+                Typed::Lead if !self.armed => {
+                    self.armed = true;
+                    let mut rest_of_it = Vec::new();
+                    if give(&mut rest_of_it, token) {
+                        forward.append(&mut rest_of_it);
+                    } else {
+                        self.held = rest_of_it;
+                    }
+                }
+                Typed::LeadUp if !self.held.is_empty() => self.held.extend_from_slice(token),
+                Typed::Report | Typed::LeadUp => {
+                    give(&mut forward, token);
+                }
                 // Whatever was held was a real keystroke after all, and both
                 // belong to the agent.
                 _ => {
+                    self.armed = false;
                     forward.append(&mut self.held);
-                    forward.extend_from_slice(token);
+                    give(&mut forward, token);
                 }
             }
             if token == PASTE_START {
@@ -317,21 +357,26 @@ impl DetachKeys {
 enum Sequence {
     /// All of one, this many bytes.
     Whole(usize),
-    /// One that goes on in the next read.
-    Cut,
+    /// One that goes on in the next read; or, when there is so little of it,
+    /// `maybe_a_key` instead.
+    Cut {
+        maybe_a_key: bool,
+    },
     Not,
 }
 
 fn control_sequence(bytes: &[u8]) -> Sequence {
     /// The longest key report is some thirty bytes. A longer run is not one.
     const LONGEST: usize = 64;
+    if matches!(bytes, b"\x1b" | b"\x1b[") {
+        return Sequence::Cut { maybe_a_key: true };
+    }
     let Some(body) = bytes.strip_prefix(b"\x1b[") else {
         return Sequence::Not;
     };
     match body.iter().position(|byte| !(0x20..=0x3f).contains(byte)) {
         Some(last) if (0x40..=0x7e).contains(&body[last]) => Sequence::Whole(last + 3),
-        // `ESC [` alone is Alt+[, and waiting for more would hold it back.
-        None if !body.is_empty() && body.len() < LONGEST => Sequence::Cut,
+        None if body.len() < LONGEST => Sequence::Cut { maybe_a_key: false },
         _ => Sequence::Not,
     }
 }
@@ -381,13 +426,16 @@ fn typed(token: &[u8]) -> Typed {
         // An arrow or a function key, which reports being let go of too.
         _ => ([None, None], None, number(1, 1)),
     };
+    let held = modifiers.unwrap_or(1).saturating_sub(1) & !LOCKS;
+    let is = |key: u8| codes.contains(&Some(u16::from(key)));
+    if event == Some(RELEASED) && is(b'\\') {
+        return Typed::LeadUp;
+    }
     if event == Some(RELEASED)
         || codes[0].is_some_and(|code| MODIFIERS.iter().any(|range| range.contains(&code)))
     {
-        return Typed::LetGo;
+        return Typed::Report;
     }
-    let held = modifiers.unwrap_or(1).saturating_sub(1) & !LOCKS;
-    let is = |key: u8| codes.contains(&Some(u16::from(key)));
     match held {
         CTRL if is(b'\\') => Typed::Lead,
         0 if is(DETACH_KEY) => Typed::Detach,
@@ -660,57 +708,158 @@ mod tests {
     /// Or that the first key was let go of. That is part of the keystroke: the
     /// agent hears of it after the key itself, or not at all.
     #[test]
-    fn a_key_let_go_of_goes_where_the_key_goes() {
-        let ups: [&[u8]; 3] = [b"\x1b[92;5:3u", b"\x1b[57442;5:3u", b"\x1b[57442;5u"];
-        for (lead, up) in LEADS.iter().flat_map(|lead| ups.map(|up| (lead, up))) {
-            assert_eq!(type_in(&[lead, up, b"d"]), (Vec::new(), true), "{up:?}");
+    fn the_leads_release_goes_where_the_lead_goes() {
+        let up: &[u8] = b"\x1b[92;5:3u";
+        for lead in LEADS {
+            assert_eq!(type_in(&[lead, up, b"d"]), (Vec::new(), true));
             let typed = [lead, up, b"x"].concat();
+            assert_eq!(type_in(&[lead, up, b"x"]), (typed, false));
+            assert_eq!(type_in(&[up]), (up.to_vec(), false));
+        }
+    }
+
+    /// Of any other key let go of meanwhile the agent hears at once. It was
+    /// told that the key went down, and after a detach nothing would tell it
+    /// that the key is up.
+    #[test]
+    fn another_keys_release_is_the_agents() {
+        let ups: [&[u8]; 4] = [
+            b"\x1b[97;1:3u",
+            b"\x1b[57442;5:3u",
+            b"\x1b[57442;5u",
+            b"\x1b[1;1:3A",
+        ];
+        for (lead, up) in LEADS.iter().flat_map(|lead| ups.map(|up| (lead, up))) {
+            assert_eq!(type_in(&[lead, up, b"d"]), (up.to_vec(), true), "{up:?}");
+            let typed = [up, *lead, b"x"].concat();
             assert_eq!(type_in(&[lead, up, b"x"]), (typed, false), "{up:?}");
-            assert_eq!(type_in(&[up]), (up.to_vec(), false), "{up:?}");
         }
     }
 
     /// The bytes of one key can arrive in two reads, over a slow connection
-    /// above all. Only its first two are not waited for: they are what the
-    /// Escape key and Alt+[ send.
+    /// above all, and cut anywhere. The first two are given to the agent at
+    /// once, as they are what the Escape key and Alt+[ send. A lead that began
+    /// so is given to it whole.
     #[test]
     fn a_key_cut_between_two_reads_is_still_that_key() {
         for lead in LEADS {
-            for cut in 3..lead.len() {
+            for cut in 1..lead.len() {
                 let (one, two) = lead.split_at(cut);
-                assert_eq!(
-                    type_in(&[one, two, b"d"]),
-                    (Vec::new(), true),
-                    "{one:?} {two:?}"
-                );
+                let given = if cut < 3 { lead.to_vec() } else { Vec::new() };
+                assert_eq!(type_in(&[one, two, b"d"]), (given, true), "{one:?} {two:?}");
+            }
+            for cut in 1..b"\x1b[I".len() {
+                let (one, two) = b"\x1b[I".split_at(cut);
+                let given = [lead, one, two].concat();
+                assert_eq!(type_in(&[lead, one, two, b"d"]), (given, true), "{two:?}");
             }
         }
-        assert_eq!(type_in(&[b"\x1b", b"[A"]), (b"\x1b[A".to_vec(), false));
-        assert_eq!(type_in(&[b"\x1b["]), (b"\x1b[".to_vec(), false));
+        for key in [
+            &b"\x1b"[..],
+            b"\x1b[",
+            b"\x1bx",
+            b"\x1b\x1b",
+            b"\x1b[A",
+            b"\x1bOP",
+        ] {
+            assert_eq!(
+                type_in(&[key]),
+                (key.to_vec(), false),
+                "waits after {key:?}"
+            );
+        }
+        for typed in [
+            &["\x1b", "[", "1"][..],
+            &["\x1b[", "2", "0"],
+            &["\x1b", "[1", "2;"],
+        ] {
+            let reads: Vec<&[u8]> = typed.iter().map(|read| read.as_bytes()).collect();
+            assert_eq!(type_in(&reads), (typed.concat().into_bytes(), false));
+        }
+        assert_eq!(type_in(&[b"\x1b", b"\x1cd"]), (b"\x1b".to_vec(), true));
         let endless = [b"\x1b[".to_vec(), vec![b'1'; 200]].concat();
         assert_eq!(type_in(&[&endless]), (endless.clone(), false));
     }
 
-    /// Text is the agent's whatever is in it, and the keys work again after.
+    /// Text is the agent's whatever is in it and however it arrives, and the
+    /// keys work again after.
     #[test]
     fn a_paste_is_never_the_detach_sequence() {
         let paste: &[u8] = b"\x1b[200~abc\x1cdxyz \x1b[92;5ud \x1b[20\x1b\x1b[201~";
-        let cuts: Vec<&[u8]> = paste.chunks(1).collect();
-        assert_eq!(type_in(&[paste]), (paste.to_vec(), false));
-        // Marked as one from the first piece that is not held back.
-        assert_eq!(
-            type_in(&[&paste[..6], &paste[6..9], &paste[9..]]),
-            (paste.to_vec(), false)
-        );
-        assert_eq!(cuts.len(), paste.len());
-        assert_eq!(type_in(&[paste, b"\x1cd"]), (paste.to_vec(), true));
-        for end in 6..paste.len() {
+        for size in 1..=paste.len() {
+            let mut reads: Vec<&[u8]> = paste.chunks(size).collect();
+            assert_eq!(type_in(&reads), (paste.to_vec(), false), "by {size}");
+            reads.push(b"\x1cd");
+            assert_eq!(type_in(&reads), (paste.to_vec(), true), "by {size}");
+        }
+        for end in 1..paste.len() {
             let (one, two) = paste.split_at(end);
             assert_eq!(
                 type_in(&[one, two, b"\x1cd"]),
                 (paste.to_vec(), true),
                 "cut at {end}"
             );
+        }
+    }
+
+    /// Whatever is typed, and wherever the reads cut it: the agent gets every
+    /// byte once, and the terminal detaches exactly when it would have.
+    #[test]
+    fn where_the_reads_are_cut_never_matters() {
+        let pieces: [&[u8]; 16] = [
+            b"\x1c",
+            b"d",
+            b"x",
+            b"\x1b",
+            b"\x1b[",
+            b"\x1b[A",
+            b"\x1b[I",
+            b"\x1b[92;5u",
+            b"\x1b[92;5:3u",
+            b"\x1b[27;5;92~",
+            b"\x1b[100u",
+            b"\x1b[97;1:3u",
+            b"\x1b[<35;8;1M",
+            b"\x1b[200~\x1cd\x1b[201~",
+            b"\x1b[200",
+            "\u{4e2d}".as_bytes(),
+        ];
+        let mut seed = 1_u32;
+        let mut below = |limit: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % limit
+        };
+        for _ in 0..20_000 {
+            let typed = (0..1 + below(5))
+                .map(|_| pieces[below(16)])
+                .collect::<Vec<_>>()
+                .concat();
+            let (_, detach) = type_in(&[&typed]);
+            let mut reads: Vec<&[u8]> = Vec::new();
+            let mut rest = typed.as_slice();
+            while !rest.is_empty() {
+                let (read, after) = rest.split_at(1 + below(rest.len()));
+                reads.push(read);
+                rest = after;
+            }
+            let (_, detached) = type_in(&reads);
+            assert_eq!(detached, detach, "{typed:?} as {reads:?}");
+            if !detached {
+                // A lead key still waiting for its next key, or a sequence
+                // for its end, is not lost: one more key brings it out.
+                reads.push(b"x");
+                reads.push(b"xx");
+                let mut given = type_in(&reads).0;
+                let mut wanted = [typed.as_slice(), b"xxx"].concat();
+                // A report overtakes a lead key that is held back, and
+                // nothing else changes places.
+                if !typed.contains(&0x1c) && !typed.windows(2).any(|two| two == b"92") {
+                    assert_eq!(given, wanted, "{typed:?} as {reads:?}");
+                }
+                wanted.sort_unstable();
+                given.sort_unstable();
+                assert_eq!(given, wanted, "{typed:?} as {reads:?}");
+            }
         }
     }
 
