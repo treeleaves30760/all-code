@@ -92,6 +92,8 @@ alc config
 The keys are shown at the bottom of every screen. The primary controls are:
 
 - `a`, `e`/Enter, `d`: add, edit, or delete a provider.
+- `t`: [test the selected profile](#test-a-profile) with the changes made so
+  far, saved or not. Press Enter to come back.
 - `Tab`/`Shift+Tab`, or `1`/`2`/`3`: move between the three screens named in
   the header — Providers, Agent defaults, and Sharing & remote. The last one
   holds share-by-default, the bind address and the permission ceiling.
@@ -144,6 +146,8 @@ work (custom), model my-model
 
 - It uses the address, key and [network settings](./administration.md) a launch
   uses. The provider counts each request as normal use.
+- When the provider refuses the model name and has a model list, the names on
+  the list are shown.
 - `✓` means the address, the key and the model name work. It does not check
   tools, images or long prompts.
 - `✗` means an API the profile promises did not answer, and the command exits

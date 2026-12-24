@@ -5,6 +5,13 @@ release commits.
 
 ## [Unreleased]
 
+### Added
+
+- When a provider refuses a profile's model, `alc config test` shows the models
+  the provider lists.
+- `t` in the provider list of `alc config` tests the selected profile, before
+  or after you save it.
+
 ## [3.19.1] - 2026-12-25
 
 alc refuses an address that no agent can use when you save a profile, and

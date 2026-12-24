@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use axum::http::StatusCode;
 
-use crate::bridge::api::{ApiUpstream, ProbeFailure, probe};
+use crate::bridge::api::{ApiUpstream, ProbeFailure, listed_models, probe};
 use crate::config::{ApiEndpoint, ApiWire, Protocol, Provider, ProviderKind, Store};
 use crate::doctor::{INDENT, Status, Theme, Tone};
 use crate::network::Network;
@@ -19,6 +19,7 @@ use crate::network::Network;
 /// Enough for a local server that loads its model first.
 const TIMEOUT: Duration = Duration::from_secs(180);
 const DETAIL_LIMIT: usize = 400;
+const MODELS_SHOWN: usize = 20;
 
 /// An API to ask, and whether the profile promises it. The others are the
 /// ones alc uses on the assumption that such a server has them.
@@ -56,6 +57,7 @@ pub fn run(store: &Store, name: &str, out: &mut impl Write) -> Result<bool> {
     let theme = Theme::detect();
     writeln!(out, "{name} ({}), model {model}", provider.kind)?;
     let mut passed = true;
+    let mut models_shown = false;
     for api in apis(provider) {
         let endpoint = crate::launch::api_endpoint(store, name, provider, api.wire)?;
         let key = endpoint.key.clone();
@@ -104,6 +106,20 @@ pub fn run(store: &Store, name: &str, out: &mut impl Write) -> Result<bool> {
             }
             if !api.promised {
                 writeln!(out, "{INDENT}  {}", api.used_by)?;
+            }
+            // A wrong model name is refused with a 4xx, in words that differ
+            // from provider to provider, so the list says what the words may not.
+            let refused = error.status.is_some_and(|status| {
+                status.is_client_error()
+                    && status != StatusCode::UNAUTHORIZED
+                    && status != StatusCode::FORBIDDEN
+            });
+            if refused && !models_shown {
+                let listed = runtime.block_on(listed_models(&upstream));
+                if let Some(line) = other_models(&listed, model) {
+                    models_shown = true;
+                    writeln!(out, "{INDENT}  {line}")?;
+                }
             }
         }
     }
@@ -157,6 +173,33 @@ fn label(wire: ApiWire) -> &'static str {
         ApiWire::Chat => "Chat Completions",
         ApiWire::Messages => "Anthropic Messages",
     }
+}
+
+/// The models to choose from, when the provider lists some and the profile's
+/// is not one of them.
+fn other_models(listed: &[String], model: &str) -> Option<String> {
+    if listed.is_empty() || listed.iter().any(|name| name == model) {
+        return None;
+    }
+    let mut names: Vec<&str> = listed
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !name.chars().any(char::is_control))
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    names.sort_unstable();
+    names.dedup();
+    let more = match names.len().saturating_sub(MODELS_SHOWN) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    names.truncate(MODELS_SHOWN);
+    Some(format!(
+        "{model} is not in the provider's list: {}{more}",
+        names.join(", ")
+    ))
 }
 
 fn elapsed(time: Duration) -> String {
@@ -226,10 +269,11 @@ mod tests {
     async fn provider(request: Request) -> Response {
         let stream = [("content-type", "text/event-stream")];
         let bearer = request.headers().get("authorization").cloned();
+        let signed = bearer
+            .as_ref()
+            .is_some_and(|value| value == format!("Bearer {KEY}").as_str());
         match request.uri().path() {
-            "/v1/chat/completions" if bearer.is_some_and(|b| b == format!("Bearer {KEY}")) => {
-                (stream, CHAT).into_response()
-            }
+            "/v1/chat/completions" if signed => (stream, CHAT).into_response(),
             "/key/chat/completions" => (
                 StatusCode::UNAUTHORIZED,
                 format!("{{\"error\":{{\"message\":\"bad key\\n{KEY}\"}}}}"),
@@ -242,6 +286,15 @@ mod tests {
             )
                 .into_response(),
             "/empty/chat/completions" => (stream, "").into_response(),
+            "/other/chat/completions" => (
+                StatusCode::BAD_REQUEST,
+                r#"{"error":{"message":"no such model"}}"#,
+            )
+                .into_response(),
+            "/other/models" => {
+                assert_eq!(bearer.unwrap(), format!("Bearer {KEY}").as_str());
+                r#"{"data":[{"id":"b-model"},{"id":"a-model"}]}"#.into_response()
+            }
             _ => (StatusCode::NOT_FOUND, "").into_response(),
         }
     }
@@ -292,6 +345,12 @@ mod tests {
             ("late", false, "model is overloaded"),
             ("empty", false, ""),
             ("nowhere", false, "404"),
+            ("other", false, "400 no such model"),
+            (
+                "other",
+                false,
+                "m is not in the provider's list: a-model, b-model",
+            ),
         ] {
             let result = check(Protocol::OpenaiChat, &format!("{server}/{prefix}"));
             assert_eq!(result.0, passed, "{prefix}: {}", result.1);
@@ -340,6 +399,20 @@ mod tests {
             promised(&provider),
             [(ApiWire::Chat, true), (ApiWire::Messages, false)]
         );
+    }
+
+    #[test]
+    fn the_model_list_is_short_and_only_shown_when_it_helps() {
+        let listed: Vec<String> = (0..23).map(|n| format!("m{n:02}")).collect();
+        assert_eq!(other_models(&[], "x"), None);
+        assert_eq!(other_models(&listed, "m07"), None);
+        let line = other_models(&listed, "x").unwrap();
+        assert!(
+            line.contains("m00, m01") && line.ends_with("m19 and 3 more"),
+            "{line}"
+        );
+        let line = other_models(&["ok".into(), "bad\u{1b}[2J".into()], "x").unwrap();
+        assert!(line.ends_with("list: ok"), "{line}");
     }
 
     #[test]

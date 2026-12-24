@@ -1,4 +1,4 @@
-use std::io::{self, Stdout};
+use std::io::{self, Stdout, Write};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -39,6 +39,9 @@ pub fn run(store: &mut Store) -> Result<()> {
         if app.exit {
             break;
         }
+        if let Some(name) = app.test.take() {
+            test_profile(&mut terminal, &app.store, &name)?;
+        }
         if event::poll(Duration::from_millis(250))?
             && let Event::Key(key) = event::read()?
             && key.kind == event::KeyEventKind::Press
@@ -50,6 +53,29 @@ pub fn run(store: &mut Store) -> Result<()> {
     if !app.cancelled {
         *store = app.store;
     }
+    Ok(())
+}
+
+/// Steps out of the full-screen view, shows `alc config test` for a profile
+/// as edited so far, and comes back.
+fn test_profile(terminal: &mut Terminal<Backend>, store: &Store, name: &str) -> Result<()> {
+    disable_raw_mode()?;
+    execute!(io::stdout(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+    let mut out = io::stdout();
+    writeln!(
+        out,
+        "\nTesting '{name}'. Ctrl+C quits alc config without saving.\n"
+    )?;
+    if let Err(error) = crate::profile_test::run(store, name, &mut out) {
+        writeln!(out, "{error:#}")?;
+    }
+    write!(out, "\nPress Enter to go back. ")?;
+    out.flush()?;
+    io::stdin().read_line(&mut String::new())?;
+    enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    terminal.clear()?;
     Ok(())
 }
 
@@ -147,6 +173,8 @@ struct App {
     provider_selected: usize,
     default_selected: usize,
     edit: Option<EditForm>,
+    /// The profile to test once the current key is handled.
+    test: Option<String>,
     /// Remote control lives in its own sidecar file, so it is loaded and
     /// saved separately from `store`. `None` means the file could not be
     /// read, and the screen says so rather than offering to overwrite it.
@@ -171,6 +199,7 @@ impl App {
             provider_selected: 0,
             default_selected: 0,
             edit: None,
+            test: None,
             remote: RemoteSettings::load(&store_dir).ok(),
             remote_selected: 0,
             status: "Ready. Changes are saved with s or q.".to_owned(),
@@ -213,6 +242,7 @@ impl App {
                     self.screen = Screen::Edit;
                 }
             }
+            KeyCode::Char('t') => self.test = self.selected_provider_name(),
             KeyCode::Char('d') | KeyCode::Delete if self.selected_provider_name().is_some() => {
                 self.screen = Screen::ConfirmDelete;
             }
@@ -961,7 +991,7 @@ fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         // enough to survive an 80-column terminal: the Paragraph does not
         // wrap, and the old provider line was already 93 characters.
         Screen::Providers | Screen::ConfirmDelete => {
-            " ↑↓ select  Enter/e edit  a add  d delete  s save  q save+quit  Ctrl+C cancel"
+            " ↑↓ select  e edit  a add  t test  d delete  s save  q save+quit  Ctrl+C cancel"
         }
         Screen::Defaults => {
             " ↑↓ agent  ←→ provider  Esc providers  s save  q save+quit  Ctrl+C cancel"
@@ -1367,6 +1397,21 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode) {
         app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn t_asks_for_a_test_of_the_selected_profile_only_on_the_provider_list() {
+        let mut app = app_editing_codex("m");
+        app.edit = None;
+        app.screen = Screen::Providers;
+        press(&mut app, KeyCode::Down);
+        let selected = app.selected_provider_name();
+        assert!(selected.is_some());
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.test.take(), selected);
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.test, None);
     }
 
     /// Shift+Tab reaches crossterm as `BackTab` carrying the shift modifier,

@@ -157,26 +157,30 @@ async fn open(
     unreachable!("the loop returns on the last attempt")
 }
 
+fn signed(mut builder: reqwest::RequestBuilder, endpoint: &ApiEndpoint) -> reqwest::RequestBuilder {
+    if endpoint.wire == ApiWire::Messages {
+        builder = builder.header("anthropic-version", "2023-06-01");
+    }
+    match endpoint.key.as_deref().filter(|key| !key.is_empty()) {
+        Some(key) => match (endpoint.auth, endpoint.wire) {
+            (AuthStyle::ApiKey, ApiWire::Messages) => builder.header("x-api-key", key),
+            (AuthStyle::ApiKey, _) => builder.header("api-key", key).bearer_auth(key),
+            _ => builder.bearer_auth(key),
+        },
+        None => builder,
+    }
+}
+
 async fn post(api: &ApiUpstream, body: &Value) -> Result<reqwest::Response, BridgeError> {
     let endpoint = &api.endpoint;
-    let mut builder = api
+    let builder = api
         .http
         .client
         .post(&endpoint.url)
         .header("content-type", "application/json")
         .header("accept", "text/event-stream")
         .json(body);
-    if endpoint.wire == ApiWire::Messages {
-        builder = builder.header("anthropic-version", "2023-06-01");
-    }
-    if let Some(key) = endpoint.key.as_deref().filter(|key| !key.is_empty()) {
-        builder = match (endpoint.auth, endpoint.wire) {
-            (AuthStyle::ApiKey, ApiWire::Messages) => builder.header("x-api-key", key),
-            (AuthStyle::ApiKey, _) => builder.header("api-key", key).bearer_auth(key),
-            _ => builder.bearer_auth(key),
-        };
-    }
-    match tokio::time::timeout(HEADER_TIMEOUT, builder.send()).await {
+    match tokio::time::timeout(HEADER_TIMEOUT, signed(builder, endpoint).send()).await {
         Ok(Ok(response)) => Ok(response),
         Ok(Err(error)) => Err(BridgeError::new(
             StatusCode::BAD_GATEWAY,
@@ -260,6 +264,33 @@ pub(crate) async fn probe(api: &ApiUpstream, model: &str) -> Result<(), ProbeFai
         None,
         "the stream ended without an answer".to_owned(),
     ))
+}
+
+/// The models the provider lists next to this endpoint, or none when it has no
+/// such list.
+pub(crate) async fn listed_models(api: &ApiUpstream) -> Vec<String> {
+    let endpoint = &api.endpoint;
+    let path = match endpoint.wire {
+        ApiWire::Responses => "/responses",
+        ApiWire::Chat => "/chat/completions",
+        ApiWire::Messages => "/messages",
+    };
+    let Some(base) = endpoint.url.strip_suffix(path) else {
+        return Vec::new();
+    };
+    let request = signed(api.http.client.get(format!("{base}/models")), endpoint)
+        .timeout(Duration::from_secs(15));
+    let Ok(response) = request.send().await else {
+        return Vec::new();
+    };
+    if !response.status().is_success() {
+        return Vec::new();
+    }
+    response
+        .json::<Value>()
+        .await
+        .map(|models| crate::openai_server::model_names(&models))
+        .unwrap_or_default()
 }
 
 /// Drops the first field of [`DROPPABLE`] a refusal names, if the body has
