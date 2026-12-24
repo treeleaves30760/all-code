@@ -10,6 +10,9 @@ release commits.
 - On Windows, `alc update` waits up to a second when a virus scan has a file
   of an installed copy open. It used to give up at once, so repairing a damaged
   copy could fail.
+- alc refuses to save an address that no agent can use: one without `https://`
+  or `http://`, or with a `?` such as Azure's old `?api-version=`. Agents add a
+  path to the end, so requests went to a broken address.
 
 ## [3.19.0] - 2026-12-25
 

@@ -829,6 +829,37 @@ impl Provider {
         Ok(())
     }
 
+    /// Refuses an address no agent can use. Agents add a path to its end, so
+    /// anything after a `?` swallows that path. The message leaves the address
+    /// out: it can hold a key.
+    pub fn validate_addresses(&self, name: &str) -> Result<()> {
+        for (field, value) in [
+            ("base_url", &self.base_url),
+            ("anthropic_base_url", &self.anthropic_base_url),
+        ] {
+            let Some(value) = value.as_deref().filter(|value| !value.is_empty()) else {
+                continue;
+            };
+            let url = reqwest::Url::parse(value)
+                .ok()
+                .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+                .filter(|_| !value.contains(char::is_whitespace));
+            let Some(url) = url else {
+                bail!(
+                    "provider '{name}' {field} must be a full address without spaces, such as https://gateway.example/v1"
+                );
+            };
+            if url.query().is_some() || url.fragment().is_some() {
+                bail!(
+                    "provider '{name}' {field} has a '?' or '#' part; agents add a path to the end \
+                     of the address, so leave that part out (Azure OpenAI: \
+                     https://<resource>.openai.azure.com/openai/v1)"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn effective_base_url(&self) -> Option<&str> {
         self.base_url.as_deref().filter(|value| !value.is_empty())
     }
@@ -1087,6 +1118,7 @@ impl Config {
                 );
             }
             provider.validate_account_dirs(name)?;
+            provider.validate_addresses(name)?;
         }
         self.validate_fallbacks()?;
         for agent in Agent::ALL {
@@ -1913,6 +1945,47 @@ mod tests {
         );
         // SAFETY: same process-unique test variable as above.
         unsafe { env::remove_var(&env_name) };
+    }
+
+    #[test]
+    fn an_address_no_agent_can_use_is_refused_without_repeating_it() {
+        let mut config = Config::default();
+        let mut provider = Provider::for_kind(ProviderKind::Custom);
+        provider.model = "m".into();
+        for (address, refusal) in [
+            ("https://gw.example/team/v1/", None),
+            ("http://[::1]:8080", None),
+            ("gw.example/v1", Some("full address")),
+            ("localhost:8000/v1", Some("full address")),
+            ("ftp://gw.example/v1", Some("full address")),
+            ("https://gw.example/v1 ", Some("full address")),
+            (
+                "https://gw.example/v1?key=sk-secret",
+                Some("leave that part"),
+            ),
+            ("https://gw.example/v1?", Some("leave that part")),
+            ("https://gw.example/#/v1", Some("leave that part")),
+        ] {
+            for anthropic in [false, true] {
+                provider.base_url = Some("https://gw.example/v1".into());
+                provider.anthropic_base_url = None;
+                *(if anthropic {
+                    &mut provider.anthropic_base_url
+                } else {
+                    &mut provider.base_url
+                }) = Some(address.into());
+                config.providers.insert("work".into(), provider.clone());
+                match (config.validate(), refusal) {
+                    (Ok(()), None) => {}
+                    (Err(error), Some(text)) => {
+                        let error = error.to_string();
+                        assert!(error.contains(text), "{address}: {error}");
+                        assert!(!error.contains("sk-secret"), "{error}");
+                    }
+                    (result, _) => panic!("{address}: {result:?}"),
+                }
+            }
+        }
     }
 
     #[test]

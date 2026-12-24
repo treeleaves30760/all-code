@@ -99,6 +99,24 @@ alc -p work claude
 以上寫法是在 macOS 上用測試伺服器和 LiteLLM 1.114.1 實測的，涵蓋上表中所有能使用
 自訂設定檔的 agent，Antigravity CLI 除外。
 
+### Azure、Foundry 與 Bedrock 的位址
+
+以下設定取自各家雲端的官方文件，alc 沒有用真實帳號測試過，正式使用前請先執行
+`alc config test`。
+
+| 服務 | `--base-url` | `--protocol` | `--auth` | `--model` |
+| --- | --- | --- | --- | --- |
+| [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle) | `https://<resource>.openai.azure.com/openai/v1` | `openai-responses` | `bearer` | 你的部署名稱 |
+| [Microsoft Foundry 上的 Claude](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) | `https://<resource>.services.ai.azure.com/anthropic` | `anthropic-messages` | `api-key` | 你的部署名稱 |
+| [Amazon Bedrock（相容 OpenAI）](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html) | `https://bedrock-runtime.<region>.amazonaws.com/openai/v1` | `openai-responses`；GPT OSS 模型用 `openai-chat` | `bearer` | inference profile 或模型 ID |
+
+不要加上 `?api-version=…` 或其他 `?` 後面的內容。agent 會在位址結尾接上路徑，所以 alc
+會拒絕儲存含有 `?` 的位址。金鑰要用該服務的 API 金鑰；alc 不支援用 Entra ID 或 AWS
+憑證登入。
+
+在 Foundry 上，`alc config test` 依照 Microsoft 文件，只用 `x-api-key` 送出金鑰。
+Claude Code 還會同時用 `Authorization` 送出，Foundry 是否接受兩者並存尚未確認。
+
 ## 預設值
 
 選定一個 `--kind`，端點、金鑰環境變數和起始模型就都填好了。這些值在

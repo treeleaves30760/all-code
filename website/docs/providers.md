@@ -103,6 +103,25 @@ These forms were measured on macOS against a stand-in server and against
 LiteLLM 1.114.1, with every agent in the table that takes a custom profile,
 except Antigravity CLI.
 
+### Azure, Foundry and Bedrock addresses
+
+These values come from each cloud's documentation. alc has not been tested
+against an account on them, so run `alc config test` before you rely on one.
+
+| Service | `--base-url` | `--protocol` | `--auth` | `--model` |
+| --- | --- | --- | --- | --- |
+| [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle) | `https://<resource>.openai.azure.com/openai/v1` | `openai-responses` | `bearer` | Your deployment name |
+| [Claude in Microsoft Foundry](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) | `https://<resource>.services.ai.azure.com/anthropic` | `anthropic-messages` | `api-key` | Your deployment name |
+| [Amazon Bedrock, OpenAI-compatible](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html) | `https://bedrock-runtime.<region>.amazonaws.com/openai/v1` | `openai-responses`, or `openai-chat` for GPT OSS models | `bearer` | The inference profile or model ID |
+
+Leave out `?api-version=…` and anything else after a `?`. Agents add a path to
+the end of the address, so alc refuses to save one with a `?`. The key is an API
+key of that service; alc does not sign in with Entra ID or AWS credentials.
+
+On Foundry, `alc config test` sends the key in `x-api-key` only, as Microsoft
+documents. Claude Code sends it in `Authorization` as well, and whether Foundry
+accepts both together has not been checked.
+
 ## Presets
 
 Choosing a `--kind` fills in an endpoint, a key variable and a starting model.
