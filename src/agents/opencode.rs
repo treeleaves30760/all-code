@@ -721,7 +721,8 @@ mod tests {
             let mut spec = LaunchSpec::for_test();
             spec.agent = agent;
             spec.args = given.iter().map(OsString::from).collect();
-            apply_bridge(&mut spec, "http://127.0.0.1:1", "test-session", &plan).unwrap();
+            crate::agents::apply_bridge(&mut spec, "http://127.0.0.1:1", "test-session", &plan)
+                .unwrap();
             spec.args
         };
         let model = "alc-codex/gpt-6.1-sol";

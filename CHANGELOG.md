@@ -21,6 +21,8 @@ release commits.
   was made with, or failed if that was another alc profile. Goose asked the
   selected profile for the old session's model. No key went to a wrong
   address. Your own `--model` still wins.
+- A prompt after `--` that contains the word `--model` no longer keeps alc
+  from setting the profile's model.
 
 ## [3.17.0] - 2026-12-24
 

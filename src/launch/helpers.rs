@@ -87,7 +87,8 @@ pub(crate) fn toml_string(value: &str) -> String {
 }
 
 pub(crate) fn has_model_override(args: &[OsString]) -> bool {
-    args.iter().any(|arg| {
+    // After `--` stands a prompt, whatever it looks like.
+    args.iter().take_while(|arg| *arg != "--").any(|arg| {
         let value = arg.to_string_lossy();
         matches!(value.as_ref(), "--model" | "-m")
             || value.starts_with("--model=")
@@ -107,18 +108,28 @@ pub(crate) fn name_model_on_resume(
     resume: &[&str],
     model: &str,
 ) {
-    let options = args
-        .iter()
-        .take_while(|arg| arg.as_encoded_bytes().starts_with(b"-"))
-        .count();
-    let at = match args.get(options).and_then(|arg| arg.to_str()) {
-        Some(command) if commands.contains(&command) => options + 1,
-        _ if options > 0 && commands.contains(&"") => 0,
-        _ => return,
-    };
-    if resumes(args, resume) && !has_model_override(args) {
-        args.splice(at..at, ["--model".into(), model.into()]);
+    if !resumes(args, resume) || has_model_override(args) {
+        return;
     }
+    // A command stands first, or after options that may take values. The
+    // agent's own screen may be given a folder; another word is a command
+    // this list does not name.
+    let starts_with = |prefix: &[u8]| args[0].as_encoded_bytes().starts_with(prefix);
+    let command = args
+        .iter()
+        .take(if starts_with(b"-") { args.len() } else { 1 })
+        .take_while(|arg| *arg != "--")
+        .position(|arg| commands.iter().any(|command| arg == command));
+    let at = match command {
+        Some(index) => index + 1,
+        None if commands.contains(&"")
+            && [&b"-"[..], b".", b"/"].iter().any(|p| starts_with(p)) =>
+        {
+            0
+        }
+        None => return,
+    };
+    args.splice(at..at, ["--model".into(), model.into()]);
 }
 
 /// Whether one of the options stands before `--`, alone or as `name=value`.
@@ -192,6 +203,26 @@ mod tests {
         assert_eq!(
             named(&["--print-logs", "run", "-s", "id"], &["run", ""]),
             ["--print-logs", "run", "--model", "alc/m", "-s", "id"]
+        );
+        assert_eq!(
+            named(&["--log-level", "DEBUG", "run", "--continue"], &["run"]),
+            [
+                "--log-level",
+                "DEBUG",
+                "run",
+                "--model",
+                "alc/m",
+                "--continue"
+            ]
+        );
+        assert_eq!(
+            named(&["./project", "--continue"], &["run", ""]),
+            ["--model", "alc/m", "./project", "--continue"]
+        );
+        // `--model` in a prompt is not the user's choice of a model.
+        assert_eq!(
+            named(&["run", "--continue", "--", "explain", "--model"], &["run"]),
+            [&run[..], &["--continue", "--", "explain", "--model"]].concat()
         );
         for (args, commands) in [
             (&["--continue"][..], &["run"][..]),
