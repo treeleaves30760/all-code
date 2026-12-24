@@ -641,6 +641,12 @@ enum ConfigCommand {
     },
     /// Save, replace, or clear a provider API key.
     Key(KeyArgs),
+    /// Send one short request to each API a profile offers and show the answer.
+    /// The provider counts it as normal use.
+    Test {
+        /// Provider profile name.
+        name: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -2075,6 +2081,10 @@ fn run_config(store: &mut Store, args: ConfigArgs) -> Result<u8> {
             set_key(store, args)?;
             store.save()?;
             Ok(0)
+        }
+        Some(ConfigCommand::Test { name }) => {
+            let passed = crate::profile_test::run(store, &name, &mut io::stdout().lock())?;
+            Ok(u8::from(!passed))
         }
     }
 }

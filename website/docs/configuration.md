@@ -112,6 +112,7 @@ alc config path
 alc config upsert codex --kind codex --model gpt-6.2-sol --effort low
 alc config upsert work --kind openrouter --model anthropic/claude-sonnet-4.6
 printf '%s' "$OPENROUTER_API_KEY" | alc config key work --stdin
+alc config test work
 alc config set-default claude work
 alc config remove work
 ```
@@ -126,6 +127,33 @@ still accepts it, so older configs keep loading, but agy does not use it; any
 other kind refuses it. `max` is saved as `context = "max"`; `standard` is the default and
 is never written. Past the standard window a turn uses plan limits faster —
 [Context window](./codex-to-claude.md#context-window) has the numbers.
+
+### Test a profile
+
+`alc config test <profile>` sends one short request to each API the profile
+offers and shows what came back. Use it after you add a profile: many agents
+retry a refused key or a wrong model name in silence, which looks like a hang.
+
+```console
+$ alc config test work
+work (custom), model my-model
+  ✗ Chat Completions   401 Invalid API key
+    https://gateway.example/team-a/v1/chat/completions
+    the key came from the environment variable GATEWAY_KEY
+```
+
+- It uses the address, key and [network settings](./administration.md) a launch
+  uses. The provider counts each request as normal use.
+- `✓` means the address, the key and the model name work. It does not check
+  tools, images or long prompts.
+- `✗` means an API the profile promises did not answer, and the command exits
+  with 1. `!` marks an API that only the agents named next to it need; that does
+  not fail the test.
+- A `google` profile is tested on Google's OpenAI-compatible address. Gemini CLI
+  and Qwen Code use Google's own API instead, which is not tested.
+- The key is never printed. Profiles that sign in with an account (`codex`,
+  `antigravity`, and `anthropic` without a key) have no key to test; use
+  `alc doctor` for those.
 
 ## Several logins of one kind
 

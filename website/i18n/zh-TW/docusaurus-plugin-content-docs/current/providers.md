@@ -80,8 +80,12 @@ session](./background-sessions.md) 會隨啟動它的 alc 一起結束。agy 會
 alc config upsert work --kind custom --protocol anthropic-messages \
   --base-url https://gateway.example/team-a/v1 \
   --model my-model --api-key-env GATEWAY_KEY
+alc config test work
 alc -p work claude
 ```
+
+[`alc config test`](./configuration.md#測試設定檔) 會送出一個簡短請求，告訴你位址、
+金鑰和模型名稱是否正確。
 
 - **Anthropic Messages。** 位址結尾有沒有 `/v1` 都可以。請求會送到
   `<去掉 /v1 的位址>/v1/messages`。
@@ -92,8 +96,8 @@ alc -p work claude
   Goose、Qwen Code、Kimi Code CLI 和 Aider 仍然使用 Chat Completions，OpenHands 則依
   模型名稱決定。這些 agent 需要兩種 API 都提供的閘道。
 
-以上寫法是在 macOS 上用測試伺服器實測的，涵蓋上表中所有能使用自訂設定檔的 agent，
-Antigravity CLI 除外。
+以上寫法是在 macOS 上用測試伺服器和 LiteLLM 1.114.1 實測的，涵蓋上表中所有能使用
+自訂設定檔的 agent，Antigravity CLI 除外。
 
 ## 預設值
 

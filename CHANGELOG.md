@@ -5,6 +5,12 @@ release commits.
 
 ## [Unreleased]
 
+### Added
+
+- `alc config test <profile>` sends one short request to each API a profile
+  offers and shows the error the provider gives. Use it when an agent starts
+  but never answers: a wrong key, address or model name shows up at once.
+
 ## [3.18.1] - 2026-12-25
 
 Two fixes for profiles that point to your own gateway: `alc --metrics claude`

@@ -17,6 +17,7 @@ mod model_picker;
 mod network;
 mod ollama;
 mod openai_server;
+mod profile_test;
 mod remote;
 mod runtime;
 mod tui;

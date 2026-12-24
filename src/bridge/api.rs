@@ -30,8 +30,8 @@ use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
 
 use super::upstream::{
-    ContentPart, Effort, FunctionCallOutput, InputItem, SseDecoder, SseFrame, UpstreamFrame,
-    UpstreamRequest, UpstreamStream,
+    ContentPart, Effort, FunctionCallOutput, InputItem, SseDecoder, SseFrame, UpstreamEvent,
+    UpstreamFrame, UpstreamRequest, UpstreamStream,
 };
 use super::{BridgeError, BridgeState};
 use crate::config::{ApiEndpoint, ApiWire, AuthStyle};
@@ -197,6 +197,69 @@ async fn post(api: &ApiUpstream, body: &Value) -> Result<reqwest::Response, Brid
             ),
         )),
     }
+}
+
+/// Why [`probe`] got no answer. `status` is the provider's, so it is empty
+/// when the provider was not reached or its stream broke.
+pub(crate) struct ProbeFailure {
+    pub status: Option<StatusCode>,
+    pub message: String,
+}
+
+/// Asks this endpoint for one short answer and reads the stream to its end.
+pub(crate) async fn probe(api: &ApiUpstream, model: &str) -> Result<(), ProbeFailure> {
+    let failure = |status, message: String| ProbeFailure { status, message };
+    let ask = "Reply with the word OK.";
+    let messages = json!([{"role": "user", "content": ask}]);
+    let body = match api.endpoint.wire {
+        ApiWire::Responses => {
+            let content = json!([{"type": "input_text", "text": ask}]);
+            let input = json!([{"type": "message", "role": "user", "content": content}]);
+            json!({"model": model, "input": input, "stream": true, "store": false})
+        }
+        ApiWire::Chat => json!({"model": model, "messages": messages, "stream": true}),
+        ApiWire::Messages => {
+            json!({"model": model, "messages": messages, "stream": true, "max_tokens": 16})
+        }
+    };
+    let response = post(api, &body)
+        .await
+        .map_err(|error| failure(None, error.message))?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.bytes().await.unwrap_or_default();
+        let detail = super::upstream::error_message(&body)
+            .unwrap_or_else(|| "the provider gave no reason".to_owned());
+        return Err(failure(Some(status), detail));
+    }
+    let is_page = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/html"));
+    if is_page {
+        return Err(failure(
+            Some(status),
+            "this address answered with a web page, not an API".to_owned(),
+        ));
+    }
+    let mut stream = ApiStream::new(response, api.endpoint.wire, model, None);
+    while let Some(frame) = stream.next().await {
+        let frame = frame.map_err(|error| failure(None, error.message))?;
+        match frame.event {
+            UpstreamEvent::Completed { .. } | UpstreamEvent::Incomplete { .. } => return Ok(()),
+            UpstreamEvent::Failed { .. } | UpstreamEvent::Error { .. } => {
+                let detail = super::upstream::error_message(frame.raw.as_bytes())
+                    .unwrap_or_else(|| "the provider reported an error in its stream".to_owned());
+                return Err(failure(None, detail));
+            }
+            _ => {}
+        }
+    }
+    Err(failure(
+        None,
+        "the stream ended without an answer".to_owned(),
+    ))
 }
 
 /// Drops the first field of [`DROPPABLE`] a refusal names, if the body has

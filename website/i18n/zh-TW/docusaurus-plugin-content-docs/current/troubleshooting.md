@@ -25,6 +25,17 @@ Antigravity CLI 的執行檔與 profile。
 檢視](./usage.md#互動式檢視)）。導向管線或檔案、`--plain` 或 `ALC_NO_TUI=1` 則
 改印文字報告，兩種情況的結束碼都一樣：有問題時為非零。
 
+## agent 啟動了，但一直沒有回應
+
+金鑰被拒、位址錯誤或模型不存在時，許多 agent 會不斷重試，卻不顯示錯誤。請直接問
+供應商：
+
+```sh
+alc config test <設定檔>
+```
+
+它會印出供應商回傳的錯誤，詳見[測試設定檔](./configuration.md#測試設定檔)。
+
 ## TLS 憑證的簽發者不受信任（unknown issuer）
 
 若公司會檢查 HTTPS 流量，且公司根憑證已經安裝在這台機器上，可設定
