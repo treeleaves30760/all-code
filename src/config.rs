@@ -1696,7 +1696,7 @@ fn never_replaceable(path: &Path) -> Option<&'static str> {
 /// Whether Windows refused a rename the way it does while another program
 /// has the source or the destination open without delete sharing.
 #[cfg(windows)]
-fn refused_while_open(error: &std::io::Error) -> bool {
+pub(crate) fn refused_while_open(error: &std::io::Error) -> bool {
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
     matches!(
         error.raw_os_error(),

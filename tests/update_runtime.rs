@@ -2077,7 +2077,7 @@ fn a_damaged_rollback_generation_is_dropped_when_a_marker_is_finished() {
     let active = install.active();
     assert_eq!(active["current"]["version"], "90.0.0");
     assert_eq!(active["previous"], Value::Null);
-    assert!(!install.pinned.parent().unwrap().exists(), "not set aside");
+    assert!(!install.pinned.parent().unwrap().exists(), "{stdout}");
     assert!(strays(&install).is_empty(), "{:?}", strays(&install));
 }
 
