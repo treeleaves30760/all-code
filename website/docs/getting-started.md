@@ -395,6 +395,10 @@ alc --codex claude -- --bg --name nightly "run the slow suite"
 The `--` goes straight after the agent's name, before all of its flags; later
 in the line it reaches the agent as an argument of its own.
 
+`claude -p "a prompt"` therefore becomes `alc claude -- -p "a prompt"`: without
+the `--`, `-p` chooses alc's provider. Vibe, Junie, Cline, Hermes and Grok are
+the exceptions. After their names, `-p` goes to the agent.
+
 `alc --codex --dry-run claude` prints the resolved agent and provider, the
 command with secrets redacted, a line for the built-in adapter when the launch
 uses one, and every file it would write. With `--share` the command carries the

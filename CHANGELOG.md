@@ -9,6 +9,8 @@ release commits.
 
 - Messages for a missing agent, provider, key or Codex CLI name the install page
   or the command to run next.
+- `alc claude -p "a prompt"` explains that this `-p` chooses alc's provider and
+  shows the form that works: `alc claude -- -p "a prompt"`.
 
 ## [3.20.0] - 2026-12-25
 

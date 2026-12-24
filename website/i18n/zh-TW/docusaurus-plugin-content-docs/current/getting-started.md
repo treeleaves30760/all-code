@@ -352,6 +352,10 @@ alc --codex claude -- --bg --name nightly "run the slow suite"
 `--` 要緊接在 agent 名稱後面，排在它所有旗標之前；寫得比那更後面，它就會
 變成一個參數本身，被傳到 agent 手上。
 
+所以 `claude -p "提示"` 要寫成 `alc claude -- -p "提示"`：少了 `--`，`-p` 是用來選
+alc 的 provider。Vibe、Junie、Cline、Hermes 和 Grok 是例外，寫在它們名稱後面的
+`-p` 會直接交給 agent。
+
 `alc --codex --dry-run claude` 會印出解析後的 agent 與 provider、機密已遮蔽的
 指令、啟動有用到內建轉接器時的那一行，以及它會寫入的每一個檔案。加上
 `--share` 時，指令裡會帶著真正共享時會加上的權限旗標，每個 agent 都一樣；打錯的

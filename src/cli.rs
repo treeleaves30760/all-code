@@ -3,11 +3,12 @@ use std::io::{self, IsTerminal, Read};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use clap::error::ContextKind;
 use clap::{Args, Parser, Subcommand};
 
 use crate::config::{
-    Agent, AuthStyle, ContextChoice, Protocol, Provider, ProviderKind, ReasoningEffort, Store,
-    validate_profile_name,
+    Agent, AuthStyle, Config, ContextChoice, Protocol, Provider, ProviderKind, ReasoningEffort,
+    Store, validate_profile_name,
 };
 use crate::model_catalog::{CodexSource, ModelCatalog, ModelInfo};
 use crate::remote::{RemoteCommand, WebCommand};
@@ -741,7 +742,20 @@ struct KeyArgs {
 }
 
 pub fn run() -> Result<u8> {
-    let cli = Cli::parse_from(normalize_short_flags(std::env::args_os().collect()));
+    let args = normalize_short_flags(std::env::args_os().collect());
+    let late_p = provider_flag_after_agent(&args);
+    let cli = Cli::try_parse_from(&args).unwrap_or_else(|error| {
+        if let Some(agent) = late_p
+            && error
+                .get(ContextKind::InvalidArg)
+                .is_some_and(|name| name.to_string().starts_with("--provider"))
+        {
+            let _ = error.print();
+            eprintln!("\n{}", own_p_hint(agent));
+            std::process::exit(error.exit_code());
+        }
+        error.exit()
+    });
     // Decided on what clap parsed, not on dispatch's scan of the raw words:
     // a front whose installed copy is damaged runs only these two.
     crate::runtime::refuse_while_damaged(matches!(
@@ -801,6 +815,9 @@ pub fn run() -> Result<u8> {
         _ => {}
     }
     let mut store = Store::load(cli.config_dir.clone())?;
+    if let (Some(agent), Some(requested)) = (late_p, requested_provider.as_deref()) {
+        refuse_prompt_as_provider(&store.config, agent, requested)?;
+    }
     // A bridged session killed before it could put Claude Code's default
     // model back left a record; the next ordinary command finishes the job,
     // so a plain `claude` is broken for as short a time as alc can manage.
@@ -1093,17 +1110,15 @@ const VALUED_GLOBALS: [&str; 6] = [
     "--config-dir",
 ];
 
-/// Resolve short flags whose meaning depends on the command. Anything
-/// after an explicit `--` already belongs to the agent.
-fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
+/// Where the command is in the raw arguments, looking past `share`, and
+/// whether `share` was there.
+fn command_index(args: &[OsString]) -> Option<(usize, bool)> {
     let mut index = 1;
     let mut share = false;
-    let command = loop {
-        let Some(arg) = args.get(index).and_then(|arg| arg.to_str()) else {
-            return args;
-        };
+    loop {
+        let arg = args.get(index)?.to_str()?;
         if arg == "--" {
-            return args;
+            return None;
         } else if VALUED_GLOBALS.contains(&arg) {
             index += 2;
         } else if arg == "share" && !share {
@@ -1112,9 +1127,53 @@ fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
         } else if arg.starts_with('-') {
             index += 1;
         } else {
-            break arg;
+            return Some((index, share));
         }
+    }
+}
+
+/// The agent, when a `-p` that alc reads as `--provider` follows its name.
+/// Most agents have a `-p` of their own.
+fn provider_flag_after_agent(args: &[OsString]) -> Option<Agent> {
+    let (index, _) = command_index(args)?;
+    let agent = args[index].to_str()?.parse().ok()?;
+    args[index + 1..]
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg.as_encoded_bytes().starts_with(b"-p"))
+        .then_some(agent)
+}
+
+fn own_p_hint(agent: Agent) -> String {
+    format!(
+        "After the agent name, `-p` still chooses alc's provider. To give {agent} its own `-p`, \
+         put `--` right after the name: `alc {agent} -- -p ...`"
+    )
+}
+
+/// `alc claude -p "a prompt"` reads the prompt as a provider. It says so
+/// rather than guess, as a mistyped profile must not become a prompt.
+fn refuse_prompt_as_provider(config: &Config, agent: Agent, requested: &str) -> Result<()> {
+    if config.providers.contains_key(requested) || requested.parse::<ProviderKind>().is_ok() {
+        return Ok(());
+    }
+    let hint = own_p_hint(agent);
+    if validate_profile_name(requested).is_err() || requested.starts_with('-') {
+        bail!("`-p` was not followed by a provider profile. {hint}");
+    }
+    match config.resolve(agent, Some(requested)) {
+        Err(error) => bail!("{error}.\n{hint}"),
+        Ok(_) => Ok(()),
+    }
+}
+
+/// Resolve short flags whose meaning depends on the command. Anything
+/// after an explicit `--` already belongs to the agent.
+fn normalize_short_flags(mut args: Vec<OsString>) -> Vec<OsString> {
+    let Some((index, share)) = command_index(&args) else {
+        return args;
     };
+    let command = args[index].to_str().unwrap_or_default();
     // After the agent name, OpenHands uses -t for tasks, Vibe uses -p
     // for prompts, Junie uses -p for projects, and Cline, Hermes and Grok
     // own both. The long --provider stays alc's while clap parses globals.
@@ -2468,6 +2527,47 @@ mod tests {
             };
             assert_eq!(prompt, expected.split_whitespace().collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn a_prompt_given_to_alcs_own_p_gets_a_hint() {
+        let late = |line: &str| {
+            let args = line.split_whitespace().map(OsString::from).collect();
+            provider_flag_after_agent(&normalize_short_flags(args))
+        };
+        for line in [
+            "alc claude -p hi",
+            "alc -p lab claude -p hi",
+            "alc share claude -phi",
+            "alc claude -p",
+        ] {
+            assert_eq!(late(line), Some(Agent::Claude), "{line}");
+        }
+        for line in [
+            "alc -p lab claude",
+            "alc claude -- -p hi",
+            "alc vibe -p hi",
+            "alc usage -p lab",
+        ] {
+            assert_eq!(late(line), None, "{line}");
+        }
+
+        let config = Config::default();
+        for fine in ["codex", "openrouter", "deepseek"] {
+            refuse_prompt_as_provider(&config, Agent::Claude, fine).unwrap();
+        }
+        let refusal = |requested| {
+            refuse_prompt_as_provider(&config, Agent::Claude, requested)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(refusal("opnai").contains("choose one of: anthropic, "));
+        for requested in ["opnai", "fix the test", "--output-format"] {
+            let error = refusal(requested);
+            assert!(error.contains("`alc claude -- -p ...`"), "{error}");
+        }
+        // A prompt is not repeated.
+        assert!(!refusal("fix the test").contains("fix"));
     }
 
     #[test]
