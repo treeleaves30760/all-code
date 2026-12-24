@@ -1196,6 +1196,56 @@ mod tests {
                 expected(in_bearer, "Bearer native-test-key")
             );
         }
+
+        // Every other pairing: only one credential, given once or twice,
+        // gets through, and whatever gets through is swapped for the key.
+        let second = host
+            .observer_key
+            .seal(&route.id, &host.instance, "native-test-key")
+            .unwrap();
+        assert_ne!(key, second);
+        let keys = ["", &key, &second, "wrong", "native-test-key", "\u{e9}"];
+        let bearers = [
+            String::new(),
+            "Bearer".to_owned(),
+            "Bearer ".to_owned(),
+            bearer.clone(),
+            format!("Bearer {second}"),
+            format!("bearer {key}"),
+            format!("Bearer  {key}"),
+            format!("Basic {key}"),
+            key.clone(),
+            "Bearer wrong".to_owned(),
+            "Bearer native-test-key".to_owned(),
+            "Bearer \u{e9}".to_owned(),
+        ];
+        let empty = ["", "Bearer", "Bearer "];
+        for in_key in keys {
+            for in_bearer in &bearers {
+                let sealed = |value: &str| value == key || value == second;
+                let token = in_bearer.strip_prefix("Bearer ").unwrap_or("");
+                let allowed = match (in_key.is_empty(), empty.contains(&in_bearer.as_str())) {
+                    (true, true) => false,
+                    (false, true) => sealed(in_key),
+                    (true, false) => sealed(token),
+                    (false, false) => sealed(in_key) && in_key == token,
+                };
+                let headers = [here, ("x-api-key", in_key), ("authorization", in_bearer)];
+                let status = status(host.clone(), "POST", &path, &headers).await;
+                let expected = if allowed {
+                    StatusCode::OK
+                } else {
+                    StatusCode::UNAUTHORIZED
+                };
+                assert_eq!(status, expected, "{in_key:?} with {in_bearer:?}");
+                let got = received.try_recv().ok();
+                assert_eq!(got.is_some(), allowed);
+                for value in got.iter().flat_map(HeaderMap::values) {
+                    let value = String::from_utf8_lossy(value.as_bytes());
+                    assert!(!value.contains(&key) && !value.contains(&second));
+                }
+            }
+        }
     }
 
     #[tokio::test]
