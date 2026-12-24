@@ -4,78 +4,82 @@ on:
   push:
     tags:
       - 'v*'
+  # The same builds, without the publishing, for a pull request that changes
+  # how a release is made or what goes into one. A version bump is one of
+  # those, so a release is known to build on all six targets before its tag
+  # exists.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package-release.ps1
+      - scripts/write-checksums.ps1
+      - Cargo.toml
+      - Cargo.lock
 
-# Only the publish job writes: the build jobs run third-party build actions
-# and need nothing more than the source.
+# Only the publish job writes: the build jobs need nothing more than the
+# source.
 permissions:
   contents: read
 
+# What this workflow runs ends up in what people install, so it is kept
+# short. Only GitHub's own actions, each at a fixed commit (dependabot moves
+# them), rustup from the runner's image, and no build cache: a cache is
+# written by other runs, and a tag's build never found one anyway.
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             os: linux
             archive: alc-linux-x86_64.tar.gz
-            cross: true
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             os: linux
             archive: alc-linux-aarch64.tar.gz
-            cross: true
           - runner: macos-15-intel
             target: x86_64-apple-darwin
             os: darwin
             archive: alc-darwin-x86_64.tar.gz
-            cross: false
           - runner: macos-15
             target: aarch64-apple-darwin
             os: darwin
             archive: alc-darwin-aarch64.tar.gz
-            cross: false
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
             os: windows
-            msvc_arch: amd64
             archive: alc-windows-x86_64.zip
-            cross: false
-          - runner: windows-latest
+          - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             os: windows
-            msvc_arch: amd64_arm64
             archive: alc-windows-aarch64.zip
-            cross: false
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v7
-      - name: Set up MSVC compiler
-        if: runner.os == 'Windows'
-        uses: TheMrMilchmann/setup-msvc-dev@v4
-        with:
-          arch: ${{ matrix.msvc_arch }}
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          toolchain: stable
-          target: ${{ matrix.target }}
-          # Deny rustc warnings only, as v1 did; see ci.yml.
-          rustflags: -D warnings
-          build-warnings: warn
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}
-      - name: Build native binary
-        if: ${{ !matrix.cross }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update --target "$TARGET"
+          rustup default stable
+          rustc -vV
+        env:
+          TARGET: ${{ matrix.target }}
+      # For the C and assembly in `ring`. musl's own C library comes with Rust.
+      - name: Install the musl C compiler
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+          echo "CC_${TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
+        env:
+          TARGET: ${{ matrix.target }}
+      - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Cross-compile Linux
-        if: ${{ matrix.cross }}
-        uses: houseabsolute/actions-rust-cross@v1
-        with:
-          command: build
-          target: ${{ matrix.target }}
-          args: '--locked --release'
       - name: Package the release archive
         shell: pwsh
         run: >-
@@ -83,7 +87,24 @@ jobs:
           -Target '${{ matrix.target }}'
           -Os '${{ matrix.os }}'
           -ArchiveName '${{ matrix.archive }}'
-      - uses: actions/upload-artifact@v7
+      # What the archive holds is what people run, so that is what is started
+      # here: every target is built on a machine of its own kind.
+      - name: Start alc from the archive
+        shell: bash
+        run: |
+          mkdir unpacked
+          if [ "$OS" = windows ]; then unzip -q "dist/$ARCHIVE" -d unpacked
+          else tar -xzf "dist/$ARCHIVE" -C unpacked; fi
+          wanted="alc $(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          got="$(./unpacked/alc --version | tr -d '\r')"
+          echo "$got"
+          test "$got" = "$wanted"
+          ./unpacked/alc --config-dir "$RUNNER_TEMP/alc" config path
+          if [ "$OS" = linux ]; then file unpacked/alc | grep -E 'static(-pie|ally) linked'; fi
+        env:
+          OS: ${{ matrix.os }}
+          ARCHIVE: ${{ matrix.archive }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.target }}
           path: dist/${{ matrix.archive }}
@@ -91,7 +112,9 @@ jobs:
 
   publish:
     needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # contents publishes the release. id-token and attestations let the job
     # sign build provenance as this workflow.
     permissions:
@@ -99,8 +122,8 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: package-*
           path: dist
@@ -111,20 +134,29 @@ jobs:
       # Before anything is public, so a failed attestation leaves no release
       # behind and the job can be rerun with the same files.
       - name: Attest the archives and checksums
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
+      # gh uploads to a draft and publishes it once every file is there. A
+      # rerun after that has nothing to do, and must not replace files people
+      # may have.
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v3
-        with:
-          generate_release_notes: true
-          files: dist/*
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
+            echo "$TAG is already published"
+            exit 0
+          fi
+          gh release create "$TAG" dist/* --verify-tag --title "$TAG" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
 
   smoke-install-windows:
     needs: publish
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install published release with Windows PowerShell 5.1
         shell: powershell
         env:

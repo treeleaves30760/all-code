@@ -15,8 +15,8 @@ description: alc 發布的執行檔、CI 測試範圍，以及 Codex CLI、pairm
 | 作業系統 | x86-64 編譯目標 | Arm64 編譯目標 | 發布時的建置環境 |
 | --- | --- | --- | --- |
 | macOS | `x86_64-apple-darwin` | `aarch64-apple-darwin` | 分別用 `macos-15-intel` 和 `macos-15`，打包成 tar.gz |
-| Linux | `x86_64-unknown-linux-musl` | `aarch64-unknown-linux-musl` | 在 `ubuntu-latest` 上交叉編譯，打包成 tar.gz |
-| Windows | `x86_64-pc-windows-msvc` | `aarch64-pc-windows-msvc` | 在 `windows-latest` 的 x64 主機上用 MSVC，Arm64 採交叉編譯，打包成 zip |
+| Linux | `x86_64-unknown-linux-musl` | `aarch64-unknown-linux-musl` | 在 `ubuntu-24.04` 和 `ubuntu-24.04-arm` 上建置，靜態連結，打包成 tar.gz |
+| Windows | `x86_64-pc-windows-msvc` | `aarch64-pc-windows-msvc` | 在 `windows-latest` 和 `windows-11-arm` 上用 MSVC 建置，打包成 zip |
 
 [CI](https://github.com/treeleaves30760/all-code/blob/main/.github/workflows/ci.yml)
 在 `ubuntu-latest`、`macos-latest` 和 `windows-latest` 的預設主機上執行 Clippy
@@ -25,10 +25,10 @@ description: alc 發布的執行檔、CI 測試範圍，以及 Codex CLI、pairm
 PowerShell 7 各測一次。網頁的 JavaScript 測試與隨附資源的完整性檢查都在 Ubuntu 上跑。
 
 [發布流程](https://github.com/treeleaves30760/all-code/blob/main/.github/workflows/release.yml)
-會建置以上六種執行檔，發布後再用兩種 PowerShell 實際測試 Windows 安裝程式。
-測試主機並未涵蓋每一種組合。光看建置清單，無法認定 Linux 和 Windows 都在 Arm64
-實機上測過、每個 musl 執行檔都跑過測試，也無法推算最低作業系統版本。從原始碼
-建置需要 **Rust 1.88** 以上。CI 在 Ubuntu 上用 1.88 檢查編譯，測試則用穩定版 Rust。
+會在同類型的機器上建置以上六種執行檔，發布前先從壓縮檔取出並啟動一次，發布後
+再用兩種 PowerShell 實際測試 Windows 安裝程式。啟動就只是啟動：上面的測試沒有在
+Linux Arm64、Windows Arm64 上跑，也沒有拿 musl 執行檔來跑；主機名稱也不代表最低
+作業系統版本。從原始碼建置需要 **Rust 1.88** 以上。CI 在 Ubuntu 上用 1.88 檢查編譯，測試則用穩定版 Rust。
 
 ## Codex 與 pairmux
 
