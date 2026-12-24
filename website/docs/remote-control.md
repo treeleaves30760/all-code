@@ -326,7 +326,7 @@ The link scrolls away as soon as the agent draws its interface.
 ```sh
 alc remote url        # links for the hubs alc finds
 alc remote qr         # the same, with a QR code for each link a phone can reach
-alc sessions          # all owners, their links, then their sessions
+alc sessions          # all owners, their links, then their sessions; or `alc ls`
 ```
 
 ```text

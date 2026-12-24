@@ -1026,6 +1026,10 @@ pub fn run_hub(store: &Store, command: HubCommand) -> Result<u8> {
                 println!("no shared sessions; start one with `alc <agent> --share`");
                 return Ok(0);
             }
+            // For a person only: scripts read these rows.
+            if std::io::stdout().is_terminal() {
+                println!("{SESSION_COLUMNS}");
+            }
             for session in &sessions {
                 println!("{}", session_row(session));
             }
@@ -1244,7 +1248,11 @@ fn owned_sessions(owners: &[Owner]) -> Result<Vec<OwnedSession>> {
     Ok(sessions)
 }
 
-/// One row of `alc hub sessions`. The format is a script-facing contract kept
+/// What the columns of `session_row` are, at its widths.
+const SESSION_COLUMNS: &str =
+    "SESSION                AGENT    STATE     PERMISSION MUX    RUNTIME      FOLDER";
+
+/// One row of `alc sessions`. The format is a script-facing contract kept
 /// exactly as it always was: whitespace-separated columns with the process
 /// state (`running` or `exited`) and the bare rung (or `-`). The agent's
 /// activity and how much is known about the mode (`permission.confidence`)
@@ -2049,6 +2057,25 @@ mod tests {
             keys((1, 12, 0)),
             "  keys  ctrl-b then d detaches, ctrl-b then ? lists the keys (pairmux 1.12.0); the session keeps running"
         );
+    }
+
+    #[test]
+    fn the_headings_stand_over_their_columns() {
+        let mut session = owned(PermState::unknown());
+        session.card.mux = Some(mux::Mux::for_session(&session.card.id, Path::new("/r")).unwrap());
+        let row = session_row(&session);
+        for (heading, value) in [
+            ("SESSION", "claude-ABCDEFGHJK"),
+            ("AGENT", "claude "),
+            ("STATE", "running"),
+            ("PERMISSION", "- "),
+            ("MUX", "mux"),
+            ("RUNTIME", "default"),
+            ("FOLDER", "/work"),
+        ] {
+            let at = SESSION_COLUMNS.find(heading).unwrap();
+            assert!(row[at..].starts_with(value), "{heading}: {row}");
+        }
     }
 
     #[test]

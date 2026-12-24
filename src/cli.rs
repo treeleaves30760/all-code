@@ -3,8 +3,8 @@ use std::io::{self, IsTerminal, Read};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use clap::error::ContextKind;
-use clap::{Args, Parser, Subcommand};
+use clap::error::{ContextKind, ErrorKind};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::config::{
     Agent, AuthStyle, Config, ContextChoice, Protocol, Provider, ProviderKind, ReasoningEffort,
@@ -193,6 +193,7 @@ enum Command {
     /// Start, stop, or inspect the process that owns shared sessions.
     Hub(HubArgs),
     /// List shared sessions.
+    #[command(visible_alias = "ls")]
     Sessions(SessionsArgs),
     /// Put this terminal back on a shared session.
     Attach(SessionRef),
@@ -741,10 +742,67 @@ struct KeyArgs {
     clear: bool,
 }
 
+/// The commands that start no agent. The flags that say how to start one are
+/// accepted there as everywhere, and left out of their help: they were some
+/// eighty of the hundred lines `alc sessions --help` printed.
+const STARTS_NOTHING: [&str; 13] = [
+    "config", "doctor", "tps", "update", "remote", "confirm", "hub", "sessions", "attach", "kill",
+    "rename", "bridge", "mcp",
+];
+
+fn parse(args: &[OsString]) -> std::result::Result<Cli, clap::Error> {
+    Cli::from_arg_matches(&command().try_get_matches_from(args)?)
+}
+
+fn command() -> clap::Command {
+    let whole = Cli::command();
+    // `--runtime` picks which hub a command talks to.
+    let launching: Vec<clap::Arg> = whole
+        .get_arguments()
+        .filter(|arg| arg.is_global_set() && arg.get_id() != "runtime")
+        .map(|arg| arg.clone().hide(true))
+        .collect();
+    STARTS_NOTHING.iter().fold(whole, |whole, name| {
+        whole.mut_subcommand(name, |command| {
+            // `alc hub start --bind-lan` is the one that means something, and
+            // a command's own flag of the same name is not the global one.
+            let hidden: Vec<clap::Arg> = launching
+                .iter()
+                .filter(|arg| !(*name == "hub" && arg.get_id() == "bind_lan"))
+                .filter(|arg| {
+                    command
+                        .get_arguments()
+                        .all(|own| own.get_id() != arg.get_id())
+                })
+                .cloned()
+                .collect();
+            command.args(hidden)
+        })
+    })
+}
+
+/// What to say to `alc --share` and the like: flags, and nothing to start.
+fn no_command(args: &[OsString]) -> String {
+    let given = args[1..]
+        .iter()
+        .map(|arg| arg.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "error: `alc {given}` does not say which agent to start\n\n  \
+         alc {given} claude\n\n\
+         `alc --help` lists the agents and the other commands."
+    )
+}
+
 pub fn run() -> Result<u8> {
     let args = normalize_short_flags(std::env::args_os().collect());
     let late_p = provider_flag_after_agent(&args);
-    let cli = Cli::try_parse_from(&args).unwrap_or_else(|error| {
+    let cli = parse(&args).unwrap_or_else(|error| {
+        if error.kind() == ErrorKind::MissingSubcommand {
+            eprintln!("{}", no_command(&args));
+            std::process::exit(error.exit_code());
+        }
         if let Some(agent) = late_p
             && error
                 .get(ContextKind::InvalidArg)
@@ -2334,6 +2392,90 @@ fn non_empty(value: String) -> Option<String> {
 mod tests {
     use super::*;
     use crate::config::ContextChoice;
+
+    fn help(words: &[&str]) -> String {
+        let args: Vec<OsString> = words
+            .iter()
+            .chain(&["--help"])
+            .map(OsString::from)
+            .collect();
+        parse(&args)
+            .expect_err("help is an error to clap")
+            .to_string()
+    }
+
+    /// Whether a help text lists `flag`, not just mentions it.
+    fn offers(text: &str, flag: &str) -> bool {
+        text.lines()
+            .map(|line| line.trim_start().trim_start_matches("-p, "))
+            .any(|line| line.split([' ', ',']).next() == Some(flag))
+    }
+
+    #[test]
+    fn help_lists_the_launch_flags_only_where_they_do_something() {
+        for name in STARTS_NOTHING {
+            let text = help(&["alc", name]);
+            for flag in ["--provider", "--ollama", "--share", "--permission"] {
+                assert!(!offers(&text, flag), "alc {name} --help shows {flag}");
+            }
+            assert!(offers(&text, "--runtime"), "alc {name} --help");
+        }
+        assert!(offers(&help(&["alc", "hub"]), "--bind-lan"));
+        assert!(offers(&help(&["alc", "hub", "start"]), "--bind-lan"));
+        assert!(!offers(&help(&["alc", "hub", "start"]), "--ollama"));
+        for words in [
+            &["alc"][..],
+            &["alc", "claude"],
+            &["alc", "share"],
+            &["alc", "usage"],
+            &["alc", "models"],
+        ] {
+            let text = help(words);
+            for flag in ["--provider", "--ollama", "--share"] {
+                assert!(offers(&text, flag), "{words:?} hides {flag}");
+            }
+        }
+    }
+
+    /// Hidden is all they are: a command line that worked still does, with the
+    /// flag on either side of the command.
+    #[test]
+    fn a_hidden_flag_still_counts() {
+        let parsed =
+            |words: &[&str]| parse(&words.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+        for words in [
+            ["alc", "--share", "-p", "work", "sessions"],
+            ["alc", "sessions", "--share", "-p", "work"],
+        ] {
+            let cli = parsed(&words);
+            assert!(cli.share, "{words:?}");
+            assert_eq!(cli.provider.as_deref(), Some("work"), "{words:?}");
+        }
+        assert!(parsed(&["alc", "hub", "start", "--bind-lan"]).bind_lan);
+        assert!(parsed(&["alc", "--bind-lan", "hub", "start"]).bind_lan);
+        assert!(matches!(
+            parsed(&["alc", "ls"]).command,
+            Command::Sessions(_)
+        ));
+    }
+
+    #[test]
+    fn flags_alone_are_answered_with_a_command_that_works() {
+        let args: Vec<OsString> = ["alc", "--share", "--name", "demo"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        assert_eq!(
+            parse(&args).unwrap_err().kind(),
+            ErrorKind::MissingSubcommand
+        );
+        let said = no_command(&args);
+        assert!(
+            said.contains("\n  alc --share --name demo claude\n"),
+            "{said}"
+        );
+        assert!(!said.contains("__install"));
+    }
 
     #[test]
     fn junie_owns_project_and_needs_the_task_separator_but_mux_stays_global() {
