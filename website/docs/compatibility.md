@@ -15,8 +15,8 @@ chooses an archive for that OS and CPU. Install the agents separately.
 | OS | x86-64 target | Arm64 target | Release build |
 | --- | --- | --- | --- |
 | macOS | `x86_64-apple-darwin` | `aarch64-apple-darwin` | `macos-15-intel` and `macos-15`, tar.gz |
-| Linux | `x86_64-unknown-linux-musl` | `aarch64-unknown-linux-musl` | Cross-built on `ubuntu-latest`, tar.gz |
-| Windows | `x86_64-pc-windows-msvc` | `aarch64-pc-windows-msvc` | `windows-latest` with MSVC, x64 host and Arm64 cross tools, zip |
+| Linux | `x86_64-unknown-linux-musl` | `aarch64-unknown-linux-musl` | `ubuntu-24.04` and `ubuntu-24.04-arm`, statically linked, tar.gz |
+| Windows | `x86_64-pc-windows-msvc` | `aarch64-pc-windows-msvc` | `windows-latest` and `windows-11-arm` with MSVC, zip |
 
 [CI](https://github.com/treeleaves30760/all-code/blob/main/.github/workflows/ci.yml)
 runs Clippy and Rust tests, including live pairmux tests, on the default hosts
@@ -26,11 +26,12 @@ payload under Windows PowerShell 5.1 and PowerShell 7. Ubuntu runs the web
 page's JavaScript tests and verifies vendored assets.
 
 The [release workflow](https://github.com/treeleaves30760/all-code/blob/main/.github/workflows/release.yml)
-builds all six targets and smoke-tests the published Windows installer under
-both shells. The test matrix doesn't run every target above. In particular,
-don't infer native Linux or Windows Arm64 tests, tests of each musl binary,
-or a minimum supported OS version from a runner name. Source builds require
-**Rust 1.88** or newer. CI checks 1.88 on Ubuntu and uses stable Rust for tests.
+builds each of the six targets on a machine of its own kind and starts the
+binary from its archive before anything is published. It then smoke-tests the
+published Windows installer under both shells. Starting is all it does: the
+tests above don't run on Linux Arm64, on Windows Arm64 or against the musl
+binaries, and a runner name is not a minimum supported OS version. Source
+builds require **Rust 1.88** or newer. CI checks 1.88 on Ubuntu and uses stable Rust for tests.
 
 ## Codex and pairmux
 
