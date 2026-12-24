@@ -132,25 +132,36 @@ jobs:
       - name: Generate SHA-256 checksums
         shell: pwsh
         run: ./scripts/write-checksums.ps1 -Directory ./dist
+      # A rerun after everything was published has nothing to do. The builds
+      # it made are not the files people have, so they are neither signed nor
+      # uploaded.
+      - name: Look for an earlier run's release
+        id: earlier
+        run: |
+          state="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          echo "draft=$state"
+          echo "draft=$state" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
       # Before anything is public, so a failed attestation leaves no release
       # behind and the job can be rerun with the same files.
       - name: Attest the archives and checksums
+        if: steps.earlier.outputs.draft != 'false'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
       # gh uploads to a draft and publishes it once every file is there. A
-      # rerun after that has nothing to do, and must not replace files people
-      # may have.
+      # draft from a run that was stopped in between is started over.
       - name: Publish GitHub release
+        if: steps.earlier.outputs.draft != 'false'
         run: |
-          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
-            echo "$TAG is already published"
-            exit 0
-          fi
+          if [ "$DRAFT" = true ]; then gh release delete "$TAG" --yes; fi
           gh release create "$TAG" dist/* --verify-tag --title "$TAG" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          DRAFT: ${{ steps.earlier.outputs.draft }}
 
   smoke-install-windows:
     needs: publish
