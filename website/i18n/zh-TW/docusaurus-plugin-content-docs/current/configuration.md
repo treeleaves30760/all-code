@@ -104,6 +104,7 @@ alc config path
 alc config upsert codex --kind codex --model gpt-6.2-sol --effort low
 alc config upsert work --kind openrouter --model anthropic/claude-sonnet-4.6
 printf '%s' "$OPENROUTER_API_KEY" | alc config key work --stdin
+alc config test work
 alc config set-default claude work
 alc config remove work
 ```
@@ -117,6 +118,30 @@ alc config remove work
 `max` 會存成 `context = "max"`；`standard` 是預設值，永遠不會寫進設定。超過
 標準 window 之後，每一輪消耗方案額度的速度會變快 ——
 [Context window](./codex-to-claude.md#context-window) 列出了實際數字。
+
+### 測試設定檔
+
+`alc config test <設定檔>` 會對設定檔提供的每種 API 各送出一個簡短請求，並顯示結果。
+新增設定檔後建議先執行一次：金鑰被拒或模型名稱寫錯時，許多 agent 只會默默重試，
+看起來就像當掉。
+
+```console
+$ alc config test work
+work (custom), model my-model
+  ✗ Chat Completions   401 Invalid API key
+    https://gateway.example/team-a/v1/chat/completions
+    the key came from the environment variable GATEWAY_KEY
+```
+
+- 使用的位址、金鑰和[網路設定](./administration.md)都與實際啟動時相同。供應商會把
+  每個請求算成一般用量。
+- `✓` 代表位址、金鑰和模型名稱都正確。它不會檢查工具、圖片或很長的提示。
+- `✗` 代表設定檔應該提供的 API 沒有正常回應，指令會以 1 結束。`!` 代表只有旁邊列出的
+  agent 需要這個 API，不影響測試結果。
+- `google` 設定檔測的是 Google 相容 OpenAI 的位址。Gemini CLI 和 Qwen Code 用的是
+  Google 自己的 API，不在測試範圍內。
+- 不會印出金鑰。使用帳號登入的設定檔（`codex`、`antigravity`，以及沒有金鑰的
+  `anthropic`）沒有金鑰可以測試，請改用 `alc doctor`。
 
 ## 同一種的多個登入
 

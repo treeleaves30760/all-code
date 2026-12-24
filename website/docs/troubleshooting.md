@@ -26,6 +26,18 @@ views](./usage.md#interactive-views)). A pipe, a redirect, `--plain` or
 `ALC_NO_TUI=1` prints the text report instead, and the exit code is the same
 either way: non-zero when there is an issue.
 
+## The agent starts but never answers
+
+Many agents retry a refused key, a wrong address or an unknown model without
+showing the error. Ask the provider directly:
+
+```sh
+alc config test <profile>
+```
+
+It prints the error the provider gives. See [Test a
+profile](./configuration.md#test-a-profile).
+
 ## TLS certificate has an unknown issuer
 
 If your company inspects HTTPS and its root CA is already installed on this

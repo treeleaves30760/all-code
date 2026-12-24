@@ -1787,7 +1787,7 @@ fn codex_login_status() -> Option<bool> {
         .map(|status| status.success())
 }
 
-fn truncate(value: &str, width: usize) -> String {
+pub(crate) fn truncate(value: &str, width: usize) -> String {
     if value.chars().count() <= width {
         value.to_owned()
     } else {

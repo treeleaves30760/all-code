@@ -82,8 +82,12 @@ Use a custom profile and the address your gateway documents, with its path:
 alc config upsert work --kind custom --protocol anthropic-messages \
   --base-url https://gateway.example/team-a/v1 \
   --model my-model --api-key-env GATEWAY_KEY
+alc config test work
 alc -p work claude
 ```
+
+[`alc config test`](./configuration.md#test-a-profile) sends one short request
+and says whether the address, the key and the model name work.
 
 - **Anthropic Messages.** The address works with or without `/v1` at its end.
   Requests go to `<address without /v1>/v1/messages`.
@@ -95,8 +99,9 @@ alc -p work claude
   Goose, Qwen Code, Kimi Code CLI and Aider still use Chat Completions, and
   OpenHands chooses by model name. They need a gateway that serves both.
 
-These forms were measured on macOS against a stand-in server, with every agent
-in the table that takes a custom profile, except Antigravity CLI.
+These forms were measured on macOS against a stand-in server and against
+LiteLLM 1.114.1, with every agent in the table that takes a custom profile,
+except Antigravity CLI.
 
 ## Presets
 
