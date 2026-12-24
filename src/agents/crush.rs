@@ -89,11 +89,10 @@ pub(crate) fn build(
             }
             ApiWire::Messages => {
                 // Crush appends the entire /v1/messages path.
-                let base = provider
+                provider
                     .effective_anthropic_base_url()
                     .context("missing Anthropic base URL")?
-                    .trim_end_matches('/');
-                base.strip_suffix("/v1").unwrap_or(base).to_owned()
+                    .to_owned()
             }
         };
         let key = if provider.auth == AuthStyle::None {

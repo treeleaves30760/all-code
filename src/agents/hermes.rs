@@ -62,7 +62,6 @@ pub(crate) fn build(
             provider
                 .effective_anthropic_base_url()
                 .context("missing Anthropic base URL")?
-                .trim_end_matches('/')
                 .to_owned(),
             "anthropic_messages",
         ),
@@ -410,33 +409,29 @@ mod tests {
         let key = "sk-hermes-unit-secret";
         store.credentials.api_keys.insert("lab".into(), key.into());
         let args = ["chat", "-m", "other", "-q", "explain this"].map(OsString::from);
-        for (protocol, transport, base) in [
+        let openai = "https://lab.example/v1";
+        let anthropic = "https://lab.example/anthropic";
+        for (protocol, transport, base, configured) in [
+            (Protocol::OpenaiChat, "chat_completions", openai, ""),
+            (Protocol::Dual, "chat_completions", openai, ""),
+            (Protocol::OpenaiResponses, "codex_responses", openai, ""),
             (
-                Protocol::OpenaiChat,
-                "chat_completions",
-                "https://lab.example/v1",
-            ),
-            (Protocol::Dual, "chat_completions", "https://lab.example/v1"),
-            (
-                Protocol::OpenaiResponses,
-                "codex_responses",
-                "https://lab.example/v1",
+                Protocol::AnthropicMessages,
+                "anthropic_messages",
+                anthropic,
+                "https://lab.example/anthropic/",
             ),
             (
                 Protocol::AnthropicMessages,
                 "anthropic_messages",
-                "https://lab.example/anthropic",
-            ),
-            (
-                Protocol::AnthropicMessages,
-                "anthropic_messages",
-                "https://lab.example/anthropic/v1",
+                anthropic,
+                "https://lab.example/anthropic/v1/",
             ),
         ] {
             let mut provider = Provider::for_kind(ProviderKind::Custom);
             provider.protocol = protocol;
             provider.base_url = Some("https://lab.example/v1/".into());
-            provider.anthropic_base_url = Some(format!("{base}/"));
+            provider.anthropic_base_url = Some(configured.into());
             provider.model = model.into();
             provider.api_key_env = None;
             provider.auth = AuthStyle::Bearer;

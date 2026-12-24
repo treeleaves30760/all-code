@@ -833,6 +833,11 @@ impl Provider {
         self.base_url.as_deref().filter(|value| !value.is_empty())
     }
 
+    /// The root of the Anthropic API: every client appends `/v1/messages` to it.
+    ///
+    /// Gateways often document the address with `/v1`, and an OpenAI-style base
+    /// URL ends in it. Six agents then asked for `/v1/v1/messages`, so it is
+    /// dropped here, together with trailing slashes.
     pub fn effective_anthropic_base_url(&self) -> Option<&str> {
         let url = self
             .anthropic_base_url
@@ -845,14 +850,8 @@ impl Provider {
                     None
                 }
             })?;
-        if !self.kind.is_local_server() {
-            return Some(url);
-        }
-        // A local server's Anthropic surface is its root, and every client of
-        // it appends `/v1/messages` itself. The `/v1` an OpenAI-style base URL
-        // ends in would have them ask for `/v1/v1/messages`.
         let url = url.trim_end_matches('/');
-        Some(url.strip_suffix("/v1").unwrap_or(url))
+        Some(url.strip_suffix("/v1").unwrap_or(url).trim_end_matches('/'))
     }
 
     pub fn speaks_anthropic(&self) -> bool {
@@ -2317,13 +2316,25 @@ enabled = true
             );
         }
 
-        // A hosted endpoint keeps its URL exactly as configured.
+        // A hosted endpoint follows the same rule, whichever field names it.
         let mut openrouter = Provider::for_kind(ProviderKind::Openrouter);
         openrouter.base_url = Some("https://openrouter.ai/api/v1".into());
         assert_eq!(
             openrouter.effective_anthropic_base_url(),
-            Some("https://openrouter.ai/api/v1")
+            Some("https://openrouter.ai/api")
         );
+        let mut gateway = Provider::for_kind(ProviderKind::Custom);
+        gateway.protocol = Protocol::AnthropicMessages;
+        for (configured, root) in [
+            ("https://gw.example/team/v1", "https://gw.example/team"),
+            ("https://gw.example/team/v1/", "https://gw.example/team"),
+            ("https://gw.example/team/", "https://gw.example/team"),
+            ("https://gw.example/team", "https://gw.example/team"),
+            ("https://gw.example/v1beta", "https://gw.example/v1beta"),
+        ] {
+            gateway.anthropic_base_url = Some(configured.into());
+            assert_eq!(gateway.effective_anthropic_base_url(), Some(root));
+        }
         assert!(!Provider::for_kind(ProviderKind::Openai).speaks_anthropic());
     }
 

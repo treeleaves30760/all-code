@@ -72,6 +72,29 @@ session](./background-sessions.md) 會隨啟動它的 alc 一起結束。agy 會
 
 `alc doctor` 會把這張表換成你自己的 profile，印出實際的結果。
 
+## 自己的閘道
+
+建立自訂設定檔，填入閘道文件提供的位址，包含路徑：
+
+```sh
+alc config upsert work --kind custom --protocol anthropic-messages \
+  --base-url https://gateway.example/team-a/v1 \
+  --model my-model --api-key-env GATEWAY_KEY
+alc -p work claude
+```
+
+- **Anthropic Messages。** 位址結尾有沒有 `/v1` 都可以。請求會送到
+  `<去掉 /v1 的位址>/v1/messages`。
+- **Chat Completions 與 Responses。** alc 直接使用你填的位址，所以閘道的路徑若有
+  `/v1`，就要一起填。請求會送到 `<位址>/chat/completions` 或 `<位址>/responses`。
+- 結尾多一個斜線沒有影響。
+- **只提供 Responses 的閘道。** 自訂設定檔選 `openai-responses` 時，Pi、Copilot CLI、
+  Goose、Qwen Code、Kimi Code CLI 和 Aider 仍然使用 Chat Completions，OpenHands 則依
+  模型名稱決定。這些 agent 需要兩種 API 都提供的閘道。
+
+以上寫法是在 macOS 上用測試伺服器實測的，涵蓋上表中所有能使用自訂設定檔的 agent，
+Antigravity CLI 除外。
+
 ## 預設值
 
 選定一個 `--kind`，端點、金鑰環境變數和起始模型就都填好了。這些值在

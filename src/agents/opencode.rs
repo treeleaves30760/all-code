@@ -365,22 +365,14 @@ fn custom_kind_url(provider: &Provider) -> bool {
 /// the root that Claude Code and the other agents append `/v1/messages` to,
 /// so the Anthropic package gets that root with `/v1` added; without it the
 /// request goes to `<root>/messages`, which no Anthropic-shaped server has.
-/// A root already ending in `/v1` is left alone. Every other package takes
-/// the OpenAI-style base URL as stored.
+/// Every other package takes the OpenAI-style base URL as stored.
 pub(crate) fn inline_base_url(provider: &Provider) -> Option<String> {
     let anthropic_package = provider.protocol == Protocol::AnthropicMessages
         && !matches!(provider.kind, ProviderKind::Ollama | ProviderKind::Llamacpp);
     if !anthropic_package {
         return openai_style_base_url(provider);
     }
-    let root = provider
-        .effective_anthropic_base_url()?
-        .trim_end_matches('/');
-    Some(if root.ends_with("/v1") {
-        root.to_owned()
-    } else {
-        format!("{root}/v1")
-    })
+    Some(format!("{}/v1", provider.effective_anthropic_base_url()?))
 }
 
 pub(crate) const INLINE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";

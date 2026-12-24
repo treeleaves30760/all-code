@@ -74,12 +74,8 @@ pub(crate) fn direct_endpoint(provider: &Provider) -> Result<Option<(&'static st
             // LiteLLM appends /v1/messages itself.
             let base = provider
                 .effective_anthropic_base_url()
-                .context("missing Anthropic base URL")?
-                .trim_end_matches('/');
-            (
-                "anthropic",
-                base.strip_suffix("/v1").unwrap_or(base).to_owned(),
-            )
+                .context("missing Anthropic base URL")?;
+            ("anthropic", base.to_owned())
         }
     }))
 }
