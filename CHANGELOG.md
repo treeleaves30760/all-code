@@ -11,6 +11,9 @@ release commits.
   or the command to run next.
 - `alc claude -p "a prompt"` explains that this `-p` chooses alc's provider and
   shows the form that works: `alc claude -- -p "a prompt"`.
+- `alc doctor` and `alc usage` no longer count a missing key, login or Ollama
+  server as an issue when the profile came with alc and no installed agent uses
+  it. A machine set up for one gateway now passes, with exit code 0.
 
 ## [3.20.0] - 2026-12-25
 

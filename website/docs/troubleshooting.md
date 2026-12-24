@@ -26,6 +26,11 @@ views](./usage.md#interactive-views)). A pipe, a redirect, `--plain` or
 `ALC_NO_TUI=1` prints the text report instead, and the exit code is the same
 either way: non-zero when there is an issue.
 
+The profiles that come with alc are not an issue while nothing uses them. A
+missing key, or an Ollama server that is not running, counts once you change
+the profile, make it a default or a fallback, or install an agent that starts
+on it.
+
 ## The agent starts but never answers
 
 Many agents retry a refused key, a wrong address or an unknown model without
@@ -294,7 +299,8 @@ and choose a compatible model and endpoint. Changing the profile between
 
 ## `Codex credentials were not found`
 
-Run `codex login`, then retry. [`alc usage`](./usage.md) shows which logins are
+Run `codex login`, then retry. If the profile sets `codex_home`, sign in with
+`CODEX_HOME` set to that folder. [`alc usage`](./usage.md) shows which logins are
 current.
 
 ## `provider profile or kind 'antigravity' was not found for agy`

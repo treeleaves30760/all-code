@@ -925,7 +925,7 @@ fn stub_codex(dir: &std::path::Path, version: Option<&str>) -> std::path::PathBu
             Some(version) => format!(
                 "@if \"%1\"==\"--version\" (echo codex-cli {version}) else (echo ran: %*)\r\n"
             ),
-            None => "@exit /b 1\r\n".to_owned(),
+            None => "@if \"%1\"==\"--version\" (exit /b 1) else (echo ran: %*)\r\n".to_owned(),
         };
         std::fs::write(&path, body).unwrap();
         path
@@ -938,7 +938,8 @@ fn stub_codex(dir: &std::path::Path, version: Option<&str>) -> std::path::PathBu
             Some(version) => format!(
                 "#!/bin/sh\nif [ \"$1\" = --version ]; then echo \"codex-cli {version}\"; else echo \"ran: $*\"; fi\n"
             ),
-            None => "#!/bin/sh\nexit 1\n".to_owned(),
+            None => "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\necho \"ran: $*\"\n"
+                .to_owned(),
         };
         std::fs::write(&path, body).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();

@@ -25,6 +25,9 @@ Antigravity CLI 的執行檔與 profile。
 檢視](./usage.md#互動式檢視)）。導向管線或檔案、`--plain` 或 `ALC_NO_TUI=1` 則
 改印文字報告，兩種情況的結束碼都一樣：有問題時為非零。
 
+alc 內建的設定檔在沒人使用時不算問題。等你改過它、把它設成預設或備援，或是裝了
+預設使用它的 agent，缺金鑰或 Ollama 伺服器沒有執行才會列為問題。
+
 ## agent 啟動了，但一直沒有回應
 
 金鑰被拒、位址錯誤或模型不存在時，許多 agent 會不斷重試，卻不顯示錯誤。請直接問
@@ -266,7 +269,8 @@ uv tool install openhands --python 3.12 --with authlib
 
 ## `Codex credentials were not found`
 
-執行 `codex login`，然後再試一次。[`alc usage`](./usage.md) 會告訴你哪些登入還有效。
+執行 `codex login`，然後再試一次。設定檔若指定了 `codex_home`，登入時要把
+`CODEX_HOME` 設成那個資料夾。[`alc usage`](./usage.md) 會告訴你哪些登入還有效。
 
 ## `provider profile or kind 'antigravity' was not found for agy`
 

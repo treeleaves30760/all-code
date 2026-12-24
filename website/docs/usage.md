@@ -68,6 +68,8 @@ One Accounts row per enabled provider profile. `REMAINING` counts down: `63% lef
 is what you have, not what you have spent. The exit code is 1 when a login has
 expired or been refused, or when a vendor could not be reached or answered an
 error; 0 otherwise, so a plan that is simply used up does not fail a script.
+A profile that came with alc and that no installed agent uses does not need a
+login either.
 Invalid query options, unreadable pricing files, and similar command errors still
 fail; an unknown cost is not a quota failure.
 

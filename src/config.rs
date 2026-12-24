@@ -710,7 +710,7 @@ impl std::fmt::Debug for ApiEndpoint {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Provider {
     pub kind: ProviderKind,
@@ -1308,6 +1308,24 @@ impl Config {
 }
 
 impl Config {
+    /// Whether `name` came with alc and nothing here relies on it: unchanged,
+    /// nobody's fallback, and not the default of an agent that is installed or
+    /// was given it by the user. Such a profile without a key or a login is
+    /// not a problem to report.
+    pub fn is_idle_starter(&self, name: &str, installed: &[Agent]) -> bool {
+        self.providers
+            .get(name)
+            .is_some_and(|provider| Self::default().providers.get(name) == Some(provider))
+            && !self
+                .providers
+                .values()
+                .any(|provider| provider.fallback.iter().any(|next| next == name))
+            && !Agent::ALL.into_iter().any(|agent| {
+                self.defaults.get(agent) == name
+                    && (self.defaults.is_explicit(agent) || installed.contains(&agent))
+            })
+    }
+
     /// What to do about a provider this config has no profile for: the commands
     /// that add a known kind, or the profiles there are.
     fn instead_of(&self, kind: Option<ProviderKind>, agent: Agent) -> String {
@@ -1319,16 +1337,20 @@ impl Config {
         }) {
             let provider = Provider::for_kind(kind);
             if provider.supports(agent) {
-                let model = if provider.model.is_empty() {
+                // An empty Codex model follows Codex.
+                let model = if provider.model.is_empty() && kind != ProviderKind::Codex {
                     " --model <id>"
                 } else {
                     ""
                 };
-                let key = if provider.auth != AuthStyle::None {
-                    format!(", then save its key with `alc config key {kind}`")
-                } else {
-                    String::new()
-                };
+                // Claude Code brings its own login to Anthropic.
+                let native = kind == ProviderKind::Anthropic && agent == Agent::Claude;
+                let key =
+                    if matches!(provider.auth, AuthStyle::Bearer | AuthStyle::ApiKey) && !native {
+                        format!(", then save its key with `alc config key {kind}`")
+                    } else {
+                        String::new()
+                    };
                 return format!("add it with `alc config upsert {kind} --kind {kind}{model}`{key}");
             }
         }
@@ -2676,6 +2698,17 @@ enabled = true
         let list = "choose one of: anthropic, codex, ollama, openai, openrouter; \
                     or add one with `alc config`";
         assert!(error(&config, Agent::Claude, "opnai").ends_with(list));
+        // These two sign in with an account.
+        for login in ["codex", "anthropic"] {
+            let provider = config.providers.remove(login).unwrap();
+            assert!(
+                error(&config, Agent::Claude, login).ends_with(&format!(
+                    "add it with `alc config upsert {login} --kind {login}`"
+                )),
+                "{login}"
+            );
+            config.providers.insert(login.to_owned(), provider);
+        }
         // Adding it would not help an agent that cannot use it.
         assert!(!error(&config, Agent::Gemini, "deepseek").contains("upsert"));
         // Nor is a command offered that would rewrite a profile of that name.
@@ -2684,6 +2717,24 @@ enabled = true
             Provider::for_kind(ProviderKind::Openrouter),
         );
         assert!(!error(&config, Agent::Claude, "DeepSeek").contains("upsert"));
+    }
+
+    #[test]
+    fn a_starter_profile_is_idle_until_something_relies_on_it() {
+        let mut config = Config::default();
+        assert!(config.is_idle_starter("openrouter", &[Agent::Claude]));
+        assert!(!config.is_idle_starter("openrouter", &[Agent::Goose]));
+        assert!(!config.is_idle_starter("nowhere", &[]));
+
+        config.defaults.set(Agent::Claude, "openai");
+        assert!(!config.is_idle_starter("openai", &[]));
+        // Claude Code no longer starts on it.
+        assert!(config.is_idle_starter("anthropic", &[Agent::Claude]));
+
+        config.providers.get_mut("codex").unwrap().fallback = vec!["ollama".to_owned()];
+        assert!(!config.is_idle_starter("ollama", &[]));
+        // And the user changed this one.
+        assert!(!config.is_idle_starter("codex", &[]));
     }
 
     #[test]

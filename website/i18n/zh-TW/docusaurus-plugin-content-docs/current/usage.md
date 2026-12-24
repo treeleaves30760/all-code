@@ -68,8 +68,8 @@ Token usage
 每個啟用的 provider profile 在 Accounts 裡各有一列。`REMAINING` 是倒數的：
 `63% left` 指的是你還剩多少，不是你花掉了多少。當登入過期或被拒絕，或是連不上
 服務商、服務商回了錯誤時，結束碼是 1；其餘情況都是 0，所以單純把方案用完並不會
-讓腳本失敗。查詢參數無效、價格檔無法讀取等指令錯誤仍會失敗；成本未知不等於
-額度查詢失敗。
+讓腳本失敗。alc 內建、又沒有任何已安裝的 agent 在用的設定檔，沒登入也不算問題。
+查詢參數無效、價格檔無法讀取等指令錯誤仍會失敗；成本未知不等於額度查詢失敗。
 
 `alc --provider codex-work usage` 或 `alc --codex usage` **只篩選 Accounts**，
 不篩選相容帳本或統計。要篩選有紀錄的統計，請用 `--filter-profile codex-work`。
