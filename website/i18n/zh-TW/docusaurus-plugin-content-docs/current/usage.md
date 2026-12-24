@@ -275,12 +275,13 @@ loopback HTTP 轉送 route，保留 agent 的 SDK、協定、模型、參數與*
 | --- | --- |
 | 使用 alc 管理的 API-key helper 的 Claude Code | Anthropic 相容 HTTP 端點。持續 host／helper 使用綁定 route／instance 的密封本機憑證，保留上游 API-key 驗證；[背景 session](./background-sessions.md#背景-session-的-api-key-量測)可以重新啟動它。 |
 | 使用 alc 產生的 API 端點的 Codex CLI | 只觀測 HTTP Responses，且必須明確用 `--config model_providers.alc_<profile-normalized>.supports_websockets=false` 選 HTTP-only。沒帶或為 true 就拒絕。WebSocket 流量不被觀測；alc 不會強制停用它。原生 Codex 登入與原生 Ollama 整合不在觀測範圍內。 |
-| OpenCode / Copilot CLI | 支援的、由 alc 管理的 Anthropic 或 OpenAI 相容端點設定。 |
+| OpenCode / Kilo CLI / Copilot CLI | 支援的、由 alc 管理的 Anthropic 或 OpenAI 相容端點設定。 |
 | Qwen Code / Goose | 支援的、由 alc 管理的 Anthropic 或 OpenAI 分支。Qwen 的 Google/Gemini 分支與 Goose 的原生 OpenRouter/Ollama 整合不在觀測範圍內。Goose 的 OpenAI 分拆端點若含 query 或 fragment，量測會被拒絕；一般啟動維持不變。 |
 | Kimi Code CLI | alc 產生的暫存設定裡的 provider 端點，不是使用者自帶的設定。 |
+| OpenHands CLI | alc 為這次啟動設定的基底網址。 |
 | Pi | 不支援直接觀測：alc 不會把短命的 listener 寫進持續共用的 `models.json`。 |
 | Antigravity CLI | 不支援直接觀測：agy 跑在它自己的登入上。`alc --codex agy` 下 agy 在 Codex 模型上的請求，會由 alc 的橋接自動觀測；透過 `alc mcp agy` 的執行不會記錄。 |
-| Kilo CLI / Aider / Crush / OpenHands CLI / Mistral Vibe / Cline CLI | 尚未支援直連觀測與原生歷史紀錄。透過 Codex 橋接的請求會由 alc 自動觀測。 |
+| Aider / Crush / Mistral Vibe / Cline CLI | 尚未支援直連觀測與原生歷史紀錄。透過 Codex 橋接的請求會由 alc 自動觀測。 |
 | Gemini CLI / Hermes Agent / Grok Build / Junie CLI | 尚未支援直連觀測與原生歷史紀錄。 |
 
 Codex 產生的 provider ID 是 `alc_` 加上 alc profile 名稱，連字號改成底線：

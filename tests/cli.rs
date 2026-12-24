@@ -5868,10 +5868,11 @@ fn openhands_dry_run_replaces_all_three_fields_and_redacts_the_key() {
     openhands_cli(&temp)
         .args(["--openai", "--metrics", "--dry-run", "openhands"])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "unavailable for OpenHands CLI yet",
-        ));
+        .success()
+        .stdout(predicate::str::contains(
+            "metrics: would observe native API requests",
+        ))
+        .stdout(predicate::str::contains("sk-openhands-cli-secret").not());
     assert!(!temp.path().join("openhands").exists());
     assert!(!temp.path().join("saved").exists());
 }
