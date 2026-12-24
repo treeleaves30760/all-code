@@ -71,14 +71,8 @@ pub(crate) fn build(
                 // Cline appends just /messages.
                 let base = provider
                     .effective_anthropic_base_url()
-                    .context("missing Anthropic base URL")?
-                    .trim_end_matches('/');
-                let base = if base.ends_with("/v1") {
-                    base.to_owned()
-                } else {
-                    format!("{base}/v1")
-                };
-                (base, "ANTHROPIC_API_KEY")
+                    .context("missing Anthropic base URL")?;
+                (format!("{base}/v1"), "ANTHROPIC_API_KEY")
             }
         };
         let key = if provider.auth == AuthStyle::None {

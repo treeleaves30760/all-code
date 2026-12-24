@@ -100,13 +100,8 @@ fn model_settings(provider: &Provider, wire: ApiWire, id: &str) -> Result<Table>
         ApiWire::Messages => {
             let base = provider
                 .effective_anthropic_base_url()
-                .context("missing Anthropic base URL")?
-                .trim_end_matches('/');
-            if base.ends_with("/v1") {
-                base.to_owned()
-            } else {
-                format!("{base}/v1")
-            }
+                .context("missing Anthropic base URL")?;
+            format!("{base}/v1")
         }
     };
     let backend = match wire {

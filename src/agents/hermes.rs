@@ -62,7 +62,6 @@ pub(crate) fn build(
             provider
                 .effective_anthropic_base_url()
                 .context("missing Anthropic base URL")?
-                .trim_end_matches('/')
                 .to_owned(),
             "anthropic_messages",
         ),

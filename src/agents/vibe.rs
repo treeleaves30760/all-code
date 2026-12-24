@@ -64,11 +64,10 @@ pub(crate) fn direct_endpoint(provider: &Provider) -> Result<Option<(ApiWire, St
         }
         ApiWire::Messages => {
             // Vibe appends /v1 for both the model lookup and Messages.
-            let base = provider
+            provider
                 .effective_anthropic_base_url()
                 .context("missing Anthropic base URL")?
-                .trim_end_matches('/');
-            base.strip_suffix("/v1").unwrap_or(base).to_owned()
+                .to_owned()
         }
     };
     Ok(Some((wire, base)))

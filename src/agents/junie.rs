@@ -121,10 +121,8 @@ fn model_settings(provider: &Provider, id: &str) -> Result<String> {
         ApiWire::Messages => {
             let base = provider
                 .effective_anthropic_base_url()
-                .context("missing Anthropic base URL")?
-                .trim_end_matches('/');
-            let version = if base.ends_with("/v1") { "" } else { "/v1" };
-            ("Anthropic", format!("{base}{version}/messages"))
+                .context("missing Anthropic base URL")?;
+            ("Anthropic", format!("{base}/v1/messages"))
         }
     };
     let mut model = json!({"id": id, "baseUrl": url, "apiType": api_type});

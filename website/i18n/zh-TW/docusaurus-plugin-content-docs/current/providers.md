@@ -93,7 +93,7 @@ alc -p work claude
   模型名稱決定。這些 agent 需要兩種 API 都提供的閘道。
 
 以上寫法是在 macOS 上用測試伺服器實測的，涵蓋上表中所有能使用自訂設定檔的 agent，
-Cline CLI 除外。
+Antigravity CLI 除外。
 
 ## 預設值
 

@@ -96,7 +96,7 @@ alc -p work claude
   OpenHands chooses by model name. They need a gateway that serves both.
 
 These forms were measured on macOS against a stand-in server, with every agent
-in the table that takes a custom profile, except Cline CLI.
+in the table that takes a custom profile, except Antigravity CLI.
 
 ## Presets
 

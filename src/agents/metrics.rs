@@ -383,15 +383,9 @@ fn claude_plan(spec: &LaunchSpec, store: &Store, provider: &Provider) -> Result<
             );
         }
     }
-    let base = provider
+    let expected = provider
         .effective_anthropic_base_url()
-        .context("--metrics: the provider has no Anthropic endpoint")?
-        .trim_end_matches('/');
-    let expected = if provider.kind == ProviderKind::Openrouter && base.ends_with("/api/v1") {
-        base.trim_end_matches("/v1")
-    } else {
-        base
-    };
+        .context("--metrics: the provider has no Anthropic endpoint")?;
     let pointer = "/env/ANTHROPIC_BASE_URL";
     let original = json_endpoint(&settings.document, pointer)?
         .context("--metrics: Claude's provider endpoint is missing")?;
