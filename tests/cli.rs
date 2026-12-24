@@ -947,6 +947,70 @@ fn stub_codex(dir: &std::path::Path, version: Option<&str>) -> std::path::PathBu
     }
 }
 
+/// The JSON says what the text says, exits the same way, and holds no key.
+#[test]
+fn doctor_json_agrees_with_the_text_and_never_shows_a_key() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .args(["config", "key", "openrouter", "--stdin"])
+        .write_stdin("sk-this-is-secret")
+        .assert()
+        .success();
+    let healthy = |args: &[&str]| {
+        let output = alc(&temp)
+            .env("PATH", temp.path().join("nothing-here"))
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        (text, output.status.code())
+    };
+    let (text, code) = healthy(&["doctor", "--json"]);
+    let found: serde_json::Value = serde_json::from_str(&text).expect("nothing but JSON");
+    assert!(!text.contains("sk-this-is-secret"));
+    assert_eq!(found["schema"], "alc.doctor.v1");
+    assert_eq!(found["alc"], env!("CARGO_PKG_VERSION"));
+    let profile = |name: &str| {
+        let profiles = found["profiles"].as_array().unwrap();
+        profiles
+            .iter()
+            .find(|profile| profile["name"] == name)
+            .unwrap()["key"]
+            .clone()
+    };
+    assert_eq!(profile("openrouter"), "saved");
+    assert_eq!(profile("openai"), "missing");
+    let claude = &found["agents"][0];
+    assert_eq!(claude["name"], "claude");
+    assert!(claude["path"].is_null(), "{claude}");
+    let (_, plain) = healthy(&["doctor", "--plain"]);
+    assert_eq!(code, plain);
+    assert_eq!(found["ok"], code == Some(0));
+
+    // An explicit default whose program is missing is an issue in both.
+    alc(&temp)
+        .args(["config", "set-default", "claude", "openrouter"])
+        .assert()
+        .success();
+    let (text, code) = healthy(&["doctor", "--json"]);
+    let found: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((found["ok"].clone(), code), (false.into(), Some(1)));
+    let issue = &found["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|issue| issue["subject"] == "claude")
+        .expect("no issue for claude")
+        .clone();
+    assert_eq!(issue["fix"], "install claude, then reopen your shell");
+    let (plain, _) = healthy(&["doctor", "--plain"]);
+    assert!(
+        plain.contains(issue["problem"].as_str().unwrap()),
+        "{plain}"
+    );
+    assert!(!text.contains('\u{1b}'), "colour in {text}");
+}
+
 /// `alc doctor`'s codex row, as printed, for the Codex at `stub`; with the
 /// doctor's exit code, which an old Codex must not change.
 fn doctor_codex_row(temp: &tempfile::TempDir, stub: &std::path::Path) -> (String, Option<i32>) {

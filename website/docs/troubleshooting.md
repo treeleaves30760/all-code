@@ -26,6 +26,19 @@ views](./usage.md#interactive-views)). A pipe, a redirect, `--plain` or
 `ALC_NO_TUI=1` prints the text report instead, and the exit code is the same
 either way: non-zero when there is an issue.
 
+For a script, or to check many machines, use `--json`:
+
+```sh
+alc doctor --json | jq '.ok, .issues'
+```
+
+`ok` is true when there is nothing to fix. Each entry in `issues` has a
+`subject`, a `problem` and, when alc knows one, a `fix`. `agents` lists the
+program and the profile each agent would start with, or `null` when it has none.
+`profiles` says where each key comes from (`env`, `saved`, `missing`), never the
+key itself. If `config.toml` cannot be read, there is no JSON: the error goes to
+stderr and the exit code is 1.
+
 The profiles that come with alc are not an issue while nothing uses them. A
 missing key, or an Ollama server that is not running, counts once you change
 the profile, make it a default or a fallback, or install an agent that starts
