@@ -947,6 +947,28 @@ fn stub_codex(dir: &std::path::Path, version: Option<&str>) -> std::path::PathBu
     }
 }
 
+/// A company copies the version to pin from these pages. They named 3.7.0 for
+/// twenty-two releases, and with it every fault fixed since.
+#[test]
+fn the_administration_page_pins_this_release() {
+    let version = env!("CARGO_PKG_VERSION");
+    for page in [
+        "website/docs/administration.md",
+        "website/i18n/zh-TW/docusaurus-plugin-content-docs/current/administration.md",
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(page);
+        let text = std::fs::read_to_string(path).unwrap();
+        for wanted in [
+            format!("all-code/blob/v{version}/install.sh"),
+            format!("all-code/blob/v{version}/install.ps1"),
+            format!("ALC_VERSION=v{version} "),
+            format!("$env:ALC_VERSION = 'v{version}'"),
+        ] {
+            assert!(text.contains(&wanted), "{page} does not say {wanted}");
+        }
+    }
+}
+
 /// The JSON says what the text says, exits the same way, and holds no key.
 #[test]
 fn doctor_json_agrees_with_the_text_and_never_shows_a_key() {

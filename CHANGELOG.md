@@ -5,6 +5,41 @@ release commits.
 
 ## [Unreleased]
 
+## [3.21.0] - 2026-12-25
+
+Sharing a session is easier to follow: the link stays on screen, Ctrl-\ then d
+also detaches in terminals with newer key formats, and your shell is left as it
+was. `alc doctor --json` lets a script check a machine.
+
+### Added
+
+- `alc doctor --json` prints what the checks found for a script to read, with
+  the same exit code as the text report. It never contains a key.
+- `alc ls` lists shared sessions, like `alc sessions`. In a terminal the list
+  has headings.
+
+### Changed
+
+- The help of commands that start no agent, such as `alc sessions --help`,
+  leaves out the flags for starting one. They are still accepted.
+- `alc --share` without an agent shows the command to use instead of a list of
+  every subcommand.
+- Releases are built on machines of the same kind as the target, and every
+  binary is started before it is published.
+
+### Fixed
+
+- Sharing a session no longer covers the page's link as soon as the agent
+  starts. Output starts below what alc printed.
+- Ctrl-\ then d did not detach in terminals that send keys in the kitty or
+  modifyOtherKeys format, which Claude Code switches on where it can.
+- Detaching left some of the agent's modes on in your shell, such as mouse
+  movement reports and the newer key format. They are switched off, and the
+  prompt no longer lands on the agent's last lines.
+- A terminal on a slow connection could stop in the middle of a long output and
+  never show the end.
+- A paste that contained the detach keys detached the terminal.
+
 ## [3.20.1] - 2026-12-25
 
 Setting up a new machine is clearer: errors name the next step, and
@@ -675,7 +710,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.20.1...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.21.0...HEAD
+[3.21.0]: https://github.com/treeleaves30760/all-code/compare/v3.20.1...v3.21.0
 [3.20.1]: https://github.com/treeleaves30760/all-code/compare/v3.20.0...v3.20.1
 [3.20.0]: https://github.com/treeleaves30760/all-code/compare/v3.19.1...v3.20.0
 [3.19.1]: https://github.com/treeleaves30760/all-code/compare/v3.19.0...v3.19.1

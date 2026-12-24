@@ -23,16 +23,16 @@ user a separate configuration directory and agent logins. Review the
 
 For a managed install, take the script from the approved tag as well as
 pinning the download. Inspect it before running it. These examples assume
-you have saved [install.sh](https://github.com/treeleaves30760/all-code/blob/v3.7.0/install.sh)
-or [install.ps1](https://github.com/treeleaves30760/all-code/blob/v3.7.0/install.ps1)
+you have saved [install.sh](https://github.com/treeleaves30760/all-code/blob/v3.21.0/install.sh)
+or [install.ps1](https://github.com/treeleaves30760/all-code/blob/v3.21.0/install.ps1)
 locally and manage PATH and pairmux yourself.
 
 ```sh
-ALC_VERSION=v3.7.0 ALC_NO_PATH_UPDATE=1 ALC_NO_PAIRMUX_INSTALL=1 sh ./install.sh
+ALC_VERSION=v3.21.0 ALC_NO_PATH_UPDATE=1 ALC_NO_PAIRMUX_INSTALL=1 sh ./install.sh
 ```
 
 ```powershell
-$env:ALC_VERSION = 'v3.7.0'
+$env:ALC_VERSION = 'v3.21.0'
 $env:ALC_NO_PATH_UPDATE = '1'
 $env:ALC_NO_PAIRMUX_INSTALL = '1'
 .\install.ps1
@@ -374,7 +374,7 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 
 | Variable | Use |
 | --- | --- |
-| `ALC_VERSION` | Installer release, e.g. `3.7.0` or `v3.7.0`. Default `latest`. |
+| `ALC_VERSION` | Installer release, e.g. `3.21.0` or `v3.21.0`. Default `latest`. |
 | `ALC_INSTALL_DIR` | Destination directory for the installer. |
 | `ALC_NO_PATH_UPDATE` | Set to `1` to skip installer PATH changes. |
 | `ALC_NO_PAIRMUX_INSTALL`, `ALC_NO_TMUX_INSTALL` | Either set to `1` skips pairmux setup. The second is the legacy spelling. |
@@ -501,6 +501,26 @@ tokens, agy's secret URL path, private URLs, account IDs, user paths and
 source text. A parser error can quote a bad line of TOML. Never attach
 `credentials.toml`, a login file, the whole run directory or a dump of
 the environment.
+
+### Check many machines
+
+`alc doctor --json` runs the same checks and prints the result for a script.
+Run it as each user, for example from your device management tool, and collect
+the output:
+
+```sh
+alc doctor --json > "alc-doctor-$(hostname).json"
+```
+
+The exit code is 0 when `ok` is true. To list what needs attention across the
+collected files:
+
+```sh
+jq -r '.issues[] | "\(input_filename): \(.subject): \(.problem)"' alc-doctor-*.json
+```
+
+The file contains user paths, profile names and local server addresses, but no
+key or token. See [the fields](./troubleshooting.md).
 
 ## Uninstall
 
