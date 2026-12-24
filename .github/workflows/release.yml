@@ -93,8 +93,9 @@ jobs:
         shell: bash
         run: |
           mkdir unpacked
-          if [ "$OS" = windows ]; then unzip -q "dist/$ARCHIVE" -d unpacked
-          else tar -xzf "dist/$ARCHIVE" -C unpacked; fi
+          # Git's bash has no unzip, and Windows' own tar reads zip files.
+          if [ "$OS" = windows ]; then tar="$SYSTEMROOT/System32/tar.exe"; else tar=tar; fi
+          "$tar" -xf "dist/$ARCHIVE" -C unpacked
           wanted="alc $(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
           got="$(./unpacked/alc --version | tr -d '\r')"
           echo "$got"
