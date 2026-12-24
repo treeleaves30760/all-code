@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use super::LaunchSpec;
 use super::bridge::Bridge;
 use super::files::{CleanupFiles, process_file_setup};
-use super::process::{exit_code, resolve_program};
+use super::process::{codex_login_missing, exit_code, resolve_program};
 use crate::agents;
 use crate::agents::claude_settings;
 use crate::config::{Agent, ProviderKind};
@@ -302,10 +302,7 @@ fn start_route(
     config_dir: &Path,
 ) -> Result<String> {
     if !route.auth_file.is_file() {
-        bail!(
-            "Codex credentials were not found at {}; run `codex login` and retry",
-            route.auth_file.display()
-        );
+        return Err(codex_login_missing(&route.auth_file));
     }
     crate::bridge_host::files::write_route(config_dir, route)?;
     Ok(crate::bridge_host::ensure(config_dir)?.origin())

@@ -242,6 +242,34 @@ impl Agent {
         }
     }
 
+    /// The vendor's page that says how to install this agent, as `agents.md`
+    /// links it.
+    pub fn install_page(self) -> &'static str {
+        match self {
+            Self::Claude => "https://code.claude.com/docs/en/setup",
+            Self::Codex => "https://learn.chatgpt.com/docs/codex/cli",
+            Self::Opencode => "https://opencode.ai/docs",
+            Self::Pi => "https://github.com/earendil-works/pi",
+            Self::Copilot => "https://docs.github.com/en/copilot/how-tos/copilot-cli",
+            Self::Goose => "https://block.github.io/goose/",
+            Self::Qwen => "https://github.com/QwenLM/qwen-code",
+            Self::Kimi => "https://github.com/MoonshotAI/kimi-code",
+            Self::Agy => "https://antigravity.google/docs/install/?tab=cli",
+            Self::Kilo => "https://github.com/Kilo-Org/kilocode",
+            Self::Aider => "https://aider.chat",
+            Self::Gemini => "https://github.com/google-gemini/gemini-cli",
+            Self::Crush => "https://github.com/charmbracelet/crush",
+            Self::Openhands => "https://github.com/OpenHands/OpenHands-CLI",
+            Self::Vibe => "https://github.com/mistralai/mistral-vibe",
+            Self::Cline => "https://www.npmjs.com/package/cline",
+            Self::Hermes => {
+                "https://hermes-agent.nousresearch.com/docs/getting-started/installation"
+            }
+            Self::Grok => "https://x.ai/cli",
+            Self::Junie => "https://github.com/JetBrains/junie",
+        }
+    }
+
     /// One-line protocol requirement used in compatibility errors.
     pub fn requirement(self) -> &'static str {
         match self {
@@ -1269,12 +1297,54 @@ impl Config {
                 bail!("{}", agent.requirement())
             }
             [] => bail!(
-                "provider profile or kind '{requested}' was not found for {agent}; run `alc config`"
+                "provider profile or kind '{requested}' was not found for {agent}; {}",
+                self.instead_of(kind, agent)
             ),
             _ => bail!(
                 "more than one '{requested}' profile exists; choose one with `--provider <name>`"
             ),
         }
+    }
+}
+
+impl Config {
+    /// What to do about a provider this config has no profile for: the commands
+    /// that add a known kind, or the profiles there are.
+    fn instead_of(&self, kind: Option<ProviderKind>, agent: Agent) -> String {
+        if let Some(kind) = kind.filter(|kind| {
+            // `upsert` rewrites a profile that has the name already.
+            !self.providers.contains_key(kind.as_str())
+                && !self.providers.values().any(|other| other.kind == *kind)
+                && *kind != ProviderKind::Custom
+        }) {
+            let provider = Provider::for_kind(kind);
+            if provider.supports(agent) {
+                let model = if provider.model.is_empty() {
+                    " --model <id>"
+                } else {
+                    ""
+                };
+                let key = if provider.auth != AuthStyle::None {
+                    format!(", then save its key with `alc config key {kind}`")
+                } else {
+                    String::new()
+                };
+                return format!("add it with `alc config upsert {kind} --kind {kind}{model}`{key}");
+            }
+        }
+        let names: Vec<&str> = self
+            .providers
+            .iter()
+            .filter(|(_, provider)| provider.supports(agent))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if names.is_empty() {
+            return format!("{}; run `alc config`", agent.requirement());
+        }
+        format!(
+            "choose one of: {}; or add one with `alc config`",
+            names.join(", ")
+        )
     }
 }
 
@@ -2587,15 +2657,45 @@ enabled = true
             error.contains("run `alc config upsert antigravity --kind antigravity`"),
             "{error}"
         );
-        // Every other missing kind keeps the general pointer.
-        let error = config
-            .resolve(Agent::Claude, Some("deepseek"))
-            .unwrap_err()
-            .to_string();
+    }
+
+    #[test]
+    fn a_missing_provider_says_how_to_add_it_or_what_there_is() {
+        let mut config = Config::default();
+        let error = |config: &Config, agent, name| {
+            config.resolve(agent, Some(name)).unwrap_err().to_string()
+        };
+        assert!(error(&config, Agent::Claude, "deepseek").ends_with(
+            "not found for claude; add it with `alc config upsert deepseek --kind deepseek`, \
+                 then save its key with `alc config key deepseek`"
+        ));
         assert!(
-            error.ends_with("was not found for claude; run `alc config`"),
-            "{error}"
+            error(&config, Agent::Claude, "llamacpp")
+                .ends_with("add it with `alc config upsert llamacpp --kind llamacpp --model <id>`")
         );
+        let list = "choose one of: anthropic, codex, ollama, openai, openrouter; \
+                    or add one with `alc config`";
+        assert!(error(&config, Agent::Claude, "opnai").ends_with(list));
+        // Adding it would not help an agent that cannot use it.
+        assert!(!error(&config, Agent::Gemini, "deepseek").contains("upsert"));
+        // Nor is a command offered that would rewrite a profile of that name.
+        config.providers.insert(
+            "deepseek".to_owned(),
+            Provider::for_kind(ProviderKind::Openrouter),
+        );
+        assert!(!error(&config, Agent::Claude, "DeepSeek").contains("upsert"));
+    }
+
+    #[test]
+    fn the_docs_link_the_install_page_an_error_names() {
+        let site = Path::new(env!("CARGO_MANIFEST_DIR")).join("website");
+        for docs in ["docs", "i18n/zh-TW/docusaurus-plugin-content-docs/current"] {
+            let page = fs::read_to_string(site.join(docs).join("agents.md")).unwrap();
+            for agent in Agent::ALL {
+                let link = format!("({})", agent.install_page());
+                assert!(page.contains(&link), "{docs}: {agent}: {link}");
+            }
+        }
     }
 
     #[test]
@@ -2617,7 +2717,7 @@ enabled = true
                 "{requested}: {error}"
             );
             assert!(
-                error.ends_with("was not found for agy; run `alc config`"),
+                error.contains("was not found for agy; choose one of: anthropic, antigravity, "),
                 "{requested}: {error}"
             );
         }

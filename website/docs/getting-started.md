@@ -110,7 +110,7 @@ There is no configuration step. The starter configuration is compiled in, and
 
 ```text
 error: Codex credentials were not found at ~/.codex/auth.json; run `codex login` and retry
-error: 'claude' is not installed or not on PATH; install it first, then retry `alc claude`: cannot find binary path
+error: 'claude' is not installed or not on PATH; install it from https://code.claude.com/docs/en/setup, then retry `alc claude`
 ```
 
 Claude Code starts on `gpt-6.3-astra` at `medium` effort — or on whatever your

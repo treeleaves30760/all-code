@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 
 use super::codex::{resolve_codex_effort, resolve_codex_model};
 use super::helpers::{key_or_error, openai_style_base_url};
+use super::process::codex_login_missing;
 use super::{BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec};
 use crate::agents;
 use crate::bridge::BridgeConfig;
@@ -226,10 +227,7 @@ impl Bridge {
                  This is an alc bug - please report it",
             )?;
             if !auth_file.is_file() {
-                bail!(
-                    "Codex credentials were not found at {}; run `codex login` and retry",
-                    auth_file.display()
-                );
+                return Err(codex_login_missing(&auth_file));
             }
             let config = bridge_config(
                 auth_file,

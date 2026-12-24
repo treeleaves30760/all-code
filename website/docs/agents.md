@@ -1016,7 +1016,8 @@ the JetBrains services respond.
 
 ## Antigravity CLI (agy)
 
-`agy` — Google's Antigravity CLI · runs on its own Google login, and on the
+`agy` — Google's Antigravity CLI ·
+[install](https://antigravity.google/docs/install/?tab=cli) · runs on its own Google login, and on the
 Codex login or any API provider through alc's bridge.
 
 On the starter `antigravity` profile, agy signs in to Google itself. alc
