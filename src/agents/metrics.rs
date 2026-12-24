@@ -856,6 +856,17 @@ fn openhands_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan>
 }
 
 fn vibe_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
+    // Vibe adds the user's saved models to alc's. Measured with 3.2.7:
+    // `--model` with a saved alias sent the request to that model's provider.
+    if option_values(&spec.args, &["--model"])?
+        .iter()
+        .any(|model| *model != OsStr::new(vibe::NAME))
+    {
+        bail!(
+            "--metrics is unavailable: Mistral Vibe's --model can select another provider; to change the profile's model, use `alc config upsert {} --model <id>`",
+            spec.provider_name
+        );
+    }
     let (_, expected) = vibe::direct_endpoint(provider)?
         .context("--metrics: the Mistral Vibe provider has no endpoint")?;
     let mut providers = vibe_providers(spec)?;
@@ -881,7 +892,7 @@ fn vibe_providers(spec: &LaunchSpec) -> Result<Value> {
 /// The address field, only where the list holds alc's one provider.
 fn vibe_endpoint(providers: &mut Value) -> Result<&mut Value> {
     match providers.as_array_mut().map(Vec::as_mut_slice) {
-        Some([provider]) => provider.get_mut("api_base"),
+        Some([provider]) if provider["name"] == vibe::NAME => provider.get_mut("api_base"),
         _ => None,
     }
     .context("--metrics: Mistral Vibe's provider list is not the one alc wrote")
@@ -1817,7 +1828,15 @@ mod tests {
         let entry = vibe_providers(&built).unwrap()[0].clone();
         let mut moved = entry.clone();
         moved["api_base"] = json!("https://user.example.com");
-        for list in [json!([moved]), json!([entry, entry]), json!([]), json!({})] {
+        let mut renamed = entry.clone();
+        renamed["name"] = json!("other");
+        for list in [
+            json!([moved]),
+            json!([renamed]),
+            json!([entry, entry]),
+            json!([]),
+            json!({}),
+        ] {
             let mut spec = built.clone();
             spec.env.insert(
                 OsString::from(vibe::PROVIDERS),
@@ -1832,6 +1851,27 @@ mod tests {
         let before = other.clone();
         assert!(apply(&mut other, LOCAL, &route).is_err());
         assert_eq!(other, before);
+    }
+
+    #[test]
+    fn vibe_with_a_model_that_can_belong_to_a_saved_provider_is_unavailable() {
+        let fixture = Fixture::new(ProviderKind::Custom, true);
+        for args in [
+            &["-p", "work", "--model", "saved"][..],
+            &["--model=saved"],
+            &["--model", "alc", "--model", "saved"],
+        ] {
+            let error = plan(&fixture.build(Agent::Vibe, args), &fixture.store)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("can select another provider"), "{args:?}");
+        }
+        for args in [&["--model", "alc"][..], &["-p", "work"], &["--", "--model"]] {
+            assert!(
+                plan(&fixture.build(Agent::Vibe, args), &fixture.store).is_ok(),
+                "{args:?}"
+            );
+        }
     }
 
     #[test]
