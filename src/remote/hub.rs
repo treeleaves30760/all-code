@@ -1229,13 +1229,13 @@ fn relay_terminal(
     // backlog - the same snapshot a browser gets, on a screen made ready for
     // it. For a session that has ended it is the agent's last screen, which
     // is all of its output a terminal arriving now can see.
-    let mut out = peer;
+    let mut out = Shown::on(peer);
     let from_start = launched.then(|| session.output_from_start()).flatten();
     let (drawn, opening) = match from_start {
         Some(opening) => opening,
         None => {
             let (seq, screen) = session.terminal_screen();
-            (seq, format!("{}{screen}", make_room(rows)).into_bytes())
+            (seq, [make_room(rows).into_bytes(), screen].concat())
         }
     };
     if out.write_all(&opening).is_err() {
@@ -1275,12 +1275,12 @@ fn relay_terminal(
             let _ = reader.get_ref().shutdown(std::net::Shutdown::Write);
         });
 
-    let repair = || {
+    let repair = |shown: &ModeScanner| {
         lagging.take_lagging().then(|| {
             let (seq, screen) = session.terminal_screen();
             let room = make_room(rows.max(session.terminal_rows()));
-            let screen = format!("{}{room}{screen}", ModeScanner::RESET);
-            (seq, screen.into_bytes())
+            let ready = shown.undo() + &room;
+            (seq, [ready.into_bytes(), screen].concat())
         })
     };
     relay_frames(&feed, &mut out, drawn, repair);
@@ -1300,10 +1300,33 @@ fn relay_terminal(
     // and the terminal lost the agent's last output - measured, 0 of 4000
     // bytes arriving. The pump reads on until the terminal closes its
     // end, which is what the join below waits for.
-    let _ = out.shutdown(std::net::Shutdown::Write);
+    let _ = out.to.shutdown(std::net::Shutdown::Write);
     drop(out);
     if let Ok(handle) = pump {
         let _ = handle.join();
+    }
+}
+
+/// An attached terminal's connection, and the modes it has been told to be
+/// in: what has to be undone before a new screen can start from nothing.
+struct Shown<W> {
+    to: W,
+    modes: ModeScanner,
+}
+
+impl<W: Write> Shown<W> {
+    fn on(to: W) -> Self {
+        let modes = ModeScanner::new();
+        Self { to, modes }
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.modes.feed(bytes);
+        self.to.write_all(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
     }
 }
 
@@ -1332,18 +1355,18 @@ fn make_room(rows: u16) -> String {
 /// below it is one that was queued before the opening screen was taken: drawn
 /// again, it would be on the terminal twice. `repair` answers with a screen
 /// and its sequence when output was dropped because the queue was full, as a
-/// slow connection's can be; the queue is full at that moment, so a frame
-/// always follows to ask it.
-fn relay_frames(
+/// slow connection's can be; the fanout sees to it that a frame follows to
+/// ask it.
+fn relay_frames<W: Write>(
     feed: &crate::remote::fanout::Feed,
-    out: &mut impl Write,
+    out: &mut Shown<W>,
     mut drawn: u64,
-    repair: impl Fn() -> Option<(u64, Vec<u8>)>,
+    repair: impl Fn(&ModeScanner) -> Option<(u64, Vec<u8>)>,
 ) -> u64 {
     let mut wakes = 0_u64;
     while let Ok(frame) = feed.recv() {
         wakes += 1;
-        if let Some((seq, screen)) = repair() {
+        if let Some((seq, screen)) = repair(&out.modes) {
             drawn = seq;
             if out.write_all(&screen).is_err() {
                 break;
@@ -1356,7 +1379,7 @@ fn relay_frames(
                 Some((seq, output)) if seq > drawn => out.write_all(output),
                 _ => Ok(()),
             },
-            crate::remote::fanout::Frame::Text(_) => Ok(()),
+            crate::remote::fanout::Frame::Text(_) | crate::remote::fanout::Frame::Nudge => Ok(()),
             crate::remote::fanout::Frame::Close => break,
         };
         if written.is_err() || out.flush().is_err() {
@@ -1468,9 +1491,9 @@ mod tests {
         ) -> std::sync::mpsc::Receiver<(Vec<u8>, u64, Instant)> {
             let (done, finished) = std::sync::mpsc::channel();
             thread::spawn(move || {
-                let mut out = Vec::new();
-                let wakes = relay_frames(&feed, &mut out, 0, || None);
-                let _ = done.send((out, wakes, Instant::now()));
+                let mut out = Shown::on(Vec::new());
+                let wakes = relay_frames(&feed, &mut out, 0, |_| None);
+                let _ = done.send((out.to, wakes, Instant::now()));
             });
             finished
         }
@@ -1738,6 +1761,37 @@ mod tests {
             assert_eq!(cursor, (0, 3));
         }
 
+        /// An agent's write can end in the middle of a character. A terminal
+        /// that attaches right then is given the first half with the screen,
+        /// as the second half is all the next frame holds.
+        #[cfg(not(windows))]
+        #[test]
+        fn a_character_cut_in_two_by_an_attach_is_whole_on_the_terminal() {
+            let session = session_running(
+                "stty -echo; printf 'READY \\344\\270'; read go; printf '\\255\\n'; exit 0",
+            );
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !session.terminal_screen().1.ends_with(b"\xe4\xb8") {
+                assert!(Instant::now() < deadline, "the half character never came");
+                thread::sleep(Duration::from_millis(20));
+            }
+            let (client, relay) = relay_to(&session);
+            let mut seen = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while !seen.ends_with(b"\xe4\xb8") {
+                let read = (&client).read(&mut chunk).unwrap();
+                assert!(read > 0, "the relay ended before the agent spoke");
+                seen.extend_from_slice(&chunk[..read]);
+            }
+            session.input(b"\n").unwrap();
+            let (rest, _) = read_to_end(&client);
+            seen.extend_from_slice(&rest);
+            drop(client);
+            relay.join().unwrap();
+            let seen = String::from_utf8(seen).expect("whole characters only");
+            assert!(seen.ends_with("中\r\n"), "{seen:?}");
+        }
+
         /// `alc attach` from a shell with output on its screen shows the
         /// session's screen, not a mixture of the two, and the shell's output
         /// is in the scrollback rather than gone.
@@ -1788,9 +1842,9 @@ mod tests {
             output(&fanout, 3, b"old");
             output(&fanout, 6, b"new");
             fanout.broadcast(Frame::Close);
-            let mut out = Vec::new();
-            relay_frames(&subscription.rx, &mut out, 3, || None);
-            assert_eq!(out, b"new");
+            let mut out = Shown::on(Vec::new());
+            relay_frames(&subscription.rx, &mut out, 3, |_| None);
+            assert_eq!(out.to, b"new");
         }
 
         /// A terminal on a slow connection falls behind and output for it is
@@ -1805,12 +1859,16 @@ mod tests {
                 output(&fanout, seq, b"x");
             }
             fanout.broadcast(Frame::Close);
-            let mut out = Vec::new();
-            relay_frames(&subscription.rx, &mut out, 0, || {
-                let screen = (last, b"the screen".to_vec());
-                subscription.handle.take_lagging().then_some(screen)
+            let mut out = Shown::on(Vec::new());
+            out.write_all(b"\x1b[>5u").unwrap();
+            out.to.clear();
+            relay_frames(&subscription.rx, &mut out, 0, |shown| {
+                let screen = [shown.undo().as_bytes(), b"the screen"].concat();
+                subscription.handle.take_lagging().then_some((last, screen))
             });
-            assert_eq!(out, b"the screen");
+            // What it had been told is undone before it is told again: a
+            // second push would outlive the agent's one pop.
+            assert_eq!(out.to, b"\x1b[m\x1b[<1uthe screen");
         }
 
         /// The terminal detaching ends the relay at once while the agent is
@@ -1863,7 +1921,8 @@ mod tests {
             let fanout = Fanout::new();
             let subscription = fanout.subscribe();
             output(&fanout, 1, b"lost");
-            assert_eq!(relay_frames(&subscription.rx, &mut Broken, 0, || None), 1);
+            let mut broken = Shown::on(Broken);
+            assert_eq!(relay_frames(&subscription.rx, &mut broken, 0, |_| None), 1);
         }
     }
 

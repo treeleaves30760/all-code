@@ -109,12 +109,8 @@ impl Drop for TerminalGuard {
 }
 
 /// What to write to a terminal whose session this process stops showing.
-///
-/// The cursor and bracketed paste are put back whatever was seen: an agent
-/// that is killed leaves its cursor hidden more often than anything else.
 fn goodbye(modes: &ModeScanner, detached: bool, rows: u16) -> String {
     let mut out = modes.undo();
-    out.push_str("\x1b[?25h\x1b[?2004l");
     // On the normal screen the cursor is wherever in its interface the agent
     // keeps it, with more of that interface below. What is printed next goes
     // under all of it.
@@ -227,15 +223,24 @@ pub(crate) fn pump_stdin<W, F>(
 
 /// Watches what is typed for the detach sequence.
 ///
-/// The lead key is held back until the next key says what it was. It is kept
-/// across reads: a keystroke pair can land in two different `read` calls, and
-/// a state machine that reset between them would make detaching work only by
-/// luck.
+/// Everything here is kept across reads: two keystrokes, or the bytes of one,
+/// can land in different `read` calls, and a state machine that started over
+/// between them would make detaching work only by luck.
 #[derive(Debug, Default)]
 struct DetachKeys {
-    /// The lead key as the terminal sent it; empty when none is waiting.
-    lead: Vec<u8>,
+    /// The lead key as the terminal sent it, and any key let go of since:
+    /// held back until the next key says what the lead was. Empty when none is
+    /// waiting.
+    held: Vec<u8>,
+    /// A control sequence whose end has not been read yet.
+    cut: Vec<u8>,
+    /// Inside a bracketed paste, how much of its end marker has gone by. Text
+    /// is pasted as it is, the two bytes that detach included.
+    paste: Option<usize>,
 }
+
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
 
 /// What one keystroke, or one report from the terminal, is to `DetachKeys`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,10 +248,11 @@ enum Typed {
     Lead,
     Detach,
     AnotherKey,
-    /// Not a key being pressed: a mouse movement, a change of focus, the
-    /// answer to a question the agent asked, a key let go of or a modifier on
-    /// its own. Any of them can arrive between the two keys.
-    NotAKey,
+    /// A key let go of, or a modifier on its own.
+    LetGo,
+    /// Not a key at all: a mouse movement, a change of focus, the answer to a
+    /// question the agent asked.
+    Report,
 }
 
 impl DetachKeys {
@@ -254,44 +260,80 @@ impl DetachKeys {
     /// detach sequence completed.
     fn split(&mut self, chunk: &[u8]) -> (Vec<u8>, bool) {
         let mut forward = Vec::with_capacity(chunk.len());
-        let mut rest = chunk;
+        let whole = [std::mem::take(&mut self.cut).as_slice(), chunk].concat();
+        let mut rest = whole.as_slice();
         while !rest.is_empty() {
-            let (token, after) = rest.split_at(control_sequence(rest).unwrap_or(1));
-            rest = after;
-            let typed = typed(token);
-            if self.lead.is_empty() {
-                match typed {
-                    Typed::Lead => self.lead.extend_from_slice(token),
-                    _ => forward.extend_from_slice(token),
-                }
+            if self.paste.is_some() {
+                let (byte, after) = rest.split_at(1);
+                forward.extend_from_slice(byte);
+                self.pasted(byte[0]);
+                rest = after;
                 continue;
             }
-            match typed {
-                Typed::Detach => {
-                    self.lead.clear();
+            let length = match control_sequence(rest) {
+                Sequence::Whole(length) => length,
+                Sequence::Cut => {
+                    self.cut = rest.to_vec();
+                    break;
+                }
+                Sequence::Not => 1,
+            };
+            let (token, after) = rest.split_at(length);
+            rest = after;
+            match (typed(token), self.held.is_empty()) {
+                (Typed::Detach, false) => {
+                    self.held.clear();
                     return (forward, true);
                 }
-                Typed::NotAKey => forward.extend_from_slice(token),
-                // The lead was a real keystroke after all, and both belong to
-                // the agent.
-                Typed::Lead | Typed::AnotherKey => {
-                    forward.append(&mut self.lead);
+                (Typed::Lead, true) | (Typed::LetGo, false) => self.held.extend_from_slice(token),
+                (Typed::Report, _) => forward.extend_from_slice(token),
+                // Whatever was held was a real keystroke after all, and both
+                // belong to the agent.
+                _ => {
+                    forward.append(&mut self.held);
                     forward.extend_from_slice(token);
                 }
+            }
+            if token == PASTE_START {
+                self.paste = Some(0);
             }
         }
         (forward, false)
     }
+
+    fn pasted(&mut self, byte: u8) {
+        let seen = self.paste.unwrap_or(0);
+        let seen = if byte == PASTE_END[seen] {
+            seen + 1
+        } else {
+            usize::from(byte == PASTE_END[0])
+        };
+        self.paste = (seen < PASTE_END.len()).then_some(seen);
+    }
 }
 
-/// The length of the control sequence `bytes` starts with, if all of it is
-/// there. A terminal writes one in a single piece, so one that is not whole is
-/// passed on as it comes rather than waited for: waiting would hold the
-/// Escape key back.
-fn control_sequence(bytes: &[u8]) -> Option<usize> {
-    let body = bytes.strip_prefix(b"\x1b[")?;
-    let last = body.iter().position(|byte| !(0x20..=0x3f).contains(byte))?;
-    (0x40..=0x7e).contains(&body[last]).then_some(last + 3)
+/// Whether some bytes start with a control sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sequence {
+    /// All of one, this many bytes.
+    Whole(usize),
+    /// One that goes on in the next read.
+    Cut,
+    Not,
+}
+
+fn control_sequence(bytes: &[u8]) -> Sequence {
+    /// The longest key report is some thirty bytes. A longer run is not one.
+    const LONGEST: usize = 64;
+    let Some(body) = bytes.strip_prefix(b"\x1b[") else {
+        return Sequence::Not;
+    };
+    match body.iter().position(|byte| !(0x20..=0x3f).contains(byte)) {
+        Some(last) if (0x40..=0x7e).contains(&body[last]) => Sequence::Whole(last + 3),
+        // `ESC [` alone is Alt+[, and waiting for more would hold it back.
+        None if !body.is_empty() && body.len() < LONGEST => Sequence::Cut,
+        _ => Sequence::Not,
+    }
 }
 
 /// Reads one keystroke in each of the ways a terminal may send it.
@@ -320,7 +362,7 @@ fn typed(token: &[u8]) -> Typed {
         || (params.is_empty() && matches!(last, b'I' | b'O'))
         || last == b'R';
     if report {
-        return Typed::NotAKey;
+        return Typed::Report;
     }
     // `<code>:<shifted>:<on a US keyboard> ; <modifiers + 1>:<event> ; …`
     let fields: Vec<Vec<Option<u16>>> = params
@@ -342,7 +384,7 @@ fn typed(token: &[u8]) -> Typed {
     if event == Some(RELEASED)
         || codes[0].is_some_and(|code| MODIFIERS.iter().any(|range| range.contains(&code)))
     {
-        return Typed::NotAKey;
+        return Typed::LetGo;
     }
     let held = modifiers.unwrap_or(1).saturating_sub(1) & !LOCKS;
     let is = |key: u8| codes.contains(&Some(u16::from(key)));
@@ -590,15 +632,12 @@ mod tests {
         }
     }
 
-    /// Between the two keys the terminal may say that the first was let go of,
-    /// that the mouse moved, that the window lost focus, or answer the agent.
-    /// The agent gets those, and the sequence still works.
+    /// Between the two keys the terminal may say that the mouse moved, that
+    /// the window lost focus, or answer the agent. The agent gets those, and
+    /// the sequence still works.
     #[test]
     fn a_report_between_the_two_keys_does_not_break_the_sequence() {
-        let reports: [&[u8]; 9] = [
-            b"\x1b[92;5:3u",
-            b"\x1b[57442;5:3u",
-            b"\x1b[57442;5u",
+        let reports: [&[u8]; 6] = [
             b"\x1b[<35;80;12M",
             b"\x1b[<0;80;12m",
             b"\x1b[I",
@@ -606,14 +645,72 @@ mod tests {
             b"\x1b[?1u",
             b"\x1b[12;40R",
         ];
-        for report in reports {
-            for lead in LEADS {
+        for (lead, report) in LEADS
+            .iter()
+            .flat_map(|lead| reports.map(|report| (lead, report)))
+        {
+            assert_eq!(
+                type_in(&[lead, report, b"d"]),
+                (report.to_vec(), true),
+                "{report:?}"
+            );
+        }
+    }
+
+    /// Or that the first key was let go of. That is part of the keystroke: the
+    /// agent hears of it after the key itself, or not at all.
+    #[test]
+    fn a_key_let_go_of_goes_where_the_key_goes() {
+        let ups: [&[u8]; 3] = [b"\x1b[92;5:3u", b"\x1b[57442;5:3u", b"\x1b[57442;5u"];
+        for (lead, up) in LEADS.iter().flat_map(|lead| ups.map(|up| (lead, up))) {
+            assert_eq!(type_in(&[lead, up, b"d"]), (Vec::new(), true), "{up:?}");
+            let typed = [lead, up, b"x"].concat();
+            assert_eq!(type_in(&[lead, up, b"x"]), (typed, false), "{up:?}");
+            assert_eq!(type_in(&[up]), (up.to_vec(), false), "{up:?}");
+        }
+    }
+
+    /// The bytes of one key can arrive in two reads, over a slow connection
+    /// above all. Only its first two are not waited for: they are what the
+    /// Escape key and Alt+[ send.
+    #[test]
+    fn a_key_cut_between_two_reads_is_still_that_key() {
+        for lead in LEADS {
+            for cut in 3..lead.len() {
+                let (one, two) = lead.split_at(cut);
                 assert_eq!(
-                    type_in(&[lead, report, b"d"]),
-                    (report.to_vec(), true),
-                    "{report:?}"
+                    type_in(&[one, two, b"d"]),
+                    (Vec::new(), true),
+                    "{one:?} {two:?}"
                 );
             }
+        }
+        assert_eq!(type_in(&[b"\x1b", b"[A"]), (b"\x1b[A".to_vec(), false));
+        assert_eq!(type_in(&[b"\x1b["]), (b"\x1b[".to_vec(), false));
+        let endless = [b"\x1b[".to_vec(), vec![b'1'; 200]].concat();
+        assert_eq!(type_in(&[&endless]), (endless.clone(), false));
+    }
+
+    /// Text is the agent's whatever is in it, and the keys work again after.
+    #[test]
+    fn a_paste_is_never_the_detach_sequence() {
+        let paste: &[u8] = b"\x1b[200~abc\x1cdxyz \x1b[92;5ud \x1b[20\x1b\x1b[201~";
+        let cuts: Vec<&[u8]> = paste.chunks(1).collect();
+        assert_eq!(type_in(&[paste]), (paste.to_vec(), false));
+        // Marked as one from the first piece that is not held back.
+        assert_eq!(
+            type_in(&[&paste[..6], &paste[6..9], &paste[9..]]),
+            (paste.to_vec(), false)
+        );
+        assert_eq!(cuts.len(), paste.len());
+        assert_eq!(type_in(&[paste, b"\x1cd"]), (paste.to_vec(), true));
+        for end in 6..paste.len() {
+            let (one, two) = paste.split_at(end);
+            assert_eq!(
+                type_in(&[one, two, b"\x1cd"]),
+                (paste.to_vec(), true),
+                "cut at {end}"
+            );
         }
     }
 
@@ -645,21 +742,25 @@ mod tests {
 
     #[test]
     fn ordinary_input_passes_through_untouched() {
-        let inputs: [&[u8]; 9] = [
+        let inputs: [&[u8]; 8] = [
             b"git commit -m 'fix'\r",
             "中文 d é".as_bytes(),
             b"\x1b",
             b"\x1b[",
-            b"\x1b[92;5",
             b"\x1b[200~d\x1b[201~",
             b"\x1b[92u\x1b[92;2ud",
             b"\x1b]11;rgb:0000/0000/0000\x07\x1bP>|ghostty 1.2\x1b\\",
             b"\x1b[;;u\x1b[99999999;5u\x1b[~\x1b[27;5~\xff\x9c",
         ];
         for typed in inputs {
-            assert_eq!(type_in(&[typed]), (typed.to_vec(), false), "{typed:?}");
-            let bytes: Vec<&[u8]> = typed.chunks(1).collect();
-            assert_eq!(type_in(&bytes), (typed.to_vec(), false), "{typed:?}");
+            for size in 1..=typed.len() {
+                let reads: Vec<&[u8]> = typed.chunks(size).collect();
+                assert_eq!(
+                    type_in(&reads),
+                    (typed.to_vec(), false),
+                    "{typed:?} by {size}"
+                );
+            }
         }
     }
 
@@ -709,7 +810,7 @@ mod tests {
     #[test]
     fn an_agent_that_never_left_the_normal_screen_keeps_its_cursor() {
         let modes = after(b"\x1b7Claude Code didn't start\r\n");
-        assert_eq!(goodbye(&modes, false, 40), "\x1b[m\x1b[?25h\x1b[?2004l");
+        assert_eq!(goodbye(&modes, false, 40), "\x1b[m");
     }
 
     #[test]
@@ -717,13 +818,13 @@ mod tests {
         let inline = after(b"\x1b[?1004h\x1b[>4;2m a prompt box");
         assert_eq!(
             goodbye(&inline, true, 40),
-            "\x1b[m\x1b[?1004l\x1b[>4m\x1b[?25h\x1b[?2004l\x1b[40;1H\r\n"
+            "\x1b[m\x1b[?1004l\x1b[>4m\x1b[40;1H\r\n"
         );
         // Leaving the alternate screen puts the cursor back by itself.
         let full_screen = after(b"\x1b[?1049h\x1b[?1003h");
         assert_eq!(
             goodbye(&full_screen, true, 40),
-            "\x1b[m\x1b[?1003l\x1b[?1049l\x1b[?25h\x1b[?2004l"
+            "\x1b[m\x1b[?1003l\x1b[?1049l"
         );
     }
 }

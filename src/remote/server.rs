@@ -2553,6 +2553,7 @@ fn pump(
                     let written = match &*frame {
                         Frame::Binary(bytes) => socket.write(Message::Binary(bytes.clone().into())),
                         Frame::Text(text) => socket.write(Message::Text(text.clone().into())),
+                        Frame::Nudge => Ok(()),
                         Frame::Close => {
                             ending();
                             let _ = socket.close(None);

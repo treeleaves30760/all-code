@@ -165,12 +165,6 @@ pub(crate) struct ModeScanner {
 }
 
 impl ModeScanner {
-    /// Switches off every `TRACKED` mode, for a terminal that missed some of
-    /// the stream and may hold any of them. `prelude` then sets the ones that
-    /// are on. The alternate screen first: leaving it moves the cursor.
-    pub(crate) const RESET: &'static str = "\x1b[?1049l\x1b[?47l\x1b[?1047l\x1b[?2004l\x1b[?1000l\
-         \x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?1l";
-
     pub(crate) fn new() -> Self {
         Self::default()
     }
@@ -720,16 +714,6 @@ mod tests {
             scan(scanner.terminal_prelude().as_bytes()).undo(),
             scanner.undo().replace("\x1b[?2031l\x1b[?25h", "")
         );
-    }
-
-    #[test]
-    fn the_reset_switches_off_every_tracked_mode() {
-        for mode in TRACKED {
-            let mut scanner = scan(format!("\x1b[?{mode}h").as_bytes());
-            scanner.feed(ModeScanner::RESET.as_bytes());
-            assert_eq!(scanner.prelude(), "", "?{mode}");
-        }
-        assert_eq!(scan(ModeScanner::RESET.as_bytes()).undo(), "\x1b[m");
     }
 
     #[test]
