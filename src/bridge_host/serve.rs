@@ -525,26 +525,29 @@ async fn forward(
         return BridgeError::auth("ambiguous local observer credentials").anthropic();
     }
     let authorization = authorization
-        .filter(|value| !value.is_empty() && !matches!(value.as_bytes(), b"Bearer" | b"Bearer "));
-    let api_key = api_key.filter(|value| !value.is_empty());
-    if authorization.is_some() && api_key.is_some() {
-        return BridgeError::auth("ambiguous local observer credentials").anthropic();
-    }
-    let (name, credential, bearer) = match (authorization, api_key) {
-        (Some(value), None) => (
-            header::AUTHORIZATION,
+        .filter(|value| !value.is_empty() && !matches!(value.as_bytes(), b"Bearer" | b"Bearer "))
+        .map(|value| {
             value
                 .to_str()
                 .ok()
-                .and_then(|value| value.strip_prefix("Bearer ")),
-            true,
-        ),
-        (None, Some(value)) => (
-            header::HeaderName::from_static("x-api-key"),
-            value.to_str().ok(),
-            false,
-        ),
-        _ => return BridgeError::auth("missing local observer credential").anthropic(),
+                .and_then(|value| value.strip_prefix("Bearer "))
+        });
+    let api_key = api_key
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_str().ok());
+    let credential = match (authorization, api_key) {
+        // Claude Code puts what its apiKeyHelper prints in both headers
+        // (measured with 2.1.352). One credential twice is not ambiguous.
+        (Some(Some(bearer)), Some(Some(key))) if same(bearer.as_bytes(), key.as_bytes()) => {
+            Some(key)
+        }
+        (Some(_), Some(_)) => {
+            return BridgeError::auth("ambiguous local observer credentials").anthropic();
+        }
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => {
+            return BridgeError::auth("missing local observer credential").anthropic();
+        }
     };
     let Some(credential) = credential else {
         return BridgeError::auth("invalid local observer credential").anthropic();
@@ -553,18 +556,29 @@ async fn forward(
         return BridgeError::auth("invalid local observer credential; rerun apiKeyHelper")
             .anthropic();
     };
-    let value = if bearer {
-        format!("Bearer {native_key}")
-    } else {
-        native_key
-    };
-    let Ok(mut value) = header::HeaderValue::from_str(&value) else {
-        return BridgeError::auth("invalid local observer credential").anthropic();
-    };
-    value.set_sensitive(true);
+    // The vendor gets the key in the headers the client chose, as it would
+    // without the observer.
+    let mut native = Vec::new();
+    for (name, value) in [
+        (
+            header::AUTHORIZATION,
+            authorization.map(|_| format!("Bearer {native_key}")),
+        ),
+        (
+            header::HeaderName::from_static("x-api-key"),
+            api_key.map(|_| native_key.clone()),
+        ),
+    ] {
+        let Some(value) = value else { continue };
+        let Ok(mut value) = header::HeaderValue::from_str(&value) else {
+            return BridgeError::auth("invalid local observer credential").anthropic();
+        };
+        value.set_sensitive(true);
+        native.push((name, value));
+    }
     request.headers_mut().remove(header::AUTHORIZATION);
     request.headers_mut().remove("x-api-key");
-    request.headers_mut().insert(name, value);
+    request.headers_mut().extend(native);
     let target = host
         .forward
         .lock()
@@ -1108,6 +1122,80 @@ mod tests {
             status(host, "POST", "/alc/forward", &[("authorization", &bearer)]).await,
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    /// Claude Code puts what its `apiKeyHelper` prints in both credential
+    /// headers. The vendor must get its own key in the headers the client
+    /// used, and never the sealed credential.
+    #[tokio::test]
+    async fn one_credential_in_both_headers_reaches_the_vendor_as_its_key_in_both() {
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream = format!("http://{}", listener.local_addr().unwrap());
+        let vendor = Router::new().fallback(move |headers: HeaderMap| {
+            sent.send(headers).unwrap();
+            async { "{}" }
+        });
+        tokio::spawn(async move { axum::serve(listener, vendor).await });
+
+        let temp = tempfile::tempdir().unwrap();
+        let host = host(temp.path());
+        let route =
+            files::ForwardRoute::new("work", crate::config::ProviderKind::Custom, &upstream)
+                .unwrap();
+        files::write_forward(temp.path(), &route).unwrap();
+        let registered = register_forward_inner(
+            Arc::clone(&host),
+            super::super::ForwardRegistration {
+                route: route.id.clone(),
+                key_digests: vec![crate::usage::forward::key_digest("native-test-key")],
+            },
+        )
+        .await;
+        assert_eq!(registered.status(), StatusCode::NO_CONTENT);
+        let key = host
+            .observer_key
+            .seal(&route.id, &host.instance, "native-test-key")
+            .unwrap();
+        let bearer = format!("Bearer {key}");
+        let path = format!("/f/{}/v1/messages", route.id);
+        let here = ("host", "127.0.0.1:24817");
+        for (headers, in_key, in_bearer) in [
+            (
+                vec![here, ("x-api-key", &key), ("authorization", &bearer)],
+                true,
+                true,
+            ),
+            (vec![here, ("x-api-key", &key)], true, false),
+            (
+                vec![here, ("x-api-key", ""), ("authorization", &bearer)],
+                false,
+                true,
+            ),
+        ] {
+            assert_eq!(
+                status(host.clone(), "POST", &path, &headers).await,
+                StatusCode::OK
+            );
+            let got = received.recv().await.unwrap();
+            let values = |name: &str| {
+                got.get_all(name)
+                    .iter()
+                    .map(|value| value.to_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            };
+            let expected = |present: bool, value: &str| {
+                present
+                    .then(|| value.to_owned())
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(values("x-api-key"), expected(in_key, "native-test-key"));
+            assert_eq!(
+                values("authorization"),
+                expected(in_bearer, "Bearer native-test-key")
+            );
+        }
     }
 
     #[tokio::test]

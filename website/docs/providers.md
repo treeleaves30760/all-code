@@ -74,6 +74,30 @@ and still needs its own Google sign-in to start.
 
 `alc doctor` prints this matrix resolved against your own profiles.
 
+## Your own gateway
+
+Use a custom profile and the address your gateway documents, with its path:
+
+```sh
+alc config upsert work --kind custom --protocol anthropic-messages \
+  --base-url https://gateway.example/team-a/v1 \
+  --model my-model --api-key-env GATEWAY_KEY
+alc -p work claude
+```
+
+- **Anthropic Messages.** The address works with or without `/v1` at its end.
+  Requests go to `<address without /v1>/v1/messages`.
+- **Chat Completions and Responses.** alc uses the address as you give it, so
+  include `/v1` if the gateway's paths have it. Requests go to
+  `<address>/chat/completions` or `<address>/responses`.
+- A trailing slash does not matter.
+- **Responses only.** On a custom `openai-responses` profile, Pi, Copilot CLI,
+  Goose, Qwen Code, Kimi Code CLI and Aider still use Chat Completions, and
+  OpenHands chooses by model name. They need a gateway that serves both.
+
+These forms were measured on macOS against a stand-in server, with every agent
+in the table that takes a custom profile, except Cline CLI.
+
 ## Presets
 
 Choosing a `--kind` fills in an endpoint, a key variable and a starting model.

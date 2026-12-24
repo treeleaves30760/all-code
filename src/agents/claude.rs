@@ -1064,14 +1064,7 @@ fn clear_cloud_provider_env(spec: &mut LaunchSpec) {
 }
 
 pub(crate) fn claude_base_url(provider: &Provider) -> Option<String> {
-    let base = provider
-        .effective_anthropic_base_url()?
-        .trim_end_matches('/');
-    if provider.kind == ProviderKind::Openrouter && base.ends_with("/api/v1") {
-        Some(base.trim_end_matches("/v1").to_owned())
-    } else {
-        Some(base.to_owned())
-    }
+    provider.effective_anthropic_base_url().map(str::to_owned)
 }
 
 #[cfg(test)]

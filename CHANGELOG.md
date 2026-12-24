@@ -5,6 +5,15 @@ release commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- `alc --metrics claude` works again on a profile with its own address. Claude
+  Code (seen with 2.1.352) sends its key in two headers, which alc's observer
+  refused with `401 ambiguous local observer credentials`.
+- An Anthropic address that ends in `/v1` now works with every agent. Claude
+  Code, Pi, Qwen Code, Copilot CLI, Goose and Aider asked for
+  `/v1/v1/messages`. Aider also no longer doubles a trailing slash.
+
 ## [3.18.0] - 2026-12-24
 
 `alc --metrics` covers three more agents on a direct profile: Kilo CLI,

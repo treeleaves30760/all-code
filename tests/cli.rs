@@ -601,21 +601,21 @@ fn dry_run_redacts_a_key_stored_under_a_custom_env_name() {
 #[test]
 fn opencode_dry_run_gives_an_anthropic_gateway_the_v1_base_url() {
     let temp = tempfile::tempdir().unwrap();
-    for (name, base_url, expected) in [
+    for (name, base_url, root) in [
         (
             "gateway",
             "https://gateway.example/anthropic",
-            r#""baseURL":"https://gateway.example/anthropic/v1""#,
+            "https://gateway.example/anthropic",
         ),
         (
             "slashed",
             "https://gateway.example/",
-            r#""baseURL":"https://gateway.example/v1""#,
+            "https://gateway.example",
         ),
         (
             "versioned",
             "https://gateway.example/v1",
-            r#""baseURL":"https://gateway.example/v1""#,
+            "https://gateway.example",
         ),
     ] {
         alc(&temp)
@@ -638,16 +638,18 @@ fn opencode_dry_run_gives_an_anthropic_gateway_the_v1_base_url() {
             .assert()
             .success()
             .stdout(predicate::str::contains(r#""npm":"@ai-sdk/anthropic""#))
-            .stdout(predicate::str::contains(expected));
-        // Claude Code keeps the root: it appends `/v1/messages` itself.
+            .stdout(predicate::str::contains(format!(
+                r#""baseURL":"{root}/v1""#
+            )));
+        // Claude Code gets the root, whichever form the profile has: it
+        // appends `/v1/messages` itself.
         alc(&temp)
             .env("ANTHROPIC_API_KEY", "key-for-this-test-only")
             .args(["--provider", name, "--dry-run", "claude"])
             .assert()
             .success()
             .stdout(predicate::str::contains(format!(
-                r#""ANTHROPIC_BASE_URL":"{}""#,
-                base_url.trim_end_matches('/')
+                r#""ANTHROPIC_BASE_URL":"{root}""#
             )));
     }
 }
