@@ -11,6 +11,9 @@ release commits.
   a direct profile, so their requests appear in `alc usage` and `alc tps`.
   Each launch needs the option, as for the other agents. Kilo and Vibe are
   refused when `--model` after the agent name can select another provider.
+- An observed launch that resumes an OpenCode, Kilo or Vibe session now says
+  that the session keeps the model it was made with. If that model belongs to
+  another provider, its requests are not in `alc usage`.
 
 ## [3.17.0] - 2026-12-24
 
