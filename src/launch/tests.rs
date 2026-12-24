@@ -1466,3 +1466,20 @@ fn no_agent_but_agy_launches_on_the_antigravity_login() {
     native.agent = Agent::Agy;
     assert!(needs_an_adapter_and_has_one(&native).is_ok());
 }
+
+#[test]
+fn a_missing_codex_login_names_the_home_to_sign_in_to() {
+    let temp = tempfile::tempdir().unwrap();
+    let message =
+        |file: &str| super::process::codex_login_missing(&temp.path().join(file)).to_string();
+    let pinned = message("auth.json");
+    assert!(
+        pinned.ends_with(&format!(
+            "run `codex login` with CODEX_HOME set to {} and retry",
+            temp.path().display()
+        )),
+        "{pinned}"
+    );
+    // CODEX_HOME cannot name another file.
+    assert!(message("other.json").ends_with("run `codex login` and retry"));
+}

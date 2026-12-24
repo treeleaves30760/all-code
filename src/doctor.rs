@@ -464,35 +464,25 @@ fn default_row(config: &Config, theme: &Theme, agent: Agent) -> Row {
             ),
         ),
         // Every config.toml written before the antigravity kind lacks the
-        // profile agy falls back to. That is an upgrade, not a mistake, so it
-        // is a warning carrying the command that adds it - unless a profile
-        // of the kind under another name already serves the launch, which is
-        // what `resolve` does next.
-        None if agent == Agent::Agy && !config.defaults.is_explicit(agent) => {
-            match config.resolve(agent, None) {
-                Ok((resolved, _)) => Row::new(Status::Good, agent, resolved.to_owned()),
-                Err(_) => Row::new(
-                    Status::Warn,
-                    agent,
-                    format!(
-                        "{name}{GUTTER}{}",
-                        theme.paint(Tone::Warn, &format!("(no such profile; {ADD_ANTIGRAVITY})"))
-                    ),
+        // profile agy falls back to, and the starter configuration has none
+        // for Gemini CLI. Neither is a mistake, so it is a warning carrying
+        // the command that adds it - unless a profile of the kind under
+        // another name already serves the launch, which is what `resolve`
+        // does next.
+        None if !config.defaults.is_explicit(agent) => match config.resolve(agent, None) {
+            Ok((resolved, _)) => Row::new(Status::Good, agent, resolved.to_owned()),
+            Err(_) => Row::new(
+                Status::Warn,
+                agent,
+                format!(
+                    "{name}{GUTTER}{}",
+                    theme.paint(
+                        Tone::Warn,
+                        &format!("(no such profile; run `alc config upsert {name} --kind {name}`)")
+                    )
                 ),
-            }
-        }
-        // The starter configuration has no profile for this built-in default.
-        None if !config.defaults.is_explicit(agent) => Row::new(
-            Status::Warn,
-            agent,
-            format!(
-                "{name}{GUTTER}{}",
-                theme.paint(
-                    Tone::Warn,
-                    &format!("(no such profile; run `alc config upsert {name} --kind {name}`)")
-                )
             ),
-        ),
+        },
         None => Row::new(
             Status::Bad,
             agent,
@@ -1049,11 +1039,14 @@ fn local_models(
                     theme.paint(Tone::Dim, &format!("  Ollama {version}"))
                 ),
             )),
-            Err(_) if store.config.is_idle_starter(&name, installed) => {
+            Err(error) if store.config.is_idle_starter(&name, installed) => {
                 rows.push(Row::new(
                     Status::Off,
                     name,
-                    theme.paint(Tone::Dim, &format!("not running at {root}")),
+                    theme.paint(
+                        Tone::Dim,
+                        &format!("no server answering at {root}: {error}"),
+                    ),
                 ));
                 continue;
             }
@@ -2060,6 +2053,27 @@ mod tests {
             "{}",
             profile.detail
         );
+    }
+
+    #[test]
+    fn gemini_without_a_google_profile_is_a_warning_with_the_command() {
+        let mut config = Config::default();
+        let default = default_row(&config, &plain(), Agent::Gemini);
+        assert!(default.status == Some(Status::Warn));
+        assert!(
+            default
+                .detail
+                .contains("`alc config upsert google --kind google`"),
+            "{}",
+            default.detail
+        );
+        // One of another name already serves the launch.
+        config
+            .providers
+            .insert("work".to_owned(), Provider::for_kind(ProviderKind::Google));
+        let default = default_row(&config, &plain(), Agent::Gemini);
+        assert!(default.status == Some(Status::Good));
+        assert_eq!(default.detail, "work");
     }
 
     #[test]

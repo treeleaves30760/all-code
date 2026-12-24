@@ -299,7 +299,8 @@ and choose a compatible model and endpoint. Changing the profile between
 
 ## `Codex credentials were not found`
 
-Run `codex login`, then retry. [`alc usage`](./usage.md) shows which logins are
+Run `codex login`, then retry. If the profile sets `codex_home`, sign in with
+`CODEX_HOME` set to that folder. [`alc usage`](./usage.md) shows which logins are
 current.
 
 ## `provider profile or kind 'antigravity' was not found for agy`

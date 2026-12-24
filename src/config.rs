@@ -1337,16 +1337,20 @@ impl Config {
         }) {
             let provider = Provider::for_kind(kind);
             if provider.supports(agent) {
-                let model = if provider.model.is_empty() {
+                // An empty Codex model follows Codex.
+                let model = if provider.model.is_empty() && kind != ProviderKind::Codex {
                     " --model <id>"
                 } else {
                     ""
                 };
-                let key = if provider.auth != AuthStyle::None {
-                    format!(", then save its key with `alc config key {kind}`")
-                } else {
-                    String::new()
-                };
+                // Claude Code brings its own login to Anthropic.
+                let native = kind == ProviderKind::Anthropic && agent == Agent::Claude;
+                let key =
+                    if matches!(provider.auth, AuthStyle::Bearer | AuthStyle::ApiKey) && !native {
+                        format!(", then save its key with `alc config key {kind}`")
+                    } else {
+                        String::new()
+                    };
                 return format!("add it with `alc config upsert {kind} --kind {kind}{model}`{key}");
             }
         }
@@ -2694,6 +2698,17 @@ enabled = true
         let list = "choose one of: anthropic, codex, ollama, openai, openrouter; \
                     or add one with `alc config`";
         assert!(error(&config, Agent::Claude, "opnai").ends_with(list));
+        // These two sign in with an account.
+        for login in ["codex", "anthropic"] {
+            let provider = config.providers.remove(login).unwrap();
+            assert!(
+                error(&config, Agent::Claude, login).ends_with(&format!(
+                    "add it with `alc config upsert {login} --kind {login}`"
+                )),
+                "{login}"
+            );
+            config.providers.insert(login.to_owned(), provider);
+        }
         // Adding it would not help an agent that cannot use it.
         assert!(!error(&config, Agent::Gemini, "deepseek").contains("upsert"));
         // Nor is a command offered that would rewrite a profile of that name.

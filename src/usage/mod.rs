@@ -269,6 +269,24 @@ fn fetch_accounts(
                 })
         })
         .collect();
+    let mut idle: Vec<bool> = found
+        .iter()
+        .map(|discovered| {
+            requested.is_none()
+                && store
+                    .config
+                    .is_idle_starter(&discovered.profile, &env.installed)
+        })
+        .collect();
+    // A login is in use when any profile on it is, and only the first says so.
+    for (index, first) in duplicates.iter().enumerate() {
+        if let Some(first) = first
+            && !idle[index]
+            && let Some(at) = found.iter().position(|other| other.profile == *first)
+        {
+            idle[at] = false;
+        }
+    }
     // Each login is asked once, and the vendors are asked at the same time:
     // the report waits for the slowest answer rather than for their sum. Every
     // request keeps its own timeout, and the rows keep the profiles' order.
@@ -276,11 +294,8 @@ fn fetch_accounts(
         let pending: Vec<_> = found
             .iter()
             .zip(duplicates)
-            .map(|(discovered, duplicate)| {
-                let idle = requested.is_none()
-                    && store
-                        .config
-                        .is_idle_starter(&discovered.profile, &env.installed);
+            .zip(idle)
+            .map(|((discovered, duplicate), idle)| {
                 scope.spawn(move || account_for(discovered, duplicate, idle, env, stores, now_ms))
             })
             .collect();
@@ -673,7 +688,16 @@ fn fix_for(account: &Account) -> Option<String> {
         return None;
     }
     match account.kind {
-        ProviderKind::Codex => Some("codex login".to_owned()),
+        ProviderKind::Codex => Some(
+            // The profile's own Codex home, where a plain login does not write.
+            match account.credential_path.as_deref().map(Path::new) {
+                Some(file) if account.source == CredentialSource::Profile => {
+                    let home = file.parent().unwrap_or(file);
+                    format!("codex login, with CODEX_HOME set to {}", home.display())
+                }
+                _ => "codex login".to_owned(),
+            },
+        ),
         ProviderKind::Anthropic => Some("claude".to_owned()),
         _ => Some(format!("alc config key {}", account.profile)),
     }
@@ -918,6 +942,18 @@ mod tests {
         assert!(text.contains("no Codex credentials"), "{text}");
         assert!(text.contains("codex login"), "{text}");
         assert!(text.contains("needs attention"), "{text}");
+        assert!(!text.contains("CODEX_HOME"), "{text}");
+    }
+
+    #[test]
+    fn the_fix_for_a_profile_with_its_own_codex_home_names_that_home() {
+        let mut account = account("work", AccountState::SignedOut);
+        account.source = CredentialSource::Profile;
+        account.credential_path = Some("~/work/auth.json".to_owned());
+        assert_eq!(
+            fix_for(&account).unwrap(),
+            "codex login, with CODEX_HOME set to ~/work"
+        );
     }
 
     #[test]
@@ -932,22 +968,25 @@ mod tests {
         let mut work = Provider::for_kind(ProviderKind::Codex);
         work.codex_home = Some(temp.path().join("work").to_string_lossy().into_owned());
         store.config.providers.insert("work".to_owned(), work);
-        let attention = |installed: &[Agent], requested| {
+        let attention = |store: &Store, installed: &[Agent], requested| {
             let env = Env {
                 home: Some(temp.path().to_owned()),
                 installed: installed.to_vec(),
                 ..Env::default()
             };
-            fetch_accounts(&store, requested, &env, ClaudeStores::FileOnly)
+            fetch_accounts(store, requested, &env, ClaudeStores::FileOnly)
                 .into_iter()
                 .filter(Account::needs_attention)
                 .map(|account| account.profile)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(attention(&[], None), ["work"]);
-        assert_eq!(attention(&[Agent::Codex], None), ["codex", "work"]);
+        assert_eq!(attention(&store, &[], None), ["work"]);
+        assert_eq!(attention(&store, &[Agent::Codex], None), ["codex", "work"]);
         // Asked for by name or kind, it is reported.
-        assert_eq!(attention(&[], Some("codex")), ["codex", "work"]);
+        assert_eq!(attention(&store, &[], Some("codex")), ["codex", "work"]);
+        // The user's profile on the same login is reported on the first row.
+        store.config.providers.get_mut("work").unwrap().codex_home = None;
+        assert_eq!(attention(&store, &[], None), ["codex"]);
     }
 
     #[test]

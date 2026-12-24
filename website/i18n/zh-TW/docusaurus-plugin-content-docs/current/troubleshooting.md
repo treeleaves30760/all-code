@@ -269,7 +269,8 @@ uv tool install openhands --python 3.12 --with authlib
 
 ## `Codex credentials were not found`
 
-執行 `codex login`，然後再試一次。[`alc usage`](./usage.md) 會告訴你哪些登入還有效。
+執行 `codex login`，然後再試一次。設定檔若指定了 `codex_home`，登入時要把
+`CODEX_HOME` 設成那個資料夾。[`alc usage`](./usage.md) 會告訴你哪些登入還有效。
 
 ## `provider profile or kind 'antigravity' was not found for agy`
 
