@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use crate::config::{AuthStyle, Provider, ProviderKind, Store};
 use crate::launch::{
     BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, anthropic_shaped, bridge_plan,
-    key_or_error, split_chat_url,
+    key_or_error, name_model_on_resume, split_chat_url,
 };
 
 /// goose's own fallback when `ANTHROPIC_HOST` is unset; alc only emits the
@@ -115,7 +115,20 @@ pub(crate) fn build(
     }
 
     apply_args(spec, passthrough);
+    resume_on(spec, model);
     Ok(())
+}
+
+/// A resumed Goose session keeps its model's name even on another address:
+/// measured with 1.64.0, `run --resume` asked this profile's address for the
+/// model of the profile the session was made on.
+fn resume_on(spec: &mut LaunchSpec, model: &str) {
+    name_model_on_resume(
+        &mut spec.args,
+        &["run", "session"],
+        &["--resume", "-r"],
+        model,
+    );
 }
 
 /// Wires the bundled Codex bridge (listening on `base_url`) into Goose as an
@@ -140,6 +153,7 @@ pub(crate) fn apply_bridge(
         OsString::from("GOOSE_MODEL"),
         OsString::from(plan.model.clone()),
     );
+    resume_on(spec, &plan.model);
     Ok(())
 }
 
@@ -176,6 +190,36 @@ mod tests {
         spec.env
             .get(OsStr::new(name))
             .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn a_resumed_session_runs_on_the_profiles_model() {
+        let mut credentials = Credentials::default();
+        credentials
+            .api_keys
+            .insert("openrouter".into(), "secret".into());
+        let store = store(Config::default(), credentials);
+        let args = |args: &[&str]| {
+            launch::build(
+                &store,
+                Agent::Goose,
+                Some("openrouter"),
+                &args.iter().map(OsString::from).collect::<Vec<_>>(),
+                &LaunchOverrides {
+                    model: Some("m".into()),
+                    ..LaunchOverrides::default()
+                },
+            )
+            .unwrap()
+            .args
+        };
+        assert_eq!(
+            args(&["run", "--resume", "--text", "hi"]),
+            ["run", "--model", "m", "--resume", "--text", "hi"]
+        );
+        assert_eq!(args(&["session", "-r"]), ["session", "--model", "m", "-r"]);
+        assert_eq!(args(&["run", "--text", "hi"]), ["run", "--text", "hi"]);
+        assert_eq!(args(&[]), ["session"]);
     }
 
     // (1) zai preset: chat-first even though it also exposes an

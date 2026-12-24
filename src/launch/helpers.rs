@@ -87,12 +87,57 @@ pub(crate) fn toml_string(value: &str) -> String {
 }
 
 pub(crate) fn has_model_override(args: &[OsString]) -> bool {
-    args.iter().any(|arg| {
+    // After `--` stands a prompt, whatever it looks like.
+    args.iter().take_while(|arg| *arg != "--").any(|arg| {
         let value = arg.to_string_lossy();
         matches!(value.as_ref(), "--model" | "-m")
             || value.starts_with("--model=")
             || value.starts_with("-m=")
     })
+}
+
+/// Names the launch's model where a session is resumed and the user named none.
+///
+/// Some agents run a resumed session on the model it was made with, which can
+/// belong to another provider than the profile this launch is for. `commands`
+/// are the subcommands that take both options; an empty one stands for the
+/// agent's own screen.
+pub(crate) fn name_model_on_resume(
+    args: &mut Vec<OsString>,
+    commands: &[&str],
+    resume: &[&str],
+    model: &str,
+) {
+    if !resumes(args, resume) || has_model_override(args) {
+        return;
+    }
+    // A command stands first, or after options that may take values. The
+    // agent's own screen may be given a folder; another word is a command
+    // this list does not name.
+    let starts_with = |prefix: &[u8]| args[0].as_encoded_bytes().starts_with(prefix);
+    let command = args
+        .iter()
+        .take(if starts_with(b"-") { args.len() } else { 1 })
+        .take_while(|arg| *arg != "--")
+        .position(|arg| commands.iter().any(|command| arg == command));
+    let at = match command {
+        Some(index) => index + 1,
+        None if commands.contains(&"")
+            && [&b"-"[..], b".", b"/"].iter().any(|p| starts_with(p)) =>
+        {
+            0
+        }
+        None => return,
+    };
+    args.splice(at..at, ["--model".into(), model.into()]);
+}
+
+/// Whether one of the options stands before `--`, alone or as `name=value`.
+pub(crate) fn resumes(args: &[OsString], names: &[&str]) -> bool {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .filter_map(|arg| arg.to_str())
+        .any(|arg| names.contains(&arg.split_once('=').map_or(arg, |(name, _)| name)))
 }
 
 pub(crate) fn has_effort_override(args: &[OsString]) -> bool {
@@ -132,6 +177,65 @@ pub(crate) fn prepend_args(spec: &mut LaunchSpec, args: &[&str]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resumed_session_gets_the_launch_model_only_where_both_options_are_taken() {
+        let named = |args: &[&str], commands: &[&str]| {
+            let mut args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            name_model_on_resume(&mut args, commands, &["--continue", "-s"], "alc/m");
+            args.into_iter()
+                .map(|arg| arg.into_string().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let run = ["run", "--model", "alc/m"];
+        assert_eq!(
+            named(&["run", "--continue", "hi"], &["run"]),
+            [&run[..], &["--continue", "hi"]].concat()
+        );
+        assert_eq!(
+            named(&["run", "-s=id", "--", "hi"], &["run"]),
+            [&run[..], &["-s=id", "--", "hi"]].concat()
+        );
+        assert_eq!(
+            named(&["--continue"], &["run", ""]),
+            ["--model", "alc/m", "--continue"]
+        );
+        assert_eq!(
+            named(&["--print-logs", "run", "-s", "id"], &["run", ""]),
+            ["--print-logs", "run", "--model", "alc/m", "-s", "id"]
+        );
+        assert_eq!(
+            named(&["--log-level", "DEBUG", "run", "--continue"], &["run"]),
+            [
+                "--log-level",
+                "DEBUG",
+                "run",
+                "--model",
+                "alc/m",
+                "--continue"
+            ]
+        );
+        assert_eq!(
+            named(&["./project", "--continue"], &["run", ""]),
+            ["--model", "alc/m", "./project", "--continue"]
+        );
+        // `--model` in a prompt is not the user's choice of a model.
+        assert_eq!(
+            named(&["run", "--continue", "--", "explain", "--model"], &["run"]),
+            [&run[..], &["--continue", "--", "explain", "--model"]].concat()
+        );
+        for (args, commands) in [
+            (&["--continue"][..], &["run"][..]),
+            (&["export", "-s", "id"], &["run", ""]),
+            (&["run", "hi"], &["run", ""]),
+            (&["run", "--", "--continue"], &["run", ""]),
+            (&["run", "--continue", "--model", "other/m"], &["run", ""]),
+            (&["run", "-m=other/m", "--continue"], &["run", ""]),
+            (&[], &["run", ""]),
+        ] {
+            assert_eq!(named(args, commands), args, "{commands:?}");
+        }
+    }
 
     #[test]
     fn anthropic_shaped_is_true_for_anthropic_kind() {

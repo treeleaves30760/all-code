@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 use crate::agents::{claude_settings, kilo, opencode, openhands, vibe};
 use crate::config::{Agent, AuthStyle, Provider, ProviderKind, Store};
 use crate::launch::{
-    LaunchSpec, anthropic_shaped, openai_style_base_url, split_chat_url, toml_string,
+    LaunchSpec, anthropic_shaped, openai_style_base_url, resumes, split_chat_url, toml_string,
 };
 use crate::usage::forward::{key_digest, sanitized_endpoint};
 
@@ -867,6 +867,10 @@ fn vibe_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
             spec.provider_name
         );
     }
+    // Vibe refuses `--model` for a resumed session, so alc can only say this.
+    let resumed = resumes(&spec.args, &["--resume", "--continue", "-c"]).then(|| {
+        "Mistral Vibe keeps the model a resumed session was made with. If that was not this profile's, its requests go to the other provider and are not observed.".to_owned()
+    });
     let (_, expected) = vibe::direct_endpoint(provider)?
         .context("--metrics: the Mistral Vibe provider has no endpoint")?;
     let mut providers = vibe_providers(spec)?;
@@ -878,7 +882,7 @@ fn vibe_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
         key_digests: env_digests(spec, vibe::KEY, false)?,
         patch: EndpointPatch::VibeProvider { original: expected },
         durable: false,
-        coverage_reason: None,
+        coverage_reason: resumed,
     })
 }
 
@@ -1872,6 +1876,28 @@ mod tests {
                 "{args:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_resumed_session_that_can_keep_another_model_is_named_in_the_coverage() {
+        let fixture = Fixture::new(ProviderKind::Custom, true);
+        let reason = |agent, args: &[&str]| {
+            plan(&fixture.build(agent, args), &fixture.store)
+                .unwrap()
+                .coverage_reason
+        };
+        // Their adapter names alc's model for the resumed session instead.
+        for agent in [Agent::Opencode, Agent::Kilo] {
+            assert_eq!(reason(agent, &["run", "--continue", "work"]), None);
+        }
+        for args in [&["--resume", "saved"][..], &["--continue"], &["-c"]] {
+            assert!(
+                reason(Agent::Vibe, args)
+                    .unwrap()
+                    .contains("resumed session")
+            );
+        }
+        assert_eq!(reason(Agent::Vibe, &["-p", "work"]), None);
     }
 
     #[test]
