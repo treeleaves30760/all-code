@@ -1937,9 +1937,9 @@ fn tps_summary(rows: &[TpsRow]) -> TpsSummary {
             stream_tokens += tps * us / 1_000_000.0;
         }
     }
-    summary.weighted_e2e_tps = (e2e_us > 0.0).then(|| e2e_tokens * 1_000_000.0 / e2e_us);
+    summary.weighted_e2e_tps = (e2e_us > 0.0).then_some(e2e_tokens * 1_000_000.0 / e2e_us);
     summary.weighted_stream_tps =
-        (stream_us > 0.0).then(|| stream_tokens * 1_000_000.0 / stream_us);
+        (stream_us > 0.0).then_some(stream_tokens * 1_000_000.0 / stream_us);
     summary
 }
 
