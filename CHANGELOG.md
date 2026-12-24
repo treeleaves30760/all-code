@@ -5,6 +5,11 @@ release commits.
 
 ## [Unreleased]
 
+## [3.20.0] - 2026-12-25
+
+`alc config test` helps you pick a model when the provider refuses the one in
+the profile, and you can run it with `t` in the `alc config` screen.
+
 ### Added
 
 - When a provider refuses a profile's model, `alc config test` shows the models
@@ -655,7 +660,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.19.1...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.20.0...HEAD
+[3.20.0]: https://github.com/treeleaves30760/all-code/compare/v3.19.1...v3.20.0
 [3.19.1]: https://github.com/treeleaves30760/all-code/compare/v3.19.0...v3.19.1
 [3.19.0]: https://github.com/treeleaves30760/all-code/compare/v3.18.1...v3.19.0
 [3.18.1]: https://github.com/treeleaves30760/all-code/compare/v3.18.0...v3.18.1
