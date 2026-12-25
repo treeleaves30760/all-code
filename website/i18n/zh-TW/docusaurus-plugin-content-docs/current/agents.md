@@ -404,8 +404,8 @@ Gemini CLI 只使用 Gemini API，所以 `alc gemini` 需要 `google` 設定檔�
 
 `crush` — [安裝 Charm 的 Crush](https://github.com/charmbracelet/crush)。
 可用支援 Chat Completions、Responses 或 Anthropic Messages 的設定檔，預設為
-`openrouter`。以下直連行為與設定載入順序以 Crush 1.1.0 實測。Codex 橋接路徑尚未
-做端對端測試，Windows 也尚未實測。
+`openrouter`。以下直連行為與設定載入順序以 Crush 1.1.0 實測；金鑰與提示內容
+送往哪個伺服器，另以 1.2.1 重測過。Codex 橋接路徑尚未做端對端測試，Windows 也尚未實測。
 
 ```sh
 alc crush
