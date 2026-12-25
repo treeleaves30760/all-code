@@ -7,7 +7,6 @@ use std::process::{Command, ExitStatus};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use super::helpers::home_dir;
 use crate::config::{Agent, Store};
 
 /// `alc claude attach|logs|stop|kill|respawn|rm|daemon …`: straight to Claude
@@ -117,21 +116,7 @@ pub(super) fn codex_login_missing(auth_file: &Path) -> anyhow::Error {
             Agent::Codex.install_page()
         ),
     };
-    // A profile can keep its own Codex home, where a plain `codex login` does
-    // not write.
-    let usual = env::var_os("CODEX_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home_dir().map(|home| home.join(".codex")));
-    let login = match auth_file.parent() {
-        Some(home)
-            if usual.as_deref() != Some(home)
-                && auth_file.file_name() == Some("auth.json".as_ref()) =>
-        {
-            format!("`codex login` with CODEX_HOME set to {}", home.display())
-        }
-        _ => "`codex login`".to_owned(),
-    };
+    let login = super::codex_login_command(auth_file);
     anyhow!(
         "Codex credentials were not found at {}; {install}run {login} and retry",
         auth_file.display()
