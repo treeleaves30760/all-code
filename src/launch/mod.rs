@@ -158,6 +158,13 @@ pub fn build(
         }
     }
 
+    // Claude Code can take them from its settings too; its builder checks both.
+    if agent != Agent::Claude {
+        let foreign = provider.foreign_headers(|name| std::env::var(name).ok());
+        spec.env_remove
+            .extend(foreign.into_iter().map(OsString::from));
+    }
+
     // Recorded once here rather than at each builder's own resolution site:
     // a bridged launch runs on the plan's model - the in-process bridge's, or
     // a Codex route's default tier where the route is what carries the

@@ -173,6 +173,10 @@ alc config upsert anthropic --base-url "$ANTHROPIC_BASE_URL" \
 
 `alc config upsert anthropic --auth native` 會繼續使用帳號，並隱藏提示。
 
+`ANTHROPIC_CUSTOM_HEADERS`、`OPENAI_CUSTOM_HEADERS` 與 OpenAI 的組織、專案變數也是
+如此，因為有些代理不管連到哪裡都會送出。只有兩種情況代理會拿到：profile 就在 shell
+指定的伺服器上；或 shell 沒有指定位址，而 profile 使用該供應商或你自己的位址。
+
 **Claude Code 自己設定的閘道。** `~/.claude/settings.json` 與專案的
 `.claude/settings.json` 可以同時設定 `ANTHROPIC_BASE_URL` 與 token 或
 `apiKeyHelper`。沒有金鑰的 `anthropic` profile 會照著使用，和直接執行 `claude`

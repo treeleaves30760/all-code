@@ -1023,6 +1023,49 @@ impl Provider {
         ))
     }
 
+    /// Header variables of the shell that are for another server than this
+    /// profile's. Many agents' SDKs send them wherever the agent is pointed,
+    /// and a gateway's often hold a credential.
+    ///
+    /// They are for the address the shell names beside them, else for their own
+    /// vendor. On a custom or moved profile they may well be for its gateway.
+    pub fn foreign_headers(&self, var: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
+        let var = |name: &str| var(name).filter(|value| !value.is_empty());
+        let ours = [
+            self.effective_base_url(),
+            self.effective_anthropic_base_url(),
+        ];
+        let vendor = self.kind != ProviderKind::Custom && self.at_vendor_address();
+        [
+            (
+                ProviderKind::Anthropic,
+                ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_BASE"],
+                &["ANTHROPIC_CUSTOM_HEADERS"][..],
+            ),
+            (
+                ProviderKind::Openai,
+                ["OPENAI_BASE_URL", "OPENAI_API_BASE"],
+                &[
+                    "OPENAI_CUSTOM_HEADERS",
+                    "OPENAI_ORGANIZATION",
+                    "OPENAI_ORG_ID",
+                    "OPENAI_PROJECT",
+                    "OPENAI_PROJECT_ID",
+                ],
+            ),
+        ]
+        .into_iter()
+        .filter(
+            |(kind, addresses, _)| match addresses.iter().find_map(|name| var(name)) {
+                Some(url) => !ours.iter().flatten().any(|our| same_server(our, &url)),
+                None => vendor && self.kind != *kind,
+            },
+        )
+        .flat_map(|(_, _, names)| names.iter().copied())
+        .filter(|name| var(name).is_some())
+        .collect()
+    }
+
     /// The key in the profile's variable, unless the shell has it for another
     /// address.
     pub fn shell_key(&self) -> Option<String> {
@@ -2385,6 +2428,48 @@ mod tests {
         let bare = of(ProviderKind::Openrouter, &|p| p.base_url = None);
         let vars = [("OPENROUTER_API_KEY", "k"), ("OPENROUTER_HOST", url)];
         assert!(bare.shell_gateway(shell(&vars)).is_some());
+    }
+
+    #[test]
+    fn headers_in_the_shell_stay_with_the_address_beside_them() {
+        let headers = [
+            ("ANTHROPIC_CUSTOM_HEADERS", "a: b"),
+            ("OPENAI_CUSTOM_HEADERS", "a: b"),
+            ("OPENAI_ORG_ID", "o"),
+        ];
+        let foreign = |provider: &Provider, addresses: &[(&str, &str)]| {
+            let vars: BTreeMap<_, _> = headers.iter().chain(addresses).copied().collect();
+            provider.foreign_headers(|name| vars.get(name).map(|value| (*value).to_owned()))
+        };
+        let openai = ["OPENAI_CUSTOM_HEADERS", "OPENAI_ORG_ID"];
+        let anthropic = ["ANTHROPIC_CUSTOM_HEADERS"];
+        let all = [&anthropic[..], &openai].concat();
+        let of = Provider::for_kind;
+        let gateway = |kind| Provider {
+            base_url: Some("https://gw.example/v1".into()),
+            ..of(kind)
+        };
+        let shell = [
+            ("ANTHROPIC_BASE_URL", "https://gw.example/anthropic"),
+            ("OPENAI_BASE_URL", "https://gw.example/v1"),
+        ];
+
+        // No address in the shell: the vendor's, or possibly a gateway's.
+        assert_eq!(foreign(&of(ProviderKind::Openrouter), &[]), all);
+        assert_eq!(foreign(&of(ProviderKind::Openai), &[]), anthropic);
+        assert_eq!(foreign(&of(ProviderKind::Anthropic), &[]), openai);
+        for kind in [ProviderKind::Custom, ProviderKind::Openai] {
+            assert!(foreign(&gateway(kind), &[]).is_empty(), "{kind}");
+        }
+        // With one, only a profile on that server gets them.
+        assert!(foreign(&gateway(ProviderKind::Custom), &shell).is_empty());
+        for provider in [
+            of(ProviderKind::Openrouter),
+            of(ProviderKind::Openai),
+            of(ProviderKind::Anthropic),
+        ] {
+            assert_eq!(foreign(&provider, &shell), all, "{}", provider.kind);
+        }
     }
 
     #[test]
