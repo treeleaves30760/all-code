@@ -123,7 +123,7 @@ pub fn run(store: &Store, name: &str, out: &mut impl Write) -> Result<bool> {
             }
         }
     }
-    if provider.kind == ProviderKind::Google {
+    if provider.kind == ProviderKind::Google && provider.at_vendor_address() {
         writeln!(
             out,
             "{INDENT}Gemini CLI and Qwen Code use Google's own API, which this does not test"

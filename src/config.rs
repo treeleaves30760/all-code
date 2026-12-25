@@ -904,14 +904,31 @@ impl Provider {
         .find(|value| !value.is_empty())
     }
 
-    /// Whether the main address is on the vendor's own server, whatever its
-    /// path. An agent with a built-in entry for a vendor goes there by itself,
-    /// so it may be given a profile that way only while this holds: the key of
-    /// a moved profile is for the new address.
+    /// Whether every address the profile names is on the vendor's own servers,
+    /// whatever its path.
+    ///
+    /// The key of a moved profile is for the new address. What goes to the
+    /// vendor by itself may use the profile only while this holds: an agent's
+    /// built-in entry for that vendor, or a question about the quota.
     pub fn at_vendor_address(&self) -> bool {
-        let origin = |url: &str| reqwest::Url::parse(url).ok().map(|url| url.origin());
-        self.effective_base_url()
-            .is_none_or(|url| origin(url) == self.kind.default_base_url().and_then(origin))
+        [
+            self.effective_base_url(),
+            self.anthropic_base_url.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|url| !url.is_empty())
+        .all(|url| self.is_on_vendor_server(url))
+    }
+
+    fn is_on_vendor_server(&self, url: &str) -> bool {
+        [
+            self.kind.default_base_url(),
+            self.kind.default_anthropic_base_url(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|vendor| same_server(vendor, url))
     }
 
     /// The separate Anthropic address, when it belongs with the main one.
@@ -927,8 +944,11 @@ impl Provider {
         let preset = self
             .kind
             .default_anthropic_base_url()
-            .is_some_and(|preset| preset == url.trim_end_matches('/'));
-        (!preset || self.at_vendor_address()).then_some(url)
+            .is_some_and(|preset| same_server(preset, url));
+        let moved = self
+            .effective_base_url()
+            .is_some_and(|main| !self.is_on_vendor_server(main));
+        (!(preset && moved)).then_some(url)
     }
 
     /// Why a custom profile cannot be used yet, when it has no main address.
@@ -1088,6 +1108,12 @@ impl Provider {
             None
         }
     }
+}
+
+/// Whether two addresses share scheme, host and port.
+fn same_server(a: &str, b: &str) -> bool {
+    let origin = |url| reqwest::Url::parse(url).ok().map(|url| url.origin());
+    origin(a).is_some_and(|a| Some(a) == origin(b))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

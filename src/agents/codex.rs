@@ -82,8 +82,9 @@ pub(crate) fn build(
         }
         // `--oss` looks on this machine unless this names the server. On the
         // default address a value of the user's own stays.
-        if !provider.at_vendor_address()
-            && let Some(url) = openai_style_base_url(provider)
+        let default = openai_style_base_url(&Provider::for_kind(provider.kind));
+        if let Some(url) =
+            openai_style_base_url(provider).filter(|url| Some(url) != default.as_ref())
         {
             spec.env
                 .insert(OsString::from("CODEX_OSS_BASE_URL"), OsString::from(url));
