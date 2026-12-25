@@ -35,7 +35,8 @@ pub(crate) fn build(
         return Ok(());
     }
 
-    if provider.kind == ProviderKind::Openrouter {
+    // Goose's own OpenRouter provider takes no address from alc.
+    if provider.kind == ProviderKind::Openrouter && provider.at_vendor_address() {
         let key = key_or_error(
             profile_name,
             provider,

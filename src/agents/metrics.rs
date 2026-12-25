@@ -670,7 +670,7 @@ fn copilot_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
 }
 
 fn qwen_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
-    if provider.kind == ProviderKind::Google {
+    if provider.kind == ProviderKind::Google && provider.at_vendor_address() {
         bail!(
             "--metrics is unavailable for Qwen's Gemini integration: it has no alc-managed endpoint seam"
         );
@@ -710,10 +710,9 @@ fn qwen_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
 }
 
 fn goose_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
-    if matches!(
-        provider.kind,
-        ProviderKind::Openrouter | ProviderKind::Ollama
-    ) {
+    if provider.kind == ProviderKind::Ollama
+        || (provider.kind == ProviderKind::Openrouter && provider.at_vendor_address())
+    {
         bail!(
             "--metrics is unavailable for Goose's native OpenRouter/Ollama integration; alc will not switch its provider to obtain metrics"
         );

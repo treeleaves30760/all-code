@@ -226,6 +226,14 @@ fn resolve(
                 },
                 CredentialSource::None,
             ),
+            // The question goes to the vendor, and the key of a moved profile
+            // is not the vendor's.
+            Some(_) if !provider.at_vendor_address() => (
+                Credential::None {
+                    reason: "no quota API at this profile's address".to_owned(),
+                },
+                CredentialSource::None,
+            ),
             Some(vendor) => match store.credentials.key_for(name, provider) {
                 Some(key) => (Credential::ApiKey { key, vendor }, CredentialSource::Key),
                 None => (
@@ -730,6 +738,32 @@ mod tests {
                 assert_eq!(reason, "no API key; run `alc config key openrouter`");
             }
             _ => panic!("expected no credential"),
+        }
+    }
+
+    /// The usage page of the documentation promises this.
+    #[test]
+    fn a_moved_profiles_key_is_not_shown_to_the_vendor() {
+        for kind in ProviderKind::ALL {
+            if KeyVendor::for_kind(kind).is_none() {
+                continue;
+            }
+            for (moved, base) in [
+                (false, kind.default_base_url().unwrap()),
+                (true, "https://gateway.example/v1"),
+            ] {
+                let mut provider = Provider::for_kind(kind);
+                provider.base_url = Some(base.to_owned());
+                provider.api_key_env = None;
+                let store = store(vec![("p", provider)], vec![("p", "test-key")]);
+                match &discover(&store, None, &env())[0].credential {
+                    Credential::ApiKey { .. } => assert!(!moved, "{kind}"),
+                    Credential::None { reason } => {
+                        assert!(moved && reason.contains("no quota API"), "{kind}: {reason}");
+                    }
+                    _ => panic!("{kind}: expected a key or a reason"),
+                }
+            }
         }
     }
 

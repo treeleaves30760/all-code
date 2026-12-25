@@ -51,6 +51,9 @@ pub(crate) fn build(
         return Ok(());
     }
 
+    // Qwen's Gemini mode always goes to Google. The profile's address is the
+    // OpenAI-compatible one, so a moved profile is used as that.
+    let gemini = provider.kind == ProviderKind::Google && provider.at_vendor_address();
     if anthropic_shaped(provider) {
         push_auth_type(spec, passthrough, "anthropic");
         let base_url = provider
@@ -71,7 +74,7 @@ pub(crate) fn build(
             OsString::from(base_url),
         );
         spec.set_secret_env("ANTHROPIC_API_KEY", key);
-    } else if provider.kind == ProviderKind::Google {
+    } else if gemini {
         push_auth_type(spec, passthrough, "gemini");
         let key = key_or_error(
             profile_name,
@@ -102,7 +105,7 @@ pub(crate) fn build(
     let model = overrides.model.as_deref().unwrap_or(&provider.model);
     let key_variable = if anthropic_shaped(provider) {
         "ANTHROPIC_API_KEY"
-    } else if provider.kind == ProviderKind::Google {
+    } else if gemini {
         "GEMINI_API_KEY"
     } else {
         "OPENAI_API_KEY"

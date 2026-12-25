@@ -151,6 +151,10 @@ overrides.
 | `google` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` | `gemini-3.7-flash` |
 | `custom` | — (you provide it) | — (name it with `--api-key-env`) | — |
 
+A preset's address can be changed to a gateway or proxy with `--base-url`. Every
+agent then sends its requests and the key there. Gemini CLI cannot be moved, so
+alc refuses to start it on such a profile.
+
 New `openai` profiles also start with `low` reasoning effort. Existing profiles
 keep their saved model and effort.
 
@@ -174,6 +178,11 @@ runs on them directly:
 | `moonshot` | `https://api.moonshot.ai/anthropic` |
 | `zai` | `https://api.z.ai/api/anthropic` |
 | `minimax` | `https://api.minimax.io/anthropic` |
+
+Moving one of these to a gateway with `--base-url` moves Claude Code too: alc
+then translates its requests for the gateway's Chat Completions API and leaves
+the address above alone. If the gateway has an Anthropic address, give it with
+`--anthropic-base-url`.
 
 ## Claude Code on a local server
 

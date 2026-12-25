@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use crate::config::{AuthStyle, Provider, ProviderKind, ReasoningEffort, Store};
 use crate::launch::{
-    BridgeApi, BridgePlan, FileSetup, LaunchOverrides, LaunchSpec, bridge_plan, has_model_override,
-    has_option, key_or_error, openai_style_base_url,
+    BridgeApi, BridgePlan, FileSetup, LaunchOverrides, LaunchSpec, anthropic_shaped, bridge_plan,
+    has_model_override, has_option, key_or_error, openai_style_base_url,
 };
 
 const PACKAGES: [&str; 2] = [
@@ -140,12 +140,7 @@ pub(crate) fn build(
     }
 
     let key = store.credentials.key_for(profile_name, provider);
-    if provider.kind == ProviderKind::Anthropic
-        && key.is_none()
-        && provider.effective_anthropic_base_url().is_none_or(|url| {
-            Some(url) == Provider::for_kind(provider.kind).effective_anthropic_base_url()
-        })
-    {
+    if provider.kind == ProviderKind::Anthropic && key.is_none() && provider.at_vendor_address() {
         // No stored key: rely on Pi's own `/login` (subscription) credentials
         // rather than writing a models.json entry that would go unused. That
         // login goes to Anthropic, so a profile with a gateway's address asks
@@ -300,7 +295,7 @@ fn inject_launch_args(
 /// (Ollama's `/v1` suffix included) speaks OpenAI Completions; everything
 /// else falls back to Anthropic Messages.
 fn provider_entry_url(profile_name: &str, provider: &Provider) -> Result<(&'static str, String)> {
-    if provider.kind == ProviderKind::Openai {
+    if provider.kind == ProviderKind::Openai && !anthropic_shaped(provider) {
         let base_url = provider
             .effective_base_url()
             .with_context(|| format!("provider '{profile_name}' needs a base URL"))?;
