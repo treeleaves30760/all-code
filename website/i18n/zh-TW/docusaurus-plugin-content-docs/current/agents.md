@@ -110,6 +110,11 @@ alc 會設定一個行內的 `OPENCODE_CONFIG_CONTENT` JSON 變數，不寫任�
 值以外的地方時才放。`options.apiKey` 只在 profile 需要金鑰時才出現，所以預設
 的 Ollama profile 不會有。
 
+使用預設網址的 Anthropic、OpenAI 與 OpenRouter，這個物件只會列出這次啟動的
+模型。OpenCode 2.4.5 遇到不認得的模型或沒有金鑰的供應商時不會報錯，而是直接
+換成別的模型。alc 3.21.1 或更早的版本在這種情況下，會把你的提示送到
+`opencode.ai` 的免費模型。現在請求會送到原本的供應商，你會看到它回傳的錯誤。
+
 走 Anthropic 協定的 provider，`options.baseURL` 會是 profile 的 base URL 再加上
 `/v1`（原本就以 `/v1` 結尾則不動）。OpenCode 的 Anthropic 套件只會在後面接
 `/messages`，Claude Code 接的則是 `/v1/messages`，這樣同一個 profile 兩邊都能用。
@@ -148,6 +153,13 @@ alc 不會設定其他 agent 的模型。實測 OpenCode 2.4.5 時，你自己�
 `opencode.json` 與 `opencode.jsonc`。如果檔案定義了這次使用的供應商、
 引用存放金鑰的環境變數，或用 `{file:...}` 讀取 `/proc/` 下的檔案，alc
 就不會啟動 OpenCode。即使只是產生對話標題，也可能把金鑰送到別的網址。
+
+如果 `disabled_providers` 列了這次使用的供應商，或 `enabled_providers` 沒有列到它，
+alc 也不會啟動，因為 OpenCode 會直接改用別的供應商的模型。這項檢查還包括家目錄、
+OpenCode 自己的設定目錄、`OPENCODE_CONFIG`、`OPENCODE_CONFIG_DIR`，以及公司替整台
+電腦安裝的設定（`/etc/opencode`、`/Library/Application Support/opencode` 或
+`%ProgramData%\opencode`）。你自己傳了 `--model`，或執行 `auth`、`models`
+這類不會用到模型的指令時，不檢查。
 
 ```sh
 alc opencode

@@ -290,6 +290,28 @@ fn opencode_and_kilo_keep_the_title_model_on_the_profile() {
         assert_eq!(inline["small_model"], json!("alc-brandy/qwen3.8-27b"));
     }
 
+    // On a vendor OpenCode knows, the models are declared and nothing else is:
+    // it would answer an unknown one with another provider's model. Kilo
+    // refuses an unknown one, and cannot use one that is only declared.
+    for (kind, id) in [
+        (ProviderKind::Anthropic, "anthropic"),
+        (ProviderKind::Openai, "openai"),
+        (ProviderKind::Openrouter, "openrouter"),
+    ] {
+        let mut config = Config::default();
+        let mut vendor = Provider::for_kind(kind);
+        vendor.model = "a/new-model".into();
+        vendor.small_model = Some("a-small-one".into());
+        config.providers.insert("brandy".into(), vendor);
+        let store = store(config, Credentials::default());
+        assert_eq!(
+            inline(&store, Agent::Opencode, "brandy", &[])["provider"],
+            json!({ id: { "models": { "a/new-model": {}, "a-small-one": {} } } })
+        );
+        let kilo = inline(&store, Agent::Kilo, "brandy", &[]);
+        assert!(kilo.get("provider").is_none(), "{kilo}");
+    }
+
     // The profile's own small model is used, and declared so it can load.
     let mut config = Config::default();
     let mut vllm = Provider::for_kind(ProviderKind::Vllm);

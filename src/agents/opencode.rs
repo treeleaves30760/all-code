@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -48,13 +48,14 @@ pub(crate) fn build_with_env(
     // Unit tests pass explicit temporary directories to check_settings.
     let check_project = |id: &str, keys: &[&str]| -> Result<()> {
         if agent == Agent::Opencode && !cfg!(test) {
-            check_settings(
-                &env::current_dir()?,
-                home_dir().as_deref(),
-                passthrough,
-                id,
-                keys,
-            )?;
+            let home = home_dir();
+            check_settings(&env::current_dir()?, home.as_deref(), passthrough, id, keys)?;
+            if uses_launch_model(passthrough) {
+                let var = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
+                for path in own_settings(home.as_deref(), var) {
+                    check_lists(&path, id)?;
+                }
+            }
         }
         Ok(())
     };
@@ -175,6 +176,19 @@ pub(crate) fn build_with_env(
                     "models": models,
                 }
         });
+    } else if agent == Agent::Opencode {
+        // Measured with OpenCode 2.4.5: when it does not know the model, or
+        // has no key for the provider, it silently takes another one, which
+        // was a free model on opencode.ai that then got the prompt. A model
+        // named here exists, so the vendor answers, if only with an error.
+        // What OpenCode knows about a model is kept. Kilo reports an unknown
+        // model by itself, and cannot use one that is only named here.
+        let models: Map<String, Value> = [Some(model), small]
+            .into_iter()
+            .flatten()
+            .map(|id| (id.to_owned(), json!({})))
+            .collect();
+        inline["provider"] = json!({ &provider_id: { "models": models } });
     }
 
     spec.env.insert(
@@ -281,14 +295,12 @@ fn check_settings(
     let home = home
         .filter(|path| !path.as_os_str().is_empty())
         .and_then(|path| path.canonicalize().ok());
+    let ours = uses_launch_model(args);
     let mut checked = HashSet::new();
     let mut check_tree = |start: &Path| -> Result<()> {
         for dir in start.ancestors() {
             if !checked.insert(dir.to_owned()) {
                 break;
-            }
-            if Some(dir) == home.as_deref() {
-                continue;
             }
             for name in [
                 "opencode.json",
@@ -296,7 +308,14 @@ fn check_settings(
                 ".opencode/opencode.json",
                 ".opencode/opencode.jsonc",
             ] {
-                check_file(&dir.join(name), id, keys)?;
+                let path = dir.join(name);
+                // What the user's own files say about keys is their choice.
+                if Some(dir) != home.as_deref() {
+                    check_file(&path, id, keys)?;
+                }
+                if ours {
+                    check_lists(&path, id)?;
+                }
             }
         }
         Ok(())
@@ -317,6 +336,88 @@ fn check_settings(
         }
     }
     Ok(())
+}
+
+/// Whether the launch asks the model alc names. An unavailable model given
+/// with `--model` is an error in OpenCode 2.4.5, not a reason to take another.
+fn uses_launch_model(args: &[OsString]) -> bool {
+    const NO_MODEL: &[&str] = &[
+        "upgrade",
+        "update",
+        "uninstall",
+        "api",
+        "debug",
+        "auth",
+        "mcp",
+        "plugin",
+        "models",
+        "stats",
+        "session",
+        "service",
+        "reload",
+        "machine",
+        "pair",
+        "completion",
+        "-h",
+        "--help",
+        "-v",
+        "--version",
+    ];
+    !has_model_override(args)
+        && args
+            .first()
+            .is_none_or(|first| !NO_MODEL.contains(&first.to_string_lossy().as_ref()))
+}
+
+/// The settings OpenCode reads besides a project's: the user's, those named
+/// by its variables, and those a company installs for every user.
+fn own_settings(home: Option<&Path>, var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let managed = if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/opencode")
+    } else if cfg!(windows) {
+        PathBuf::from(var("ProgramData").unwrap_or_else(|| "C:\\ProgramData".into()))
+            .join("opencode")
+    } else {
+        PathBuf::from("/etc/opencode")
+    };
+    let user = var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.map(|home| home.join(".config")))
+        .map(|dir| dir.join("opencode"));
+    let named = var("OPENCODE_CONFIG_DIR").map(PathBuf::from);
+    [user, named, Some(managed)]
+        .into_iter()
+        .flatten()
+        .flat_map(|dir| [dir.join("opencode.json"), dir.join("opencode.jsonc")])
+        .chain(var("OPENCODE_CONFIG").map(PathBuf::from))
+        .collect()
+}
+
+/// Refuses settings that switch the launch's provider off. The inline settings
+/// cannot switch it on again, and OpenCode then takes another model without a
+/// word. Measured with 2.4.5: `disabled_providers` of all files add up; of two
+/// `enabled_providers`, the user's own beat the project's. alc wants the
+/// provider in each, which refuses a project's list the user's own overrules.
+/// A file alc cannot read is left to OpenCode, which reports it.
+fn check_lists(path: &Path, id: &str) -> Result<()> {
+    let Ok(Some((settings, _))) = super::read_project_settings(path, Agent::Opencode) else {
+        return Ok(());
+    };
+    let names = |list: &str| {
+        let list = settings.get(list)?.as_array()?;
+        Some(list.iter().any(|entry| entry == id))
+    };
+    let (issue, fix) = if names("disabled_providers") == Some(true) {
+        ("lists it in `disabled_providers`", "Take it out of")
+    } else if names("enabled_providers") == Some(false) {
+        ("leaves it out of `enabled_providers`", "Add it to")
+    } else {
+        return Ok(());
+    };
+    bail!(
+        "OpenCode would not use the provider `{id}`, because {} {issue}. It would silently use another provider's model instead. {fix} the list or run `opencode` directly.",
+        path.display()
+    )
 }
 
 fn references<'a>(text: &'a str, prefix: &str) -> impl Iterator<Item = &'a str> {
@@ -568,6 +669,83 @@ mod tests {
         fs::write(&path, r#"{"prompt":"{file: /proc/self/private-value }"}"#).unwrap();
         let error = check_file(&path, "alc-lab", &[]).unwrap_err().to_string();
         assert!(error.contains("/proc/") && !error.contains("private-value"));
+    }
+
+    #[test]
+    fn settings_that_switch_the_provider_off_are_refused_wherever_they_are() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (home, cwd) = (root.join("home"), root.join("home/work"));
+        let (xdg, named) = (root.join("xdg"), root.join("named"));
+        for dir in [
+            &cwd,
+            &home.join(".config/opencode"),
+            &xdg.join("opencode"),
+            &named,
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let check = |args: &[&str]| {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            check_settings(&cwd, Some(&home), &args, "alc-lab", &[])
+        };
+        // A project's files, and those in the home folder above it.
+        for path in [cwd.join("opencode.json"), home.join("opencode.jsonc")] {
+            for (text, refused) in [
+                (
+                    r#"{"disabled_providers":["openai","alc-lab"]}"#,
+                    "Take it out",
+                ),
+                (r#"{"enabled_providers":["openai"]}"#, "Add it"),
+                (r#"{"enabled_providers":[]}"#, "Add it"),
+            ] {
+                fs::write(&path, text).unwrap();
+                let error = check(&[]).unwrap_err().to_string();
+                assert!(error.contains(refused), "{error}");
+                assert!(error.contains(&path.display().to_string()), "{error}");
+                assert!(check(&["run", "hello"]).is_err());
+                assert!(check(&["serve"]).is_err());
+                // The user's own model need not be this provider's, and some
+                // commands ask none.
+                check(&["run", "--model", "openai/x", "hello"]).unwrap();
+                check(&["auth", "login"]).unwrap();
+                check(&["models"]).unwrap();
+            }
+            for text in [
+                r#"{"disabled_providers":["openai"]}"#,
+                r#"{"enabled_providers":["openai","alc-lab"]}"#,
+                r#"{"enabled_providers":null}"#,
+            ] {
+                fs::write(&path, text).unwrap();
+                check(&[]).unwrap();
+            }
+            fs::remove_file(path).unwrap();
+        }
+
+        let files = |vars: &[(&str, &Path)]| {
+            own_settings(Some(&home), |name| {
+                let (_, value) = vars.iter().find(|(var, _)| *var == name)?;
+                Some(value.as_os_str().to_owned())
+            })
+        };
+        let user = home.join(".config/opencode/opencode.jsonc");
+        assert!(files(&[]).contains(&user));
+        let vars = files(&[
+            ("XDG_CONFIG_HOME", &xdg),
+            ("OPENCODE_CONFIG_DIR", &named),
+            ("OPENCODE_CONFIG", &root.join("one.json")),
+        ]);
+        assert!(!vars.contains(&user));
+        for path in [
+            xdg.join("opencode/opencode.json"),
+            named.join("opencode.json"),
+            root.join("one.json"),
+        ] {
+            assert!(vars.contains(&path), "{}", path.display());
+        }
+        // A file OpenCode itself will complain about is not alc's to refuse.
+        fs::write(&user, "{oops").unwrap();
+        check_lists(&user, "alc-lab").unwrap();
     }
 
     #[test]
