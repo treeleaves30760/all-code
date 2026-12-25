@@ -845,6 +845,9 @@ pub fn run() -> Result<u8> {
         None => crate::runtime::generation_scope()?,
     };
     crate::runtime::initialize(scope, cli.runtime.is_some())?;
+    if let Some(dir) = &cli.config_dir {
+        crate::config::remember_dir(dir);
+    }
     if let Command::Install(args) = &cli.command {
         return update::install_payload(&args.install_to, &args.version);
     }
@@ -2152,7 +2155,11 @@ fn run_config(store: &mut Store, args: ConfigArgs) -> Result<u8> {
             }
             if tui::run(store)? {
                 println!("saved {}", store.config_path().display());
-                println!("start an agent on a profile with: alc -p <profile> claude");
+                let start = "start an agent on a profile with `alc -p <profile> claude`";
+                println!("{start}");
+                if let Some(note) = crate::config::other_dir_note(start) {
+                    println!("{note}");
+                }
             }
             Ok(0)
         }

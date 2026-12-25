@@ -1391,6 +1391,41 @@ fn explicit_config_dir_needs_no_home() {
         .stdout(predicate::str::contains(temp.path().display().to_string()));
 }
 
+/// The suggested command would otherwise save the key for another alc.
+#[test]
+fn a_suggested_command_for_another_config_dir_says_so() {
+    let usual = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let run = |usual: &tempfile::TempDir, dir: Option<&std::path::Path>| {
+        let mut command = alc(usual);
+        command.env_remove("OPENAI_API_KEY");
+        if let Some(dir) = dir {
+            command.arg("--config-dir").arg(dir);
+        }
+        command
+            .args(["config", "test", "openai"])
+            .assert()
+            .failure()
+    };
+    let note = |dir: &std::path::Path| {
+        predicate::str::contains(format!(
+            "note: this run used --config-dir {}",
+            dir.display()
+        ))
+    };
+    let suggested = || predicate::str::contains("`alc config key openai`");
+    run(&usual, Some(other.path()))
+        .stderr(suggested())
+        .stderr(note(other.path()));
+    // The same directory, and one from the environment, need no option.
+    run(&usual, Some(usual.path()))
+        .stderr(suggested())
+        .stderr(predicate::str::contains("note:").not());
+    run(&usual, None)
+        .stderr(suggested())
+        .stderr(predicate::str::contains("note:").not());
+}
+
 #[test]
 #[cfg(unix)]
 fn rotation_ignores_a_stale_control_socket_without_a_hub_record() {

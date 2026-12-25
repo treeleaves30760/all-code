@@ -58,6 +58,7 @@ pub fn run(store: &Store, name: &str, out: &mut impl Write) -> Result<bool> {
     let theme = Theme::detect();
     writeln!(out, "{name} ({}), model {model}", provider.kind)?;
     let mut passed = true;
+    let mut dir_note = None;
     let mut models_shown = false;
     for api in apis(provider) {
         let endpoint = crate::launch::api_endpoint(store, name, provider, api.wire)?;
@@ -103,7 +104,9 @@ pub fn run(store: &Store, name: &str, out: &mut impl Write) -> Result<bool> {
                 error.status,
                 Some(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
             ) {
-                writeln!(out, "{INDENT}  {}", key_source(name, provider, &key))?;
+                let source = key_source(name, provider, &key);
+                writeln!(out, "{INDENT}  {source}")?;
+                dir_note = crate::config::other_dir_note(&source);
             }
             if !api.promised {
                 writeln!(out, "{INDENT}  {}", api.used_by)?;
@@ -129,6 +132,9 @@ pub fn run(store: &Store, name: &str, out: &mut impl Write) -> Result<bool> {
             out,
             "{INDENT}Gemini CLI and Qwen Code use Google's own API, which this does not test"
         )?;
+    }
+    if let Some(note) = dir_note {
+        writeln!(out, "{INDENT}{note}")?;
     }
     Ok(passed)
 }

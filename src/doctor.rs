@@ -1483,6 +1483,13 @@ pub(crate) fn summary_text(theme: &Theme, issues: &[Issue]) -> String {
             pad(&issue.subject, subject, Align::Left)
         ));
     }
+    if let Some(note) = issues
+        .iter()
+        .filter_map(|issue| issue.fix.as_deref())
+        .find_map(crate::config::other_dir_note)
+    {
+        out.push_str(&format!("\n{INDENT}{}\n", theme.paint(Tone::Dim, &note)));
+    }
     out
 }
 

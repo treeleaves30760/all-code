@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -1814,6 +1815,41 @@ impl Store {
     }
 }
 
+/// The directory of this run, when a plain `alc` would use another one.
+static OTHER_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Remembers the directory given with `--config-dir`, for [`other_dir_note`].
+pub fn remember_dir(dir: &Path) {
+    let usual = config_dir().ok();
+    if usual.is_none_or(|usual| resolved(&usual) != resolved(dir)) {
+        let _ = OTHER_DIR.set(dir.to_owned());
+    }
+}
+
+fn resolved(dir: &Path) -> PathBuf {
+    crate::file_lock::canonical_path(dir).unwrap_or_else(|_| dir.to_owned())
+}
+
+/// What to add to a message that tells the user to run alc, when that command
+/// would read and change the settings of another directory.
+pub fn other_dir_note(message: &str) -> Option<String> {
+    let dir = OTHER_DIR.get()?;
+    names_alc_command(message).then(|| {
+        format!(
+            "this run used --config-dir {}; add it to the alc commands above",
+            dir.display()
+        )
+    })
+}
+
+/// A command in backquotes, or a fix that is or ends with a command.
+fn names_alc_command(message: &str) -> bool {
+    message.starts_with("alc ")
+        || ["`alc ", ": alc "]
+            .iter()
+            .any(|start| message.contains(start))
+}
+
 pub fn config_dir() -> Result<PathBuf> {
     if let Some(path) = env::var_os("ALC_CONFIG_DIR").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(path));
@@ -2283,6 +2319,23 @@ mod rename_retry_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_alc_command_is_told_from_a_mention_of_alc() {
+        for message in [
+            "provider 'x' has no API key; save one with `alc config key x`",
+            "alc models --refresh",
+            "save the key the server was started with: alc config key local",
+        ] {
+            assert!(names_alc_command(message), "{message}");
+        }
+        for message in [
+            "alc's bridge did not start",
+            "the installed alc 3.1.0 is damaged",
+        ] {
+            assert!(!names_alc_command(message), "{message}");
+        }
+    }
 
     #[test]
     fn default_config_is_valid() {
