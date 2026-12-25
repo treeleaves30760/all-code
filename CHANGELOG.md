@@ -5,6 +5,63 @@ release commits.
 
 ## [Unreleased]
 
+## [3.22.0] - 2026-12-25
+
+Update if one of these is you:
+
+- You use Claude Code with a gateway from its own `settings.json`. `alc claude`
+  could send the gateway's token to `api.anthropic.com`. If a session failed
+  that way, replace the token.
+- You use OpenCode through alc. In the cases below it did not use your profile,
+  and your prompts went to a free model on `opencode.ai`. No key went there.
+  OpenCode's screen showed the other model's name, such as "Big Pickle".
+
+### Fixed
+
+- What a gateway in Claude Code's `settings.json` needs went elsewhere, up to
+  3.21.1:
+  - `alc claude` on an `anthropic` profile without a key kept the token but
+    replaced the address, so the token went to Anthropic and the session failed.
+    It now goes to the gateway, as `claude` does.
+  - The gateway's `ANTHROPIC_CUSTOM_HEADERS` went to every other provider. They
+    no longer do.
+- `ANTHROPIC_CUSTOM_HEADERS`, `OPENAI_CUSTOM_HEADERS` and OpenAI's organization
+  and project in the shell went to every provider with Crush and Hermes, and in
+  part with Aider, Kimi Code, OpenHands, Pi and Qwen Code. Agents now get them
+  only for the server they are for.
+- OpenCode silently used another provider's model, up to 3.21.1, with an
+  `anthropic`, `openai` or `openrouter` profile:
+  - whose key is in a variable of your own, such as `--api-key-env TEAM_KEY`.
+    This happened on every launch;
+  - whose model OpenCode does not know, or that has no key.
+
+  The profile's provider now gets the request, and you see its error if there is
+  one.
+- The same happened with any profile when `disabled_providers` or
+  `enabled_providers` in OpenCode's settings switched its provider off. alc now
+  stops and names the file.
+- Kilo reported a missing key for a profile whose key is in a variable of your
+  own. It also refused models newer than its own list.
+- Some agents sent the profile's key to an address in the shell: Goose with
+  `ANTHROPIC_HOST` or `OPENROUTER_HOST`, Kilo with `ANTHROPIC_BASE_URL`, and Qwen
+  Code with `GOOGLE_GEMINI_BASE_URL`.
+
+### Added
+
+- A note when `alc claude` would use your own login at Anthropic although the
+  shell points Claude Code to a gateway (`ANTHROPIC_BASE_URL`, often with
+  `ANTHROPIC_AUTH_TOKEN`). It shows the command that moves the profile to the
+  gateway. `alc doctor` reports it too.
+
+### Changed
+
+- When the shell names both a key and another address for it, as many companies
+  set `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL`, alc no longer takes that key
+  to the vendor. It uses the key saved with `alc config key`. Without one it
+  stops and shows the command that gives the profile the address. If the key in
+  your shell is the vendor's after all, save it once. An address on your own
+  machine does not count. `alc doctor` reports such a shell.
+
 ## [3.21.1] - 2026-12-25
 
 Update if you pointed one of alc's built-in profiles at a company gateway or a
@@ -737,7 +794,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.21.1...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.22.0...HEAD
+[3.22.0]: https://github.com/treeleaves30760/all-code/compare/v3.21.1...v3.22.0
 [3.21.1]: https://github.com/treeleaves30760/all-code/compare/v3.21.0...v3.21.1
 [3.21.0]: https://github.com/treeleaves30760/all-code/compare/v3.20.1...v3.21.0
 [3.20.1]: https://github.com/treeleaves30760/all-code/compare/v3.20.0...v3.20.1
