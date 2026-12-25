@@ -29,8 +29,16 @@ fn alc_in(config: &std::path::Path) -> Command {
     // A developer's own gateway must not decide what a launch does.
     for name in [
         "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_API_BASE",
+        "ANTHROPIC_HOST",
         "OPENAI_BASE_URL",
+        "OPENAI_API_BASE",
+        "OPENAI_HOST",
+        "OPENROUTER_BASE_URL",
+        "OPENROUTER_API_BASE",
+        "OPENROUTER_HOST",
         "GOOGLE_GEMINI_BASE_URL",
+        "GEMINI_API_BASE",
     ] {
         command.env_remove(name);
     }
@@ -79,9 +87,44 @@ fn a_gateways_key_from_the_shell_is_not_taken_to_the_vendor() {
             .stderr(predicate::str::contains(
                 "alc config upsert anthropic --base-url",
             ))
+            .stderr(predicate::str::contains(
+                "save its key with `alc config key anthropic`",
+            ))
             .stderr(predicate::str::contains("secret").not())
             .stderr(predicate::str::contains("password").not());
     }
+    // A profile that would take over checks its key too, and Claude Code's own
+    // login needs none.
+    alc(&temp)
+        .args([
+            "config",
+            "upsert",
+            "openai",
+            "--api-key-env",
+            "TEAM_KEY",
+            "--fallback",
+            "anthropic",
+        ])
+        .assert()
+        .success();
+    shell(&["--dry-run", "-p", "openai", "claude"])
+        .env("TEAM_KEY", "k")
+        .assert()
+        .stderr(predicate::str::contains("points to gw.example"));
+
+    // A saved key is the profile's own, whatever the shell says.
+    alc(&temp)
+        .args(["config", "key", "anthropic", "--stdin"])
+        .write_stdin("vendor-key\n")
+        .assert()
+        .success();
+    shell(&["--dry-run", "-p", "anthropic", "pi"])
+        .assert()
+        .success();
+    alc(&temp)
+        .args(["config", "key", "anthropic", "--clear"])
+        .assert()
+        .success();
 
     // The command from the message settles it.
     alc(&temp)

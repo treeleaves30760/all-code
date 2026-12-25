@@ -50,7 +50,7 @@ pub fn run(store: &Store, name: &str, out: &mut impl Write) -> Result<bool> {
     }
     // A file edited by hand was not checked when it was saved.
     provider.validate_addresses(name)?;
-    provider.check_shell_gateway(name)?;
+    store.credentials.check_shell_key(name, provider, None)?;
     let network = Network::current()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

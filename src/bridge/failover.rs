@@ -202,6 +202,7 @@ fn plan(store: &Store, name: &str, primary_login: Option<&Path>) -> Result<Fallb
             auth_file: Some(auth_file),
         });
     }
+    store.credentials.check_shell_key(name, provider, None)?;
     let provider = crate::launch::with_key_auth(store, name, provider);
     let wire = provider.api_wire().with_context(|| {
         format!(

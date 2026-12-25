@@ -149,15 +149,17 @@ Claude Code 還會同時用 `Authorization` 送出，Foundry 是否接受兩者�
 
 **在 shell 裡設定的閘道。** 有些公司會在每台電腦設定 `ANTHROPIC_BASE_URL` 與
 `ANTHROPIC_API_KEY`。alc 會使用 shell 裡的金鑰，但不會使用 shell 裡的位址，閘道的
-金鑰就會送到原廠。遇到這種情況，alc 會先停下來，並顯示把位址寫進設定檔的指令：
+金鑰就會送到原廠。如果 shell 裡兩者都有，而且和 profile 的位址不同，alc 會改用
+`alc config key` 儲存的金鑰。沒有儲存金鑰時，alc 會停下來，並顯示把閘道位址寫進
+profile 的指令：
 
 ```sh
 alc config upsert anthropic --base-url "$ANTHROPIC_BASE_URL"
 ```
 
-`OPENAI_BASE_URL` 搭配 `OPENAI_API_KEY`，以及 `GOOGLE_GEMINI_BASE_URL` 搭配
-`GEMINI_API_KEY` 也一樣。`google` 設定檔要填閘道的 OpenAI 相容位址，和那個變數裡的
-位址不同。如果要用原廠，執行那個指令時先取消位址變數。
+這適用於從供應商慣用變數讀取金鑰的 `anthropic`、`openai`、`openrouter` 與 `google`
+profile。會檢查的位址變數是 `<供應商>_BASE_URL`、`<供應商>_API_BASE` 與
+`<供應商>_HOST`，`google` 則是 `GOOGLE_GEMINI_BASE_URL` 與 `GEMINI_API_BASE`。
 `alc doctor` 也會回報這種 shell。
 
 新建的 `openai` profile 也會以 `low` 推理強度啟動。既有 profile 已儲存的模型

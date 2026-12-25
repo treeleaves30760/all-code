@@ -510,14 +510,19 @@ impl ProviderKind {
         }
     }
 
-    /// The variable the vendor's own tools take another address from, when
-    /// they take the key from [`Self::default_key_env`].
-    fn default_address_env(self) -> Option<&'static str> {
+    /// Variables that name another address for the key in
+    /// [`Self::default_key_env`]: the vendor's own, LiteLLM's and Goose's.
+    fn address_envs(self) -> &'static [&'static str] {
         match self {
-            Self::Anthropic => Some("ANTHROPIC_BASE_URL"),
-            Self::Openai => Some("OPENAI_BASE_URL"),
-            Self::Google => Some("GOOGLE_GEMINI_BASE_URL"),
-            _ => None,
+            Self::Anthropic => &["ANTHROPIC_BASE_URL", "ANTHROPIC_API_BASE", "ANTHROPIC_HOST"],
+            Self::Openai => &["OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_HOST"],
+            Self::Openrouter => &[
+                "OPENROUTER_BASE_URL",
+                "OPENROUTER_API_BASE",
+                "OPENROUTER_HOST",
+            ],
+            Self::Google => &["GOOGLE_GEMINI_BASE_URL", "GEMINI_API_BASE"],
+            _ => &[],
         }
     }
 
@@ -932,55 +937,50 @@ impl Provider {
         .all(|url| self.is_on_vendor_server(url))
     }
 
-    /// The variables of a shell set up for a gateway, when this profile would
-    /// take the gateway's key to the vendor: (key, address, its value).
+    /// A shell set up for a gateway, when this profile would take the
+    /// gateway's key to the vendor.
     ///
-    /// A company sets the two together, and the vendor's own tools read both.
-    /// alc reads only the key; the address is the profile's.
-    pub fn shell_gateway(
-        &self,
-        var: impl Fn(&str) -> Option<String>,
-    ) -> Option<(&'static str, &'static str, String)> {
+    /// A company sets key and address together, and the vendor's own tools
+    /// read both. alc reads only the key; the address is the profile's.
+    pub fn shell_gateway(&self, var: impl Fn(&str) -> Option<String>) -> Option<ShellGateway> {
         let var = |name: &str| var(name).filter(|value| !value.is_empty());
         let key = self.kind.default_key_env()?;
-        let address = self.kind.default_address_env()?;
-        if self.api_key_env.as_deref() != Some(key) || !self.at_vendor_address() {
+        let vendor = match self.kind {
+            ProviderKind::Anthropic => self.effective_anthropic_base_url(),
+            _ => self.effective_base_url(),
+        }
+        .filter(|url| self.is_on_vendor_server(url))?;
+        if self.api_key_env.as_deref() != Some(key) || var(key).is_none() {
             return None;
         }
-        var(key)?;
-        let url = var(address).filter(|url| !self.is_on_vendor_server(url))?;
-        Some((key, address, url))
+        let (address, url) = self.kind.address_envs().iter().find_map(|name| {
+            let url = var(name).filter(|url| !self.is_on_vendor_server(url))?;
+            Some((*name, url))
+        })?;
+        // Either address may hold a password.
+        let host = |url: &str| Some(reqwest::Url::parse(url).ok()?.host_str()?.to_owned());
+        Some(ShellGateway {
+            key,
+            address,
+            host: host(&url).unwrap_or_else(|| "another server".to_owned()),
+            vendor: host(vendor)?,
+        })
     }
 
-    /// Refuses to use a key where [`Self::shell_gateway`] says it does not
-    /// belong.
-    pub fn check_shell_gateway(&self, name: &str) -> Result<()> {
-        let Some((key, address, url)) = self.shell_gateway(|name| env::var(name).ok()) else {
-            return Ok(());
+    /// The command that gives the profile the gateway's address.
+    pub fn adopt(&self, name: &str, gateway: &ShellGateway) -> String {
+        let option = match (self.kind, self.anthropic_base_url.as_deref()) {
+            (ProviderKind::Anthropic, Some(url)) if !url.is_empty() => "--anthropic-base-url",
+            _ => "--base-url",
         };
-        // The address may hold a password.
-        let gateway = reqwest::Url::parse(&url)
-            .ok()
-            .and_then(|url| Some(url.host_str()?.to_owned()))
-            .unwrap_or_else(|| "another server".to_owned());
-        let vendor = self.effective_base_url().unwrap_or("the vendor");
-        bail!(
-            "{address} in this shell points to {gateway}, but profile '{name}' would send {key} to {vendor}.\n\
-             To use {gateway}: {}\n\
-             To use the vendor: unset {address} for this command",
-            self.adopt_shell_gateway(name, address)
-        )
-    }
-
-    /// The command that gives the profile the address in the shell.
-    pub fn adopt_shell_gateway(&self, name: &str, address: &str) -> String {
-        // The Gemini CLI's variable holds the address of Google's own API,
-        // where alc needs the OpenAI-compatible one.
-        let value = match self.kind {
-            ProviderKind::Google => "<its OpenAI-compatible address>".to_owned(),
-            _ => format!("\"${address}\""),
+        let value = match gateway.address {
+            // Without the path that alc needs, or of Google's own API.
+            "OPENAI_HOST" | "OPENROUTER_HOST" | "GOOGLE_GEMINI_BASE_URL" | "GEMINI_API_BASE" => {
+                "<its OpenAI-compatible address>".to_owned()
+            }
+            address => format!("\"${address}\""),
         };
-        format!("alc config upsert {name} --base-url {value}")
+        format!("alc config upsert {name} {option} {value}")
     }
 
     fn is_on_vendor_server(&self, url: &str) -> bool {
@@ -1170,6 +1170,21 @@ impl Provider {
             None
         }
     }
+}
+
+/// Variables that belong to a gateway, and the servers involved.
+#[derive(Debug, PartialEq)]
+pub struct ShellGateway {
+    pub key: &'static str,
+    pub address: &'static str,
+    /// The gateway's host name.
+    host: String,
+    /// Where the profile would take the key instead.
+    vendor: String,
+}
+
+fn shell(name: &str) -> Option<String> {
+    env::var(name).ok()
 }
 
 /// Whether two addresses share scheme, host and port.
@@ -1521,18 +1536,60 @@ impl Credentials {
         self
     }
 
+    /// The profile's key: from its variable, else the saved one. The saved one
+    /// comes first where the shell's key is for another address.
     pub fn key_for(&self, profile: &str, provider: &Provider) -> Option<String> {
+        let saved = self
+            .api_keys
+            .get(profile)
+            .filter(|value| !value.is_empty())
+            .cloned();
+        if saved.is_some() && provider.shell_gateway(shell).is_some() {
+            return saved;
+        }
         provider
             .api_key_env
             .as_deref()
-            .and_then(|name| env::var(name).ok())
+            .and_then(shell)
             .filter(|value| !value.is_empty())
-            .or_else(|| {
-                self.api_keys
-                    .get(profile)
-                    .filter(|value| !value.is_empty())
-                    .cloned()
-            })
+            .or(saved)
+    }
+
+    /// Refuses to take a gateway's key from the shell to the vendor.
+    /// `agent` is the one being launched, if any.
+    pub fn check_shell_key(
+        &self,
+        profile: &str,
+        provider: &Provider,
+        agent: Option<Agent>,
+    ) -> Result<()> {
+        if self
+            .api_keys
+            .get(profile)
+            .is_some_and(|key| !key.is_empty())
+        {
+            return Ok(());
+        }
+        let Some(gateway) = provider.shell_gateway(shell) else {
+            return Ok(());
+        };
+        let ShellGateway {
+            key,
+            address,
+            host,
+            vendor,
+        } = &gateway;
+        let adopt = match agent {
+            Some(Agent::Gemini) => {
+                "run `gemini` directly, alc cannot give it another address".to_owned()
+            }
+            _ => provider.adopt(profile, &gateway),
+        };
+        bail!(
+            "{address} in this shell points to {host}, but profile '{profile}' would send {key} to {vendor}.\n\
+             To use {host}: {adopt}\n\
+             To use {vendor}: save its key with `alc config key {profile}`"
+        )
     }
 }
 
@@ -2127,44 +2184,65 @@ mod tests {
 
     #[test]
     fn a_gateway_in_the_shell_is_noticed_only_where_its_key_would_go_to_the_vendor() {
-        let shell = |vars: &[(&str, &str)]| {
-            let vars: Vec<_> = vars
+        fn shell(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+            let vars: BTreeMap<String, String> = vars
                 .iter()
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                 .collect();
-            move |name: &str| {
-                let (_, value) = vars.iter().find(|(var, _)| var == name)?;
-                Some(value.clone())
-            }
+            move |name| vars.get(name).cloned()
+        }
+        let url = "https://user:password@gw.example/v1";
+        let of = |kind, change: &dyn Fn(&mut Provider)| {
+            let mut provider = Provider::for_kind(kind);
+            change(&mut provider);
+            provider
         };
-        let gateway = "https://gw.example/anthropic";
-        let both = [("ANTHROPIC_API_KEY", "k"), ("ANTHROPIC_BASE_URL", gateway)];
-        let profile = Provider::for_kind(ProviderKind::Anthropic);
-        assert_eq!(
-            profile.shell_gateway(shell(&both)),
-            Some((
+        for (kind, key, address, command) in [
+            (
+                ProviderKind::Anthropic,
                 "ANTHROPIC_API_KEY",
                 "ANTHROPIC_BASE_URL",
-                gateway.to_owned()
-            ))
-        );
-        for (kind, key, address) in [
-            (ProviderKind::Openai, "OPENAI_API_KEY", "OPENAI_BASE_URL"),
+                "alc config upsert x --base-url \"$ANTHROPIC_BASE_URL\"",
+            ),
+            (
+                ProviderKind::Anthropic,
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_HOST",
+                "alc config upsert x --base-url \"$ANTHROPIC_HOST\"",
+            ),
+            (
+                ProviderKind::Openai,
+                "OPENAI_API_KEY",
+                "OPENAI_API_BASE",
+                "alc config upsert x --base-url \"$OPENAI_API_BASE\"",
+            ),
+            (
+                ProviderKind::Openrouter,
+                "OPENROUTER_API_KEY",
+                "OPENROUTER_HOST",
+                "alc config upsert x --base-url <its OpenAI-compatible address>",
+            ),
             (
                 ProviderKind::Google,
                 "GEMINI_API_KEY",
                 "GOOGLE_GEMINI_BASE_URL",
+                "alc config upsert x --base-url <its OpenAI-compatible address>",
             ),
         ] {
-            let vars = [(key, "k"), (address, gateway)];
-            let found = Provider::for_kind(kind).shell_gateway(shell(&vars));
-            assert!(found.is_some(), "{kind}");
+            let provider = of(kind, &|_| {});
+            let found = provider.shell_gateway(shell(&[(key, "k"), (address, url)]));
+            let found = found.unwrap_or_else(|| panic!("{kind} {address}"));
+            assert_eq!((found.key, found.address), (key, address));
+            assert_eq!(found.host, "gw.example");
+            assert_eq!(provider.adopt("x", &found), command);
         }
 
+        let both = [("ANTHROPIC_API_KEY", "k"), ("ANTHROPIC_BASE_URL", url)];
+        let anthropic = of(ProviderKind::Anthropic, &|_| {});
         // No key in the shell, no address, or the vendor's own address.
         for vars in [
-            vec![("ANTHROPIC_BASE_URL", gateway)],
-            vec![("ANTHROPIC_API_KEY", ""), ("ANTHROPIC_BASE_URL", gateway)],
+            vec![("ANTHROPIC_BASE_URL", url)],
+            vec![("ANTHROPIC_API_KEY", ""), ("ANTHROPIC_BASE_URL", url)],
             vec![("ANTHROPIC_API_KEY", "k")],
             vec![("ANTHROPIC_API_KEY", "k"), ("ANTHROPIC_BASE_URL", "")],
             vec![
@@ -2172,15 +2250,33 @@ mod tests {
                 ("ANTHROPIC_BASE_URL", "https://api.anthropic.com:443/v1"),
             ],
         ] {
-            assert_eq!(profile.shell_gateway(shell(&vars)), None, "{vars:?}");
+            assert_eq!(anthropic.shell_gateway(shell(&vars)), None, "{vars:?}");
         }
         // A key the profile names itself, and a profile already moved.
-        let mut own_key = profile.clone();
-        own_key.api_key_env = Some("TEAM_KEY".into());
-        assert_eq!(own_key.shell_gateway(shell(&both)), None);
-        let mut moved = profile;
-        moved.base_url = Some(gateway.into());
-        assert_eq!(moved.shell_gateway(shell(&both)), None);
+        for change in [
+            &(|p: &mut Provider| p.api_key_env = Some("TEAM_KEY".into())) as &dyn Fn(&mut Provider),
+            &|p| p.base_url = Some(url.into()),
+            &|p| p.anthropic_base_url = Some(url.into()),
+        ] {
+            let provider = of(ProviderKind::Anthropic, change);
+            assert_eq!(provider.shell_gateway(shell(&both)), None);
+        }
+
+        // The address that decides is the one the key goes to.
+        let half = of(ProviderKind::Anthropic, &|p| {
+            p.base_url = Some(url.into());
+            p.anthropic_base_url = Some("https://api.anthropic.com".into());
+        });
+        let found = half.shell_gateway(shell(&both)).unwrap();
+        assert_eq!(
+            half.adopt("x", &found),
+            "alc config upsert x --anthropic-base-url \"$ANTHROPIC_BASE_URL\""
+        );
+        let openai = of(ProviderKind::Openai, &|p| {
+            p.anthropic_base_url = Some("https://other.example".into());
+        });
+        let vars = [("OPENAI_API_KEY", "k"), ("OPENAI_BASE_URL", url)];
+        assert!(openai.shell_gateway(shell(&vars)).is_some());
     }
 
     #[test]
