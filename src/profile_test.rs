@@ -35,6 +35,7 @@ pub fn run(store: &Store, name: &str, out: &mut impl Write) -> Result<bool> {
         .providers
         .get(name)
         .with_context(|| format!("provider profile '{name}' does not exist"))?;
+    store.credentials.check_shell_key(name, provider, None)?;
     // Claude Code uses its own login on an Anthropic profile without a key.
     let login = provider.kind == ProviderKind::Anthropic
         && store.credentials.key_for(name, provider).is_none();
@@ -50,7 +51,6 @@ pub fn run(store: &Store, name: &str, out: &mut impl Write) -> Result<bool> {
     }
     // A file edited by hand was not checked when it was saved.
     provider.validate_addresses(name)?;
-    store.credentials.check_shell_key(name, provider, None)?;
     let network = Network::current()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -247,7 +247,7 @@ fn key_source(name: &str, provider: &Provider, key: &Option<String>) -> String {
     match provider
         .api_key_env
         .as_deref()
-        .filter(|variable| std::env::var(variable).is_ok_and(|value| !value.is_empty()))
+        .filter(|_| provider.shell_key().is_some())
     {
         Some(variable) => format!("the key came from the environment variable {variable}"),
         None => format!("the key is the one saved in alc; replace it with `alc config key {name}`"),

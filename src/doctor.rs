@@ -497,10 +497,15 @@ fn profiles(store: &Store, theme: &Theme, issues: &mut Vec<Issue>, installed: &[
             && let Some(gateway) = provider.shell_gateway(|name| env::var(name).ok())
         {
             let (key, address) = (gateway.key, gateway.address);
+            let fix = match provider.kind {
+                // Gemini CLI cannot be given the gateway's address.
+                ProviderKind::Google => format!("alc config key {name}"),
+                _ => provider.adopt(name, &gateway),
+            };
             issues.push(Issue::new(
                 name.clone(),
                 format!("{address} points to another server than this profile, which takes {key}"),
-                Some(provider.adopt(name, &gateway)),
+                Some(fix),
             ));
         }
 
@@ -1532,18 +1537,9 @@ pub(crate) fn marked(theme: &Theme, rows: &[Row]) {
 }
 
 fn key_status(store: &Store, name: &str, provider: &Provider) -> (String, Tone) {
-    let saved = store.credentials.api_keys.contains_key(name);
-    // The saved key is used where the shell's is for another address.
-    let foreign = saved && provider.shell_gateway(|name| env::var(name).ok()).is_some();
-    if !foreign
-        && provider
-            .api_key_env
-            .as_deref()
-            .and_then(|variable| env::var(variable).ok())
-            .is_some_and(|value| !value.is_empty())
-    {
+    if provider.shell_key().is_some() {
         ("env".to_owned(), Tone::Good)
-    } else if saved {
+    } else if store.credentials.api_keys.contains_key(name) {
         ("saved".to_owned(), Tone::Good)
     } else if matches!(provider.auth, AuthStyle::Native | AuthStyle::None) {
         ("n/a".to_owned(), Tone::Dim)

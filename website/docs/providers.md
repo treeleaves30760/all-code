@@ -169,8 +169,8 @@ alc config upsert anthropic --base-url "$ANTHROPIC_BASE_URL"
 This covers `anthropic`, `openai`, `openrouter` and `google` profiles that take
 the key from the vendor's usual variable, and these addresses:
 `<VENDOR>_BASE_URL`, `<VENDOR>_API_BASE` and `<VENDOR>_HOST`, and for `google`
-`GOOGLE_GEMINI_BASE_URL` and `GEMINI_API_BASE`. `alc doctor` reports such a
-shell too.
+`GOOGLE_GEMINI_BASE_URL` and `GEMINI_API_BASE`. An address on this machine, such
+as a local proxy, does not count. `alc doctor` reports such a shell too.
 
 New `openai` profiles also start with `low` reasoning effort. Existing profiles
 keep their saved model and effort.

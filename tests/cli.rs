@@ -93,8 +93,7 @@ fn a_gateways_key_from_the_shell_is_not_taken_to_the_vendor() {
             .stderr(predicate::str::contains("secret").not())
             .stderr(predicate::str::contains("password").not());
     }
-    // A profile that would take over checks its key too, and Claude Code's own
-    // login needs none.
+    // A profile that would take over checks its key too.
     alc(&temp)
         .args([
             "config",
@@ -121,10 +120,26 @@ fn a_gateways_key_from_the_shell_is_not_taken_to_the_vendor() {
     shell(&["--dry-run", "-p", "anthropic", "pi"])
         .assert()
         .success();
+    // Claude Code would prefer the variable to the saved key.
+    shell(&["--dry-run", "-p", "anthropic", "claude"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"ANTHROPIC_API_KEY\":\"\""));
+    shell(&["config", "show"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("# anthropic: saved-local"));
     alc(&temp)
         .args(["config", "key", "anthropic", "--clear"])
         .assert()
         .success();
+
+    // A proxy on this machine often passes the vendor's key on.
+    shell(&["--dry-run", "-p", "anthropic", "claude"])
+        .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:8787")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"ANTHROPIC_API_KEY\":\"\"").not());
 
     // The command from the message settles it.
     alc(&temp)

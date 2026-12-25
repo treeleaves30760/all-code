@@ -2347,12 +2347,7 @@ fn print_config(store: &Store) -> Result<()> {
     print!("{}", toml::to_string_pretty(&store.config)?);
     println!("\n# Credential status (values are never printed)");
     for (name, provider) in &store.config.providers {
-        let status = if provider
-            .api_key_env
-            .as_deref()
-            .and_then(|variable| std::env::var(variable).ok())
-            .is_some_and(|value| !value.is_empty())
-        {
+        let status = if provider.shell_key().is_some() {
             "environment"
         } else if store.credentials.api_keys.contains_key(name) {
             "saved-local"

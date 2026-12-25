@@ -195,12 +195,15 @@ pub(crate) fn build_with_env(
             .collect();
         inline["provider"] = json!({ &provider_id: { "models": models } });
         // Kilo took the profile's key to an address in the shell. OpenCode
-        // 2.4.5 did not. One in the user's own settings still applies.
-        spec.env_remove.push(OsString::from(match provider.kind {
-            ProviderKind::Anthropic => "ANTHROPIC_BASE_URL",
-            ProviderKind::Openai => "OPENAI_BASE_URL",
-            _ => "OPENROUTER_BASE_URL",
-        }));
+        // 2.4.5 did not. One in the user's own settings still applies, and a
+        // key that alc does not know of keeps its address.
+        if key.is_some() {
+            spec.env_remove.push(OsString::from(match provider.kind {
+                ProviderKind::Anthropic => "ANTHROPIC_BASE_URL",
+                ProviderKind::Openai => "OPENAI_BASE_URL",
+                _ => "OPENROUTER_BASE_URL",
+            }));
+        }
     }
 
     spec.env.insert(

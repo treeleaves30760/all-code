@@ -1091,7 +1091,7 @@ fn register_capability(running: &Running) -> Result<()> {
 /// right one. Asked in the same order `key_for` looks.
 fn key_source(store: &Store, profile: &str, provider: &Provider) -> String {
     if let Some(name) = provider.api_key_env.as_deref()
-        && std::env::var(name).is_ok_and(|value| !value.is_empty())
+        && provider.shell_key().is_some()
     {
         return format!("the {name} environment variable, for profile '{profile}'");
     }

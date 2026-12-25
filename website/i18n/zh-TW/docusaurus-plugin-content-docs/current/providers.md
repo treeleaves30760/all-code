@@ -160,7 +160,7 @@ alc config upsert anthropic --base-url "$ANTHROPIC_BASE_URL"
 這適用於從供應商慣用變數讀取金鑰的 `anthropic`、`openai`、`openrouter` 與 `google`
 profile。會檢查的位址變數是 `<供應商>_BASE_URL`、`<供應商>_API_BASE` 與
 `<供應商>_HOST`，`google` 則是 `GOOGLE_GEMINI_BASE_URL` 與 `GEMINI_API_BASE`。
-`alc doctor` 也會回報這種 shell。
+指向這台電腦的位址（例如本機代理）不算。`alc doctor` 也會回報這種 shell。
 
 新建的 `openai` profile 也會以 `low` 推理強度啟動。既有 profile 已儲存的模型
 與強度維持原樣。

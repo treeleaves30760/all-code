@@ -392,7 +392,11 @@ fn provider_document(
         model,
         small_model,
         context_window: overrides.context_window,
-        key_env: provider.api_key_env.as_deref(),
+        // A gateway's key from the shell would win over the helper.
+        key_env: provider
+            .api_key_env
+            .as_deref()
+            .filter(|_| provider.shell_key().is_some()),
         helper: helper(store, &format!("profile:{profile_name}"))?,
         pin_auto_mode: provider.kind != ProviderKind::Anthropic,
     });
