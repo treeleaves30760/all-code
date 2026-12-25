@@ -39,7 +39,11 @@ fn main() -> ExitCode {
     match cli::run() {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("error: {error:#}");
+            let message = format!("{error:#}");
+            eprintln!("error: {message}");
+            if let Some(note) = config::other_dir_note(&message) {
+                eprintln!("note: {note}");
+            }
             ExitCode::FAILURE
         }
     }
