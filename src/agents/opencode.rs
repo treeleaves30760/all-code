@@ -50,7 +50,7 @@ pub(crate) fn build_with_env(
         if agent == Agent::Opencode && !cfg!(test) {
             let home = home_dir();
             check_settings(&env::current_dir()?, home.as_deref(), passthrough, id, keys)?;
-            if !has_model_override(passthrough) {
+            if uses_launch_model(passthrough) {
                 let var = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
                 for path in own_settings(home.as_deref(), var) {
                     check_lists(&path, id)?;
@@ -295,7 +295,7 @@ fn check_settings(
     let home = home
         .filter(|path| !path.as_os_str().is_empty())
         .and_then(|path| path.canonicalize().ok());
-    let ours = !has_model_override(args);
+    let ours = uses_launch_model(args);
     let mut checked = HashSet::new();
     let mut check_tree = |start: &Path| -> Result<()> {
         for dir in start.ancestors() {
@@ -338,6 +338,37 @@ fn check_settings(
     Ok(())
 }
 
+/// Whether the launch asks the model alc names. An unavailable model given
+/// with `--model` is an error in OpenCode 2.4.5, not a reason to take another.
+fn uses_launch_model(args: &[OsString]) -> bool {
+    const NO_MODEL: &[&str] = &[
+        "upgrade",
+        "update",
+        "uninstall",
+        "api",
+        "debug",
+        "auth",
+        "mcp",
+        "plugin",
+        "models",
+        "stats",
+        "session",
+        "service",
+        "reload",
+        "machine",
+        "pair",
+        "completion",
+        "-h",
+        "--help",
+        "-v",
+        "--version",
+    ];
+    !has_model_override(args)
+        && args
+            .first()
+            .is_none_or(|first| !NO_MODEL.contains(&first.to_string_lossy().as_ref()))
+}
+
 /// The settings OpenCode reads besides a project's: the user's, those named
 /// by its variables, and those a company installs for every user.
 fn own_settings(home: Option<&Path>, var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
@@ -362,10 +393,12 @@ fn own_settings(home: Option<&Path>, var: impl Fn(&str) -> Option<OsString>) -> 
         .collect()
 }
 
-/// Refuses settings that switch the launch's provider off. OpenCode adds the
-/// lists of all its settings files together, so the inline settings cannot
-/// switch it on again, and it then takes another model without a word. A file
-/// alc cannot read is left to OpenCode, which reports it.
+/// Refuses settings that switch the launch's provider off. The inline settings
+/// cannot switch it on again, and OpenCode then takes another model without a
+/// word. Measured with 2.4.5: `disabled_providers` of all files add up; of two
+/// `enabled_providers`, the user's own beat the project's. alc wants the
+/// provider in each, which refuses a project's list the user's own overrules.
+/// A file alc cannot read is left to OpenCode, which reports it.
 fn check_lists(path: &Path, id: &str) -> Result<()> {
     let Ok(Some((settings, _))) = super::read_project_settings(path, Agent::Opencode) else {
         return Ok(());
@@ -670,8 +703,13 @@ mod tests {
                 let error = check(&[]).unwrap_err().to_string();
                 assert!(error.contains(refused), "{error}");
                 assert!(error.contains(&path.display().to_string()), "{error}");
-                // The user's own model need not be this provider's.
-                check(&["--model", "openai/x"]).unwrap();
+                assert!(check(&["run", "hello"]).is_err());
+                assert!(check(&["serve"]).is_err());
+                // The user's own model need not be this provider's, and some
+                // commands ask none.
+                check(&["run", "--model", "openai/x", "hello"]).unwrap();
+                check(&["auth", "login"]).unwrap();
+                check(&["models"]).unwrap();
             }
             for text in [
                 r#"{"disabled_providers":["openai"]}"#,

@@ -172,7 +172,8 @@ provider's model. This check includes your home folder, OpenCode's own settings
 folder, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` and the settings a company
 installs for every user of the machine (`/etc/opencode`,
 `/Library/Application Support/opencode` or `%ProgramData%\opencode`). It does
-not run when you pass `--model` yourself.
+not run when you pass `--model` yourself, or for commands that ask no model,
+such as `auth` and `models`.
 
 ```sh
 alc opencode

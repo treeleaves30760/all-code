@@ -158,7 +158,8 @@ alc 不會設定其他 agent 的模型。實測 OpenCode 2.4.5 時，你自己�
 alc 也不會啟動，因為 OpenCode 會直接改用別的供應商的模型。這項檢查還包括家目錄、
 OpenCode 自己的設定目錄、`OPENCODE_CONFIG`、`OPENCODE_CONFIG_DIR`，以及公司替整台
 電腦安裝的設定（`/etc/opencode`、`/Library/Application Support/opencode` 或
-`%ProgramData%\opencode`）。你自己傳了 `--model` 時不檢查。
+`%ProgramData%\opencode`）。你自己傳了 `--model`，或執行 `auth`、`models`
+這類不會用到模型的指令時，不檢查。
 
 ```sh
 alc opencode
