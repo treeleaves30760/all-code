@@ -2150,7 +2150,10 @@ fn run_config(store: &mut Store, args: ConfigArgs) -> Result<u8> {
                     "`alc config` needs an interactive terminal; use `alc config --help` for scripting commands"
                 );
             }
-            tui::run(store)?;
+            if tui::run(store)? {
+                println!("saved {}", store.config_path().display());
+                println!("start an agent on a profile with: alc -p <profile> claude");
+            }
             Ok(0)
         }
         Some(ConfigCommand::Init) => {

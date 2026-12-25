@@ -27,7 +27,8 @@ use crate::remote::{RemoteBind as Bind, SafetyRung, Settings as RemoteSettings, 
 
 type Backend = CrosstermBackend<Stdout>;
 
-pub fn run(store: &mut Store) -> Result<()> {
+/// Whether the settings were kept, as opposed to left with Ctrl+C.
+pub fn run(store: &mut Store) -> Result<bool> {
     // Refresh before taking over the screen so the model chooser is current.
     let catalog = ModelCatalog::load_and_refresh_if_due(&store.dir, &CodexSource::detect());
     let mut terminal = setup_terminal()?;
@@ -50,10 +51,11 @@ pub fn run(store: &mut Store) -> Result<()> {
         }
     }
 
-    if !app.cancelled {
-        *store = app.store;
+    if app.cancelled {
+        return Ok(false);
     }
-    Ok(())
+    *store = app.store;
+    Ok(true)
 }
 
 /// Steps out of the full-screen view, shows `alc config test` for a profile
@@ -1089,10 +1091,10 @@ fn draw_providers(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
             Cell::from(provider.kind.to_string()),
             Cell::from(format!(
                 "{} / {}",
-                if provider.model.is_empty() {
-                    "<Codex config>".to_owned()
-                } else {
-                    provider.model.clone()
+                match provider.model.as_str() {
+                    "" if provider.kind == ProviderKind::Codex => "<Codex config>",
+                    "" => "<not set>",
+                    model => model,
                 },
                 provider
                     .reasoning_effort
@@ -1338,7 +1340,7 @@ fn credential_status(app: &App, name: &str, auth: AuthStyle) -> String {
     } else if matches!(auth, AuthStyle::Native | AuthStyle::None) {
         "not needed".to_owned()
     } else if provider.kind == ProviderKind::Anthropic {
-        "native/key".to_owned()
+        "login/key".to_owned()
     } else {
         "missing".to_owned()
     }
