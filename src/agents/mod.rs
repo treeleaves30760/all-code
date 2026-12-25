@@ -1,6 +1,7 @@
 pub mod agy;
 pub mod aider;
 pub mod claude;
+mod claude_own;
 pub mod claude_settings;
 pub mod cline;
 pub mod codex;

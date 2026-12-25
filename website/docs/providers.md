@@ -183,6 +183,14 @@ alc config upsert anthropic --base-url "$ANTHROPIC_BASE_URL" \
 
 `alc config upsert anthropic --auth native` keeps the account and hides the note.
 
+**A gateway in Claude Code's own settings.** `~/.claude/settings.json` and a
+project's `.claude/settings.json` can hold `ANTHROPIC_BASE_URL` together with a
+token or an `apiKeyHelper`. An `anthropic` profile without a key follows them, as
+`claude` does, and alc says so. On every other profile alc keeps them out: the
+token and `ANTHROPIC_CUSTOM_HEADERS` go to no other server. alc stops when it
+cannot keep them apart, for example when the profile has another address but no
+key.
+
 New `openai` profiles also start with `low` reasoning effort. Existing profiles
 keep their saved model and effort.
 

@@ -198,6 +198,49 @@ fn a_gateways_key_from_the_shell_is_not_taken_to_the_vendor() {
         .stdout(predicate::str::contains("api.anthropic.com").not());
 }
 
+/// The settings are where most people keep a gateway for Claude Code.
+#[test]
+fn a_gateway_in_claude_codes_settings_keeps_its_token() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = temp.path().join("claude-history").join("settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        r#"{"env":{"ANTHROPIC_BASE_URL":"https://gw.example/anthropic","ANTHROPIC_AUTH_TOKEN":"secret"}}"#,
+    )
+    .unwrap();
+    let launch = || {
+        let mut command = alc(&temp);
+        command
+            .env_remove("ANTHROPIC_API_KEY")
+            .args(["--dry-run", "-p", "anthropic", "claude"])
+            .current_dir(temp.path());
+        command
+    };
+    launch()
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("this session goes there"))
+        .stdout(predicate::str::contains("https://gw.example/anthropic"))
+        .stdout(predicate::str::contains("api.anthropic.com").not())
+        .stdout(predicate::str::contains("secret").not());
+    // A profile with its own address does not get that token.
+    alc(&temp)
+        .args([
+            "config",
+            "upsert",
+            "anthropic",
+            "--base-url",
+            "https://other.example",
+        ])
+        .assert()
+        .success();
+    launch()
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("hold a credential for gw.example"));
+}
+
 /// Stops the hub a test starts under `temp`, and anything else it left
 /// running there, however the test ends - a hub start that timed out, or an
 /// assertion between start and stop, included (`reap`). Declare it after

@@ -975,11 +975,11 @@ impl Provider {
         .filter(|url| !url.is_empty())
         .or(self.kind.default_base_url())
         .filter(|url| self.is_on_vendor_server(url))?;
-        let on_this_machine =
-            |url: &str| reqwest::Url::parse(url).is_ok_and(|url| crate::network::loopback(&url));
         let (address, url) = names.iter().find_map(|name| {
             let url = var(name).filter(|url| {
-                !url.is_empty() && !self.is_on_vendor_server(url) && !on_this_machine(url)
+                !url.is_empty()
+                    && !self.is_on_vendor_server(url)
+                    && !crate::network::loopback_address(url)
             })?;
             Some((*name, url))
         })?;
@@ -1051,7 +1051,7 @@ impl Provider {
         format!("alc config upsert {name} {option} {value}")
     }
 
-    fn is_on_vendor_server(&self, url: &str) -> bool {
+    pub(crate) fn is_on_vendor_server(&self, url: &str) -> bool {
         [
             self.kind.default_base_url(),
             self.kind.default_anthropic_base_url(),
@@ -1256,7 +1256,7 @@ fn shell(name: &str) -> Option<String> {
 }
 
 /// Whether two addresses share scheme, host and port.
-fn same_server(a: &str, b: &str) -> bool {
+pub(crate) fn same_server(a: &str, b: &str) -> bool {
     let origin = |url| reqwest::Url::parse(url).ok().map(|url| url.origin());
     origin(a).is_some_and(|a| Some(a) == origin(b))
 }

@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::agents::claude_own::OwnSetup;
 use crate::agents::claude_settings::{
     self, CodexDocument, KeyedDocument, LocalDocument, NativeDocument, SettingsPlan,
 };
@@ -164,19 +165,30 @@ pub(crate) fn build(
     if let Some(user) = &user_settings {
         claude_settings::merge_user_settings(&mut document, user);
     }
-    let given = user_settings
-        .as_ref()
-        .is_some_and(|user| user.pointer("/env/ANTHROPIC_BASE_URL").is_some());
-    if native
-        && !given
-        && let Some((problem, fix)) =
-            provider.login_past_gateway(profile_name, |name| std::env::var(name).ok())
-    {
-        eprintln!(
-            "note: {problem}.\n\
-             To use the gateway: {fix}\n\
-             To hide this note: alc config upsert {profile_name} --auth native"
+    // A bridge gets no credential and forwards no header of Claude Code's.
+    if !bridged && spec.bridge.is_none() {
+        let own = OwnSetup::read(
+            user_settings_path(provider).as_deref(),
+            env::current_dir().ok().as_deref(),
+            rest,
         );
+        let given = user_settings
+            .as_ref()
+            .is_some_and(|user| user.pointer("/env/ANTHROPIC_BASE_URL").is_some());
+        if let Some(gateway) = own.apply(&mut document, profile_name, provider)? {
+            eprintln!("note: Claude Code's settings name {gateway}, so this session goes there.");
+        } else if native
+            && !given
+            && !own.has_credential()
+            && let Some((problem, fix)) =
+                provider.login_past_gateway(profile_name, |name| env::var(name).ok())
+        {
+            eprintln!(
+                "note: {problem}.\n\
+                 To use the gateway: {fix}\n\
+                 To hide this note: alc config upsert {profile_name} --auth native"
+            );
+        }
     }
     if spec.bridge.is_some() {
         // The command-line settings must win over the user's and project's

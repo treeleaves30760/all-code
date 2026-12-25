@@ -173,6 +173,13 @@ alc config upsert anthropic --base-url "$ANTHROPIC_BASE_URL" \
 
 `alc config upsert anthropic --auth native` 會繼續使用帳號，並隱藏提示。
 
+**Claude Code 自己設定的閘道。** `~/.claude/settings.json` 與專案的
+`.claude/settings.json` 可以同時設定 `ANTHROPIC_BASE_URL` 與 token 或
+`apiKeyHelper`。沒有金鑰的 `anthropic` profile 會照著使用，和直接執行 `claude`
+一樣，alc 也會顯示提示。使用其他 profile 時，alc 不會把這個 token 與
+`ANTHROPIC_CUSTOM_HEADERS` 送到別的伺服器。無法分開時 alc 會停下來，例如 profile
+有別的位址卻沒有金鑰。
+
 新建的 `openai` profile 也會以 `low` 推理強度啟動。既有 profile 已儲存的模型
 與強度維持原樣。
 
