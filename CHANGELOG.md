@@ -5,6 +5,37 @@ release commits.
 
 ## [Unreleased]
 
+## [3.22.1] - 2026-12-25
+
+Update if you use `alc crush` or `alc pi` in a shell that sets a gateway's
+`ANTHROPIC_AUTH_TOKEN`.
+
+### Fixed
+
+- `alc crush` and `alc pi` sent the shell's `ANTHROPIC_AUTH_TOKEN` along with the
+  profile's key to Anthropic, or to any other server of a profile that uses
+  Anthropic Messages. Seen with Crush 1.1.0 and 1.2.1 and with Pi 0.74.2, but
+  not with Pi 1.11.0. If the token is for your company's gateway, consider
+  replacing it.
+- Gemini CLI sent `GEMINI_CLI_CUSTOM_HEADERS`, which often holds a gateway's
+  credential, to Google when the shell also named a gateway in
+  `GOOGLE_GEMINI_BASE_URL`. It now gets these headers only for the server they
+  are for, like the other agents since 3.22.0.
+- When a Codex login in a folder of its own (`codex_home`) has expired, the
+  message now names that folder. A plain `codex login` signs in elsewhere, so
+  following the old message changed nothing.
+- With `--config-dir`, a message that suggests an alc command now adds that the
+  command needs the same option. Typed as shown, `alc config key openai` saved
+  the key in the usual directory.
+- `alc config` showed `<Codex config>` as the model of any profile without one.
+  It now shows `<not set>` unless the profile is a Codex one.
+
+### Changed
+
+- `alc config` prints where it saved your settings and how to start an agent.
+- `alc config` and `alc doctor` show `login/key` instead of `native/key` for a
+  profile that can use Claude Code's own login.
+
 ## [3.22.0] - 2026-12-25
 
 Update if one of these is you:
@@ -794,7 +825,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.22.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.22.1...HEAD
+[3.22.1]: https://github.com/treeleaves30760/all-code/compare/v3.22.0...v3.22.1
 [3.22.0]: https://github.com/treeleaves30760/all-code/compare/v3.21.1...v3.22.0
 [3.21.1]: https://github.com/treeleaves30760/all-code/compare/v3.21.0...v3.21.1
 [3.21.0]: https://github.com/treeleaves30760/all-code/compare/v3.20.1...v3.21.0

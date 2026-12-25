@@ -21,16 +21,16 @@ description: 固定 alc 版本、準備離線更新包、設定代理伺服器�
 | 原始碼 | 取出審核過的標籤版本，用 Rust 1.88 以上執行 `cargo build --release --locked`。產出的 `target/release/alc`（Windows 為 `alc.exe`）已內建橋接程式。 |
 
 集中管理時，除了指定要下載的版本，安裝腳本也要取自核准的標籤。執行前請先檢查內容。
-以下假設已將 [install.sh](https://github.com/treeleaves30760/all-code/blob/v3.22.0/install.sh)
-或 [install.ps1](https://github.com/treeleaves30760/all-code/blob/v3.22.0/install.ps1)
+以下假設已將 [install.sh](https://github.com/treeleaves30760/all-code/blob/v3.22.1/install.sh)
+或 [install.ps1](https://github.com/treeleaves30760/all-code/blob/v3.22.1/install.ps1)
 存到本機，並由管理員另行管理 PATH 和 pairmux。
 
 ```sh
-ALC_VERSION=v3.22.0 ALC_NO_PATH_UPDATE=1 ALC_NO_PAIRMUX_INSTALL=1 sh ./install.sh
+ALC_VERSION=v3.22.1 ALC_NO_PATH_UPDATE=1 ALC_NO_PAIRMUX_INSTALL=1 sh ./install.sh
 ```
 
 ```powershell
-$env:ALC_VERSION = 'v3.22.0'
+$env:ALC_VERSION = 'v3.22.1'
 $env:ALC_NO_PATH_UPDATE = '1'
 $env:ALC_NO_PAIRMUX_INSTALL = '1'
 .\install.ps1
@@ -334,7 +334,7 @@ pairmux 的狀態放在該 runtime 的 `mux-state/<id>/`。socket 目錄通常�
 
 | 環境變數 | 用途 |
 | --- | --- |
-| `ALC_VERSION` | 安裝程式要下載的版本，例如 `3.22.0` 或 `v3.22.0`。預設為 `latest`。 |
+| `ALC_VERSION` | 安裝程式要下載的版本，例如 `3.22.1` 或 `v3.22.1`。預設為 `latest`。 |
 | `ALC_INSTALL_DIR` | 安裝程式放置執行檔的目錄。 |
 | `ALC_NO_PATH_UPDATE` | 設為 `1`，安裝程式就不會修改 PATH。 |
 | `ALC_NO_PAIRMUX_INSTALL`、`ALC_NO_TMUX_INSTALL` | 任一項設為 `1` 就會略過 pairmux 安裝。第二項是舊版保留的名稱。 |
