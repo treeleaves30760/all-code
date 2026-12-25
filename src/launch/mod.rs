@@ -67,6 +67,7 @@ pub fn build(
     overrides: &LaunchOverrides,
 ) -> Result<LaunchSpec> {
     let (profile_name, provider) = store.config.resolve(agent, requested_provider)?;
+    provider.check_shell_gateway(profile_name)?;
     let provider = with_key_auth(store, profile_name, provider);
     let provider: &Provider = &provider;
     let mut spec = LaunchSpec {

@@ -26,6 +26,14 @@ fn alc_in(config: &std::path::Path) -> Command {
     // These compatibility fixtures exercise the original singleton paths.
     // Mixed-generation ownership is covered by runtime_hosts.rs.
     command.args(["--runtime", "legacy"]);
+    // A developer's own gateway must not decide what a launch does.
+    for name in [
+        "ANTHROPIC_BASE_URL",
+        "OPENAI_BASE_URL",
+        "GOOGLE_GEMINI_BASE_URL",
+    ] {
+        command.env_remove(name);
+    }
     // Reports can read native histories. Never discover a developer's sessions.
     command.env("CLAUDE_CONFIG_DIR", config.join("claude-history"));
     command.env("CODEX_HOME", config.join("codex-history"));
@@ -41,6 +49,59 @@ fn alc_in(config: &std::path::Path) -> Command {
     // not see different results from CI.
     command.timeout(COMMAND_TIMEOUT);
     command
+}
+
+#[test]
+fn a_gateways_key_from_the_shell_is_not_taken_to_the_vendor() {
+    let temp = tempfile::tempdir().unwrap();
+    let shell = |args: &[&str]| {
+        let mut command = alc(&temp);
+        command
+            .env("ANTHROPIC_API_KEY", "gateway-secret")
+            .env(
+                "ANTHROPIC_BASE_URL",
+                "https://user:password@gw.example/anthropic",
+            )
+            .args(args);
+        command
+    };
+    for args in [
+        &["--dry-run", "-p", "anthropic", "pi"][..],
+        &["--dry-run", "-p", "anthropic", "claude"],
+        &["config", "test", "anthropic"],
+    ] {
+        shell(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "ANTHROPIC_BASE_URL in this shell points to gw.example",
+            ))
+            .stderr(predicate::str::contains(
+                "alc config upsert anthropic --base-url",
+            ))
+            .stderr(predicate::str::contains("secret").not())
+            .stderr(predicate::str::contains("password").not());
+    }
+
+    // The command from the message settles it.
+    alc(&temp)
+        .args([
+            "config",
+            "upsert",
+            "anthropic",
+            "--base-url",
+            "https://gw.example/anthropic",
+        ])
+        .assert()
+        .success();
+    shell(&["--dry-run", "-p", "anthropic", "pi"])
+        .assert()
+        .success();
+    shell(&["--dry-run", "-p", "anthropic", "claude"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("https://gw.example/anthropic"))
+        .stdout(predicate::str::contains("api.anthropic.com").not());
 }
 
 /// Stops the hub a test starts under `temp`, and anything else it left

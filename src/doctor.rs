@@ -490,6 +490,15 @@ fn profiles(store: &Store, theme: &Theme, issues: &mut Vec<Issue>, installed: &[
                 Some(format!("alc config key {name}")),
             ));
         }
+        if let Some((key, address, _)) = provider.shell_gateway(|name| env::var(name).ok())
+            && !store.config.is_idle_starter(name, installed)
+        {
+            issues.push(Issue::new(
+                name.clone(),
+                format!("{address} points to another server than this profile, which takes {key}"),
+                Some(provider.adopt_shell_gateway(name, address)),
+            ));
+        }
 
         let mut row = vec![
             Cell::left(

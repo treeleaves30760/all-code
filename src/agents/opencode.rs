@@ -96,18 +96,23 @@ pub(crate) fn build_with_env(
 
     let key = store.credentials.key_for(profile_name, provider);
     if let Some(key) = &key {
-        let env_name = provider
-            .api_key_env
-            .as_deref()
-            .unwrap_or(match provider.kind {
-                ProviderKind::Anthropic => "ANTHROPIC_API_KEY",
-                ProviderKind::Openai => "OPENAI_API_KEY",
-                ProviderKind::Openrouter => "OPENROUTER_API_KEY",
-                _ => "ALC_PROVIDER_API_KEY",
-            });
-        check_project(&provider_id, &["ALC_PROVIDER_API_KEY", env_name])?;
-        spec.set_secret_env(env_name, key.clone());
-        spec.set_secret_env("ALC_PROVIDER_API_KEY", key.clone());
+        // The agent looks for a vendor's key under the vendor's name, whatever
+        // variable the profile takes it from.
+        let vendor_name = match provider.kind {
+            ProviderKind::Anthropic => "ANTHROPIC_API_KEY",
+            ProviderKind::Openai => "OPENAI_API_KEY",
+            ProviderKind::Openrouter => "OPENROUTER_API_KEY",
+            _ => "ALC_PROVIDER_API_KEY",
+        };
+        let names = [
+            "ALC_PROVIDER_API_KEY",
+            vendor_name,
+            provider.api_key_env.as_deref().unwrap_or(vendor_name),
+        ];
+        check_project(&provider_id, &names)?;
+        for name in names {
+            spec.set_secret_env(name, key.clone());
+        }
     } else {
         check_project(&provider_id, &[])?;
     }
@@ -176,19 +181,26 @@ pub(crate) fn build_with_env(
                     "models": models,
                 }
         });
-    } else if agent == Agent::Opencode {
+    } else {
         // Measured with OpenCode 2.4.5: when it does not know the model, or
         // has no key for the provider, it silently takes another one, which
         // was a free model on opencode.ai that then got the prompt. A model
         // named here exists, so the vendor answers, if only with an error.
-        // What OpenCode knows about a model is kept. Kilo reports an unknown
-        // model by itself, and cannot use one that is only named here.
+        // What OpenCode knows about a model is kept. Kilo refused such a model,
+        // however new it was, and takes one that is named here.
         let models: Map<String, Value> = [Some(model), small]
             .into_iter()
             .flatten()
             .map(|id| (id.to_owned(), json!({})))
             .collect();
         inline["provider"] = json!({ &provider_id: { "models": models } });
+        // Kilo took the profile's key to an address in the shell. OpenCode
+        // 2.4.5 did not. One in the user's own settings still applies.
+        spec.env_remove.push(OsString::from(match provider.kind {
+            ProviderKind::Anthropic => "ANTHROPIC_BASE_URL",
+            ProviderKind::Openai => "OPENAI_BASE_URL",
+            _ => "OPENROUTER_BASE_URL",
+        }));
     }
 
     spec.env.insert(

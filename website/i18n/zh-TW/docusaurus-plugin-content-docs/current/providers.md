@@ -147,6 +147,19 @@ Claude Code 還會同時用 `Authorization` 送出，Foundry 是否接受兩者�
 預設的位址可以用 `--base-url` 改成閘道或代理伺服器。之後每個 agent 都會把請求
 和金鑰送到新位址。Gemini CLI 無法改位址，所以 alc 不會用這種 profile 啟動它。
 
+**在 shell 裡設定的閘道。** 有些公司會在每台電腦設定 `ANTHROPIC_BASE_URL` 與
+`ANTHROPIC_API_KEY`。alc 會使用 shell 裡的金鑰，但不會使用 shell 裡的位址，閘道的
+金鑰就會送到原廠。遇到這種情況，alc 會先停下來，並顯示把位址寫進設定檔的指令：
+
+```sh
+alc config upsert anthropic --base-url "$ANTHROPIC_BASE_URL"
+```
+
+`OPENAI_BASE_URL` 搭配 `OPENAI_API_KEY`，以及 `GOOGLE_GEMINI_BASE_URL` 搭配
+`GEMINI_API_KEY` 也一樣。`google` 設定檔要填閘道的 OpenAI 相容位址，和那個變數裡的
+位址不同。如果要用原廠，執行那個指令時先取消位址變數。
+`alc doctor` 也會回報這種 shell。
+
 新建的 `openai` profile 也會以 `low` 推理強度啟動。既有 profile 已儲存的模型
 與強度維持原樣。
 

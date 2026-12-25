@@ -120,6 +120,9 @@ names the launch's models. OpenCode 2.4.5 does not report a model it does not
 know, or a provider without a key: it silently takes another model. With alc
 3.21.1 or earlier, such a launch sent your prompt to a free model on
 `opencode.ai`. The vendor now gets the request, and its error is what you see.
+alc also removes an `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` or
+`OPENROUTER_BASE_URL` of your shell there. An address in your own OpenCode
+settings still applies.
 
 For a provider that speaks the Anthropic protocol, `options.baseURL` is the
 profile's base URL with `/v1` added (unless it already ends in `/v1`).
@@ -238,7 +241,9 @@ Anthropic-compatible.
 alc sets `GOOSE_PROVIDER`, `GOOSE_MODEL`, an optional `GOOSE_FAST_MODEL`, and
 the BYOK variables that provider needs: `OPENROUTER_API_KEY`, `OLLAMA_HOST`,
 `ANTHROPIC_API_KEY` (plus `ANTHROPIC_HOST` when it differs from goose's
-default), or the `OPENAI_*` set. An OpenRouter profile moved to another address
+default), or the `OPENAI_*` set. Otherwise it removes an `ANTHROPIC_HOST` or
+`OPENROUTER_HOST` of your shell, which would take the profile's key to that
+address. An OpenRouter profile moved to another address
 gets the `OPENAI_*` set, because goose's own OpenRouter provider would ignore
 that address. On the Codex bridge, alc puts the session
 secret in `OPENAI_API_KEY` and removes inherited `OPENAI_CUSTOM_HEADERS`.
@@ -332,6 +337,9 @@ Kilo's documentation, an organization's cloud configuration and managed
 configuration are applied **after** `KILO_CONFIG_CONTENT`, so those win over
 the alc profile. Passing
 `-m`/`--model` yourself picks the model for the run, as with OpenCode.
+On Anthropic, OpenAI and OpenRouter, a model that Kilo does not know yet works
+too, and alc removes an address in your shell, as for OpenCode. Kilo 7.11.2 took
+the profile's key to such an address.
 When you resume a session, alc adds `--model` with the launch's model, for
 `kilo run` and for Kilo's own screen.
 alc sets `small_model` for Kilo as it does for OpenCode. Kilo's title
