@@ -242,6 +242,31 @@ fn a_gateway_in_claude_codes_settings_keeps_its_token() {
         .stderr(predicate::str::contains("hold a credential for gw.example"));
 }
 
+/// The SDKs under many agents send these wherever the agent is pointed.
+#[cfg(unix)]
+#[test]
+fn an_agent_does_not_get_a_gateways_headers_for_another_provider() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp = tempfile::tempdir().unwrap();
+    let fake = temp.path().join("pi");
+    std::fs::write(&fake, "#!/bin/sh\nenv\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let launch = |profile: &str| {
+        let mut command = alc(&temp);
+        command
+            .env("ALC_PI_BIN", &fake)
+            .env("OPENAI_API_KEY", "k")
+            .env("OPENROUTER_API_KEY", "k")
+            .env("OPENAI_CUSTOM_HEADERS", "x-gateway: secret")
+            .args(["-p", profile, "--no-share", "pi"]);
+        command.assert().success()
+    };
+    let headers = predicate::str::contains("OPENAI_CUSTOM_HEADERS");
+    launch("openrouter").stdout(headers.clone().not());
+    launch("openai").stdout(headers);
+}
+
 /// Stops the hub a test starts under `temp`, and anything else it left
 /// running there, however the test ends - a hub start that timed out, or an
 /// assertion between start and stop, included (`reap`). Declare it after
