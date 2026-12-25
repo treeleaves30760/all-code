@@ -1072,6 +1072,35 @@ impl Provider {
         .collect()
     }
 
+    /// The shell's gateway for Claude Code, when an agent that finds its token
+    /// would send it along with the profile's own key.
+    ///
+    /// Anthropic's SDK takes `ANTHROPIC_AUTH_TOKEN` by itself and sends it to
+    /// the address the agent names: Crush up to 1.2.1 at least, and Pi 0.74.2.
+    /// The three go together. A `claude` that the agent starts would pair what
+    /// is left of them with something else.
+    pub fn unwanted_gateway(
+        &self,
+        has_key: bool,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> &'static [&'static str] {
+        const TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
+        let set = var(TOKEN).is_some_and(|token| !token.is_empty());
+        if !set
+            || self.api_key_env.as_deref() == Some(TOKEN)
+            || self.api_wire() != Some(ApiWire::Messages)
+        {
+            return &[];
+        }
+        // Without a key Pi signs in to Anthropic with a login of its own, and
+        // a token without an address may be for there.
+        let login = !has_key && self.kind == ProviderKind::Anthropic && self.at_vendor_address();
+        if login && self.foreign_address(&["ANTHROPIC_BASE_URL"], var).is_none() {
+            return &[];
+        }
+        &[TOKEN, "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"]
+    }
+
     /// The key in the profile's variable, unless the shell has it for another
     /// address.
     pub fn shell_key(&self) -> Option<String> {
@@ -2538,6 +2567,51 @@ mod tests {
         };
         assert_eq!(google("https://gw.example"), gemini);
         assert!(google("").is_empty());
+    }
+
+    #[test]
+    fn a_gateways_token_in_the_shell_stays_out_of_other_requests() {
+        const ALL: [&str; 3] = [
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_API_KEY",
+        ];
+        let unwanted = |provider: &Provider, has_key, shell: &[(&str, &str)]| {
+            let vars: BTreeMap<_, _> = shell.iter().copied().collect();
+            provider
+                .unwanted_gateway(has_key, |name| vars.get(name).map(|v| (*v).to_owned()))
+                .to_vec()
+        };
+        let token = ("ANTHROPIC_AUTH_TOKEN", "t");
+        let address = ("ANTHROPIC_BASE_URL", "https://gw.example");
+        let anthropic = Provider::for_kind(ProviderKind::Anthropic);
+        let custom = Provider {
+            protocol: Protocol::AnthropicMessages,
+            base_url: Some("https://own.example".into()),
+            ..Provider::for_kind(ProviderKind::Custom)
+        };
+
+        // The profile has a credential, or needs none.
+        for shell in [&[token][..], &[token, address]] {
+            assert_eq!(unwanted(&anthropic, true, shell), ALL);
+            assert_eq!(unwanted(&custom, true, shell), ALL);
+            assert_eq!(unwanted(&custom, false, shell), ALL);
+        }
+        // An agent's own login at Anthropic: only a gateway's token is wrong.
+        assert_eq!(unwanted(&anthropic, false, &[token, address]), ALL);
+        assert!(unwanted(&anthropic, false, &[token]).is_empty());
+
+        // No token, or it is the profile's key.
+        assert!(unwanted(&anthropic, true, &[address]).is_empty());
+        assert!(unwanted(&anthropic, true, &[("ANTHROPIC_AUTH_TOKEN", ""), address]).is_empty());
+        let adopted = Provider {
+            api_key_env: Some("ANTHROPIC_AUTH_TOKEN".into()),
+            ..custom
+        };
+        assert!(unwanted(&adopted, true, &[token, address]).is_empty());
+        // OpenAI's API has no use for it.
+        let openai = Provider::for_kind(ProviderKind::Openai);
+        assert!(unwanted(&openai, true, &[token, address]).is_empty());
     }
 
     #[test]
