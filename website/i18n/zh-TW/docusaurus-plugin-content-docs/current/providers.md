@@ -144,6 +144,9 @@ Claude Code 還會同時用 `Authorization` 送出，Foundry 是否接受兩者�
 | `google` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` | `gemini-3.7-flash` |
 | `custom` | —（自行提供） | —（用 `--api-key-env` 指定名稱） | — |
 
+預設的位址可以用 `--base-url` 改成閘道或代理伺服器。之後每個 agent 都會把請求
+和金鑰送到新位址。Gemini CLI 無法改位址，所以 alc 不會用這種 profile 啟動它。
+
 新建的 `openai` profile 也會以 `low` 推理強度啟動。既有 profile 已儲存的模型
 與強度維持原樣。
 
@@ -166,6 +169,10 @@ DeepSeek、Moonshot、Z.ai 與 MiniMax 在 OpenAI 格式的端點之外，各自
 | `moonshot` | `https://api.moonshot.ai/anthropic` |
 | `zai` | `https://api.z.ai/api/anthropic` |
 | `minimax` | `https://api.minimax.io/anthropic` |
+
+用 `--base-url` 把這幾種 profile 改到閘道時，Claude Code 也會跟著過去：alc 會把它的
+請求轉譯成閘道的 Chat Completions，不再使用上表的位址。閘道若有 Anthropic 位址，
+請用 `--anthropic-base-url` 指定。
 
 ## 在本機伺服器上跑 Claude Code
 

@@ -80,7 +80,7 @@ model_reasoning_effort=<level>`。直接連到 Responses API 的 profile 還會�
 `model_providers.<id>.*` 覆寫（`base_url`、`wire_api=responses`、
 `requires_openai_auth=false`），需要金鑰時再加上 `env_key` 與
 `ALC_PROVIDER_API_KEY`。Ollama profile 則改成 `--oss --local-provider
-ollama`。
+ollama`；伺服器不在預設位址時，再加上 `CODEX_OSS_BASE_URL`。
 
 `codex` profile 會直接使用你的原生登入。需要橋接轉譯時，
 `model_providers.alc_bridge.env_key` 會指向該 session 的 `ALC_BRIDGE_API_KEY`。
@@ -209,7 +209,8 @@ alc --deepseek copilot
 alc 會設定 `GOOSE_PROVIDER`、`GOOSE_MODEL`、選用的 `GOOSE_FAST_MODEL`，以及
 該 provider 需要的 BYOK 變數：`OPENROUTER_API_KEY`、`OLLAMA_HOST`、
 `ANTHROPIC_API_KEY`（與 goose 自己的預設值不同時再加上 `ANTHROPIC_HOST`），
-或是整組 `OPENAI_*`。使用 Codex 橋接時，alc 會用 `OPENAI_API_KEY` 傳入
+或是整組 `OPENAI_*`。改到其他位址的 OpenRouter profile 會拿到 `OPENAI_*`，因為
+goose 自己的 OpenRouter provider 會忽略那個位址。使用 Codex 橋接時，alc 會用 `OPENAI_API_KEY` 傳入
 session 金鑰，並移除繼承的 `OPENAI_CUSTOM_HEADERS`。
 
 你自己沒有帶參數時，alc 會補上 goose 互動式的 `session` 子指令；帶了參數就

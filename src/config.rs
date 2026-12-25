@@ -904,6 +904,33 @@ impl Provider {
         .find(|value| !value.is_empty())
     }
 
+    /// Whether the main address is on the vendor's own server, whatever its
+    /// path. An agent with a built-in entry for a vendor goes there by itself,
+    /// so it may be given a profile that way only while this holds: the key of
+    /// a moved profile is for the new address.
+    pub fn at_vendor_address(&self) -> bool {
+        let origin = |url: &str| reqwest::Url::parse(url).ok().map(|url| url.origin());
+        self.effective_base_url()
+            .is_none_or(|url| origin(url) == self.kind.default_base_url().and_then(origin))
+    }
+
+    /// The separate Anthropic address, when it belongs with the main one.
+    ///
+    /// Four presets come with both. Moving such a profile to a gateway with
+    /// `base_url` leaves the preset's other address behind, and the gateway's
+    /// key would go to the vendor with every Claude Code request.
+    fn own_anthropic_base_url(&self) -> Option<&str> {
+        let url = self
+            .anthropic_base_url
+            .as_deref()
+            .filter(|url| !url.is_empty())?;
+        let preset = self
+            .kind
+            .default_anthropic_base_url()
+            .is_some_and(|preset| preset == url.trim_end_matches('/'));
+        (!preset || self.at_vendor_address()).then_some(url)
+    }
+
     /// Why a custom profile cannot be used yet, when it has no main address.
     pub fn missing_base_url(&self) -> Option<&'static str> {
         if self.kind != ProviderKind::Custom || self.effective_base_url().is_some() {
@@ -923,17 +950,13 @@ impl Provider {
     /// URL ends in it. Six agents then asked for `/v1/v1/messages`, so it is
     /// dropped here, together with trailing slashes.
     pub fn effective_anthropic_base_url(&self) -> Option<&str> {
-        let url = self
-            .anthropic_base_url
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                if self.protocol.supports_anthropic() || self.kind.is_local_server() {
-                    self.effective_base_url()
-                } else {
-                    None
-                }
-            })?;
+        let url = self.own_anthropic_base_url().or_else(|| {
+            if self.protocol.supports_anthropic() || self.kind.is_local_server() {
+                self.effective_base_url()
+            } else {
+                None
+            }
+        })?;
         let url = url.trim_end_matches('/');
         Some(url.strip_suffix("/v1").unwrap_or(url).trim_end_matches('/'))
     }
@@ -941,10 +964,7 @@ impl Provider {
     pub fn speaks_anthropic(&self) -> bool {
         self.protocol.supports_anthropic()
             || self.kind.is_local_server()
-            || self
-                .anthropic_base_url
-                .as_deref()
-                .is_some_and(|value| !value.is_empty())
+            || self.own_anthropic_base_url().is_some()
     }
 
     pub fn speaks_responses(&self) -> bool {

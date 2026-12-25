@@ -1552,3 +1552,49 @@ fn a_missing_codex_login_names_the_home_to_sign_in_to() {
     // CODEX_HOME cannot name another file.
     assert!(message("other.json").ends_with("run `codex login` and retry"));
 }
+
+/// The same for every vendor alc knows, moved to a gateway with `base_url`
+/// alone, as `alc config upsert <name> --base-url` does. An agent with an
+/// entry of its own for a vendor, or a preset's second address, must not take
+/// the gateway's key to that vendor.
+#[test]
+fn a_moved_profile_goes_nowhere_but_its_new_address() {
+    for kind in ProviderKind::ALL {
+        let Some(vendor) = kind.default_base_url() else {
+            continue;
+        };
+        let vendor = reqwest::Url::parse(vendor).unwrap();
+        let mut provider = Provider::for_kind(kind);
+        provider.model = "m".into();
+        provider.base_url = Some("https://gateway.example/v1".into());
+        // Nothing in the test's environment may stand in for the saved key.
+        provider.api_key_env = None;
+        let mut config = Config::default();
+        config.providers.insert("moved".into(), provider.clone());
+        let mut credentials = Credentials::default();
+        credentials
+            .api_keys
+            .insert("moved".into(), "gateway-key".into());
+        let store = store(config, credentials);
+        for agent in Agent::ALL {
+            // Gemini CLI refuses the address; its own tests cover that.
+            if !provider.supports(agent) || agent == Agent::Gemini {
+                continue;
+            }
+            let spec = build(
+                &store,
+                agent,
+                Some("moved"),
+                &[],
+                &LaunchOverrides::default(),
+            )
+            .unwrap_or_else(|error| panic!("{kind} on {agent}: {error:#}"));
+            let all = all_of(&spec);
+            assert!(all.contains("gateway.example"), "{kind} on {agent}: {all}");
+            assert!(
+                !all.contains(vendor.host_str().unwrap()),
+                "{kind} on {agent}: {all}"
+            );
+        }
+    }
+}

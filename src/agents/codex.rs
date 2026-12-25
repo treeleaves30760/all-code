@@ -80,6 +80,14 @@ pub(crate) fn build(
             spec.args
                 .extend([OsString::from("--local-provider"), OsString::from("ollama")]);
         }
+        // `--oss` looks on this machine unless this names the server. On the
+        // default address a value of the user's own stays.
+        if !provider.at_vendor_address()
+            && let Some(url) = openai_style_base_url(provider)
+        {
+            spec.env
+                .insert(OsString::from("CODEX_OSS_BASE_URL"), OsString::from(url));
+        }
         if !has_model_override(passthrough) {
             spec.args.extend([
                 OsString::from("--model"),

@@ -84,7 +84,7 @@ model_reasoning_effort=<level>`. A direct Responses API profile also gets a full
 `model_providers.<id>.*` override (`base_url`, `wire_api=responses`,
 `requires_openai_auth=false`) and, when it needs a key, `env_key` plus
 `ALC_PROVIDER_API_KEY`. An Ollama profile gets `--oss --local-provider ollama`
-instead.
+instead, and `CODEX_OSS_BASE_URL` when its server is not on the default address.
 
 A `codex` profile uses your native login directly. For translated providers,
 `model_providers.alc_bridge.env_key` points to the session's `ALC_BRIDGE_API_KEY`.
@@ -223,7 +223,9 @@ Anthropic-compatible.
 alc sets `GOOSE_PROVIDER`, `GOOSE_MODEL`, an optional `GOOSE_FAST_MODEL`, and
 the BYOK variables that provider needs: `OPENROUTER_API_KEY`, `OLLAMA_HOST`,
 `ANTHROPIC_API_KEY` (plus `ANTHROPIC_HOST` when it differs from goose's
-default), or the `OPENAI_*` set. On the Codex bridge, alc puts the session
+default), or the `OPENAI_*` set. An OpenRouter profile moved to another address
+gets the `OPENAI_*` set, because goose's own OpenRouter provider would ignore
+that address. On the Codex bridge, alc puts the session
 secret in `OPENAI_API_KEY` and removes inherited `OPENAI_CUSTOM_HEADERS`.
 
 With no arguments of your own, alc appends goose's interactive `session`
