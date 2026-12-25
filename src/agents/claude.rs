@@ -110,6 +110,16 @@ pub(crate) fn build(
     }
     let key = store.credentials.key_for(profile_name, provider);
     let native = !bridged && api_plan.is_none() && on_claudes_own_login(provider, key.as_deref());
+    if native
+        && let Some((problem, fix)) =
+            provider.login_past_gateway(profile_name, |name| std::env::var(name).ok())
+    {
+        eprintln!(
+            "note: {problem}.\n\
+             To use the gateway: {fix}\n\
+             To hide this note: alc config upsert {profile_name} --auth native"
+        );
+    }
 
     let (passthrough, user_settings) = claude_settings::take_user_settings(passthrough)?;
     // `claude agents …` takes alc's defaults as its own options, which have

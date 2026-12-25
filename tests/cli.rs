@@ -141,6 +141,24 @@ fn a_gateways_key_from_the_shell_is_not_taken_to_the_vendor() {
         .success()
         .stdout(predicate::str::contains("\"ANTHROPIC_API_KEY\":\"\"").not());
 
+    // Claude Code's own login goes past the gateway: said, not refused.
+    let login = |args: &[&str]| {
+        let mut command = shell(args);
+        command
+            .env_remove("ANTHROPIC_API_KEY")
+            .env("ANTHROPIC_AUTH_TOKEN", "gateway-secret");
+        command
+    };
+    login(&["--dry-run", "-p", "anthropic", "claude"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("points to gw.example"))
+        .stderr(predicate::str::contains(
+            "--api-key-env ANTHROPIC_AUTH_TOKEN",
+        ))
+        .stderr(predicate::str::contains("secret").not())
+        .stderr(predicate::str::contains("password").not());
+
     // The command from the message settles it.
     alc(&temp)
         .args([

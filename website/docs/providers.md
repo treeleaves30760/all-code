@@ -172,6 +172,17 @@ the key from the vendor's usual variable, and these addresses:
 `GOOGLE_GEMINI_BASE_URL` and `GEMINI_API_BASE`. An address on this machine, such
 as a local proxy, does not count. `alc doctor` reports such a shell too.
 
+Claude Code can also sign in with your own account. If the shell points to a
+gateway and the `anthropic` profile has no key, `alc claude` uses that account
+at Anthropic and says so. To use a gateway that takes `ANTHROPIC_AUTH_TOKEN`:
+
+```sh
+alc config upsert anthropic --base-url "$ANTHROPIC_BASE_URL" \
+  --auth bearer --api-key-env ANTHROPIC_AUTH_TOKEN
+```
+
+`alc config upsert anthropic --auth native` keeps the account and hides the note.
+
 New `openai` profiles also start with `low` reasoning effort. Existing profiles
 keep their saved model and effort.
 

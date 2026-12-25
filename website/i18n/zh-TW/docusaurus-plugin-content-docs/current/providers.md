@@ -162,6 +162,17 @@ profile。會檢查的位址變數是 `<供應商>_BASE_URL`、`<供應商>_API_
 `<供應商>_HOST`，`google` 則是 `GOOGLE_GEMINI_BASE_URL` 與 `GEMINI_API_BASE`。
 指向這台電腦的位址（例如本機代理）不算。`alc doctor` 也會回報這種 shell。
 
+Claude Code 也能用你自己的帳號登入。如果 shell 指向閘道，而 `anthropic` profile
+沒有金鑰，`alc claude` 會用這個帳號連到 Anthropic，並顯示提示。如果閘道使用
+`ANTHROPIC_AUTH_TOKEN`，請執行：
+
+```sh
+alc config upsert anthropic --base-url "$ANTHROPIC_BASE_URL" \
+  --auth bearer --api-key-env ANTHROPIC_AUTH_TOKEN
+```
+
+`alc config upsert anthropic --auth native` 會繼續使用帳號，並隱藏提示。
+
 新建的 `openai` profile 也會以 `low` 推理強度啟動。既有 profile 已儲存的模型
 與強度維持原樣。
 
