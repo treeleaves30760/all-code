@@ -45,6 +45,8 @@ fn alc_in(config: &std::path::Path) -> Command {
     // Reports can read native histories. Never discover a developer's sessions.
     command.env("CLAUDE_CONFIG_DIR", config.join("claude-history"));
     command.env("CODEX_HOME", config.join("codex-history"));
+    // alc adds its providers to Pi's own models.json. Never a developer's.
+    command.env("PI_CODING_AGENT_DIR", config.join("pi-agent"));
     // Never fetch LiteLLM's live price map from a test.
     command.env("ALC_LITELLM_URL", "off");
     // Never read the login of the machine running the suite: no keyring, and
@@ -265,6 +267,42 @@ fn an_agent_does_not_get_a_gateways_headers_for_another_provider() {
     let headers = predicate::str::contains("OPENAI_CUSTOM_HEADERS");
     launch("openrouter").stdout(headers.clone().not());
     launch("openai").stdout(headers);
+}
+
+/// Anthropic's SDK sends the token wherever the agent is pointed.
+#[cfg(unix)]
+#[test]
+fn pi_and_crush_do_not_get_a_gateways_token_beside_the_profiles_key() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp = tempfile::tempdir().unwrap();
+    let fake = temp.path().join("agent");
+    std::fs::write(&fake, "#!/bin/sh\nenv\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    alc(&temp)
+        .args(["config", "key", "anthropic", "--stdin"])
+        .write_stdin("sk-saved")
+        .assert()
+        .success();
+    // Whole assignments: CI's environment names the branch, too.
+    let token = || predicate::str::contains("ANTHROPIC_AUTH_TOKEN=from-the-gateway");
+    for (agent, gets_it) in [("pi", false), ("crush", false), ("goose", true)] {
+        let run = alc(&temp)
+            .env(format!("ALC_{}_BIN", agent.to_uppercase()), &fake)
+            .env("HOME", temp.path().join("home"))
+            .env("ANTHROPIC_AUTH_TOKEN", "from-the-gateway")
+            .env("ANTHROPIC_BASE_URL", "https://gw.example")
+            .current_dir(temp.path())
+            .args(["-p", "anthropic", "--no-share", agent])
+            .assert()
+            .success();
+        if gets_it {
+            run.stdout(token());
+        } else {
+            run.stdout(token().not())
+                .stdout(predicate::str::contains("ANTHROPIC_BASE_URL=").not());
+        }
+    }
 }
 
 /// Stops the hub a test starts under `temp`, and anything else it left

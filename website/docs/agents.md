@@ -444,8 +444,9 @@ What this costs and what is left:
 `crush` — [install Charm's Crush](https://github.com/charmbracelet/crush).
 Use a Chat Completions, Responses or Anthropic Messages profile. The default
 is `openrouter`. The direct connections and configuration order below were
-measured with Crush 1.1.0. The Codex bridge path was not tested end to end,
-and Windows was not tested.
+measured with Crush 1.1.0. Which server gets the key and the prompt was checked
+again with 1.2.1. The Codex bridge path was not tested end to end, and Windows
+was not tested.
 
 ```sh
 alc crush

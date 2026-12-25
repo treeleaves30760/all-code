@@ -164,6 +164,11 @@ pub fn build(
         spec.env_remove
             .extend(foreign.into_iter().map(OsString::from));
     }
+    if matches!(agent, Agent::Crush | Agent::Pi) {
+        let has_key = store.credentials.key_for(profile_name, provider).is_some();
+        let gateway = provider.unwanted_gateway(has_key, |name| std::env::var(name).ok());
+        spec.env_remove.extend(gateway.iter().map(OsString::from));
+    }
 
     // Recorded once here rather than at each builder's own resolution site:
     // a bridged launch runs on the plan's model - the in-process bridge's, or

@@ -183,11 +183,17 @@ alc config upsert anthropic --base-url "$ANTHROPIC_BASE_URL" \
 
 `alc config upsert anthropic --auth native` keeps the account and hides the note.
 
-The same goes for `ANTHROPIC_CUSTOM_HEADERS`, `OPENAI_CUSTOM_HEADERS` and
-OpenAI's organization and project variables, which several agents send wherever
-they are pointed. An agent gets them only when the profile is on the server that
-the shell names beside them, or when the shell names none and the profile is on
-that vendor or on an address of your own.
+The same goes for `ANTHROPIC_CUSTOM_HEADERS`, `OPENAI_CUSTOM_HEADERS`,
+`GEMINI_CLI_CUSTOM_HEADERS` and OpenAI's organization and project variables,
+which several agents send wherever they are pointed. An agent gets them only when
+the profile is on the server that the shell names beside them, or when the shell
+names none and the profile is on that vendor or on an address of your own.
+
+Crush and older versions of Pi also sent `ANTHROPIC_AUTH_TOKEN` along with the
+profile's key. When the shell has that token and the profile uses Anthropic
+Messages, `alc crush` and `alc pi` start without it, `ANTHROPIC_BASE_URL` and
+`ANTHROPIC_API_KEY`. Commands that the agent runs do not see them either. A
+profile whose key variable is `ANTHROPIC_AUTH_TOKEN` keeps all three.
 
 **A gateway in Claude Code's own settings.** `~/.claude/settings.json` and a
 project's `.claude/settings.json` can hold `ANTHROPIC_BASE_URL` together with a
