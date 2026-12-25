@@ -10,6 +10,8 @@ use crate::launch::{
 
 /// goose's own fallback when `ANTHROPIC_HOST` is unset; alc only emits the
 /// env var when a configured provider's Anthropic base URL differs from it.
+/// Otherwise alc removes it: measured with goose 1.64.0, `ANTHROPIC_HOST` or
+/// `OPENROUTER_HOST` in the shell took the profile's key to its address.
 const ANTHROPIC_DEFAULT_HOST: &str = "https://api.anthropic.com";
 
 /// Goose is driven entirely through documented `GOOSE_PROVIDER` / `GOOSE_MODEL`
@@ -47,6 +49,7 @@ pub(crate) fn build(
             OsString::from("openrouter"),
         );
         spec.set_secret_env("OPENROUTER_API_KEY", key);
+        spec.env_remove.push(OsString::from("OPENROUTER_HOST"));
     } else if provider.kind == ProviderKind::Ollama {
         let base_url = provider
             .effective_base_url()
@@ -75,6 +78,8 @@ pub(crate) fn build(
         if base_url != ANTHROPIC_DEFAULT_HOST {
             spec.env
                 .insert(OsString::from("ANTHROPIC_HOST"), OsString::from(base_url));
+        } else {
+            spec.env_remove.push(OsString::from("ANTHROPIC_HOST"));
         }
     } else {
         let base_url = provider
@@ -286,6 +291,7 @@ mod tests {
             env_value(&spec, "OPENROUTER_API_KEY").as_deref(),
             Some("secret")
         );
+        assert_eq!(spec.env_remove, ["OPENROUTER_HOST"]);
         assert_eq!(
             env_value(&spec, "GOOSE_MODEL").as_deref(),
             Some("anthropic/claude-sonnet-4.6")
@@ -350,6 +356,7 @@ mod tests {
             env_value(&spec, "ANTHROPIC_HOST").is_none(),
             "the default Anthropic URL must not be echoed back as a host override"
         );
+        assert_eq!(spec.env_remove, ["ANTHROPIC_HOST"]);
     }
 
     // (4b) positive-path counterpart: an Anthropic-shaped provider whose

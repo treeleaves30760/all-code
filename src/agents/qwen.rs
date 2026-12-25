@@ -82,6 +82,12 @@ pub(crate) fn build(
             store.credentials.key_for(profile_name, provider),
         )?;
         spec.set_secret_env("GEMINI_API_KEY", key);
+        // Measured with Qwen Code 0.31.0: this variable in the shell took the
+        // profile's key to its address.
+        spec.env.insert(
+            OsString::from("GOOGLE_GEMINI_BASE_URL"),
+            OsString::from("https://generativelanguage.googleapis.com"),
+        );
     } else {
         push_auth_type(spec, passthrough, "openai");
         let base_url = provider
@@ -714,6 +720,11 @@ mod tests {
         assert_eq!(
             env_value(&spec, "GEMINI_API_KEY").as_deref(),
             Some("secret")
+        );
+        assert_eq!(
+            env_value(&spec, "GOOGLE_GEMINI_BASE_URL").as_deref(),
+            Some("https://generativelanguage.googleapis.com"),
+            "an address in the shell must not take the key"
         );
     }
 

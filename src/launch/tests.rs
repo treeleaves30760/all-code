@@ -290,9 +290,9 @@ fn opencode_and_kilo_keep_the_title_model_on_the_profile() {
         assert_eq!(inline["small_model"], json!("alc-brandy/qwen3.8-27b"));
     }
 
-    // On a vendor OpenCode knows, the models are declared and nothing else is:
-    // it would answer an unknown one with another provider's model. Kilo
-    // refuses an unknown one, and cannot use one that is only declared.
+    // On a vendor they know, the models are declared and nothing else is:
+    // OpenCode would answer an unknown one with another provider's model, and
+    // Kilo would refuse it.
     for (kind, id) in [
         (ProviderKind::Anthropic, "anthropic"),
         (ProviderKind::Openai, "openai"),
@@ -302,14 +302,25 @@ fn opencode_and_kilo_keep_the_title_model_on_the_profile() {
         let mut vendor = Provider::for_kind(kind);
         vendor.model = "a/new-model".into();
         vendor.small_model = Some("a-small-one".into());
+        vendor.api_key_env = Some("ALC_TEST_UNSET_TEAM_KEY".into());
         config.providers.insert("brandy".into(), vendor);
-        let store = store(config, Credentials::default());
-        assert_eq!(
-            inline(&store, Agent::Opencode, "brandy", &[])["provider"],
-            json!({ id: { "models": { "a/new-model": {}, "a-small-one": {} } } })
-        );
-        let kilo = inline(&store, Agent::Kilo, "brandy", &[]);
-        assert!(kilo.get("provider").is_none(), "{kilo}");
+        let mut credentials = Credentials::default();
+        credentials.api_keys.insert("brandy".into(), "k".into());
+        let store = store(config, credentials);
+        for agent in [Agent::Opencode, Agent::Kilo] {
+            assert_eq!(
+                inline(&store, agent, "brandy", &[])["provider"],
+                json!({ id: { "models": { "a/new-model": {}, "a-small-one": {} } } })
+            );
+            // The key is where the vendor's package looks, whatever variable
+            // the profile names, and no address of the shell goes with it.
+            let overrides = LaunchOverrides::default();
+            let spec = build(&store, agent, Some("brandy"), &[], &overrides).unwrap();
+            let vendor = id.to_uppercase();
+            let key = OsString::from(format!("{vendor}_API_KEY"));
+            assert_eq!(spec.env[&key], "k", "{agent}");
+            assert_eq!(spec.env_remove, [format!("{vendor}_BASE_URL").as_str()]);
+        }
     }
 
     // The profile's own small model is used, and declared so it can load.

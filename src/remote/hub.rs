@@ -780,6 +780,9 @@ fn from_wire(spec: WireSpec, environ: &[(String, String)]) -> Result<LaunchSpec>
 
     let mut env: BTreeMap<OsString, OsString> = environ
         .iter()
+        // Those would go at the end anyway, and must not look like the
+        // launch's own until then.
+        .filter(|(name, _)| !env_remove.contains(name))
         .map(|(name, value)| (OsString::from(name), OsString::from(value)))
         .collect();
     // The launch's own environment wins over the client's ambient one: the
@@ -2135,13 +2138,17 @@ mod tests {
         // provider key the builder resolved.
         let mut spec = LaunchSpec::for_test();
         spec.set_secret_env("ANTHROPIC_API_KEY", "the-resolved-provider-key");
+        spec.env_remove.push("ANTHROPIC_HOST".into());
         let wire = to_wire(&spec).unwrap();
 
         let environ = vec![
             ("PATH".to_owned(), "/client/bin".to_owned()),
             ("ANTHROPIC_API_KEY".to_owned(), "an-ambient-key".to_owned()),
+            ("ANTHROPIC_HOST".to_owned(), "an-ambient-host".to_owned()),
         ];
         let back = from_wire(wire, &environ).unwrap();
+        // `--metrics` would take it for the launch's own address.
+        assert!(!back.env.contains_key(&OsString::from("ANTHROPIC_HOST")));
 
         assert_eq!(
             back.env.get(&OsString::from("PATH")),

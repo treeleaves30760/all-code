@@ -1331,12 +1331,7 @@ fn draw_edit(frame: &mut ratatui::Frame, app: &mut App, area: Rect) {
 
 fn credential_status(app: &App, name: &str, auth: AuthStyle) -> String {
     let provider = &app.store.config.providers[name];
-    if provider
-        .api_key_env
-        .as_deref()
-        .and_then(|variable| std::env::var(variable).ok())
-        .is_some_and(|value| !value.is_empty())
-    {
+    if provider.shell_key().is_some() {
         "environment".to_owned()
     } else if app.store.credentials.api_keys.contains_key(name) {
         "saved".to_owned()

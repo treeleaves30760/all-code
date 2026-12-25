@@ -114,6 +114,8 @@ alc 會設定一個行內的 `OPENCODE_CONFIG_CONTENT` JSON 變數，不寫任�
 模型。OpenCode 2.4.5 遇到不認得的模型或沒有金鑰的供應商時不會報錯，而是直接
 換成別的模型。alc 3.21.1 或更早的版本在這種情況下，會把你的提示送到
 `opencode.ai` 的免費模型。現在請求會送到原本的供應商，你會看到它回傳的錯誤。
+這時 alc 也會移除 shell 裡的 `ANTHROPIC_BASE_URL`、`OPENAI_BASE_URL` 或
+`OPENROUTER_BASE_URL`；你自己的 OpenCode 設定裡的位址仍然有效。
 
 走 Anthropic 協定的 provider，`options.baseURL` 會是 profile 的 base URL 再加上
 `/v1`（原本就以 `/v1` 結尾則不動）。OpenCode 的 Anthropic 套件只會在後面接
@@ -221,7 +223,8 @@ alc --deepseek copilot
 alc 會設定 `GOOSE_PROVIDER`、`GOOSE_MODEL`、選用的 `GOOSE_FAST_MODEL`，以及
 該 provider 需要的 BYOK 變數：`OPENROUTER_API_KEY`、`OLLAMA_HOST`、
 `ANTHROPIC_API_KEY`（與 goose 自己的預設值不同時再加上 `ANTHROPIC_HOST`），
-或是整組 `OPENAI_*`。改到其他位址的 OpenRouter profile 會拿到 `OPENAI_*`，因為
+或是整組 `OPENAI_*`。其他情況下，alc 會移除 shell 裡的 `ANTHROPIC_HOST` 或
+`OPENROUTER_HOST`，否則設定檔的金鑰會送到那個位址。改到其他位址的 OpenRouter profile 會拿到 `OPENAI_*`，因為
 goose 自己的 OpenRouter provider 會忽略那個位址。使用 Codex 橋接時，alc 會用 `OPENAI_API_KEY` 傳入
 session 金鑰，並移除繼承的 `OPENAI_CUSTOM_HEADERS`。
 
@@ -304,6 +307,8 @@ alc 會透過 `KILO_CONFIG_CONTENT` 把這一次執行要用的 provider、模�
 忽略 alc 的 profile，改用 Kilo 自己代管的預設模型回答。依 Kilo 的文件，組織的雲端設定
 與受管理的設定會在 `KILO_CONFIG_CONTENT` **之後**才套用，所以它們會蓋過 alc 的
 profile。自己傳 `-m`／`--model` 可以指定這一次執行的模型，和 OpenCode 一樣。
+使用 Anthropic、OpenAI 與 OpenRouter 時，Kilo 還不認得的模型也能用；和 OpenCode
+一樣，alc 會移除 shell 裡的位址，因為 Kilo 7.11.2 會把設定檔的金鑰送到那個位址。
 接續對話時，不論是 `kilo run` 還是 Kilo 自己的畫面，alc 都會補上 `--model`，指定
 這次啟動的模型。
 alc 也會替 Kilo 設定 `small_model`，做法和 OpenCode 相同。Kilo 產生標題的

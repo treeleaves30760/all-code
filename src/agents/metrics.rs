@@ -260,6 +260,9 @@ pub fn apply(spec: &mut LaunchSpec, base_url: &str, plan: &ForwardPlan) -> Resul
             if env_text(spec, name)? != original.as_deref() {
                 bail!("--metrics: the launch endpoint changed after planning");
             }
+            // Removals are applied last and would undo the value set below.
+            spec.env_remove
+                .retain(|removed| removed != OsStr::new(name));
             spec.env
                 .insert(OsString::from(name), OsString::from(base_url));
         }
@@ -505,6 +508,18 @@ fn codex_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
     })
 }
 
+/// A variable of the shell that the agent will see.
+fn inherited(spec: &LaunchSpec, name: &str) -> Option<OsString> {
+    if spec
+        .env_remove
+        .iter()
+        .any(|removed| removed == OsStr::new(name))
+    {
+        return None;
+    }
+    env::var_os(name).filter(|value| !value.is_empty())
+}
+
 fn opencode_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
     let (product, _) = opencode_seam(spec.agent)
         .context("--metrics is unavailable: this agent has no inline JSON config")?;
@@ -571,11 +586,7 @@ fn opencode_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> 
             ProviderKind::Openrouter => "OPENROUTER_BASE_URL",
             _ => unreachable!(),
         };
-        if env::var_os(ambient_name)
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .is_some_and(|value| value != OsStr::new(&upstream))
-        {
+        if inherited(spec, ambient_name).is_some_and(|value| value != OsStr::new(&upstream)) {
             bail!(
                 "--metrics is unavailable: {product}'s built-in provider inherits a different endpoint; the user's override is left untouched"
             );
@@ -735,11 +746,8 @@ fn goose_plan(spec: &LaunchSpec, provider: &Provider) -> Result<ForwardPlan> {
                 bail!("--metrics is unavailable: Goose's Anthropic host was overridden");
             }
         } else {
-            let ambient = env::var_os("ANTHROPIC_HOST");
             if expected != "https://api.anthropic.com"
-                || ambient
-                    .as_deref()
-                    .filter(|value| !value.is_empty())
+                || inherited(spec, "ANTHROPIC_HOST")
                     .is_some_and(|value| value != OsStr::new(expected))
             {
                 bail!(
@@ -1723,7 +1731,7 @@ mod tests {
             if kind == ProviderKind::Custom {
                 expected["provider"][id]["options"]["baseURL"] = json!(LOCAL);
             } else {
-                expected["provider"] = json!({ id: { "options": { "baseURL": LOCAL } } });
+                expected["provider"][id]["options"] = json!({ "baseURL": LOCAL });
             }
             assert_eq!(opencode_document(&spec).unwrap(), expected);
             assert!(!spec.env.contains_key(opencode_config));
@@ -2023,6 +2031,18 @@ mod tests {
             .insert(OsString::from("ANTHROPIC_HOST"), OsString::from(LOCAL));
         apply(&mut spec, LOCAL, &route).unwrap();
         assert_eq!(spec, expected);
+        // On the vendor's own address the launch removes the variable that
+        // the observer's address is then put in.
+        let fixture = Fixture::new(ProviderKind::Anthropic, true);
+        let mut spec = fixture.build(Agent::Goose, &[]);
+        assert_eq!(spec.env_remove, ["ANTHROPIC_HOST"]);
+        let route = plan(&spec, &fixture.store).unwrap();
+        apply(&mut spec, LOCAL, &route).unwrap();
+        assert_eq!(
+            spec.env.get(OsStr::new("ANTHROPIC_HOST")),
+            Some(&OsString::from(LOCAL))
+        );
+        assert!(spec.env_remove.is_empty());
         for kind in [ProviderKind::Openrouter, ProviderKind::Ollama] {
             let fixture = Fixture::new(kind, true);
             let spec = fixture.build(Agent::Goose, &[]);

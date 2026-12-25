@@ -155,6 +155,23 @@ A preset's address can be changed to a gateway or proxy with `--base-url`. Every
 agent then sends its requests and the key there. Gemini CLI cannot be moved, so
 alc refuses to start it on such a profile.
 
+**A gateway set up in the shell.** Some companies set `ANTHROPIC_BASE_URL` and
+`ANTHROPIC_API_KEY` on every machine. alc takes a key from the shell, but never
+an address, so the gateway's key would go to the vendor. When the shell has both
+and they are not for the profile's address, alc uses the key saved with
+`alc config key`. Without a saved key it stops and shows the command that gives
+the profile the gateway's address:
+
+```sh
+alc config upsert anthropic --base-url "$ANTHROPIC_BASE_URL"
+```
+
+This covers `anthropic`, `openai`, `openrouter` and `google` profiles that take
+the key from the vendor's usual variable, and these addresses:
+`<VENDOR>_BASE_URL`, `<VENDOR>_API_BASE` and `<VENDOR>_HOST`, and for `google`
+`GOOGLE_GEMINI_BASE_URL` and `GEMINI_API_BASE`. An address on this machine, such
+as a local proxy, does not count. `alc doctor` reports such a shell too.
+
 New `openai` profiles also start with `low` reasoning effort. Existing profiles
 keep their saved model and effort.
 
