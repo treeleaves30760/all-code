@@ -1418,6 +1418,75 @@ fn the_matrix_and_the_builders_agree() {
     }
 }
 
+/// Everything a launch hands to the agent, or to the bridge that stands in
+/// for the provider: `LaunchSpec`'s own `Debug` leaves it out.
+fn all_of(spec: &LaunchSpec) -> String {
+    let files = spec.file_setup.iter().map(|file| match file {
+        FileSetup::GrokConfig { model, .. } => format!("{model:?}"),
+        FileSetup::UpsertJson { value, .. } => value.to_string(),
+        FileSetup::WriteTemp { contents, .. } => contents.clone(),
+    });
+    let upstream = spec.bridge.as_ref().and_then(|plan| plan.upstream.as_ref());
+    format!(
+        "{:?} {:?} {:?} {:?} {:?}",
+        spec.args,
+        spec.env,
+        spec.settings_plan.as_ref().map(|plan| &plan.document),
+        files.collect::<Vec<_>>(),
+        upstream.map(|endpoint| &endpoint.url),
+    )
+}
+
+/// A company gateway goes into `anthropic_base_url`, and the profile's key is
+/// then the gateway's. No agent may send it, or the conversation, to the
+/// vendor instead.
+#[test]
+fn a_gateway_for_the_anthropic_profile_is_the_only_address_an_agent_gets() {
+    for key in [Some("gateway-key"), None] {
+        let mut config = Config::default();
+        let anthropic = config.providers.get_mut("anthropic").unwrap();
+        anthropic.anthropic_base_url = Some("https://gateway.example/anthropic".into());
+        // Nothing in the test's environment may stand in for the saved key.
+        anthropic.api_key_env = None;
+        let mut credentials = Credentials::default();
+        if let Some(key) = key {
+            credentials
+                .api_keys
+                .insert("anthropic".into(), key.to_owned());
+        }
+        let store = store(config, credentials);
+        let mut launched = 0;
+        for agent in Agent::ALL {
+            if !store.config.providers["anthropic"].supports(agent) {
+                continue;
+            }
+            let built = build(
+                &store,
+                agent,
+                Some("anthropic"),
+                &[],
+                &LaunchOverrides::default(),
+            );
+            let spec = match (built, key) {
+                (Ok(spec), _) => all_of(&spec),
+                // Asking for the gateway's key is an answer, too.
+                (Err(_), None) => continue,
+                (Err(error), Some(_)) => panic!("{agent}: {error:#}"),
+            };
+            assert!(
+                spec.contains("gateway.example/anthropic"),
+                "{agent} (key: {key:?}): {spec}"
+            );
+            assert!(
+                !spec.contains("api.anthropic.com"),
+                "{agent} (key: {key:?}): {spec}"
+            );
+            launched += 1;
+        }
+        assert!(launched > 0);
+    }
+}
+
 /// agy's Google login is agy's alone: every other agent is refused
 /// before anything is resolved, with the way to reach agy instead, and
 /// no bridge is planned for it.

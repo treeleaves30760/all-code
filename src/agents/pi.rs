@@ -140,9 +140,16 @@ pub(crate) fn build(
     }
 
     let key = store.credentials.key_for(profile_name, provider);
-    if provider.kind == ProviderKind::Anthropic && key.is_none() {
+    if provider.kind == ProviderKind::Anthropic
+        && key.is_none()
+        && provider.effective_anthropic_base_url().is_none_or(|url| {
+            Some(url) == Provider::for_kind(provider.kind).effective_anthropic_base_url()
+        })
+    {
         // No stored key: rely on Pi's own `/login` (subscription) credentials
-        // rather than writing a models.json entry that would go unused.
+        // rather than writing a models.json entry that would go unused. That
+        // login goes to Anthropic, so a profile with a gateway's address asks
+        // for the gateway's key below.
         let model = overrides.model.as_deref().unwrap_or(&provider.model);
         let effort = overrides.reasoning_effort.or(provider.reasoning_effort);
         inject_launch_args(spec, "anthropic", model, effort, passthrough);

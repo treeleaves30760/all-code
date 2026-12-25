@@ -346,17 +346,17 @@ fn check_file(path: &Path, id: &str, keys: &[&str]) -> Result<()> {
     )
 }
 
-fn custom_kind_url(provider: &Provider) -> bool {
-    match (
-        provider.effective_base_url(),
-        provider.kind.default_base_url(),
-    ) {
-        (Some(actual), Some(default)) => {
-            actual.trim_end_matches('/') != default.trim_end_matches('/')
-        }
-        (Some(_), None) => true,
-        _ => false,
-    }
+/// Whether the profile's requests go anywhere but the vendor's own address,
+/// where OpenCode's built-in entry for that vendor sends them.
+///
+/// It is the address of the entry that counts. An `anthropic_base_url` that
+/// named a gateway used to be missed here, so the gateway's key and the
+/// conversation went to api.anthropic.com.
+pub(crate) fn custom_kind_url(provider: &Provider) -> bool {
+    let mut vendor = Provider::for_kind(provider.kind);
+    vendor.protocol = provider.protocol;
+    let actual = inline_base_url(provider);
+    actual.is_some() && actual != inline_base_url(&vendor)
 }
 
 /// The base URL the injected provider entry carries.
