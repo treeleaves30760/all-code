@@ -249,6 +249,10 @@ pub(crate) fn loopback(url: &Url) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+pub(crate) fn loopback_address(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| loopback(&url))
+}
+
 struct Proxies {
     rules: Vec<Proxy>,
     cgi: bool,
