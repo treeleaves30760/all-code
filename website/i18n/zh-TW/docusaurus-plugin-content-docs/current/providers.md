@@ -178,7 +178,8 @@ alc config upsert anthropic --base-url "$ANTHROPIC_BASE_URL" \
 `apiKeyHelper`。沒有金鑰的 `anthropic` profile 會照著使用，和直接執行 `claude`
 一樣，alc 也會顯示提示。使用其他 profile 時，alc 不會把這個 token 與
 `ANTHROPIC_CUSTOM_HEADERS` 送到別的伺服器。無法分開時 alc 會停下來，例如 profile
-有別的位址卻沒有金鑰。
+有別的位址卻沒有金鑰。公司集中管理的設定（managed settings）在 Claude Code 裡優先於
+alc 的設定，alc 不會檢查。
 
 新建的 `openai` profile 也會以 `low` 推理強度啟動。既有 profile 已儲存的模型
 與強度維持原樣。

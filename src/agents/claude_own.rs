@@ -15,13 +15,15 @@ use crate::config::{Provider, same_server};
 
 const ADDRESS: &str = "ANTHROPIC_BASE_URL";
 const HEADERS: &str = "ANTHROPIC_CUSTOM_HEADERS";
+const HELPER: &str = "apiKeyHelper";
 const KEYS: [&str; 2] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
 
 pub(crate) struct OwnSetup {
-    /// `ANTHROPIC_BASE_URL` in the shell. Not one on this machine, and not the
-    /// one a session of alc leaves there, which has an empty token.
     shell_address: Option<String>,
     shell_headers: bool,
+    /// Whether the shell belongs to a session of alc, which has an empty token
+    /// and the address of its own profile.
+    in_session: bool,
     /// The settings files that Claude Code will read, highest precedence first.
     files: Vec<Value>,
 }
@@ -47,10 +49,9 @@ impl OwnSetup {
         .collect();
         let var = |name: &str| std::env::var(name).ok();
         Self {
-            shell_address: var(ADDRESS)
-                .filter(|_| var(KEYS[1]).as_deref() != Some(""))
-                .filter(|url| !url.is_empty() && !crate::network::loopback_address(url)),
+            shell_address: var(ADDRESS).filter(|url| !url.is_empty()),
             shell_headers: var(HEADERS).is_some_and(|value| !value.is_empty()),
+            in_session: var(KEYS[1]).as_deref() == Some(""),
             files,
         }
     }
@@ -59,72 +60,116 @@ impl OwnSetup {
     ///
     /// When `document` has no credential, Claude Code uses the one in its
     /// settings. The session then goes to the address next to it, and the
-    /// answer is that address's host.
+    /// answer is that address.
     pub(crate) fn apply(
         &self,
         document: &mut Value,
         name: &str,
         provider: &Provider,
     ) -> Result<Option<String>> {
-        let login = !has_credential(document);
-        let Some(target) = env(document, ADDRESS).map(str::to_owned) else {
+        let Some(mut target) = env(document, ADDRESS).map(str::to_owned) else {
             return Ok(None);
         };
-        let elsewhere = |url: &&str| !same_server(url, &target);
-        let address = self
-            .files
-            .iter()
-            .find_map(|file| env(file, ADDRESS))
-            .or(self.shell_address.as_deref());
-
         let mut followed = None;
-        if let Some(file) = self.files.iter().find(|file| login && has_credential(file)) {
-            let beside = env(file, ADDRESS);
-            if let Some(url) = beside.or(address).filter(elsewhere) {
-                let gateway = host(url);
-                if beside.is_none() || !provider.is_on_vendor_server(&target) {
+        if has_credential(document) {
+            // The profile's key is in the shell under a name that the settings
+            // use for theirs, and the settings win.
+            for key in KEYS.into_iter().filter(|key| !defines(document, key)) {
+                if let Some(url) = self.owner(key).and_then(|file| env(file, ADDRESS))
+                    && !same_server(url, &target)
+                {
                     bail!(
-                        "Claude Code's settings hold a credential for {gateway}, but profile '{name}' would send it to {}.\n\
+                        "Claude Code's settings set {key} for {}, and it would replace the key of profile '{name}'.\n\
+                         Put the profile's key in another variable and name it with `alc config upsert {name} --api-key-env <name>`",
+                        host(url)
+                    );
+                }
+            }
+        } else {
+            let found: Vec<(&str, bool)> = self
+                .credentials(document)
+                .into_iter()
+                .filter_map(|file| match env(file, ADDRESS) {
+                    Some(url) => Some((url, true)),
+                    None => Some((self.address()?, false)),
+                })
+                .collect();
+            if let Some((url, _)) = found.iter().find(|(url, _)| !same_server(url, &target)) {
+                let one = found
+                    .iter()
+                    .all(|(other, beside)| *beside && same_server(other, url));
+                if !one || !provider.is_on_vendor_server(&target) {
+                    bail!(
+                        "Claude Code's settings hold a credential for {}, but profile '{name}' would send it to {}.\n\
                          Give the profile that address with `alc config upsert {name} --base-url <address>`, or its own key with `alc config key {name}`",
+                        host(url),
                         host(&target)
                     );
                 }
-                set(document, ADDRESS, url);
-                followed = Some(gateway);
+                target = (*url).to_owned();
+                set(document, ADDRESS, &target);
+                followed = Some(target.clone());
             }
         }
-        // The profile's key is in the shell under a name that the settings use
-        // for theirs, and the settings win.
-        for key in KEYS.into_iter().filter(|_| !login) {
-            if document["env"].get(key).is_none()
-                && let Some(file) = self.files.iter().find(|file| env(file, key).is_some())
-                && let Some(url) = env(file, ADDRESS).filter(elsewhere)
-            {
-                bail!(
-                    "Claude Code's settings set {key} for {}, and it would replace the key of profile '{name}'.\n\
-                     Put the profile's key in another variable and name it with `alc config upsert {name} --api-key-env <name>`",
-                    host(url)
-                );
+        if !defines(document, HEADERS) {
+            let address = match self.files.iter().find(|file| defines(file, HEADERS)) {
+                Some(file) if env(file, HEADERS).is_none() => None,
+                Some(file) => env(file, ADDRESS).or(self.address()),
+                None if self.shell_headers => self.shell_address.as_deref().or(self.address()),
+                None => None,
+            };
+            if address.is_some_and(|url| !same_server(url, &target)) {
+                set(document, HEADERS, "");
             }
-        }
-        let headers =
-            self.shell_headers || self.files.iter().any(|file| env(file, HEADERS).is_some());
-        if headers && followed.is_none() && address.is_some_and(|url| elsewhere(&url)) {
-            set_if_absent(document, HEADERS, "");
         }
         Ok(followed)
     }
 
     /// Whether the settings hold a credential, so the login is not used.
-    pub(crate) fn has_credential(&self) -> bool {
-        self.files.iter().any(has_credential)
+    pub(crate) fn has_credential(&self, document: &Value) -> bool {
+        !self.credentials(document).is_empty()
+    }
+
+    /// The files whose credentials Claude Code will use beside `document`.
+    fn credentials(&self, document: &Value) -> Vec<&Value> {
+        let helper = self
+            .files
+            .iter()
+            .find(|file| file.get(HELPER).is_some())
+            .filter(|file| document.get(HELPER).is_none() && has_helper(file));
+        KEYS.into_iter()
+            .filter(|key| !defines(document, key))
+            .filter_map(|key| self.owner(key))
+            .chain(helper)
+            .collect()
+    }
+
+    /// The file that decides `name`, unless it clears it.
+    fn owner(&self, name: &str) -> Option<&Value> {
+        let file = self.files.iter().find(|file| defines(file, name))?;
+        env(file, name).map(|_| file)
+    }
+
+    /// The address that `claude` itself would use. One of a session of alc, or
+    /// of this machine, says nothing about a credential in the settings.
+    fn address(&self) -> Option<&str> {
+        if let Some(file) = self.files.iter().find(|file| defines(file, ADDRESS)) {
+            return env(file, ADDRESS);
+        }
+        self.shell_address
+            .as_deref()
+            .filter(|url| !self.in_session && !crate::network::loopback_address(url))
     }
 }
 
 /// What `--setting-sources` leaves of the settings files.
 fn sources(args: &[OsString]) -> Option<Vec<String>> {
     const FLAG: &str = "--setting-sources";
-    let args: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
+    let args: Vec<_> = args
+        .iter()
+        .map(|arg| arg.to_string_lossy())
+        .take_while(|arg| arg != "--")
+        .collect();
     let value = args.iter().enumerate().rev().find_map(|(at, arg)| {
         if arg == FLAG {
             return args.get(at + 1).map(|next| next.to_string());
@@ -147,12 +192,22 @@ fn env<'a>(settings: &'a Value, name: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
+/// Whether `settings` decide `name`, even by clearing it.
+fn defines(settings: &Value, name: &str) -> bool {
+    settings
+        .get("env")
+        .is_some_and(|env| env.get(name).is_some())
+}
+
+fn has_helper(settings: &Value) -> bool {
+    settings
+        .get(HELPER)
+        .and_then(Value::as_str)
+        .is_some_and(|helper| !helper.is_empty())
+}
+
 fn has_credential(settings: &Value) -> bool {
-    KEYS.iter().any(|key| env(settings, key).is_some())
-        || settings
-            .get("apiKeyHelper")
-            .and_then(Value::as_str)
-            .is_some_and(|helper| !helper.is_empty())
+    has_helper(settings) || KEYS.iter().any(|key| env(settings, key).is_some())
 }
 
 fn set(document: &mut Value, name: &str, value: &str) {
@@ -161,17 +216,8 @@ fn set(document: &mut Value, name: &str, value: &str) {
     }
 }
 
-fn set_if_absent(document: &mut Value, name: &str, value: &str) {
-    if document
-        .get("env")
-        .is_some_and(|env| env.get(name).is_none())
-    {
-        set(document, name, value);
-    }
-}
-
 /// The host alone: an address may hold a password.
-fn host(url: &str) -> String {
+pub(crate) fn host(url: &str) -> String {
     reqwest::Url::parse(url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
@@ -191,6 +237,7 @@ mod tests {
         OwnSetup {
             shell_address: None,
             shell_headers: false,
+            in_session: false,
             files: files.to_vec(),
         }
     }
@@ -216,20 +263,26 @@ mod tests {
         ] {
             let mut document = login(VENDOR);
             let host = apply(&own(&[json!({}), file]), &mut document).unwrap();
-            assert_eq!(host.as_deref(), Some("gw.example"));
+            assert_eq!(host.as_deref(), Some(GATEWAY));
             assert_eq!(document, login(GATEWAY));
         }
-        // An address without a credential must not take the login along, and a
-        // credential without an address is the vendor's.
-        for file in [
-            json!({ "env": { ADDRESS: GATEWAY } }),
-            json!({ "env": { KEYS[0]: "t" } }),
-            json!({ "env": { ADDRESS: VENDOR, KEYS[0]: "t" } }),
+        // An address without a credential must not take the login along, a
+        // credential without an address is the vendor's, and a file above can
+        // clear one below it.
+        let pair = json!({ "env": { ADDRESS: GATEWAY, KEYS[0]: "t" } });
+        for files in [
+            vec![login(GATEWAY)],
+            vec![json!({ "env": { KEYS[0]: "t" } })],
+            vec![json!({ "env": { ADDRESS: VENDOR, KEYS[0]: "t" } })],
+            vec![json!({ "env": { KEYS[0]: "" } }), pair.clone()],
         ] {
             let mut document = login(VENDOR);
-            assert_eq!(apply(&own(&[file]), &mut document).unwrap(), None);
+            assert_eq!(apply(&own(&files), &mut document).unwrap(), None);
             assert_eq!(document, login(VENDOR));
         }
+        // So can `--settings`, which are part of the document.
+        let mut document = json!({ "env": { ADDRESS: VENDOR, KEYS[0]: "" } });
+        assert_eq!(apply(&own(&[pair]), &mut document).unwrap(), None);
     }
 
     #[test]
@@ -249,11 +302,18 @@ mod tests {
         let token = json!({ "env": { KEYS[1]: "t" } });
         let split = own(&[login(GATEWAY), token.clone()]);
         assert!(apply(&split, &mut login(VENDOR)).is_err());
-        let shell = OwnSetup {
+        let mut shell = OwnSetup {
             shell_address: Some(GATEWAY.into()),
             ..own(&[token])
         };
         assert!(apply(&shell, &mut login(VENDOR)).is_err());
+        shell.in_session = true;
+        assert!(apply(&shell, &mut login(VENDOR)).is_ok());
+
+        // Two credentials for two servers would both be sent.
+        let project = json!({ "env": { ADDRESS: "https://other.example" }, "apiKeyHelper": "t" });
+        let user = json!({ "env": { ADDRESS: GATEWAY, KEYS[0]: "t" } });
+        assert!(apply(&own(&[project, user]), &mut login(VENDOR)).is_err());
     }
 
     #[test]
@@ -288,9 +348,28 @@ mod tests {
             apply(&own(std::slice::from_ref(file)), &mut document).unwrap();
             assert_eq!(document["env"].get(HEADERS), None);
         }
+        // Each file's headers are for its own address, also where the session
+        // follows another file.
+        let project = json!({ "env": { ADDRESS: "https://other.example", KEYS[0]: "t" } });
+        let mut document = login(VENDOR);
+        let files = [project.clone(), file.clone()];
+        assert!(apply(&own(&files), &mut document).is_err());
+        let files = [
+            project,
+            json!({ "env": { ADDRESS: GATEWAY, HEADERS: "a: b" } }),
+        ];
+        let followed = apply(&own(&files), &mut document).unwrap();
+        assert_eq!(followed.as_deref(), Some("https://other.example"));
+        assert_eq!(document["env"][HEADERS], "");
+        let mut document = keyed("https://other.example");
+        let files = [login("https://other.example"), files[1].clone()];
+        apply(&own(&files), &mut document).unwrap();
+        assert_eq!(document["env"][HEADERS], "");
         let shell = OwnSetup {
             shell_address: Some(GATEWAY.into()),
             shell_headers: true,
+            // The headers of the session around this one are for its address.
+            in_session: true,
             files: Vec::new(),
         };
         let mut document = keyed(VENDOR);
@@ -319,5 +398,10 @@ mod tests {
         assert_eq!(found(&[]), ["project", "user"]);
         assert_eq!(found(&["--setting-sources", "user, local"]), ["user"]);
         assert_eq!(found(&["--setting-sources=project"]), ["project"]);
+        // After `--` it is a prompt.
+        assert_eq!(
+            found(&["--", "--setting-sources=user"]),
+            ["project", "user"]
+        );
     }
 }

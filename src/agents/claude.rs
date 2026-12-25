@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::agents::claude_own::OwnSetup;
+use crate::agents::claude_own::{self, OwnSetup};
 use crate::agents::claude_settings::{
     self, CodexDocument, KeyedDocument, LocalDocument, NativeDocument, SettingsPlan,
 };
@@ -176,10 +176,16 @@ pub(crate) fn build(
             .as_ref()
             .is_some_and(|user| user.pointer("/env/ANTHROPIC_BASE_URL").is_some());
         if let Some(gateway) = own.apply(&mut document, profile_name, provider)? {
+            if let Ok(url) = reqwest::Url::parse(&gateway)
+                && let Some(password) = url.password()
+            {
+                spec.mark_secret_value(password);
+            }
+            let gateway = claude_own::host(&gateway);
             eprintln!("note: Claude Code's settings name {gateway}, so this session goes there.");
         } else if native
             && !given
-            && !own.has_credential()
+            && !own.has_credential(&document)
             && let Some((problem, fix)) =
                 provider.login_past_gateway(profile_name, |name| env::var(name).ok())
         {

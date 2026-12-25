@@ -189,7 +189,8 @@ token or an `apiKeyHelper`. An `anthropic` profile without a key follows them, a
 `claude` does, and alc says so. On every other profile alc keeps them out: the
 token and `ANTHROPIC_CUSTOM_HEADERS` go to no other server. alc stops when it
 cannot keep them apart, for example when the profile has another address but no
-key.
+key. Managed settings win over alc's settings in Claude Code, and alc does not
+check them.
 
 New `openai` profiles also start with `low` reasoning effort. Existing profiles
 keep their saved model and effort.
