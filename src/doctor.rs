@@ -1553,7 +1553,7 @@ fn key_status(store: &Store, name: &str, provider: &Provider) -> (String, Tone) 
     } else if matches!(provider.auth, AuthStyle::Native | AuthStyle::None) {
         ("n/a".to_owned(), Tone::Dim)
     } else if provider.kind == ProviderKind::Anthropic {
-        ("native/key".to_owned(), Tone::Plain)
+        ("login/key".to_owned(), Tone::Plain)
     } else {
         ("missing".to_owned(), Tone::Bad)
     }
