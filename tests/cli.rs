@@ -206,7 +206,7 @@ fn a_gateway_in_claude_codes_settings_keeps_its_token() {
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(
         &settings,
-        r#"{"env":{"ANTHROPIC_BASE_URL":"https://user:password@gw.example/anthropic","ANTHROPIC_AUTH_TOKEN":"secret"}}"#,
+        r#"{"env":{"ANTHROPIC_BASE_URL":"https://user:pass@gw.example/anthropic","ANTHROPIC_AUTH_TOKEN":"secret"}}"#,
     )
     .unwrap();
     let launch = || {
@@ -221,9 +221,9 @@ fn a_gateway_in_claude_codes_settings_keeps_its_token() {
         .assert()
         .success()
         .stderr(predicate::str::contains("this session goes there"))
-        .stdout(predicate::str::contains("@gw.example/anthropic"))
+        .stdout(predicate::str::contains("gw.example/anthropic"))
         .stdout(predicate::str::contains("api.anthropic.com").not())
-        .stdout(predicate::str::contains("password").not())
+        .stdout(predicate::str::contains("user:pass").not())
         .stdout(predicate::str::contains("secret").not());
     // A profile with its own address does not get that token.
     alc(&temp)

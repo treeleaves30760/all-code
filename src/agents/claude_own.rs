@@ -75,7 +75,9 @@ impl OwnSetup {
             // The profile's key is in the shell under a name that the settings
             // use for theirs, and the settings win.
             for key in KEYS.into_iter().filter(|key| !defines(document, key)) {
-                if let Some(url) = self.owner(key).and_then(|file| env(file, ADDRESS))
+                if let Some(url) = self
+                    .owner(key)
+                    .and_then(|file| env(file, ADDRESS).or(self.address()))
                     && !same_server(url, &target)
                 {
                     bail!(
@@ -106,7 +108,9 @@ impl OwnSetup {
                         host(&target)
                     );
                 }
-                target = (*url).to_owned();
+                // Two files can name two paths there; Claude Code uses one.
+                let used = self.address().filter(|used| same_server(used, url));
+                target = used.unwrap_or(url).to_owned();
                 set(document, ADDRESS, &target);
                 followed = Some(target.clone());
             }
@@ -286,6 +290,14 @@ mod tests {
     }
 
     #[test]
+    fn of_two_paths_on_one_gateway_the_higher_file_decides() {
+        let above = json!({ "env": { ADDRESS: "https://gw.example/b", KEYS[1]: "t" } });
+        let below = json!({ "env": { ADDRESS: "https://gw.example/a", KEYS[0]: "t" } });
+        let followed = apply(&own(&[above, below]), &mut login(VENDOR)).unwrap();
+        assert_eq!(followed.as_deref(), Some("https://gw.example/b"));
+    }
+
+    #[test]
     fn a_credential_that_cannot_be_followed_stops_the_launch() {
         let pair = json!({ "env": { ADDRESS: GATEWAY, KEYS[1]: "t" } });
         let error = apply(
@@ -310,10 +322,14 @@ mod tests {
         shell.in_session = true;
         assert!(apply(&shell, &mut login(VENDOR)).is_ok());
 
-        // Two credentials for two servers would both be sent.
+        // Two credentials for two servers would both be sent. So would a key
+        // that names no server, such as the user's own beside a project's pair.
         let project = json!({ "env": { ADDRESS: "https://other.example" }, "apiKeyHelper": "t" });
         let user = json!({ "env": { ADDRESS: GATEWAY, KEYS[0]: "t" } });
-        assert!(apply(&own(&[project, user]), &mut login(VENDOR)).is_err());
+        let alone = json!({ "env": { KEYS[0]: "t" } });
+        for other in [user, alone] {
+            assert!(apply(&own(&[project.clone(), other]), &mut login(VENDOR)).is_err());
+        }
     }
 
     #[test]
@@ -340,6 +356,9 @@ mod tests {
             "{error}"
         );
         assert_eq!(shared(GATEWAY).unwrap()["env"].get(KEYS[1]), None);
+        let split = own(&[json!({ "env": { KEYS[1]: "t" } }), login(GATEWAY)]);
+        let mut document = json!({ "apiKeyHelper": "alc", "env": { ADDRESS: VENDOR } });
+        assert!(apply(&split, &mut document).is_err());
 
         // Headers stay with their own server, and without another address.
         let headers = json!({ "env": { HEADERS: "a: b" } });

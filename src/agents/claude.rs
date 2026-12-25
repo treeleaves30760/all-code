@@ -176,10 +176,9 @@ pub(crate) fn build(
             .as_ref()
             .is_some_and(|user| user.pointer("/env/ANTHROPIC_BASE_URL").is_some());
         if let Some(gateway) = own.apply(&mut document, profile_name, provider)? {
-            if let Ok(url) = reqwest::Url::parse(&gateway)
-                && let Some(password) = url.password()
-            {
-                spec.mark_secret_value(password);
+            // With the scheme, since a short password alone is not masked.
+            if let Some((password, _)) = gateway.split_once('@') {
+                spec.mark_secret_value(&format!("{password}@"));
             }
             let gateway = claude_own::host(&gateway);
             eprintln!("note: Claude Code's settings name {gateway}, so this session goes there.");
