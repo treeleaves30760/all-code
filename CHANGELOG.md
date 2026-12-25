@@ -5,6 +5,33 @@ release commits.
 
 ## [Unreleased]
 
+## [3.21.1] - 2026-12-25
+
+Update if you pointed one of alc's built-in profiles at a company gateway or a
+proxy. Some agents kept sending requests to the vendor, with the gateway's key.
+If you used one of the combinations in the first item, replace that key.
+
+### Fixed
+
+- These went to the vendor instead of the profile's address, up to 3.21.0:
+  - `anthropic` with OpenCode or Kilo, when only `anthropic_base_url` was set;
+  - `openrouter` with Goose and `google` with Qwen Code, when `base_url` was
+    changed;
+  - `deepseek`, `moonshot`, `zai` and `minimax` with Claude Code, when only
+    `base_url` was changed. alc now translates for the new address;
+  - `openai` with Pi, when `protocol` was set to `anthropic-messages` and the
+    address was in `anthropic_base_url`;
+  - `openrouter`, `deepseek`, `moonshot`, `zai` and `minimax` with `alc usage`,
+    which now reports no quota API for a changed address.
+
+  Profiles of kind `custom` were not affected.
+- Pi ignored `anthropic_base_url` when no key was saved, and used its own
+  Anthropic login. It now asks for the gateway's key.
+- Codex on an `ollama` profile looked for the server on this machine, whatever
+  address the profile named.
+- A custom profile with `protocol = "anthropic-messages"` was refused when its
+  address was only in `anthropic_base_url`.
+
 ## [3.21.0] - 2026-12-25
 
 Sharing a session is easier to follow: the link stays on screen, Ctrl-\ then d
@@ -710,7 +737,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.21.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.21.1...HEAD
+[3.21.1]: https://github.com/treeleaves30760/all-code/compare/v3.21.0...v3.21.1
 [3.21.0]: https://github.com/treeleaves30760/all-code/compare/v3.20.1...v3.21.0
 [3.20.1]: https://github.com/treeleaves30760/all-code/compare/v3.20.0...v3.20.1
 [3.20.0]: https://github.com/treeleaves30760/all-code/compare/v3.19.1...v3.20.0
