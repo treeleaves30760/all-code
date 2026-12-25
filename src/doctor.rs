@@ -508,6 +508,15 @@ fn profiles(store: &Store, theme: &Theme, issues: &mut Vec<Issue>, installed: &[
                 Some(fix),
             ));
         }
+        if provider.enabled
+            && provider.kind == ProviderKind::Anthropic
+            && installed.contains(&Agent::Claude)
+            && store.credentials.key_for(name, provider).is_none()
+            && let Some((problem, fix)) =
+                provider.login_past_gateway(name, |name| env::var(name).ok())
+        {
+            issues.push(Issue::new(name.clone(), problem, Some(fix)));
+        }
 
         let mut row = vec![
             Cell::left(

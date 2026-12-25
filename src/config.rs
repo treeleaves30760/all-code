@@ -947,6 +947,25 @@ impl Provider {
     pub fn shell_gateway(&self, var: impl Fn(&str) -> Option<String>) -> Option<ShellGateway> {
         let var = |name: &str| var(name).filter(|value| !value.is_empty());
         let key = self.kind.default_key_env()?;
+        if self.api_key_env.as_deref() != Some(key) || var(key).is_none() {
+            return None;
+        }
+        let (address, host, vendor) = self.foreign_address(self.kind.address_envs(), var)?;
+        Some(ShellGateway {
+            key,
+            address,
+            host,
+            vendor,
+        })
+    }
+
+    /// The first of `names` that points to a server other than this profile's,
+    /// which is the vendor's: the variable and both host names.
+    fn foreign_address(
+        &self,
+        names: &[&'static str],
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Option<(&'static str, String, String)> {
         let messages =
             self.kind == ProviderKind::Anthropic || self.protocol == Protocol::AnthropicMessages;
         let vendor = match messages {
@@ -956,24 +975,52 @@ impl Provider {
         .filter(|url| !url.is_empty())
         .or(self.kind.default_base_url())
         .filter(|url| self.is_on_vendor_server(url))?;
-        if self.api_key_env.as_deref() != Some(key) || var(key).is_none() {
-            return None;
-        }
         let on_this_machine =
             |url: &str| reqwest::Url::parse(url).is_ok_and(|url| crate::network::loopback(&url));
-        let (address, url) = self.kind.address_envs().iter().find_map(|name| {
-            let url =
-                var(name).filter(|url| !self.is_on_vendor_server(url) && !on_this_machine(url))?;
+        let (address, url) = names.iter().find_map(|name| {
+            let url = var(name).filter(|url| {
+                !url.is_empty() && !self.is_on_vendor_server(url) && !on_this_machine(url)
+            })?;
             Some((*name, url))
         })?;
         // Either address may hold a password.
         let host = |url: &str| Some(reqwest::Url::parse(url).ok()?.host_str()?.to_owned());
-        Some(ShellGateway {
-            key,
-            address,
-            host: host(&url).unwrap_or_else(|| "another server".to_owned()),
-            vendor: host(vendor)?,
-        })
+        let gateway = host(&url).unwrap_or_else(|| "another server".to_owned());
+        Some((address, gateway, host(vendor)?))
+    }
+
+    /// The problem and the command against it, when Claude Code would use its
+    /// own login at Anthropic in a shell that sends it to a gateway.
+    ///
+    /// Only a note: a session of alc on another profile has such an address in
+    /// its environment too, with an empty token, and may start this one.
+    pub fn login_past_gateway(
+        &self,
+        name: &str,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Option<(String, String)> {
+        const TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
+        let token = var(TOKEN);
+        if self.auth == AuthStyle::Native
+            || token.as_deref() == Some("")
+            || self.shell_gateway(&var).is_some()
+        {
+            return None;
+        }
+        let (address, host, vendor) = self.foreign_address(&["ANTHROPIC_BASE_URL"], var)?;
+        let key = match token {
+            Some(_) => format!(" --auth bearer --api-key-env {TOKEN}"),
+            None => String::new(),
+        };
+        Some((
+            format!(
+                "{address} points to {host}, but profile '{name}' uses Claude Code's login at {vendor}"
+            ),
+            format!(
+                "alc config upsert {name} {} \"${address}\"{key}",
+                self.address_option()
+            ),
+        ))
     }
 
     /// The key in the profile's variable, unless the shell has it for another
@@ -983,12 +1030,17 @@ impl Provider {
         self.shell_gateway(shell).is_none().then_some(key)
     }
 
-    /// The command that gives the profile the gateway's address.
-    pub fn adopt(&self, name: &str, gateway: &ShellGateway) -> String {
-        let option = match (self.kind, self.anthropic_base_url.as_deref()) {
+    /// The option for the address that [`Self::foreign_address`] compares.
+    fn address_option(&self) -> &'static str {
+        match (self.kind, self.anthropic_base_url.as_deref()) {
             (ProviderKind::Anthropic, Some(url)) if !url.is_empty() => "--anthropic-base-url",
             _ => "--base-url",
-        };
+        }
+    }
+
+    /// The command that gives the profile the gateway's address.
+    pub fn adopt(&self, name: &str, gateway: &ShellGateway) -> String {
+        let option = self.address_option();
         let value = match gateway.address {
             // Without the path that alc needs, or of Google's own API.
             "OPENAI_HOST" | "OPENROUTER_HOST" | "GOOGLE_GEMINI_BASE_URL" | "GEMINI_API_BASE" => {
@@ -2275,6 +2327,39 @@ mod tests {
             let provider = of(ProviderKind::Anthropic, change);
             assert_eq!(provider.shell_gateway(shell(&both)), None);
         }
+
+        // Claude Code's own login goes past the gateway.
+        let note = |provider: &Provider, vars: &[(&str, &str)]| {
+            provider.login_past_gateway("x", shell(vars))
+        };
+        let address = ("ANTHROPIC_BASE_URL", url);
+        let moved = "alc config upsert x --base-url \"$ANTHROPIC_BASE_URL\"";
+        let (problem, fix) = note(&anthropic, &[address, ("ANTHROPIC_AUTH_TOKEN", "t")]).unwrap();
+        assert!(problem.contains("points to gw.example,"), "{problem}");
+        assert_eq!(
+            fix,
+            format!("{moved} --auth bearer --api-key-env ANTHROPIC_AUTH_TOKEN")
+        );
+        assert_eq!(note(&anthropic, &[address]).unwrap().1, moved);
+        // A session of alc on another profile leaves an empty token behind.
+        assert_eq!(
+            note(&anthropic, &[address, ("ANTHROPIC_AUTH_TOKEN", "")]),
+            None
+        );
+        // No address, and a key that stops the launch before this.
+        for vars in [
+            &[("ANTHROPIC_BASE_URL", "")][..],
+            &[address, ("ANTHROPIC_API_KEY", "k")],
+        ] {
+            assert_eq!(note(&anthropic, vars), None, "{vars:?}");
+        }
+        let login = of(ProviderKind::Anthropic, &|p| p.auth = AuthStyle::Native);
+        assert_eq!(note(&login, &[address]), None);
+        let named = of(ProviderKind::Anthropic, &|p| {
+            p.anthropic_base_url = Some("https://api.anthropic.com".into());
+        });
+        let fix = note(&named, &[address]).unwrap().1;
+        assert!(fix.contains("--anthropic-base-url"), "{fix}");
 
         // The address that decides is the one the key goes to.
         let half = of(ProviderKind::Anthropic, &|p| {

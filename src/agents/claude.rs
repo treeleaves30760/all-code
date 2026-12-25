@@ -164,6 +164,20 @@ pub(crate) fn build(
     if let Some(user) = &user_settings {
         claude_settings::merge_user_settings(&mut document, user);
     }
+    let given = user_settings
+        .as_ref()
+        .is_some_and(|user| user.pointer("/env/ANTHROPIC_BASE_URL").is_some());
+    if native
+        && !given
+        && let Some((problem, fix)) =
+            provider.login_past_gateway(profile_name, |name| std::env::var(name).ok())
+    {
+        eprintln!(
+            "note: {problem}.\n\
+             To use the gateway: {fix}\n\
+             To hide this note: alc config upsert {profile_name} --auth native"
+        );
+    }
     if spec.bridge.is_some() {
         // The command-line settings must win over the user's and project's
         // credentials, including any --settings merged above. Keep the helper
