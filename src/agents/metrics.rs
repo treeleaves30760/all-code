@@ -360,9 +360,7 @@ fn claude_plan(spec: &LaunchSpec, store: &Store, provider: &Provider) -> Result<
         );
     }
     for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
-        if provider.api_key_env.as_deref() == Some(name)
-            && env::var(name).is_ok_and(|value| !value.is_empty())
-        {
+        if provider.api_key_env.as_deref() == Some(name) && provider.shell_key().is_some() {
             bail!(
                 "--metrics requires Claude to use its sealed apiKeyHelper credential; save this profile's key with `alc config key`, unset its exported Claude authentication variable, and relaunch"
             );

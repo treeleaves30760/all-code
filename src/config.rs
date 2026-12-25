@@ -978,8 +978,9 @@ impl Provider {
         let on_this_machine =
             |url: &str| reqwest::Url::parse(url).is_ok_and(|url| crate::network::loopback(&url));
         let (address, url) = names.iter().find_map(|name| {
-            let url =
-                var(name).filter(|url| !self.is_on_vendor_server(url) && !on_this_machine(url))?;
+            let url = var(name).filter(|url| {
+                !url.is_empty() && !self.is_on_vendor_server(url) && !on_this_machine(url)
+            })?;
             Some((*name, url))
         })?;
         // Either address may hold a password.
@@ -1000,7 +1001,10 @@ impl Provider {
     ) -> Option<(String, String)> {
         const TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
         let token = var(TOKEN);
-        if self.auth == AuthStyle::Native || token.as_deref() == Some("") {
+        if self.auth == AuthStyle::Native
+            || token.as_deref() == Some("")
+            || self.shell_gateway(&var).is_some()
+        {
             return None;
         }
         let (address, host, vendor) = self.foreign_address(&["ANTHROPIC_BASE_URL"], var)?;
@@ -1012,7 +1016,10 @@ impl Provider {
             format!(
                 "{address} points to {host}, but profile '{name}' uses Claude Code's login at {vendor}"
             ),
-            format!("alc config upsert {name} --base-url \"${address}\"{key}"),
+            format!(
+                "alc config upsert {name} {} \"${address}\"{key}",
+                self.address_option()
+            ),
         ))
     }
 
@@ -1023,12 +1030,17 @@ impl Provider {
         self.shell_gateway(shell).is_none().then_some(key)
     }
 
-    /// The command that gives the profile the gateway's address.
-    pub fn adopt(&self, name: &str, gateway: &ShellGateway) -> String {
-        let option = match (self.kind, self.anthropic_base_url.as_deref()) {
+    /// The option for the address that [`Self::foreign_address`] compares.
+    fn address_option(&self) -> &'static str {
+        match (self.kind, self.anthropic_base_url.as_deref()) {
             (ProviderKind::Anthropic, Some(url)) if !url.is_empty() => "--anthropic-base-url",
             _ => "--base-url",
-        };
+        }
+    }
+
+    /// The command that gives the profile the gateway's address.
+    pub fn adopt(&self, name: &str, gateway: &ShellGateway) -> String {
+        let option = self.address_option();
         let value = match gateway.address {
             // Without the path that alc needs, or of Google's own API.
             "OPENAI_HOST" | "OPENROUTER_HOST" | "GOOGLE_GEMINI_BASE_URL" | "GEMINI_API_BASE" => {
@@ -2334,8 +2346,20 @@ mod tests {
             note(&anthropic, &[address, ("ANTHROPIC_AUTH_TOKEN", "")]),
             None
         );
+        // No address, and a key that stops the launch before this.
+        for vars in [
+            &[("ANTHROPIC_BASE_URL", "")][..],
+            &[address, ("ANTHROPIC_API_KEY", "k")],
+        ] {
+            assert_eq!(note(&anthropic, vars), None, "{vars:?}");
+        }
         let login = of(ProviderKind::Anthropic, &|p| p.auth = AuthStyle::Native);
         assert_eq!(note(&login, &[address]), None);
+        let named = of(ProviderKind::Anthropic, &|p| {
+            p.anthropic_base_url = Some("https://api.anthropic.com".into());
+        });
+        let fix = note(&named, &[address]).unwrap().1;
+        assert!(fix.contains("--anthropic-base-url"), "{fix}");
 
         // The address that decides is the one the key goes to.
         let half = of(ProviderKind::Anthropic, &|p| {

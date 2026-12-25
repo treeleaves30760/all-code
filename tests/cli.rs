@@ -120,6 +120,10 @@ fn a_gateways_key_from_the_shell_is_not_taken_to_the_vendor() {
     shell(&["--dry-run", "-p", "anthropic", "pi"])
         .assert()
         .success();
+    // `--metrics` needs the saved key, and gets it.
+    shell(&["--dry-run", "--metrics", "-p", "anthropic", "claude"])
+        .assert()
+        .success();
     // Claude Code would prefer the variable to the saved key.
     shell(&["--dry-run", "-p", "anthropic", "claude"])
         .assert()
@@ -158,6 +162,20 @@ fn a_gateways_key_from_the_shell_is_not_taken_to_the_vendor() {
         ))
         .stderr(predicate::str::contains("secret").not())
         .stderr(predicate::str::contains("password").not());
+
+    // Unless the launch brings the address itself.
+    login(&[
+        "--dry-run",
+        "-p",
+        "anthropic",
+        "claude",
+        "--",
+        "--settings",
+        r#"{"env":{"ANTHROPIC_BASE_URL":"https://gw.example"}}"#,
+    ])
+    .assert()
+    .success()
+    .stderr(predicate::str::contains("points to").not());
 
     // The command from the message settles it.
     alc(&temp)
