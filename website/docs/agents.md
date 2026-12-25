@@ -115,6 +115,12 @@ vLLM, llama.cpp, custom and the newer presets; for the first four only when the 
 has been pointed away from that kind's default. `options.apiKey` appears only
 when the profile needs a key, so a default Ollama profile gets none.
 
+For Anthropic, OpenAI and OpenRouter on their own addresses, the object only
+names the launch's models. OpenCode 2.4.5 does not report a model it does not
+know, or a provider without a key: it silently takes another model. With alc
+3.21.1 or earlier, such a launch sent your prompt to a free model on
+`opencode.ai`. The vendor now gets the request, and its error is what you see.
+
 For a provider that speaks the Anthropic protocol, `options.baseURL` is the
 profile's base URL with `/v1` added (unless it already ends in `/v1`).
 OpenCode's Anthropic package appends only `/messages`, where Claude Code
@@ -159,6 +165,14 @@ argument (including `--dir`) and their parents up to the filesystem root.
 It skips your home folder itself. It stops if a file defines the selected
 provider, references a variable carrying this launch's key or reads from
 `/proc/` with `{file:...}`. Even a title request can send the key elsewhere.
+
+alc also stops when `disabled_providers` names the selected provider, or
+`enabled_providers` leaves it out, because OpenCode would silently use another
+provider's model. This check includes your home folder, OpenCode's own settings
+folder, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` and the settings a company
+installs for every user of the machine (`/etc/opencode`,
+`/Library/Application Support/opencode` or `%ProgramData%\opencode`). It does
+not run when you pass `--model` yourself.
 
 ```sh
 alc opencode

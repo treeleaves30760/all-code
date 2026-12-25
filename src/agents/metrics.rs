@@ -1636,7 +1636,9 @@ mod tests {
         let mut spec = fixture.build(Agent::Opencode, &[]);
         let before = spec.clone();
         let mut expected = opencode_document(&spec).unwrap();
-        assert!(expected.get("provider").is_none());
+        // alc declares the model there, but neither an endpoint nor an SDK.
+        let declared = expected["provider"]["openrouter"].as_object().unwrap();
+        assert_eq!(declared.keys().collect::<Vec<_>>(), ["models"]);
         // Applying the missing-object patch is independent of host SDK env
         // defaults; planning separately refuses an inherited endpoint override.
         let route = ForwardPlan {
@@ -1650,7 +1652,7 @@ mod tests {
             coverage_reason: None,
         };
         apply(&mut spec, LOCAL, &route).unwrap();
-        expected["provider"] = json!({ "openrouter": { "options": { "baseURL": LOCAL } } });
+        expected["provider"]["openrouter"]["options"] = json!({ "baseURL": LOCAL });
         assert_eq!(opencode_document(&spec).unwrap(), expected);
         spec.env.insert(
             OsString::from("OPENCODE_CONFIG_CONTENT"),
