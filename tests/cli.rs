@@ -284,12 +284,13 @@ fn pi_and_crush_do_not_get_a_gateways_token_beside_the_profiles_key() {
         .write_stdin("sk-saved")
         .assert()
         .success();
-    let token = || predicate::str::contains("gateway-token");
+    // Whole assignments: CI's environment names the branch, too.
+    let token = || predicate::str::contains("ANTHROPIC_AUTH_TOKEN=from-the-gateway");
     for (agent, gets_it) in [("pi", false), ("crush", false), ("goose", true)] {
         let run = alc(&temp)
             .env(format!("ALC_{}_BIN", agent.to_uppercase()), &fake)
             .env("HOME", temp.path().join("home"))
-            .env("ANTHROPIC_AUTH_TOKEN", "gateway-token")
+            .env("ANTHROPIC_AUTH_TOKEN", "from-the-gateway")
             .env("ANTHROPIC_BASE_URL", "https://gw.example")
             .current_dir(temp.path())
             .args(["-p", "anthropic", "--no-share", agent])
@@ -299,7 +300,7 @@ fn pi_and_crush_do_not_get_a_gateways_token_beside_the_profiles_key() {
             run.stdout(token());
         } else {
             run.stdout(token().not())
-                .stdout(predicate::str::contains("https://gw.example").not());
+                .stdout(predicate::str::contains("ANTHROPIC_BASE_URL=").not());
         }
     }
 }
