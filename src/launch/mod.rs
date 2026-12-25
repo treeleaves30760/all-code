@@ -23,8 +23,8 @@ pub(crate) use bridge::{
 };
 pub use codex::codex_context_window;
 pub(crate) use codex::{
-    codex_auth_file, codex_home_for, default_codex_auth_file, default_codex_home,
-    normalize_codex_model, resolve_codex_effort, resolve_codex_model,
+    codex_auth_file, codex_home_for, codex_login_command, default_codex_auth_file,
+    default_codex_home, normalize_codex_model, resolve_codex_effort, resolve_codex_model,
 };
 #[cfg(unix)]
 pub(crate) use files::unix_mode;

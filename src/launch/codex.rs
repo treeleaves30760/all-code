@@ -134,6 +134,24 @@ pub(crate) fn default_codex_home() -> Option<PathBuf> {
         .or_else(|| home_dir().map(|home| home.join(".codex")))
 }
 
+/// The login that writes `auth_file`, for a message.
+///
+/// A profile can keep its own Codex home, where a plain `codex login` does not
+/// write. `CODEX_HOME` here says nothing: a background bridge may have been
+/// started from another shell than the one the user will sign in from.
+pub(crate) fn codex_login_command(auth_file: &Path) -> String {
+    let usual = home_dir().map(|home| home.join(".codex"));
+    match auth_file.parent() {
+        Some(home)
+            if usual.as_deref() != Some(home)
+                && auth_file.file_name() == Some("auth.json".as_ref()) =>
+        {
+            format!("`codex login` with CODEX_HOME set to {}", home.display())
+        }
+        _ => "`codex login`".to_owned(),
+    }
+}
+
 /// The Codex home this profile launches against.
 ///
 /// The same ladder as [`codex_auth_file`] minus the one rung that names a

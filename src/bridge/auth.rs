@@ -157,6 +157,10 @@ impl AuthManager {
         }
     }
 
+    fn login_command(&self) -> String {
+        crate::launch::codex_login_command(&self.display_path)
+    }
+
     /// Reads `auth.json`, preserving unknown fields for a later write-back.
     ///
     /// Distinguishes "no file" from "bad file" because the two need different
@@ -166,8 +170,9 @@ impl AuthManager {
         let raw = std::fs::read(&self.path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 BridgeError::auth(format!(
-                    "no Codex credentials at {}; run `codex login`",
-                    self.display_path.display()
+                    "no Codex credentials at {}; run {}",
+                    self.display_path.display(),
+                    self.login_command()
                 ))
             } else {
                 BridgeError::auth(format!(
@@ -345,8 +350,9 @@ impl AuthManager {
             .filter(|tokens| !tokens.access_token.trim().is_empty())
             .ok_or_else(|| {
                 BridgeError::auth(format!(
-                    "{} holds no Codex access token; run `codex login`",
-                    self.display_path.display()
+                    "{} holds no Codex access token; run {}",
+                    self.display_path.display(),
+                    self.login_command()
                 ))
             })?;
 
@@ -381,8 +387,9 @@ impl AuthManager {
         if current.refresh_token.trim().is_empty() {
             return Err(BridgeError::auth(format!(
                 "the Codex access token in {} has expired and the file holds no \
-                 refresh token; run `codex login`",
-                self.display_path.display()
+                 refresh token; run {}",
+                self.display_path.display(),
+                self.login_command()
             )));
         }
 
@@ -436,8 +443,9 @@ impl AuthManager {
         })?;
         if tokens.access_token.trim().is_empty() {
             return Err(BridgeError::auth(format!(
-                "{} returned no access token; run `codex login`",
-                self.endpoint
+                "{} returned no access token; run {}",
+                self.endpoint,
+                self.login_command()
             )));
         }
 
@@ -487,9 +495,10 @@ impl AuthManager {
     fn refusal(&self, status: StatusCode, body: Result<String, reqwest::Error>) -> BridgeError {
         if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
             return BridgeError::auth(format!(
-                "the refresh token in {} was refused ({status}{}); run `codex login`",
+                "the refresh token in {} was refused ({status}{}); run {}",
                 self.display_path.display(),
-                detail(body)
+                detail(body),
+                self.login_command()
             ));
         }
         BridgeError::new(
@@ -1062,7 +1071,12 @@ mod tests {
             .expect_err("no file, no credentials");
         assert_eq!(error.status, StatusCode::UNAUTHORIZED);
         assert!(error.message.contains(&path.display().to_string()));
-        assert!(error.message.contains("codex login"));
+        // A plain login would write to another folder.
+        let home = format!(
+            "`codex login` with CODEX_HOME set to {}",
+            directory.path().display()
+        );
+        assert!(error.message.contains(&home), "{}", error.message);
     }
 
     #[tokio::test]

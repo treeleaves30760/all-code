@@ -186,9 +186,9 @@ fn plan(store: &Store, name: &str, primary_login: Option<&Path>) -> Result<Fallb
         }
         if !auth_file.is_file() {
             bail!(
-                "Codex credentials for profile '{name}' were not found at {}; run `codex login` \
-                 for that login",
-                auth_file.display()
+                "Codex credentials for profile '{name}' were not found at {}; run {}",
+                auth_file.display(),
+                crate::launch::codex_login_command(&auth_file)
             );
         }
         return Ok(FallbackPlan {

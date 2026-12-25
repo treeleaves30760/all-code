@@ -1053,6 +1053,11 @@ impl Provider {
                     "OPENAI_PROJECT_ID",
                 ],
             ),
+            (
+                ProviderKind::Google,
+                ["GOOGLE_GEMINI_BASE_URL", "GEMINI_API_BASE"],
+                &["GEMINI_CLI_CUSTOM_HEADERS"],
+            ),
         ]
         .into_iter()
         .filter(
@@ -2470,6 +2475,16 @@ mod tests {
         ] {
             assert_eq!(foreign(&provider, &shell), all, "{}", provider.kind);
         }
+
+        let gemini = ["GEMINI_CLI_CUSTOM_HEADERS"];
+        let google = |address: &str| {
+            let vars = [(gemini[0], "a: b"), ("GOOGLE_GEMINI_BASE_URL", address)];
+            let vars = BTreeMap::from(vars);
+            of(ProviderKind::Google)
+                .foreign_headers(|name| vars.get(name).map(|value| (*value).to_owned()))
+        };
+        assert_eq!(google("https://gw.example"), gemini);
+        assert!(google("").is_empty());
     }
 
     #[test]
