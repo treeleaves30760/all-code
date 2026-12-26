@@ -153,6 +153,23 @@ Qwen Code's, OpenCode's and Kilo's project files. A project's `.env`, the
 `env` setting, `security.auth.baseUrl` and `model.baseUrl` did not move the
 key in that test.
 
+A test of Mistral Vibe 3.2.7 after that found that alc read the wrong file
+in one case. Vibe uses the nearest `.vibe/config.toml` in the working
+directory or a folder above it, and alc read only the working directory's.
+Started in a subfolder of a trusted project, `alc vibe` did not see the
+config at the project's root. An agent folder that config added, or a
+provider in it that names alc's key variable and is picked with `--model`,
+sent the profile's key to the project's address. From 3.23.2, alc reads the
+file Vibe would use. The same test found that a trusted project's
+`vision_model` on a provider of its own is sent the images you attach and
+the words typed with them, and alc refuses that from 3.23.2 too. And with
+`--worktree`, Vibe ran in a checkout of the named branch, where an agent
+file that was not in the working folder sent the key to its own address.
+From 3.23.2, `alc vibe` does not take `--worktree`. A session resumed by id
+ran in the folder it was made in, with that folder's agent files, and from
+3.23.2 alc checks the folders Vibe recorded for that session as well. Moving to another folder inside Vibe
+is not something alc can check.
+
 With Junie 26.12.2, a same-named model in Junie's home or a trusted
 project took priority over `--model-location`. Junie sent the key to the
 address in that file. An untrusted project's file was ignored. alc checks
