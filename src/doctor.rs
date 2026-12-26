@@ -166,8 +166,8 @@ fn report(store: &Store) -> Vec<Issue> {
         binaries(store, &theme, &mut issues, probes.codex_version);
         profiles(store, &theme, &mut issues, &installed);
         defaults(store, &theme);
-        if let Some(login) = probes.codex_login {
-            codex_bridge(store, &theme, &mut issues, login);
+        if codex_bridge_enabled {
+            codex_bridge(store, &theme, &mut issues, probes.codex_login);
         }
         antigravity(store, &theme);
         claude_code_default_model(store, &theme, &mut issues, damaged.is_none());
@@ -217,8 +217,9 @@ struct OpenAiAnswer {
 struct Probes<'scope> {
     /// Where Codex resolved, and the version it printed.
     codex_version: Pending<'scope, Option<(PathBuf, Option<String>)>>,
-    /// `codex login status`, run only when a Codex profile is enabled.
-    codex_login: Option<Pending<'scope, Option<bool>>>,
+    /// `codex login status` for each login an enabled Codex profile signs
+    /// with.
+    codex_login: Vec<(CodexLoginCheck, Pending<'scope, Option<bool>>)>,
     ollama: Vec<(
         &'scope str,
         &'scope Provider,
@@ -245,7 +246,18 @@ impl<'scope> Probes<'scope> {
             let version = codex_version(&path);
             Some((path, version))
         });
-        let codex_login = codex_bridge_enabled.then(|| scope.spawn(codex_login_status));
+        let codex_login = if codex_bridge_enabled {
+            codex_logins(&store.config, shell_codex_home().as_deref())
+                .into_iter()
+                .map(|login| {
+                    let home = login.home.clone();
+                    let pending = scope.spawn(move || codex_login_status(home.as_deref()));
+                    (login, pending)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let ollama = store
             .config
             .providers
@@ -773,7 +785,7 @@ fn codex_bridge(
     store: &Store,
     theme: &Theme,
     issues: &mut Vec<Issue>,
-    login: Pending<'_, Option<bool>>,
+    logins: Vec<(CodexLoginCheck, Pending<'_, Option<bool>>)>,
 ) {
     heading(theme, "Codex bridge");
     outln!(
@@ -846,25 +858,37 @@ fn codex_bridge(
         ));
     }
 
-    match answer(login) {
-        Some(true) => rows.push(Row::new(Status::Good, "login", "signed in".to_owned())),
-        Some(false) => {
-            rows.push(Row::new(
-                Status::Bad,
-                "login",
-                theme.paint(Tone::Bad, "signed out or expired"),
-            ));
-            issues.push(Issue::new(
-                "codex login",
-                "signed out or expired".to_owned(),
-                Some("codex login".to_owned()),
-            ));
+    for (login, pending) in logins {
+        // A profile's own home is named with the profiles that sign there:
+        // the shell's login says nothing about them, and theirs nothing
+        // about the rest.
+        let place = login.place().map_or_else(String::new, |place| {
+            theme.paint(Tone::Dim, &format!("{GUTTER}{place}"))
+        });
+        match answer(pending) {
+            Some(true) => rows.push(Row::new(Status::Good, "login", format!("signed in{place}"))),
+            Some(false) => {
+                rows.push(Row::new(
+                    Status::Bad,
+                    "login",
+                    format!("{}{place}", theme.paint(Tone::Bad, "signed out or expired")),
+                ));
+                issues.push(Issue::new(
+                    login.subject(),
+                    "signed out or expired".to_owned(),
+                    Some(login.fix()),
+                ));
+            }
+            None => {
+                rows.push(Row::new(
+                    Status::Warn,
+                    "login",
+                    theme.paint(Tone::Warn, "cannot check (Codex binary missing)"),
+                ));
+                // One program answers for every login: say it once.
+                break;
+            }
         }
-        None => rows.push(Row::new(
-            Status::Warn,
-            "login",
-            theme.paint(Tone::Warn, "cannot check (Codex binary missing)"),
-        )),
     }
     rows.push(Row::blank(
         "catalog",
@@ -1920,16 +1944,98 @@ pub(crate) fn resolve(binary: &std::ffi::OsStr) -> Option<PathBuf> {
     which::which(binary).ok()
 }
 
-fn codex_login_status() -> Option<bool> {
+/// One Codex login that enabled profiles sign with.
+#[derive(Debug, PartialEq, Eq)]
+struct CodexLoginCheck {
+    /// A home a profile keeps for itself (`codex_home`); `None` is the one
+    /// this shell would use.
+    home: Option<PathBuf>,
+    /// The enabled profiles that sign with it, in the config's order.
+    profiles: Vec<String>,
+}
+
+impl CodexLoginCheck {
+    /// The home and its profiles, for the row; nothing for the shell's own.
+    fn place(&self) -> Option<String> {
+        let home = self.home.as_ref()?;
+        let noun = if self.profiles.len() == 1 {
+            "profile"
+        } else {
+            "profiles"
+        };
+        Some(format!(
+            "{} ({noun} {})",
+            home.display(),
+            self.profiles.join(", ")
+        ))
+    }
+
+    fn subject(&self) -> String {
+        match self.home {
+            Some(_) => format!("codex login ({})", self.profiles.join(", ")),
+            None => "codex login".to_owned(),
+        }
+    }
+
+    /// The login that writes this home. A plain `codex login` writes the
+    /// shell's, which a profile with a home of its own never reads.
+    fn fix(&self) -> String {
+        match &self.home {
+            Some(home) => format!("codex login, with CODEX_HOME set to {}", home.display()),
+            None => "codex login".to_owned(),
+        }
+    }
+}
+
+/// The Codex home a plain `codex` uses in this shell.
+fn shell_codex_home() -> Option<PathBuf> {
+    env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::launch::home_dir().map(|home| home.join(".codex")))
+}
+
+/// The logins to ask about: the shell's own when an enabled Codex profile
+/// signs with it, then each home a profile keeps for itself, once.
+///
+/// Asking only the shell's was wrong both ways for a profile with its own
+/// home: signed out there went unseen, and a shell that was never signed in
+/// failed the report although no profile used it.
+fn codex_logins(config: &Config, shell_home: Option<&Path>) -> Vec<CodexLoginCheck> {
+    let mut logins: Vec<CodexLoginCheck> = Vec::new();
+    for (name, provider) in &config.providers {
+        if !provider.enabled || provider.kind != ProviderKind::Codex {
+            continue;
+        }
+        let home = provider
+            .pinned_codex_home()
+            .map(PathBuf::from)
+            .filter(|home| Some(home.as_path()) != shell_home);
+        match logins.iter_mut().find(|login| login.home == home) {
+            Some(login) => login.profiles.push(name.clone()),
+            None => logins.push(CodexLoginCheck {
+                home,
+                profiles: vec![name.clone()],
+            }),
+        }
+    }
+    // The shell's own first, where the section has always had it.
+    logins.sort_by_key(|login| login.home.is_some());
+    logins
+}
+
+fn codex_login_status(home: Option<&Path>) -> Option<bool> {
     let binary = resolve(&binary_for(Agent::Codex))?;
-    Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .args(["login", "status"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .ok()
-        .map(|status| status.success())
+        .stderr(Stdio::null());
+    if let Some(home) = home {
+        command.env("CODEX_HOME", home);
+    }
+    command.status().ok().map(|status| status.success())
 }
 
 pub(crate) fn truncate(value: &str, width: usize) -> String {
@@ -1957,6 +2063,106 @@ mod tests {
         let mut config = Config::default();
         config.providers.remove("antigravity");
         config
+    }
+
+    fn codex_profile(home: Option<&str>, enabled: bool) -> Provider {
+        let mut provider = Provider::for_kind(ProviderKind::Codex);
+        provider.codex_home = home.map(str::to_owned);
+        provider.enabled = enabled;
+        provider
+    }
+
+    fn codex_only(profiles: &[(&str, Option<&str>, bool)]) -> Config {
+        let mut config = upgraded_config();
+        config
+            .providers
+            .retain(|_, provider| provider.kind != ProviderKind::Codex);
+        for (name, home, enabled) in profiles {
+            config
+                .providers
+                .insert((*name).to_owned(), codex_profile(*home, *enabled));
+        }
+        config
+    }
+
+    /// A profile that keeps a Codex home of its own signs there and nowhere
+    /// else, so each home is asked about once and named with its profiles.
+    #[test]
+    fn doctor_asks_about_each_codex_login_a_profile_signs_with() {
+        let config = codex_only(&[
+            ("codex", None, true),
+            ("personal", Some("/logins/personal"), true),
+            ("work", Some("/logins/work"), true),
+            ("work-fast", Some("/logins/work"), true),
+        ]);
+        let logins = codex_logins(&config, Some(Path::new("/home/me/.codex")));
+        assert_eq!(
+            logins,
+            [
+                CodexLoginCheck {
+                    home: None,
+                    profiles: vec!["codex".to_owned()],
+                },
+                CodexLoginCheck {
+                    home: Some(PathBuf::from("/logins/personal")),
+                    profiles: vec!["personal".to_owned()],
+                },
+                CodexLoginCheck {
+                    home: Some(PathBuf::from("/logins/work")),
+                    profiles: vec!["work".to_owned(), "work-fast".to_owned()],
+                },
+            ]
+        );
+        assert_eq!(logins[0].place(), None);
+        assert_eq!(logins[0].subject(), "codex login");
+        assert_eq!(logins[0].fix(), "codex login");
+        assert_eq!(
+            logins[2].place().as_deref(),
+            Some("/logins/work (profiles work, work-fast)")
+        );
+        assert_eq!(logins[2].subject(), "codex login (work, work-fast)");
+        // A plain login would write the shell's home, which they never read.
+        assert_eq!(
+            logins[2].fix(),
+            "codex login, with CODEX_HOME set to /logins/work"
+        );
+    }
+
+    /// The shell's login is nobody's when every profile has a home of its
+    /// own: a shell that was never signed in must not fail the report.
+    #[test]
+    fn doctor_leaves_out_a_codex_login_no_enabled_profile_uses() {
+        let config = codex_only(&[
+            ("codex", None, false),
+            ("work", Some("/logins/work"), true),
+            ("old", Some("/logins/old"), false),
+        ]);
+        let logins = codex_logins(&config, Some(Path::new("/home/me/.codex")));
+        assert_eq!(
+            logins,
+            [CodexLoginCheck {
+                home: Some(PathBuf::from("/logins/work")),
+                profiles: vec!["work".to_owned()],
+            }]
+        );
+    }
+
+    /// A home written out in full that is the shell's own is one login, not
+    /// two rows about the same folder.
+    #[test]
+    fn doctor_counts_the_shells_codex_home_once_however_a_profile_names_it() {
+        let config = codex_only(&[
+            ("codex", None, true),
+            ("same", Some("/home/me/.codex"), true),
+        ]);
+        let logins = codex_logins(&config, Some(Path::new("/home/me/.codex")));
+        assert_eq!(
+            logins,
+            [CodexLoginCheck {
+                home: None,
+                profiles: vec!["codex".to_owned(), "same".to_owned()],
+            }]
+        );
     }
 
     fn facts(found: Option<PathBuf>) -> AgyFacts {

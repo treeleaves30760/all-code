@@ -165,6 +165,10 @@ claude_config_dir = "/Users/you/.claude-work"
 —— 於是留在 shell 設定檔裡的一個變數，沒辦法偷偷改掉一個具名 profile
 花的是哪個帳號。完整流程在[用量](./usage.md)。
 
+`alc doctor` 會向 Codex 查詢每個已啟用 `codex` profile 使用的登入。放在
+`codex_home` 裡的登入會有自己的一列，列出資料夾和使用它的 profile；登入失效時，
+還會告訴你重新登入時 `CODEX_HOME` 要設成哪個資料夾。
+
 ## 價格 sidecar
 
 [`alc usage`](./usage.md#一個估算美元代表什麼)使用內建、離線且精選的 LiteLLM 子集，

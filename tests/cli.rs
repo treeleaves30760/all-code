@@ -3327,6 +3327,115 @@ fn doctor_section<'a>(output: &'a str, heading: &str) -> &'a str {
         .map_or(after, |(section, _)| section)
 }
 
+/// A profile can keep a Codex login of its own, as someone with a work
+/// account and a personal one does. Doctor asked only about the shell's
+/// login: a signed-out work login went unseen, and the fix it printed for
+/// any other case wrote the wrong folder.
+#[cfg(unix)]
+#[test]
+fn doctor_checks_the_codex_login_of_a_profile_with_its_own_home() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    // Signed in wherever the folder's name says so.
+    let stub = temp.path().join("codex");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nif [ \"$1\" = login ]; then case \"$CODEX_HOME\" in *signed-in*) exit 0;; *) exit 1;; esac; fi\necho \"codex-cli 0.180.0\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let work = temp.path().join("work-signed-out");
+    let personal = temp.path().join("personal-signed-in");
+    for (name, home) in [("work", &work), ("personal", &personal)] {
+        alc(&temp)
+            .args(["config", "upsert", name, "--kind", "codex", "--codex-home"])
+            .arg(home)
+            .assert()
+            .success();
+    }
+    let doctor = |shell_home: &str| {
+        let output = alc(&temp)
+            .env("ALC_CODEX_BIN", &stub)
+            .env("CODEX_HOME", temp.path().join(shell_home))
+            .env("NO_COLOR", "1")
+            .args(["doctor"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    let text = doctor("shell-signed-in");
+    let section = doctor_section(&text, "Codex bridge");
+    let rows: Vec<&str> = section
+        .lines()
+        .filter(|line| line.contains("login  "))
+        .collect();
+    assert_eq!(rows.len(), 3, "{section}");
+    assert!(rows[0].ends_with("signed in"), "{section}");
+    assert!(
+        rows[1].ends_with(&format!(
+            "signed in  {} (profile personal)",
+            personal.display()
+        )),
+        "{section}"
+    );
+    assert!(
+        rows[2].ends_with(&format!(
+            "signed out or expired  {} (profile work)",
+            work.display()
+        )),
+        "{section}"
+    );
+    // One issue, for the login that is out, with the login that writes it.
+    let issue = text
+        .lines()
+        .find(|line| line.contains("codex login (work)"))
+        .unwrap_or_else(|| panic!("no issue for the work login in {text}"));
+    assert!(
+        issue.ends_with(&format!(
+            "codex login, with CODEX_HOME set to {}",
+            work.display()
+        )),
+        "{issue}"
+    );
+    assert!(!text.contains("codex login (personal)"), "{text}");
+
+    // The shell's own login is still asked about while a profile uses it.
+    let text = doctor("shell-out");
+    let section = doctor_section(&text, "Codex bridge");
+    assert!(
+        section
+            .lines()
+            .any(|line| line.ends_with("signed out or expired")),
+        "{section}"
+    );
+
+    // With every Codex profile on a home of its own, nobody signs with the
+    // shell's login, and it is no longer anyone's problem.
+    alc(&temp)
+        .args(["config", "upsert", "codex", "--disable"])
+        .assert()
+        .success();
+    alc(&temp)
+        .args(["config", "upsert", "work", "--disable"])
+        .assert()
+        .success();
+    let output = alc(&temp)
+        .env("ALC_CODEX_BIN", &stub)
+        .env("CODEX_HOME", temp.path().join("shell-out"))
+        .env("NO_COLOR", "1")
+        .args(["doctor"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains("signed out or expired"), "{text}");
+    assert!(!text.contains("CODEX_HOME set to"), "{text}");
+    assert!(
+        doctor_section(&text, "Codex bridge").contains("(profile personal)"),
+        "{text}"
+    );
+}
+
 /// A Codex profile on its model's maximum window uses plan limits faster
 /// past the standard one, so doctor names the choice next to the effort.
 #[test]
