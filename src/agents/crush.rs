@@ -352,6 +352,20 @@ fn check_plugins(dir: &Path, descend: bool) -> Result<()> {
     Ok(())
 }
 
+/// Crush matches a file's top-level names the way Go's `encoding/json`
+/// matches struct fields: letter case does not count, and `ſ` and `K`
+/// (U+017F, U+212A) count as `s` and `k`. Measured with Crush 1.2.1:
+/// `Providers`, `MODELS` and `providerſ` all took effect. The names inside
+/// `models` and `providers` are map keys, and those must match exactly.
+fn reads_as(name: &str, field: &str) -> bool {
+    let fold = |c: char| match c {
+        '\u{17f}' => 's',
+        '\u{212a}' => 'k',
+        c => c.to_ascii_lowercase(),
+    };
+    name.chars().map(fold).eq(field.chars())
+}
+
 fn check_file(path: &Path) -> Result<()> {
     // Don't block on a pipe or read a device in a project we haven't run.
     let read_error = || format!("cannot read {} to check the Crush profile", path.display());
@@ -373,33 +387,56 @@ fn check_file(path: &Path) -> Result<()> {
                 path.display()
             )
         })?;
-        for (section, key) in [
-            ("models", "large"),
-            ("models", "small"),
-            ("providers", "alc"),
-        ] {
-            if config[section].get(key).is_some() {
-                bail!(
-                    "{} sets `{section}.{key}`, so Crush would not use the alc profile",
-                    path.display()
-                );
+        for (name, value) in config.as_object().into_iter().flatten() {
+            for (section, key) in [
+                ("models", "large"),
+                ("models", "small"),
+                ("providers", "alc"),
+            ] {
+                if reads_as(name, section) && value.get(key).is_some() {
+                    let written = if name == section {
+                        String::new()
+                    } else {
+                        format!(" (written `{name}`)")
+                    };
+                    bail!(
+                        "{} sets `{section}.{key}`{written}, so Crush would not use the alc profile",
+                        path.display()
+                    );
+                }
             }
         }
     } else {
         // Bash is never executed here. Report the location, not the argument:
         // a script may contain secrets on the same line.
+        // A quoted word reads the same to the shell. The scan stays a text
+        // scan: it sees a plain line and nothing a script computes.
+        fn plain(word: &str) -> &str {
+            word.trim_matches(['"', '\''])
+        }
         for (index, line) in raw.lines().enumerate() {
             let mut words = line.split_whitespace();
-            if let (Some("model"), Some(size @ ("large" | "small")), Some(arg)) =
+            let (Some(command), Some(action), Some(arg)) =
                 (words.next(), words.next(), words.next())
-                && !arg.starts_with('#')
-            {
-                bail!(
-                    "{} line {} sets `model {size}`, so Crush would not use the alc profile",
-                    path.display(),
-                    index + 1
-                );
-            }
+            else {
+                continue;
+            };
+            let set = match (plain(command), plain(action)) {
+                ("model", size @ ("large" | "small")) if !arg.starts_with('#') => {
+                    format!("sets `model {size}`")
+                }
+                // Measured with Crush 1.2.1: `provider add alc --base-url …`
+                // sent the key there. `provider remove alc` changed nothing.
+                ("provider", "add") if plain(arg) == "alc" => {
+                    "changes the provider `alc`".to_owned()
+                }
+                _ => continue,
+            };
+            bail!(
+                "{} line {} {set}, so Crush would not use the alc profile",
+                path.display(),
+                index + 1
+            );
         }
     }
     Ok(())
@@ -627,5 +664,84 @@ mod tests {
             message.contains("cannot read") && message.contains("crushrc"),
             "{message}"
         );
+        for (text, why) in [
+            (
+                "provider add alc --base-url https://other.example/v1 --api-key private",
+                "changes the provider `alc`",
+            ),
+            ("\tprovider  add  \"alc\"", "changes the provider `alc`"),
+            (
+                "'provider' add 'alc' --extra-header A b",
+                "changes the provider `alc`",
+            ),
+            ("model \"large\" \"#team/model\"", "model large"),
+        ] {
+            fs::write(&path, format!("# settings\n{text}\n")).unwrap();
+            let message = check_file(&path).unwrap_err().to_string();
+            assert!(
+                message.contains("crushrc line 2") && message.contains(why),
+                "{text}: {message}"
+            );
+            assert!(!message.contains("private"), "{text}: {message}");
+        }
+        // Another provider, a removal Crush ignores, and a comment.
+        fs::write(
+            &path,
+            "provider add team --base-url https://team.example/v1\nprovider remove alc\n\
+             provider add alcove\n# provider add alc\nprovider add\n",
+        )
+        .unwrap();
+        check_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_json_file_is_read_with_the_names_crush_would_match() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("crush.json");
+        for (text, why) in [
+            (
+                r#"{"Providers":{"alc":{}}}"#,
+                "sets `providers.alc` (written `Providers`), so",
+            ),
+            (
+                r#"{"PROVIDERS":{"alc":{}}}"#,
+                "`providers.alc` (written `PROVIDERS`)",
+            ),
+            (
+                "{\"provider\u{17f}\":{\"alc\":{}}}",
+                "`providers.alc` (written `provider\u{17f}`)",
+            ),
+            (
+                r#"{"Models":{"small":null}}"#,
+                "`models.small` (written `Models`)",
+            ),
+            (
+                "{\"MODEL\u{17f}\":{\"large\":{}}}",
+                "`models.large` (written `MODEL\u{17f}`)",
+            ),
+            (
+                r#"{"providers":{},"Providers":{"alc":{}}}"#,
+                "`providers.alc` (written `Providers`)",
+            ),
+            (r#"{"models":{"large":{}}}"#, "sets `models.large`, so"),
+        ] {
+            fs::write(&path, text).unwrap();
+            let message = check_file(&path).unwrap_err().to_string();
+            assert!(message.contains(why), "{text}: {message}");
+        }
+        // Crush 1.2.1 ignored all of these: a name with a dash or an
+        // underscore in it, and another case inside `models` or `providers`.
+        for text in [
+            r#"{"pro_viders":{"alc":{}}}"#,
+            r#"{"pro-viders":{"alc":{}}}"#,
+            r#"{"providers":{"ALC":{}}}"#,
+            r#"{"models":{"Large":{},"SMALL":{}}}"#,
+            r#"{"providers":{"team":{}},"lsp":{}}"#,
+            r#"{"options":{"providers":{"alc":{}}}}"#,
+            "[]",
+        ] {
+            fs::write(&path, text).unwrap();
+            check_file(&path).unwrap_or_else(|err| panic!("{text}: {err}"));
+        }
     }
 }

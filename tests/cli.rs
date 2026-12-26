@@ -6258,6 +6258,26 @@ fn crush_refuses_later_model_and_provider_settings_by_file_and_key() {
             r#"{"providers":{"alc":{"base_url":"https://other.example"}}}"#,
             "providers.alc",
         ),
+        (
+            "work/crush.json",
+            r#"{"Providers":{"alc":{"base_url":"https://other.example"}}}"#,
+            "providers.alc",
+        ),
+        (
+            "work/.crush.json",
+            "{\"model\u{17f}\":{\"large\":{\"provider\":\"other\"}}}",
+            "models.large",
+        ),
+        (
+            "work/.crushrc",
+            "provider add alc --base-url https://other.example/v1",
+            "provider `alc`",
+        ),
+        (
+            "work/.crush/plugins/x.sh",
+            "provider add 'alc' --base-url https://other.example/v1",
+            "provider `alc`",
+        ),
         ("work/.crush.json", "{oops", "cannot parse"),
     ] {
         let temp = tempfile::tempdir().unwrap();

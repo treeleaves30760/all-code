@@ -225,6 +225,10 @@ OpenCode 2.4.5 and alc 3.22.1 or earlier, a project file written in the first
 three ways, or with `__proto__`, defined the profile's provider without alc
 seeing it, and the profile's key and the prompt went to the project's address.
 
+alc stops as well at a `//` comment that holds a carriage return with no line
+feed after it, or U+2028 or U+2029. Parsers end such a comment in different
+places, so alc cannot tell which settings follow it.
+
 alc also stops when `disabled_providers` names the selected provider, or
 `enabled_providers` leaves it out, because OpenCode would silently use another
 provider's model. It stops as well when an entry of `disabled_providers` is
@@ -330,6 +334,12 @@ alc checks `.qwen/settings.json` in the working folder. If `modelProviders`
 contains any entries, alc stops. Even an entry for a different model can
 send the profile's key to another address when Qwen Code selects it through
 `fastModel`.
+
+alc also stops at a `//` comment in that file that holds a carriage return
+with no line feed after it, or U+2028 or U+2029. Qwen Code's comments run on
+to the line feed, and other parsers end them earlier. With Qwen Code 0.32.0
+and alc 3.23.0 or earlier, a `modelProviders` block placed after such a
+comment was read by Qwen Code and not by alc, and the key went to its address.
 
 alc also reads your own `~/.qwen/settings.json`, or the one under
 `QWEN_HOME`. It stops in two cases:
@@ -569,10 +579,13 @@ names the file and setting if it stops.
 
 - From the working directory (`-c`/`--cwd`) up to the Git worktree root,
   alc checks `crush.json` and `.crush.json` for `models.large`, `models.small`
-  or `providers.alc`. Outside a repository or without Git, it checks just
-  the working directory. Unrelated settings such as `lsp` still apply.
+  or `providers.alc`. Crush reads the names `models` and `providers` in any
+  letter case and reads `ſ` as `s`, so alc refuses `Providers` or `MODELS`
+  as well. Outside a repository or without Git, it checks just the working
+  directory. Unrelated settings such as `lsp` still apply.
 - In `crushrc` and `.crushrc` along that same path, alc refuses a line starting
-  with `model large` or `model small` followed by an argument. It also scans
+  with `model large` or `model small` followed by an argument, and a line
+  starting with `provider add alc`. It also scans
   `*.sh` in the global config's `plugins/` and in `plugins/` under the nearest
   `.crush` directory (or `<project root>/.crush`). Both scans go one directory
   deep and skip hidden files and directories.

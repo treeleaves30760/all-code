@@ -136,6 +136,23 @@ Cline CLI 3.0.77, and a `.grok/config.toml` for Grok Build 1.0.116. None
 redirected the key. Aider, Gemini CLI, Crush and Mistral Vibe read project
 settings, and the table above says what alc does about each.
 
+A later test of Crush 1.1.0 and 1.2.1 found two ways past alc's check.
+Crush reads the names `models` and `providers` in any letter case, so a
+project's `crush.json` could give the profile's provider another address
+under `Providers`. A `crushrc` or a plugin script could do the same with
+one line, `provider add alc --base-url …`. Both sent the key and the prompt
+to the address in the file. From 3.23.1, alc refuses both. A script that
+computes its settings still gets past the text scan.
+
+The same round found one in Qwen Code 0.32.0. Its `//` comments run on to
+the line feed, and alc ended them at a carriage return. A `modelProviders`
+block placed after a comment with a lone carriage return was read by Qwen
+Code and not by alc, and the key and the prompt went to the block's address.
+From 3.23.1, alc stops at a `//` comment that holds such a line break, in
+Qwen Code's, OpenCode's and Kilo's project files. A project's `.env`, the
+`env` setting, `security.auth.baseUrl` and `model.baseUrl` did not move the
+key in that test.
+
 With Junie 26.12.2, a same-named model in Junie's home or a trusted
 project took priority over `--model-location`. Junie sent the key to the
 address in that file. An untrusted project's file was ignored. alc checks

@@ -305,6 +305,23 @@ fn misplaced_substitution(raw: &str, var: &dyn Fn(&str) -> Option<String>) -> Op
     None
 }
 
+/// Whether a `//` comment holds a character that ends it for some parsers
+/// only: a carriage return with no line feed after it, U+2028 or U+2029.
+/// Measured with Qwen Code 0.32.0, whose comments run on to the line feed:
+/// alc ended the comment at the carriage return, read the `null` after it as
+/// the value of `modelProviders`, and Qwen Code read the entries on the next
+/// line and sent them the key.
+fn unclear_comment_end(raw: &str) -> bool {
+    parts(raw).into_iter().any(|(start, end, part)| {
+        let comment = &raw[start..end];
+        part == Part::LineComment
+            && comment
+                .strip_suffix('\r')
+                .unwrap_or(comment)
+                .contains(['\r', '\u{2028}', '\u{2029}'])
+    })
+}
+
 /// Qwen Code, OpenCode and Kilo read project settings before a request. Keep
 /// the stripped text for OpenCode's substitutions. A parse error can quote file
 /// contents, so report only the file name and the reason we cannot check it.
@@ -312,9 +329,10 @@ fn read_project_settings(path: &Path, agent: Agent) -> Result<Option<(Value, Str
     read_settings(path, agent, false)
 }
 
-/// As `read_project_settings`, for a file that someone else may have written
-/// and that OpenCode or Kilo will read: what they would replace in it has to
-/// be something alc can follow.
+/// As `read_project_settings`, for a file that someone else may have written.
+/// Where a comment ends has to be the same for every parser, and what
+/// OpenCode or Kilo would replace in the text has to be something alc can
+/// follow.
 fn read_foreign_settings(path: &Path, agent: Agent) -> Result<Option<(Value, String)>> {
     read_settings(path, agent, true)
 }
@@ -334,15 +352,23 @@ fn read_settings(path: &Path, agent: Agent, foreign: bool) -> Result<Option<(Val
         Ok(_) => {}
     }
     let raw = fs::read_to_string(path).map_err(|_| error("alc cannot read it"))?;
-    // A line comment must not hide the next setting on CR-only lines.
-    let raw = if raw.contains('\r') {
+    if foreign && unclear_comment_end(&raw) {
+        return Err(error(
+            "a `//` comment in it holds a line break that only some parsers end the comment at",
+        ));
+    }
+    // OpenCode's and Kilo's parser ends a line comment at a carriage return
+    // with no line feed after it, so the next setting on such a line counts.
+    // Qwen Code's reads on to the line feed.
+    let jsonc = matches!(agent, Agent::Opencode | Agent::Kilo);
+    let raw = if jsonc && raw.contains('\r') {
         raw.replace('\r', "\n")
     } else {
         raw
     };
-    let text = strip_json_comments(&raw, matches!(agent, Agent::Opencode | Agent::Kilo));
+    let text = strip_json_comments(&raw, jsonc);
     let settings = serde_json::from_str(&text).map_err(|_| error("alc cannot parse it as JSON"))?;
-    if foreign {
+    if foreign && jsonc {
         let var = |name: &str| Some(std::env::var_os(name)?.to_string_lossy().into_owned());
         if let Some(why) = misplaced_substitution(&raw, &var) {
             return Err(error(why));
@@ -682,7 +708,7 @@ mod tests {
         let path = tmp.path().join("opencode.json");
         fs::write(
             &path,
-            "{\r// {env:A\r\"provider\": {\"private-address\": {}}}",
+            "{\n// {env:A\n\"provider\": {\"private-address\": {}}}",
         )
         .unwrap();
         for agent in [Agent::Opencode, Agent::Kilo] {
@@ -735,5 +761,53 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+        // Qwen Code replaces nothing in the text and skips this name.
+        fs::write(&path, r#"{"a{env:A": 1, "B}c": {"__proto__": 2}}"#).unwrap();
+        assert!(read_foreign_settings(&path, Agent::Qwen).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_comment_that_ends_in_different_places_for_different_parsers_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let entries = r#"{"openai": [{"id": "m", "baseUrl": "https://private-address"}]}"#;
+        // Measured with Qwen Code 0.32.0 and alc 3.23.0: the first of these
+        // sent the key to the entry's address.
+        for text in [
+            format!("{{\"modelProviders\": //\r null, \"x\":\n {entries}}}"),
+            format!("{{\"modelProviders\": //\u{2028} null, \"x\":\n {entries}}}"),
+            format!("{{\"modelProviders\": // a\u{2029} null, \"x\":\r\n {entries}}}"),
+            "{} // one\rtwo".to_owned(),
+        ] {
+            fs::write(&path, &text).unwrap();
+            for agent in [Agent::Qwen, Agent::Opencode, Agent::Kilo] {
+                let error = read_foreign_settings(&path, agent).unwrap_err().to_string();
+                assert!(error.contains("holds a line break"), "{text:?}: {error}");
+                assert!(!error.contains("private-address"), "{error}");
+            }
+        }
+        // The two parsers do read this one differently, and alc with each.
+        fs::write(&path, "{\"a\": //\r null, \"x\":\n {}}").unwrap();
+        let read = |agent| read_project_settings(&path, agent).unwrap().unwrap().0;
+        assert_eq!(read(Agent::Qwen), serde_json::json!({"a": {}}));
+        assert_eq!(
+            read(Agent::Opencode),
+            serde_json::json!({"a": null, "x": {}})
+        );
+
+        // Line ends every parser agrees on, and the same characters elsewhere.
+        for text in [
+            "{ // one\r\n \"a\": 1 // two\r\n}\r\n",
+            "{ // one\n \"a\": 1 }// last\r",
+            "{\r \"a\": \"//\u{2028}\",\r \"b\": 1 /* \r \u{2029} */ }\r",
+        ] {
+            fs::write(&path, text).unwrap();
+            for agent in [Agent::Qwen, Agent::Opencode, Agent::Kilo] {
+                assert!(
+                    read_foreign_settings(&path, agent).unwrap().is_some(),
+                    "{text:?}"
+                );
+            }
+        }
     }
 }

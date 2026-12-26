@@ -206,6 +206,10 @@ OpenCode 讀設定檔之前，會先把檔案文字裡的 `{env:…}` 和 `{file
 搭配 alc 3.22.1 或更早的版本時，專案檔案用前三種寫法或 `__proto__`，都能定義
 profile 所用的供應商而不被 alc 發現，profile 的金鑰和提示就送到專案指定的位址。
 
+`//` 註解裡如果有後面沒接換行字元（LF）的 CR，或有 U+2028、U+2029，alc 也
+不會啟動。不同的解析器會在不同的位置結束這種註解，alc 無法確定註解後面有
+哪些設定。
+
 如果 `disabled_providers` 列了這次使用的供應商，或 `enabled_providers` 沒有列到它，
 alc 也不會啟動，因為 OpenCode 會直接改用別的供應商的模型。`disabled_providers`
 裡有項目用 `{env:…}` 或 `{file:…}` 寫成時，alc 無法判斷它指的是誰，同樣不會
@@ -302,6 +306,12 @@ alc 會設定 `--auth-type <anthropic|openai|gemini>` 與 `--model`，加上對�
 alc 會檢查工作目錄下的 `.qwen/settings.json`。只要 `modelProviders` 裡有
 任何項目，alc 就不會啟動 Qwen Code。即使項目指定的是另一個模型，
 Qwen Code 也可能透過 `fastModel` 選用它，把設定檔的金鑰送到別的網址。
+
+這個檔案的 `//` 註解裡如果有後面沒接換行字元（LF）的 CR，或有 U+2028、
+U+2029，alc 也不會啟動。Qwen Code 的註解一直延續到換行字元，其他解析器則
+會提前結束。實測 Qwen Code 0.32.0 搭配 alc 3.23.0 或更早的版本時，寫在這種
+註解後面的 `modelProviders` 區塊 Qwen Code 讀得到、alc 讀不到，金鑰就送到
+區塊指定的位址。
 
 alc 也會讀取你自己的 `~/.qwen/settings.json`（有設定 `QWEN_HOME` 時讀該目錄
 下的檔案）。以下兩種情況不會啟動：
@@ -516,10 +526,12 @@ session 金鑰。alc 設定 `CRUSH_CLIENT_SERVER=false` 並移除 `CRUSH_CLEAN`�
 
 - 從工作目錄（`-c`／`--cwd`）一路往上到 Git 工作樹根目錄，alc 會檢查
   `crush.json` 和 `.crush.json` 是否設定了 `models.large`、`models.small` 或
-  `providers.alc`。不在 Git 儲存庫內或找不到 Git 時，只檢查工作目錄。`lsp` 等
-  無關的設定照常生效。
+  `providers.alc`。Crush 讀 `models` 和 `providers` 這兩個名稱時不分大小寫，
+  也把 `ſ` 當成 `s`，所以 `Providers`、`MODELS` 這類寫法 alc 同樣拒絕。
+  不在 Git 儲存庫內或找不到 Git 時，只檢查工作目錄。`lsp` 等無關的設定照常生效。
 - 在同一範圍的 `crushrc` 和 `.crushrc` 中，如果有一行以 `model large` 或
-  `model small` 開頭且後面帶有參數，alc 會拒絕啟動。全域設定目錄下的 `plugins/`
+  `model small` 開頭且後面帶有參數，或有一行以 `provider add alc` 開頭，
+  alc 會拒絕啟動。全域設定目錄下的 `plugins/`
   和最近一個 `.crush` 目錄下的 `plugins/`（找不到 `.crush` 時用專案根目錄下的
   `.crush/plugins/`）也會檢查，範圍包括這些目錄和下一層子目錄裡的 `*.sh`，略過
   隱藏檔案和隱藏目錄。**alc 只掃描文字**，檢查時

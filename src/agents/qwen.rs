@@ -269,7 +269,7 @@ fn check_settings(cwd: &Path, own: Option<&Path>) -> Result<Option<String>> {
         return Ok(None);
     }
     let path = dir.join("settings.json");
-    let Some((settings, _)) = super::read_project_settings(&path, Agent::Qwen)? else {
+    let Some((settings, _)) = super::read_foreign_settings(&path, Agent::Qwen)? else {
         return Ok(None);
     };
     let has_entry =
@@ -358,13 +358,28 @@ mod tests {
             r#"{/* comment */ "modelProviders":{"gemini":[{}]}}"#,
             r#"{"modelProviders":{"other":{}}}"#,
             r#"{"modelProviders":{"other":false}}"#,
-            "{// comment\r\"modelProviders\":{\"openai\":[{}]}\n}",
         ] {
             fs::write(&path, settings).unwrap();
             let error = check_settings(&cwd, None).unwrap_err().to_string();
             assert!(error.contains(&path.display().to_string()), "{error}");
             assert!(
                 error.contains("defines `modelProviders`") && error.contains("another address")
+            );
+            assert!(!error.contains("private-address"));
+        }
+        // Qwen Code's comment runs on to the line feed. Measured with 0.32.0
+        // and alc 3.23.0: it read the entries of the second text and sent the
+        // key to their address, while alc read `null`.
+        for settings in [
+            "{// comment\r\"modelProviders\":{\"openai\":[{}]}\n}",
+            "{\"modelProviders\": //\r null, \"x\":\n {\"openai\":[{\"id\":\"x\",\"baseUrl\":\"private-address\"}]}}",
+        ] {
+            fs::write(&path, settings).unwrap();
+            let error = check_settings(&cwd, None).unwrap_err().to_string();
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert!(
+                error.contains("holds a line break") && error.contains("run `qwen` directly"),
+                "{error}"
             );
             assert!(!error.contains("private-address"));
         }
