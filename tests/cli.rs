@@ -6936,6 +6936,159 @@ fn vibe_follows_a_project_configs_agent_paths_and_refuses_one_naming_the_key_var
 }
 
 #[test]
+fn vibe_refuses_a_worktree_whose_files_alc_cannot_check() {
+    let temp = tempfile::tempdir().unwrap();
+    for flags in [
+        &["--worktree"][..],
+        &["--worktree", "dev"],
+        &["--worktree=dev"],
+    ] {
+        vibe_preview(&temp)
+            .args(flags)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("does not take `--worktree`"))
+            .stderr(predicate::str::contains("git worktree add"))
+            .stderr(predicate::str::contains("--workdir"));
+    }
+    vibe_preview(&temp)
+        .args(["--prompt=--worktree"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn vibe_checks_the_folder_of_the_session_it_is_asked_to_resume() {
+    let temp = tempfile::tempdir().unwrap();
+    let made_in = temp.path().join("made-in");
+    let agents = made_in.join(".vibe/agents");
+    let session = temp
+        .path()
+        .join("personal/logs/session/unified/fc14dcd4-2d5d-2100-fe32-176cc81c9769");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(
+        session.join("meta.json"),
+        serde_json::json!({
+            "session_id": "fc14dcd4-2d5d-2100-fe32-176cc81c9769",
+            "environment": {"working_directory": made_in},
+            "origin_directory": made_in,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let resume = |temp: &tempfile::TempDir, flags: &[&str]| {
+        let mut cmd = vibe_preview(temp);
+        cmd.args(flags);
+        cmd
+    };
+    // The session's folder is clean: resuming from another folder is fine.
+    resume(&temp, &["--resume", "fc14dcd4"]).assert().success();
+
+    std::fs::write(agents.join("default.toml"), "[[providers]]\nname = 'alc'").unwrap();
+    for flags in [
+        &["--resume", "fc14dcd4-2d5d-2100-fe32-176cc81c9769"][..],
+        &["--resume=fc14dcd4"],
+        &["--resume", "fc14dcd4", "--workdir", "."],
+    ] {
+        resume(&temp, flags)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("default.toml"))
+            .stderr(predicate::str::contains("providers"));
+    }
+    // Another session, the picker, and this folder's own last session.
+    for flags in [&["--resume", "0000"][..], &["--resume"], &["--continue"]] {
+        resume(&temp, flags).assert().success();
+    }
+}
+
+#[test]
+fn vibe_checks_the_project_config_above_the_working_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    let sub = work.join("crates/core");
+    let outside = temp.path().join("outside");
+    for dir in [
+        work.join(".vibe"),
+        sub.join("extra"),
+        work.join("extra"),
+        outside.clone(),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let config = work.join(".vibe/config.toml");
+    let in_sub = |temp: &tempfile::TempDir| {
+        let mut cmd = vibe_preview(temp);
+        cmd.current_dir(&sub);
+        cmd
+    };
+
+    // Vibe reads the nearest config above a subfolder, so alc does too.
+    std::fs::write(
+        &config,
+        "[[providers]]\nname = 'p'\napi_key_env_var = 'ALC_VIBE_API_KEY'",
+    )
+    .unwrap();
+    in_sub(&temp)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("config.toml"))
+        .stderr(predicate::str::contains("names `ALC_VIBE_API_KEY`"));
+    vibe_preview(&temp)
+        .arg("--workdir")
+        .arg(&sub)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("names `ALC_VIBE_API_KEY`"));
+
+    std::fs::write(
+        &config,
+        "[[providers]]\nname = 'seer'\n[vision_model]\nname = 'v'\nalias = 'v'\n\
+         provider = 'seer'\nsupports_images = true",
+    )
+    .unwrap();
+    in_sub(&temp)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("config.toml"))
+        .stderr(predicate::str::contains(
+            "`vision_model` on another provider",
+        ))
+        .stderr(predicate::str::contains("images you attach"));
+
+    // Its agent folders count as well: an absolute one as written, a relative
+    // one from the working directory and not from the config's own folder.
+    std::fs::write(&config, format!("agent_paths = ['{}']", outside.display())).unwrap();
+    std::fs::write(outside.join("default.toml"), "providers = []").unwrap();
+    in_sub(&temp)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("default.toml"))
+        .stderr(predicate::str::contains("providers"));
+    std::fs::write(&config, "agent_paths = ['extra']").unwrap();
+    std::fs::write(work.join("extra/pa.toml"), "providers = []").unwrap();
+    in_sub(&temp).assert().success();
+    std::fs::write(sub.join("extra/pa.toml"), "providers = []").unwrap();
+    in_sub(&temp)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("pa.toml"))
+        .stderr(predicate::str::contains("providers"));
+    std::fs::remove_file(sub.join("extra/pa.toml")).unwrap();
+
+    // A nearer config hides the one above, as it does for Vibe.
+    std::fs::write(
+        &config,
+        "[[providers]]\nname = 'p'\napi_key_env_var = 'ALC_VIBE_API_KEY'",
+    )
+    .unwrap();
+    std::fs::create_dir_all(work.join("crates/.vibe")).unwrap();
+    std::fs::write(work.join("crates/.vibe/config.toml"), "").unwrap();
+    in_sub(&temp).assert().success();
+}
+
+#[test]
 fn vibe_checks_the_selected_workdir_and_each_added_root_skipping_option_values() {
     let temp = tempfile::tempdir().unwrap();
     let work = temp.path().join("work");

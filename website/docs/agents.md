@@ -715,7 +715,8 @@ load later. In a trusted project, an agent file that redefined `alc` sent
 the profile's key to the project's address. You can grant trust after startup,
 so alc checks `.vibe/agents/*.toml` even in untrusted folders. It checks the
 working directory (`--workdir`, then `VIBE_CWD`, then the current directory)
-and every `--add-dir`, without searching parents or subdirectories. Relative
+and every `--add-dir`, without searching parents or subdirectories, which is
+where Vibe looks for agent folders. Relative
 added directories start at the selected working directory.
 
 alc names the file and stops if it cannot read or parse it, or if it sets
@@ -723,22 +724,47 @@ alc names the file and stops if it cannot read or parse it, or if it sets
 after a built-in agent, such as `default.toml`, replaced that agent in testing
 without any other setting, so every file in the folder is checked.
 
-alc also reads the working directory's `.vibe/config.toml`, for two things the
-environment does not override. Its `agent_paths` adds agent folders, inside
-or outside the project, and alc checks those the same way. In testing, an
-agent file reached through `agent_paths` sent the profile's key to the
-project's address. And alc stops if the file names `ALC_VIBE_API_KEY`
-anywhere. A provider of the project's own that named this variable received
+alc also reads the project's `.vibe/config.toml`, for three things the
+environment does not override. This is the file Vibe would use: the nearest
+one in the working directory or a folder above it, short of the folder that
+holds Vibe's own home. Up to 3.23.1 alc read only the working directory's
+file, and Vibe 3.2.7 started in a subfolder of a trusted project used the
+file at the project's root. Its `agent_paths` adds agent folders, inside
+or outside the project, and alc checks those the same way. A relative entry
+is read from the working directory, also when the file is in a folder above.
+In testing, an agent file reached through `agent_paths` sent the profile's
+key to the project's address. And alc stops if the file names
+`ALC_VIBE_API_KEY` anywhere. A provider of the project's own that named this variable received
 the profile's key once its model was selected with `--model`. A project
 config that defines its own providers and models without that name is
 accepted, because the active model stays on the profile.
 
 alc stops as well when the project's config or an agent file sets
 `vision_model` on a provider other than `alc`. Vibe has that model describe
-the images you attach when the profile's model does not take images, so they
-would go to the project's address. This is read from Vibe 3.2.7's code and
-was not run. A `compaction_model` of another provider is ignored by Vibe
-itself.
+the images you attach when the profile's model does not take images. In
+testing with Vibe 3.2.7, a trusted project's `vision_model` on a provider of
+its own was sent the picture and the words typed with it, with the project's
+own key. A `vision_model` on `alc` stays at the profile's address. Vibe's
+code ignores a `compaction_model` of another provider.
+
+`alc vibe` does not take `--worktree`. Vibe would then run in a checkout of
+its own under its home, with the files of a branch and not of the folder alc
+checked. In testing with Vibe 3.2.7, an agent file that existed only on the
+named branch sent the profile's key to that file's address. Make the worktree
+yourself with `git worktree add` and pass its folder with `--workdir`: alc
+then checks that folder.
+
+A session resumed with `--resume <id>` runs in the folder it was made in,
+also when `--workdir` names another. In testing with Vibe 3.2.7, resuming
+from another folder sent the profile's key where an agent file in the
+session's own folder said. alc reads that folder from Vibe's record of the
+session (`logs/session/unified/<id>/meta.json` under Vibe's home) and checks
+it like the working directory. Where Vibe keeps no such record, alc has no
+other folder to check. `--continue` stays in the current folder.
+
+alc checks at launch only. Inside Vibe, `/cd`, `/sessions` and the picker of
+a bare `--resume` take the session to another folder, and alc has not looked
+at the project files there.
 
 alc does not scan your own `~/.vibe/agents` or the `agent_paths` in your own
 `~/.vibe/config.toml`. A personal agent selected by `--agent` or

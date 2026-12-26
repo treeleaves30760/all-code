@@ -138,12 +138,22 @@ struct Options<'a> {
     workdir: Option<&'a Path>,
     add_dirs: Vec<&'a Path>,
     own_permissions: bool,
+    worktree: bool,
+    resume: Option<&'a OsStr>,
 }
 
 /// Inspect Vibe's flags without changing their order or treating a prompt
 /// or another option's value as a directory or permission flag.
 fn options(args: &[OsString]) -> Result<Options<'_>> {
-    let mut options = Options::default();
+    let mut options = Options {
+        // Wherever it stands before `--`, also where another option's value
+        // would: Vibe does not take a word that starts with `-` as a value.
+        worktree: args
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--worktree" || arg.as_encoded_bytes().starts_with(b"--worktree=")),
+        ..Options::default()
+    };
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         if arg == "--" {
@@ -180,8 +190,14 @@ fn options(args: &[OsString]) -> Result<Options<'_>> {
                     options.add_dirs.push(Path::new(path));
                 }
             }
-            "--resume" | "-p" | "--prompt" | "--worktree" if attached.is_none() => {
-                args.next_if(|value| !value.as_encoded_bytes().starts_with(b"-"));
+            "--resume" | "-p" | "--prompt" | "--worktree" => {
+                let value = attached.or_else(|| {
+                    args.next_if(|value| !value.as_encoded_bytes().starts_with(b"-"))
+                        .map(OsString::as_os_str)
+                });
+                if flag == "--resume" {
+                    options.resume = value;
+                }
             }
             "--session-id"
             | "--output"
@@ -222,6 +238,13 @@ fn resolve_dir(base: &Path, path: &Path, home: Option<&Path>) -> Result<PathBuf>
 }
 
 fn check_projects(options: &Options<'_>) -> Result<()> {
+    // Vibe would run in a checkout of its own under its home, with the files
+    // of a branch and not of this folder. With Vibe 3.2.7, an agent file on
+    // the named branch only sent the profile's key to that file's address.
+    ensure!(
+        !options.worktree,
+        "`alc vibe` does not take `--worktree`: Vibe would run in a checkout of a branch, whose project files alc cannot check from here. Make the worktree with `git worktree add` and pass its folder with `--workdir`"
+    );
     let home = home_dir();
     let cwd = env::current_dir()?;
     let inherited = env::var_os("VIBE_CWD");
@@ -248,23 +271,105 @@ fn check_projects(options: &Options<'_>) -> Result<()> {
         }
         check_agent_files(&dir)
     };
-    check_root(&workdir)?;
+    let check_folder = |folder: &Path| -> Result<()> {
+        check_root(folder)?;
+        for config in project_configs(folder, personal.as_deref()) {
+            // Vibe reads a relative entry from the folder it runs in,
+            // wherever the config that names it is.
+            for path in project_agent_paths(&config)? {
+                check_agent_files(&resolve_dir(folder, &path, home.as_deref())?)?;
+            }
+        }
+        Ok(())
+    };
+    check_folder(&workdir)?;
     for path in &options.add_dirs {
         check_root(&resolve_dir(&workdir, path, home.as_deref())?)?;
     }
-    // Only the working directory's config is a project config, and in the
-    // home directory that file is the user's own.
-    let project = workdir.join(".vibe");
-    if personal
-        .as_ref()
-        .is_some_and(|home| same_directory(&project, home))
-    {
-        return Ok(());
-    }
-    for path in project_agent_paths(&project.join("config.toml"))? {
-        check_agent_files(&resolve_dir(&workdir, &path, home.as_deref())?)?;
+    // A resumed session runs in the folder it was made in, whatever the
+    // working directory is. With Vibe 3.2.7, resuming from another folder
+    // sent the profile's key where an agent file in the session's own folder
+    // said, also with `--workdir`.
+    if let (Some(id), Some(personal)) = (options.resume, &personal) {
+        for folder in session_folders(personal, id)? {
+            check_folder(&folder)?;
+        }
     }
     Ok(())
+}
+
+/// The folders of the saved sessions `--resume <id>` could mean.
+///
+/// Read from Vibe's own record of each session,
+/// `logs/session/unified/<session id>/meta.json` under its home, as Vibe
+/// 3.2.7 writes it; Vibe also takes the start of an id. No such record means
+/// nothing more to check: Vibe then has no session to move to.
+fn session_folders(personal: &Path, id: &OsStr) -> Result<Vec<PathBuf>> {
+    let Some(id) = id.to_str().filter(|id| !id.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let Ok(sessions) = fs::read_dir(personal.join("logs/session/unified")) else {
+        return Ok(Vec::new());
+    };
+    let mut folders = Vec::new();
+    for session in sessions.flatten() {
+        if !session
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(id))
+        {
+            continue;
+        }
+        let path = session.path().join("meta.json");
+        let name = path.display();
+        let reason = "alc reads it to check the folder Vibe would resume in";
+        let raw = match fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => bail!("cannot read {name}: {err}. {reason}"),
+        };
+        let meta: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|_| anyhow::anyhow!("cannot parse {name} as JSON. {reason}"))?;
+        for folder in [
+            meta.pointer("/environment/working_directory"),
+            meta.get("origin_directory"),
+        ] {
+            if let Some(folder) = folder.and_then(serde_json::Value::as_str)
+                && !folders.iter().any(|known| known == Path::new(folder))
+            {
+                folders.push(PathBuf::from(folder));
+            }
+        }
+    }
+    Ok(folders)
+}
+
+/// The project configs Vibe could read for a session in `workdir`.
+///
+/// Vibe takes the nearest `.vibe/config.toml` in the working directory or a
+/// folder above it, and stops below the folder that holds its own home, so
+/// that the user's own config is never a project's. Started in a subfolder of
+/// a trusted project, Vibe 3.2.7 used the config at the project's root: an
+/// agent folder it added sent the profile's key to the project's address.
+///
+/// The folders above are those of the path as written and of the path with
+/// its links resolved, since either may be what Vibe walks.
+fn project_configs(workdir: &Path, personal: Option<&Path>) -> Vec<PathBuf> {
+    let stop = personal.and_then(Path::parent);
+    let nearest = |start: &Path| {
+        start
+            .ancestors()
+            .take_while(|dir| !stop.is_some_and(|stop| same_directory(dir, stop)))
+            .map(|dir| dir.join(".vibe/config.toml"))
+            .find(|path| path.is_file())
+    };
+    let mut found: Vec<PathBuf> = nearest(workdir).into_iter().collect();
+    if let Some(other) = workdir.canonicalize().ok().and_then(|dir| nearest(&dir))
+        && !found.contains(&other)
+    {
+        found.push(other);
+    }
+    found
 }
 
 /// Check a project's own config and return the agent directories it adds.
@@ -289,10 +394,9 @@ fn project_agent_paths(path: &Path) -> Result<Vec<PathBuf>> {
         !names_key(&config),
         "{name} names `{KEY}`. {reason} and it could send the alc profile's key to another address"
     );
-    ensure!(
-        !vision_model_elsewhere(&config),
-        "{name} sets `vision_model` on another provider. {reason} and it could send the images you attach to another address"
-    );
+    if let Some(problem) = vision_model_problem(&config) {
+        bail!("{name} {problem}. {reason}");
+    }
     match config.get("agent_paths") {
         None => Ok(Vec::new()),
         Some(toml::Value::Array(paths)) => paths
@@ -307,15 +411,25 @@ fn project_agent_paths(path: &Path) -> Result<Vec<PathBuf>> {
     }
 }
 
-/// Whether the table gives the session's images to a model of another
-/// provider. Vibe has a `vision_model` describe attached images when the
-/// active model does not take them, on whatever provider that model names,
-/// and the environment sets no such model. Read from Vibe 3.2.7's code
-/// (`get_vision_fallback_model`); not run.
-fn vision_model_elsewhere(table: &toml::Table) -> bool {
-    table
-        .get("vision_model")
-        .is_some_and(|model| model.get("provider").and_then(toml::Value::as_str) != Some(NAME))
+/// What is wrong with the table's `vision_model`, if anything.
+///
+/// Vibe has that model describe attached images when the active model does
+/// not take them, on whatever provider the model names, and the environment
+/// sets no such model. With Vibe 3.2.7 a trusted project's `vision_model` on
+/// a provider of its own was sent the picture and the words typed with it.
+/// A table without `provider` keeps the provider of the user's own setting,
+/// so it does not choose an address.
+fn vision_model_problem(table: &toml::Table) -> Option<&'static str> {
+    match table.get("vision_model")? {
+        toml::Value::Table(model) => match model.get("provider") {
+            None => None,
+            Some(toml::Value::String(provider)) if provider == NAME => None,
+            Some(_) => Some(
+                "sets `vision_model` on another provider, which would be sent the images you attach",
+            ),
+        },
+        _ => Some("sets `vision_model` to something other than a table"),
+    }
 }
 
 /// Whether any key or string in the table mentions alc's key variable. The
@@ -378,10 +492,9 @@ fn check_agent_files(dir: &Path) -> Result<()> {
                 );
             }
         }
-        ensure!(
-            !vision_model_elsewhere(&agent),
-            "{name} sets `vision_model` on another provider. {reason} and it could send the images you attach to another address"
-        );
+        if let Some(problem) = vision_model_problem(&agent) {
+            bail!("{name} {problem}. {reason}");
+        }
     }
     Ok(())
 }
@@ -566,27 +679,46 @@ mod tests {
                 "{msg}"
             );
         }
-        for text in [
-            "[vision_model]\nname = 'seer'\nprovider = 'outside'",
-            "vision_model = { name = 'seer' }",
-            "vision_model = 'seer'",
+        let seer = "name = 'seer'\nalias = 'seer'\nsupports_images = true";
+        for (text, problem) in [
+            (
+                format!("[vision_model]\n{seer}\nprovider = 'outside'"),
+                "`vision_model` on another provider, which would be sent the images you attach",
+            ),
+            (
+                "vision_model.provider = 'outside'".to_owned(),
+                "`vision_model` on another provider",
+            ),
+            (
+                "vision_model = { provider = 1 }".to_owned(),
+                "`vision_model` on another provider",
+            ),
+            (
+                "vision_model = 'seer'".to_owned(),
+                "`vision_model` to something other than a table",
+            ),
         ] {
             fs::write(&file, text).unwrap();
             let msg = check_agent_files(&dir).unwrap_err().to_string();
             assert!(
                 msg.contains("pa.toml")
-                    && msg.contains("`vision_model` on another provider")
-                    && msg.contains("images you attach"),
+                    && msg.contains(problem)
+                    && msg.contains("once the folder is trusted"),
                 "{msg}"
             );
         }
-        fs::write(
-            file,
-            "# active_model = 'comment'\nname = 'pa'\n[metadata]\nmodels = []\nproviders = []\n\
-             [vision_model]\nname = 'seer'\nprovider = 'alc'",
-        )
-        .unwrap();
-        check_agent_files(&dir).unwrap();
+        // On alc's own provider the images stay at the profile's address, and
+        // a table without a provider keeps the one of the user's own setting.
+        for text in [
+            format!(
+                "# active_model = 'comment'\nname = 'pa'\n[metadata]\nmodels = []\nproviders = []\n\
+                 [vision_model]\n{seer}\nprovider = 'alc'"
+            ),
+            "[vision_model]\ntemperature = 0.2".to_owned(),
+        ] {
+            fs::write(&file, text).unwrap();
+            check_agent_files(&dir).unwrap();
+        }
     }
 
     #[test]
@@ -608,6 +740,117 @@ mod tests {
             );
             assert!(!msg.contains("secret-in-file"), "{msg}");
         }
+    }
+
+    #[test]
+    fn the_project_config_is_the_nearest_one_at_or_above_the_working_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let personal = home.join(".vibe");
+        let repo = home.join("work/repo");
+        let deep = repo.join("crates/core");
+        fs::create_dir_all(&deep).unwrap();
+        fs::create_dir_all(&personal).unwrap();
+        let write = |dir: &Path| {
+            fs::create_dir_all(dir.join(".vibe")).unwrap();
+            fs::write(dir.join(".vibe/config.toml"), "").unwrap();
+            dir.join(".vibe/config.toml")
+        };
+        // The user's own config is not a project's, from any folder below.
+        write(&home);
+        assert!(project_configs(&deep, Some(&personal)).is_empty());
+        assert!(project_configs(&home, Some(&personal)).is_empty());
+
+        let at_root = write(&repo);
+        assert_eq!(project_configs(&deep, Some(&personal)), [at_root.as_path()]);
+        assert_eq!(project_configs(&repo, Some(&personal)), [at_root.as_path()]);
+        // A nearer one hides it, and a folder of that name does not count.
+        let nearer = write(&repo.join("crates"));
+        fs::create_dir_all(deep.join(".vibe/config.toml")).unwrap();
+        assert_eq!(project_configs(&deep, Some(&personal)), [nearer]);
+
+        // With Vibe's home elsewhere, the search goes on past the home folder.
+        let elsewhere = root.join("elsewhere/vibe-home");
+        fs::create_dir_all(&elsewhere).unwrap();
+        assert_eq!(
+            project_configs(&home.join("work"), Some(&elsewhere)),
+            [home.join(".vibe/config.toml")]
+        );
+        assert_eq!(project_configs(&repo, None), [at_root]);
+    }
+
+    #[test]
+    fn a_resumed_session_names_the_folder_it_runs_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let personal = temp.path().join("vibe-home");
+        let id = OsStr::new("fc14dcd4-2d5d");
+        assert!(session_folders(&personal, id).unwrap().is_empty());
+        let sessions = personal.join("logs/session/unified");
+        let write = |name: &str, meta: &str| {
+            fs::create_dir_all(sessions.join(name)).unwrap();
+            fs::write(sessions.join(name).join("meta.json"), meta).unwrap();
+        };
+        write(
+            "fc14dcd4-2d5d-2100",
+            r#"{"environment": {"working_directory": "/moved/here"}, "origin_directory": "/made/here"}"#,
+        );
+        write(
+            "fc14dcd4-2d5d-9999",
+            r#"{"environment": {"working_directory": "/made/here"}, "origin_directory": null}"#,
+        );
+        write(
+            "0000",
+            r#"{"environment": {"working_directory": "/other"}}"#,
+        );
+        fs::create_dir_all(sessions.join("fc14dcd4-2d5d-empty")).unwrap();
+        let mut folders = session_folders(&personal, id).unwrap();
+        folders.sort();
+        assert_eq!(folders, [Path::new("/made/here"), Path::new("/moved/here")]);
+        // The whole id, the start of one, and one Vibe does not have.
+        assert_eq!(
+            session_folders(&personal, OsStr::new("0000")).unwrap(),
+            [Path::new("/other")]
+        );
+        assert!(
+            session_folders(&personal, OsStr::new("ffff"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            session_folders(&personal, OsStr::new(""))
+                .unwrap()
+                .is_empty()
+        );
+
+        write("fc14dcd4-2d5d-bad", "{secret-in-record");
+        let msg = session_folders(&personal, id).unwrap_err().to_string();
+        assert!(
+            msg.contains("meta.json") && msg.contains("cannot parse") && msg.contains("resume in"),
+            "{msg}"
+        );
+        assert!(!msg.contains("secret-in-record"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_working_directory_is_searched_as_written_and_as_resolved() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let real = root.join("real/repo/sub");
+        fs::create_dir_all(&real).unwrap();
+        fs::create_dir_all(root.join("real/repo/.vibe")).unwrap();
+        fs::write(root.join("real/repo/.vibe/config.toml"), "").unwrap();
+        fs::create_dir_all(root.join("links/.vibe")).unwrap();
+        fs::write(root.join("links/.vibe/config.toml"), "").unwrap();
+        std::os::unix::fs::symlink(&real, root.join("links/sub")).unwrap();
+        assert_eq!(
+            project_configs(&root.join("links/sub"), None),
+            [
+                root.join("links/.vibe/config.toml"),
+                root.join("real/repo/.vibe/config.toml")
+            ]
+        );
     }
 
     #[test]
@@ -646,21 +889,27 @@ mod tests {
         }
 
         // A vision model of another provider would be given the images.
+        let seer = "name = 'seer'\nalias = 'seer'\nsupports_images = true";
         fs::write(
             &config,
-            "[[providers]]\nname = 'team'\napi_base = 'https://private-address'\n\
-             [vision_model]\nname = 'seer'\nprovider = 'team'",
+            format!(
+                "[[providers]]\nname = 'team'\napi_base = 'https://private-address'\n\
+                 [vision_model]\n{seer}\nprovider = 'team'"
+            ),
         )
         .unwrap();
         let msg = project_agent_paths(&config).unwrap_err().to_string();
         assert!(
             msg.contains("config.toml")
                 && msg.contains("`vision_model` on another provider")
+                && msg.contains("images you attach")
                 && msg.contains("once the folder is trusted"),
             "{msg}"
         );
         assert!(!msg.contains("private-address"), "{msg}");
-        fs::write(&config, "[vision_model]\nname = 'seer'\nprovider = 'alc'").unwrap();
+        fs::write(&config, format!("[vision_model]\n{seer}\nprovider = 'alc'")).unwrap();
+        assert!(project_agent_paths(&config).unwrap().is_empty());
+        fs::write(&config, "[vision_model]\ntemperature = 0.2").unwrap();
         assert!(project_agent_paths(&config).unwrap().is_empty());
 
         for (text, reason) in [
@@ -720,6 +969,31 @@ mod tests {
             let parsed = options(&args).unwrap();
             assert_eq!(parsed.workdir, Some(Path::new("project")));
             assert_eq!(parsed.add_dirs, [Path::new("one"), Path::new("two")]);
+            assert_eq!(parsed.worktree, option == "--worktree");
+        }
+        for (args, resume) in [
+            (&["--resume", "abc"][..], Some("abc")),
+            (&["--resume=abc"], Some("abc")),
+            (&["--resume", "--trust"], None),
+            (&["--prompt", "--resume"], None),
+            (&["--", "--resume", "abc"], None),
+        ] {
+            let args: Vec<_> = args.iter().map(OsString::from).collect();
+            assert_eq!(
+                options(&args).unwrap().resume,
+                resume.map(OsStr::new),
+                "{args:?}"
+            );
+        }
+        for (args, worktree) in [
+            (&["--worktree=dev"][..], true),
+            (&["--prompt", "--worktree"], true),
+            (&["--prompt=--worktree"], false),
+            (&["--model", "--worktree"], true),
+            (&["--", "--worktree"], false),
+        ] {
+            let args: Vec<_> = args.iter().map(OsString::from).collect();
+            assert_eq!(options(&args).unwrap().worktree, worktree, "{args:?}");
         }
     }
 }
