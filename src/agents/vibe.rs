@@ -285,12 +285,21 @@ fn check_projects(options: &Options<'_>) -> Result<()> {
         .or_else(|| inherited.as_deref().map(Path::new))
         .map(|path| resolve_dir(&cwd, path, home.as_deref()))
         .transpose()?
-        .unwrap_or(cwd);
+        .unwrap_or_else(|| cwd.clone());
     // Vibe switches to --workdir before resolving relative --add-dir paths.
-    let personal = named
-        .map(|path| resolve_dir(&workdir, Path::new(&path), home.as_deref()))
-        .transpose()?
-        .or_else(|| home.as_ref().map(|path| path.join(".vibe")));
+    // Its own home is another matter. With Vibe 3.2.7 a relative `VIBE_HOME`
+    // was taken from the folder Vibe was started in, also with `--workdir`:
+    // sessions, trust and logs went there. Only the log of the screen's own
+    // program followed `--workdir`, so that folder counts for the session
+    // records as a margin.
+    let named_under = |base: &Path| {
+        named
+            .as_deref()
+            .map(|path| resolve_dir(base, Path::new(path), home.as_deref()))
+            .transpose()
+    };
+    let personal = named_under(&cwd)?.or_else(|| home.as_ref().map(|path| path.join(".vibe")));
+    let beside = named_under(&workdir)?.filter(|other| Some(other) != personal.as_ref());
     let check_root = |root: &Path| {
         let dir = root.join(".vibe/agents");
         // Running in the home directory must not turn personal agents into
@@ -321,7 +330,7 @@ fn check_projects(options: &Options<'_>) -> Result<()> {
     // the working directory is. With Vibe 3.2.7, resuming from another folder
     // sent the profile's key where an agent file in the session's own folder
     // said, also with `--workdir`.
-    if let Some(personal) = &personal {
+    for personal in personal.iter().chain(&beside) {
         let mut folders = Vec::new();
         if let Some(id) = options.resume.and_then(OsStr::to_str) {
             folders.extend(session_folders(personal, Session::Named(id))?);

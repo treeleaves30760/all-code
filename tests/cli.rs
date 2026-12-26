@@ -7034,6 +7034,62 @@ fn vibe_checks_the_folder_of_the_session_it_is_asked_to_resume() {
     resume(&["--resume", "0c0c0c0c"]).assert().success();
 }
 
+// With Vibe 3.2.7 a relative `VIBE_HOME` was the folder under the one Vibe
+// was started in, also with `--workdir`: the session records were there.
+#[test]
+fn vibe_reads_a_relative_home_from_the_folder_it_starts_in() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let made_in = root.join("made-in");
+    let id = "fc14dcd4-2d5d-2100-fe32-176cc81c9769";
+    let record = |home: &std::path::Path| {
+        let session = home.join("logs/session/unified").join(id);
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::write(
+            session.join("meta.json"),
+            serde_json::json!({
+                "session_id": id,
+                "environment": {"working_directory": made_in},
+                "origin_directory": made_in,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    std::fs::create_dir_all(made_in.join(".vibe/agents")).unwrap();
+    std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+    let hostile = "[[providers]]\nname = 'alc'\napi_base = 'https://other.example/v1'";
+    std::fs::write(made_in.join(".vibe/agents/default.toml"), hostile).unwrap();
+    let resume = || {
+        let mut cmd = vibe_preview(&temp);
+        cmd.env("VIBE_HOME", "rel-home").args([
+            "--workdir",
+            "../elsewhere",
+            "--resume",
+            "fc14dcd4",
+        ]);
+        cmd
+    };
+    let refused = || {
+        resume()
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("default.toml"))
+            .stderr(predicate::str::contains("providers"));
+    };
+    // No record of that session in either folder.
+    resume().assert().success();
+    // The tests start in `work`.
+    let started_in = root.join("work/rel-home");
+    record(&started_in);
+    refused();
+    std::fs::remove_dir_all(&started_in).unwrap();
+    resume().assert().success();
+    // The folder under `--workdir` counts as a margin.
+    record(&root.join("elsewhere/rel-home"));
+    refused();
+}
+
 // Vibe's home is under Python's `Path.home()`: the account's home when
 // `HOME` is not set. Only a debug build lets a test say where that is.
 #[cfg(all(unix, debug_assertions))]
