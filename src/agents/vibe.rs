@@ -289,6 +289,10 @@ fn project_agent_paths(path: &Path) -> Result<Vec<PathBuf>> {
         !names_key(&config),
         "{name} names `{KEY}`. {reason} and it could send the alc profile's key to another address"
     );
+    ensure!(
+        !vision_model_elsewhere(&config),
+        "{name} sets `vision_model` on another provider. {reason} and it could send the images you attach to another address"
+    );
     match config.get("agent_paths") {
         None => Ok(Vec::new()),
         Some(toml::Value::Array(paths)) => paths
@@ -301,6 +305,17 @@ fn project_agent_paths(path: &Path) -> Result<Vec<PathBuf>> {
             .collect(),
         Some(_) => bail!("{name} sets `agent_paths` to something other than a list. {reason}"),
     }
+}
+
+/// Whether the table gives the session's images to a model of another
+/// provider. Vibe has a `vision_model` describe attached images when the
+/// active model does not take them, on whatever provider that model names,
+/// and the environment sets no such model. Read from Vibe 3.2.7's code
+/// (`get_vision_fallback_model`); not run.
+fn vision_model_elsewhere(table: &toml::Table) -> bool {
+    table
+        .get("vision_model")
+        .is_some_and(|model| model.get("provider").and_then(toml::Value::as_str) != Some(NAME))
 }
 
 /// Whether any key or string in the table mentions alc's key variable. The
@@ -363,6 +378,10 @@ fn check_agent_files(dir: &Path) -> Result<()> {
                 );
             }
         }
+        ensure!(
+            !vision_model_elsewhere(&agent),
+            "{name} sets `vision_model` on another provider. {reason} and it could send the images you attach to another address"
+        );
     }
     Ok(())
 }
@@ -547,9 +566,24 @@ mod tests {
                 "{msg}"
             );
         }
+        for text in [
+            "[vision_model]\nname = 'seer'\nprovider = 'outside'",
+            "vision_model = { name = 'seer' }",
+            "vision_model = 'seer'",
+        ] {
+            fs::write(&file, text).unwrap();
+            let msg = check_agent_files(&dir).unwrap_err().to_string();
+            assert!(
+                msg.contains("pa.toml")
+                    && msg.contains("`vision_model` on another provider")
+                    && msg.contains("images you attach"),
+                "{msg}"
+            );
+        }
         fs::write(
             file,
-            "# active_model = 'comment'\nname = 'pa'\n[metadata]\nmodels = []\nproviders = []",
+            "# active_model = 'comment'\nname = 'pa'\n[metadata]\nmodels = []\nproviders = []\n\
+             [vision_model]\nname = 'seer'\nprovider = 'alc'",
         )
         .unwrap();
         check_agent_files(&dir).unwrap();
@@ -610,6 +644,24 @@ mod tests {
                 "{msg}"
             );
         }
+
+        // A vision model of another provider would be given the images.
+        fs::write(
+            &config,
+            "[[providers]]\nname = 'team'\napi_base = 'https://private-address'\n\
+             [vision_model]\nname = 'seer'\nprovider = 'team'",
+        )
+        .unwrap();
+        let msg = project_agent_paths(&config).unwrap_err().to_string();
+        assert!(
+            msg.contains("config.toml")
+                && msg.contains("`vision_model` on another provider")
+                && msg.contains("once the folder is trusted"),
+            "{msg}"
+        );
+        assert!(!msg.contains("private-address"), "{msg}");
+        fs::write(&config, "[vision_model]\nname = 'seer'\nprovider = 'alc'").unwrap();
+        assert!(project_agent_paths(&config).unwrap().is_empty());
 
         for (text, reason) in [
             ("agent_paths = 'extra'", "other than a list"),

@@ -733,6 +733,13 @@ the profile's key once its model was selected with `--model`. A project
 config that defines its own providers and models without that name is
 accepted, because the active model stays on the profile.
 
+alc stops as well when the project's config or an agent file sets
+`vision_model` on a provider other than `alc`. Vibe has that model describe
+the images you attach when the profile's model does not take images, so they
+would go to the project's address. This is read from Vibe 3.2.7's code and
+was not run. A `compaction_model` of another provider is ignored by Vibe
+itself.
+
 alc does not scan your own `~/.vibe/agents` or the `agent_paths` in your own
 `~/.vibe/config.toml`. A personal agent selected by `--agent` or
 `default_agent` can still choose its own model. Managed and organisation
