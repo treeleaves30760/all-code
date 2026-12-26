@@ -352,10 +352,12 @@ fn read_settings(path: &Path, agent: Agent, foreign: bool) -> Result<Option<(Val
         Ok(_) => {}
     }
     let raw = fs::read_to_string(path).map_err(|_| error("alc cannot read it"))?;
-    // Qwen Code drops a byte-order mark before it parses.
+    // All three read past a byte-order mark, which some Windows editors
+    // write: Qwen Code drops it, and OpenCode 2.4.5 and Kilo 7.11.3 printed
+    // the settings of such a file.
     let raw = match raw.strip_prefix('\u{feff}') {
-        Some(rest) if matches!(agent, Agent::Qwen) => rest.to_owned(),
-        _ => raw,
+        Some(rest) => rest.to_owned(),
+        None => raw,
     };
     if foreign && unclear_comment_end(&raw) {
         return Err(error(
@@ -766,6 +768,13 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+        // A byte-order mark hides nothing and stops nothing.
+        fs::write(&path, "\u{feff}{\"provider\": {\"x\": {}}, }").unwrap();
+        for agent in [Agent::Opencode, Agent::Kilo] {
+            let (settings, _) = read_foreign_settings(&path, agent).unwrap().unwrap();
+            assert!(settings["provider"]["x"].is_object());
+            assert!(read_project_settings(&path, agent).unwrap().is_some());
+        }
         // Qwen Code replaces nothing in the text and skips this name.
         fs::write(&path, r#"{"a{env:A": 1, "B}c": {"__proto__": 2}}"#).unwrap();
         assert!(read_foreign_settings(&path, Agent::Qwen).unwrap().is_some());
