@@ -9,7 +9,8 @@ use serde_json::json;
 
 use crate::config::{Agent, ApiWire, AuthStyle, Provider, Store};
 use crate::launch::{
-    FileSetup, LaunchOverrides, LaunchSpec, home_dir, key_or_error, openai_style_base_url,
+    FileSetup, LaunchOverrides, LaunchSpec, account_home, home_dir, key_or_error,
+    openai_style_base_url,
 };
 
 const KEY: &str = "ALC_JUNIE_API_KEY";
@@ -68,14 +69,7 @@ pub(crate) fn build(
     // Unit tests use explicit temporary homes and projects.
     let mut own_models = true;
     if !cfg!(test) {
-        let home = env::var_os("JUNIE_HOME")
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                home_dir()
-                    .filter(|path| !path.as_os_str().is_empty())
-                    .map(|path| path.join(".junie"))
-            })
+        let homes = homes(env::var_os("JUNIE_HOME"), [home_dir(), account_home()])
             .context("cannot check Junie's model folder without a home directory")?;
         // In testing Junie took `JUNIE_SESSION_ID` like the option, and the
         // option won when both were set. `JUNIE_RESUME` showed no effect and
@@ -98,8 +92,12 @@ pub(crate) fn build(
         let projects = std::iter::once(env::current_dir()?)
             .chain(options.projects)
             .chain(env::var_os("JUNIE_PROJECT").map(PathBuf::from))
-            .chain(session_projects(&home, &sessions, latest));
-        own_models = check_locations(&home, projects, &file)?;
+            .chain(
+                homes
+                    .iter()
+                    .flat_map(|home| session_projects(home, &sessions, latest)),
+            );
+        own_models = check_locations(&homes, projects, &file)?;
     }
     spec.file_setup.push(FileSetup::WriteTemp {
         path: folder.join(&file),
@@ -165,18 +163,40 @@ fn model_settings(provider: &Provider, id: &str) -> Result<String> {
     Ok(serde_json::to_string(&model)?)
 }
 
+/// The folders Junie may keep its own files in: `JUNIE_HOME` when it is set,
+/// else `.junie` under each home handed in.
+///
+/// Junie 26.12.2 on macOS took the home the system records for the account
+/// and did not read `HOME`. A shell can point `HOME` elsewhere, so alc looks
+/// in both; which of the two Junie uses on other systems was not measured.
+fn homes(named: Option<OsString>, users: [Option<PathBuf>; 2]) -> Option<Vec<PathBuf>> {
+    if let Some(home) = named.filter(|path| !path.is_empty()) {
+        return Some(vec![home.into()]);
+    }
+    let mut homes: Vec<PathBuf> = users
+        .into_iter()
+        .flatten()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| path.join(".junie"))
+        .collect();
+    homes.dedup();
+    (!homes.is_empty()).then_some(homes)
+}
+
 // Junie gives both default locations priority over --model-location.
 // Check projects even before trust is granted in the interactive screen.
 // The answer is whether any of these folders holds anything at all. That
 // covers every project handed in, also the ones `session_projects` adds as
 // a margin, so a folder Junie will not read can keep the answer at "yes".
 fn check_locations(
-    home: &Path,
+    homes: &[PathBuf],
     projects: impl IntoIterator<Item = PathBuf>,
     file: &str,
 ) -> Result<bool> {
     let mut in_use = false;
-    let locations = std::iter::once(home.to_owned())
+    let locations = homes
+        .iter()
+        .cloned()
         .chain(projects.into_iter().map(|project| project.join(".junie")));
     for location in locations {
         let folder = location.join("models");
@@ -814,7 +834,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
         let project = temp.path().join("project");
-        let check = || check_locations(&home, [project.clone()], "alc-test.json");
+        let check = || {
+            check_locations(
+                std::slice::from_ref(&home),
+                [project.clone()],
+                "alc-test.json",
+            )
+        };
         // Missing and empty folders hold no model of the user's own.
         assert!(!check().unwrap());
         // Build the path the way the check does: Windows prints `\`, not `/`.
@@ -846,9 +872,59 @@ mod tests {
         let bad = temp.path().join("unreadable");
         fs::create_dir(&bad).unwrap();
         fs::write(bad.join("models"), "file in place of directory").unwrap();
-        let err = check_locations(&bad, [], "alc-test.json")
+        let err = check_locations(std::slice::from_ref(&bad), [], "alc-test.json")
             .unwrap_err()
             .to_string();
         assert!(err.contains("cannot check"), "{err}");
+    }
+
+    #[test]
+    fn junie_checks_the_home_of_the_account_beside_the_one_the_shell_names() {
+        let path = |name: &str| Some(PathBuf::from(name));
+        let both = |shell: Option<PathBuf>, account: Option<PathBuf>| homes(None, [shell, account]);
+        // `JUNIE_HOME` is the folder itself and stands alone.
+        assert_eq!(
+            homes(Some("named".into()), [path("shell"), path("account")]),
+            Some(vec![PathBuf::from("named")])
+        );
+        assert_eq!(
+            homes(Some(OsString::new()), [path("shell"), None]),
+            Some(vec![Path::new("shell").join(".junie")])
+        );
+        assert_eq!(
+            both(path("shell"), path("account")),
+            Some(vec![
+                Path::new("shell").join(".junie"),
+                Path::new("account").join(".junie")
+            ])
+        );
+        // The usual case: both are the same folder.
+        assert_eq!(
+            both(path("same"), path("same")),
+            Some(vec![Path::new("same").join(".junie")])
+        );
+        assert_eq!(
+            both(None, path("account")),
+            Some(vec![Path::new("account").join(".junie")])
+        );
+        assert_eq!(both(Some(PathBuf::new()), None), None);
+        assert_eq!(both(None, None), None);
+
+        // A file in the second home stops the launch and counts as in use.
+        let temp = tempfile::tempdir().unwrap();
+        let found = both(
+            Some(temp.path().join("shell")),
+            Some(temp.path().join("account")),
+        )
+        .unwrap();
+        let check = || check_locations(&found, [], "alc-test.json");
+        assert!(!check().unwrap());
+        let models = found[1].join("models");
+        fs::create_dir_all(&models).unwrap();
+        fs::write(models.join("other.json"), "other").unwrap();
+        assert!(check().unwrap());
+        fs::write(models.join("alc-test.json"), "shadow-file-body").unwrap();
+        let err = check().unwrap_err().to_string();
+        assert!(err.contains("would replace the model profile"), "{err}");
     }
 }
