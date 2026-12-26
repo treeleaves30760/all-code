@@ -5,6 +5,45 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.2] - 2026-12-27
+
+Update if you use `alc vibe` in projects whose files you did not write
+yourself. In three cases alc checked one folder and Mistral Vibe took its
+project files from another, and the profile's key could go to an address
+those files chose. Each case needs a folder Vibe trusts. If you think it
+happened, replace the key. Seen with Mistral Vibe 3.2.7.
+
+alc checks when it starts Vibe. Inside Vibe, `/cd`, `/sessions` and the
+picker of a bare `--resume` move the session to another folder, whose
+project files alc has not checked.
+
+### Fixed
+
+- Mistral Vibe: started in a subfolder of a project, Vibe uses the
+  `.vibe/config.toml` at the project's root, and alc read only the working
+  directory's. An agent folder that config adds, or a provider in it that
+  names alc's key variable and is picked with `--model`, sent the key to the
+  project's address. alc now reads the nearest config in the working
+  directory or a folder above it, as Vibe does.
+- Mistral Vibe: a session resumed with `--resume <id>` runs in the folder it
+  was made in, also when `--workdir` names another. An agent file in that
+  folder sent the key to its own address. alc now reads the folders Vibe
+  recorded for the session and checks them like the working directory, and
+  does the same for the working directory's sessions with `--continue`. It
+  does not follow a session store moved with `session_logging.save_dir`.
+- Mistral Vibe: a project's config or agent file that sets `vision_model` on
+  a provider of its own was sent the images you attach and the words typed
+  with them. alc now stops at such a setting. A `vision_model` on `alc` is
+  accepted.
+
+### Changed
+
+- `alc vibe` no longer takes `--worktree`. Vibe then runs in a checkout of
+  the named branch under its own home, and an agent file that exists only on
+  that branch sent the key to its own address. Make the worktree with
+  `git worktree add` and pass its folder with `--workdir`: alc checks that
+  folder.
+
 ## [3.23.1] - 2026-12-27
 
 Update if you use `alc crush` or `alc qwen` in projects whose files you did
@@ -910,7 +949,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.1...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.2...HEAD
+[3.23.2]: https://github.com/treeleaves30760/all-code/compare/v3.23.1...v3.23.2
 [3.23.1]: https://github.com/treeleaves30760/all-code/compare/v3.23.0...v3.23.1
 [3.23.0]: https://github.com/treeleaves30760/all-code/compare/v3.22.1...v3.23.0
 [3.22.1]: https://github.com/treeleaves30760/all-code/compare/v3.22.0...v3.22.1
