@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::config::{ApiWire, AuthStyle, Provider, Store};
 use crate::launch::{
-    BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, bridge_plan, home_dir, key_or_error,
+    BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, bridge_plan, home_or_account, key_or_error,
     openai_style_base_url,
 };
 
@@ -250,7 +250,12 @@ fn check_projects(options: &Options<'_>) -> Result<()> {
         !options.worktree,
         "`alc vibe` does not take `--worktree`: Vibe would run in a checkout of a branch, whose project files alc cannot check from here. Make the worktree with `git worktree add` and pass its folder with `--workdir`"
     );
-    let home = home_dir();
+    // Vibe's home is `.vibe` under Python's `Path.home()`, which is the
+    // account's home when `HOME` is not set. Without that, alc would find no
+    // session records and skip the check below while Vibe finds them.
+    let home = home_or_account().context(
+        "cannot look up the home of this account, where Vibe keeps its sessions. Set `HOME` or `VIBE_HOME`, or run `vibe` directly.",
+    )?;
     let cwd = env::current_dir()?;
     let inherited = env::var_os("VIBE_CWD");
     let workdir = options
