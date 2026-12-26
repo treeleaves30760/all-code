@@ -8531,8 +8531,10 @@ fn junie_checks_the_home_of_the_account_when_the_shell_names_another() {
     refused(&["--resume"]);
     assert!(!preview(&["a task"]).contains(off));
 
-    // `JUNIE_HOME` names the one folder Junie uses, so the others are left alone.
+    // `JUNIE_HOME` names the one folder Junie uses, so the account's home,
+    // with all of the above still in it, is left alone.
     let named = junie_cli(&temp)
+        .env("ALC_TEST_ACCOUNT_HOME", root.join("account"))
         .args(["--dry-run", "junie", "--session-id=session-there"])
         .assert()
         .success();

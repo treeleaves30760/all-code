@@ -69,8 +69,12 @@ pub(crate) fn build(
     // Unit tests use explicit temporary homes and projects.
     let mut own_models = true;
     if !cfg!(test) {
-        let homes = homes(env::var_os("JUNIE_HOME"), [home_dir(), account_home()])
-            .context("cannot check Junie's model folder without a home directory")?;
+        let homes = homes(env::var_os("JUNIE_HOME"), || {
+            let account = account_home().context(
+                "cannot look up the home of this account, where Junie keeps its files. Set `JUNIE_HOME` or run `junie` directly.",
+            )?;
+            Ok([home_dir(), account])
+        })?;
         // In testing Junie took `JUNIE_SESSION_ID` like the option, and the
         // option won when both were set. `JUNIE_RESUME` showed no effect and
         // is counted all the same.
@@ -164,23 +168,31 @@ fn model_settings(provider: &Provider, id: &str) -> Result<String> {
 }
 
 /// The folders Junie may keep its own files in: `JUNIE_HOME` when it is set,
-/// else `.junie` under each home handed in.
+/// else `.junie` under each home that `users` gives. `users` is not asked
+/// when `JUNIE_HOME` settles it.
 ///
 /// Junie 26.12.2 on macOS took the home the system records for the account
 /// and did not read `HOME`. A shell can point `HOME` elsewhere, so alc looks
 /// in both; which of the two Junie uses on other systems was not measured.
-fn homes(named: Option<OsString>, users: [Option<PathBuf>; 2]) -> Option<Vec<PathBuf>> {
+fn homes(
+    named: Option<OsString>,
+    users: impl FnOnce() -> Result<[Option<PathBuf>; 2]>,
+) -> Result<Vec<PathBuf>> {
     if let Some(home) = named.filter(|path| !path.is_empty()) {
-        return Some(vec![home.into()]);
+        return Ok(vec![home.into()]);
     }
-    let mut homes: Vec<PathBuf> = users
+    let mut homes: Vec<PathBuf> = users()?
         .into_iter()
         .flatten()
         .filter(|path| !path.as_os_str().is_empty())
         .map(|path| path.join(".junie"))
         .collect();
     homes.dedup();
-    (!homes.is_empty()).then_some(homes)
+    ensure!(
+        !homes.is_empty(),
+        "cannot check Junie's model folder without a home directory"
+    );
+    Ok(homes)
 }
 
 // Junie gives both default locations priority over --model-location.
@@ -881,34 +893,33 @@ mod tests {
     #[test]
     fn junie_checks_the_home_of_the_account_beside_the_one_the_shell_names() {
         let path = |name: &str| Some(PathBuf::from(name));
-        let both = |shell: Option<PathBuf>, account: Option<PathBuf>| homes(None, [shell, account]);
-        // `JUNIE_HOME` is the folder itself and stands alone.
+        let both = |shell: Option<PathBuf>, account: Option<PathBuf>| {
+            homes(None, || Ok([shell, account])).map_err(|error| error.to_string())
+        };
+        let under = |name: &str| Path::new(name).join(".junie");
+        // `JUNIE_HOME` is the folder itself and stands alone: the homes are
+        // not even looked up.
         assert_eq!(
-            homes(Some("named".into()), [path("shell"), path("account")]),
-            Some(vec![PathBuf::from("named")])
+            homes(Some("named".into()), || panic!("not needed")).unwrap(),
+            [PathBuf::from("named")]
         );
         assert_eq!(
-            homes(Some(OsString::new()), [path("shell"), None]),
-            Some(vec![Path::new("shell").join(".junie")])
+            homes(Some(OsString::new()), || Ok([path("shell"), None])).unwrap(),
+            [under("shell")]
         );
         assert_eq!(
-            both(path("shell"), path("account")),
-            Some(vec![
-                Path::new("shell").join(".junie"),
-                Path::new("account").join(".junie")
-            ])
+            both(path("shell"), path("account")).unwrap(),
+            [under("shell"), under("account")]
         );
         // The usual case: both are the same folder.
-        assert_eq!(
-            both(path("same"), path("same")),
-            Some(vec![Path::new("same").join(".junie")])
-        );
-        assert_eq!(
-            both(None, path("account")),
-            Some(vec![Path::new("account").join(".junie")])
-        );
-        assert_eq!(both(Some(PathBuf::new()), None), None);
-        assert_eq!(both(None, None), None);
+        assert_eq!(both(path("same"), path("same")).unwrap(), [under("same")]);
+        assert_eq!(both(None, path("account")).unwrap(), [under("account")]);
+        for none in [both(Some(PathBuf::new()), None), both(None, None)] {
+            assert!(none.unwrap_err().contains("without a home directory"));
+        }
+        // A lookup that failed stops the launch: it is not "no other home".
+        let failed = homes(None, || bail!("lookup failed")).unwrap_err();
+        assert_eq!(failed.to_string(), "lookup failed");
 
         // A file in the second home stops the launch and counts as in use.
         let temp = tempfile::tempdir().unwrap();

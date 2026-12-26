@@ -18,19 +18,35 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
     env::var_os(name).map(PathBuf::from)
 }
 
-/// The home directory the operating system records for this account. A
-/// program that does not read `HOME` works there, wherever the shell points.
+/// The home directory the operating system records for this account, or
+/// nothing when it records none, as in some containers. A program that does
+/// not read `HOME` works there, wherever the shell points. A lookup that
+/// fails is an error, so that a caller does not take it for "no other home".
 /// Integration tests point debug builds at an isolated directory instead.
 #[cfg(unix)]
-pub(crate) fn account_home() -> Option<PathBuf> {
+pub(crate) fn account_home() -> std::io::Result<Option<PathBuf>> {
+    #[cfg(debug_assertions)]
+    if let Some(path) = env::var_os("ALC_TEST_ACCOUNT_HOME") {
+        return Ok(Some(path.into()));
+    }
+    // SAFETY: `getuid` cannot fail and has no preconditions.
+    recorded_home(unsafe { libc::getuid() }, 1024)
+}
+
+/// Not looked up on Windows, where `home_dir` reads the profile folder.
+#[cfg(not(unix))]
+pub(crate) fn account_home() -> std::io::Result<Option<PathBuf>> {
+    Ok(None)
+}
+
+/// The home in the account entry of `uid`. `room` is the first size tried
+/// for the buffer the entry's strings are written to.
+#[cfg(unix)]
+fn recorded_home(uid: libc::uid_t, room: usize) -> std::io::Result<Option<PathBuf>> {
     use std::ffi::{CStr, OsStr};
     use std::os::unix::ffi::OsStrExt;
 
-    #[cfg(debug_assertions)]
-    if let Some(path) = env::var_os("ALC_TEST_ACCOUNT_HOME") {
-        return Some(path.into());
-    }
-    let mut buffer: Vec<libc::c_char> = vec![0; 1024];
+    let mut buffer: Vec<libc::c_char> = vec![0; room.max(1)];
     loop {
         // SAFETY: `passwd` holds integers and pointers only, so all zeroes is
         // a valid value; the call fills it in.
@@ -40,31 +56,28 @@ pub(crate) fn account_home() -> Option<PathBuf> {
         // long as the length says.
         let code = unsafe {
             libc::getpwuid_r(
-                libc::getuid(),
+                uid,
                 &mut entry,
                 buffer.as_mut_ptr(),
                 buffer.len(),
                 &mut found,
             )
         };
-        if code == libc::ERANGE && buffer.len() < 1 << 20 {
-            buffer.resize(buffer.len() * 2, 0);
-            continue;
+        match code {
+            0 if found.is_null() || entry.pw_dir.is_null() => return Ok(None),
+            0 => {
+                // SAFETY: after a successful call `pw_dir` is a NUL-terminated
+                // string inside `buffer`, which is still alive.
+                let dir = unsafe { CStr::from_ptr(entry.pw_dir) }.to_bytes();
+                return Ok((!dir.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(dir))));
+            }
+            libc::ERANGE if buffer.len() < 1 << 20 => buffer.resize(buffer.len() * 2, 0),
+            libc::EINTR => {}
+            // What some systems answer for an account they hold no entry for.
+            libc::ENOENT | libc::ESRCH | libc::EBADF | libc::EPERM => return Ok(None),
+            code => return Err(std::io::Error::from_raw_os_error(code)),
         }
-        if code != 0 || found.is_null() || entry.pw_dir.is_null() {
-            return None;
-        }
-        // SAFETY: after a successful call `pw_dir` is a NUL-terminated string
-        // inside `buffer`, which is still alive.
-        let dir = unsafe { CStr::from_ptr(entry.pw_dir) }.to_bytes();
-        return (!dir.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(dir)));
     }
-}
-
-/// Not looked up on Windows, where `home_dir` reads the profile folder.
-#[cfg(not(unix))]
-pub(crate) fn account_home() -> Option<PathBuf> {
-    None
 }
 
 /// A provider's base URL as an OpenAI-compatible client expects it: Ollama's
@@ -231,26 +244,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_account_home_is_the_one_the_system_records() {
-        use std::os::unix::ffi::OsStrExt;
-        // The plain lookup, as a second opinion. Nothing else in these tests
-        // calls it, and the result is copied before the next line runs.
-        // SAFETY: `getpwuid` returns null or a pointer to an entry that stays
-        // valid until the next lookup.
-        let entry = unsafe { libc::getpwuid(libc::getuid()) };
-        // A machine may know no entry for the account, as some containers do.
-        let expected = (!entry.is_null())
-            // SAFETY: `entry` is not null, and `pw_dir` is null or a
-            // NUL-terminated string.
-            .then(|| unsafe { (*entry).pw_dir })
-            .filter(|dir| !dir.is_null())
-            // SAFETY: checked for null just above.
-            .map(|dir| unsafe { std::ffi::CStr::from_ptr(dir) }.to_bytes().to_vec())
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| PathBuf::from(std::ffi::OsStr::from_bytes(&dir)));
-        // The answer does not follow `HOME`: the whole suite also runs with
-        // `HOME` pointing at an empty folder.
-        assert_eq!(super::account_home(), expected);
+    fn the_account_home_is_read_from_the_entry_whatever_room_it_first_gets() {
+        // SAFETY: `getuid` cannot fail and has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        // One byte cannot hold an entry, so the buffer has to grow.
+        let home = recorded_home(uid, 1).unwrap();
+        assert_eq!(home, recorded_home(uid, 1024).unwrap());
+        // A machine may hold no entry for the account, as some containers do.
+        if let Some(home) = home {
+            assert!(home.is_absolute(), "{}", home.display());
+        }
+        // No entry is an answer, not a failure.
+        assert_eq!(recorded_home(0x7fff_fff1, 64).unwrap(), None);
     }
 
     #[test]

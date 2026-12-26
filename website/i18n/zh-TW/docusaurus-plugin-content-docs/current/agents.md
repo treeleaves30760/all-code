@@ -1026,7 +1026,7 @@ Junie 也會把 `apiKey` 放在 `Authorization: Bearer …` 標頭中。
 讀取模型檔，之後才出現在某個專案裡的模型檔不會被讀到。只要其中一個資料夾裡有任何
 東西，alc 就保留它們：實測時，如果 `config.json` 指定了這些資料夾中的自訂模型，
 停用預設資料夾會讓 Junie 無法啟動。`alc --dry-run junie` 會顯示有沒有加上這個選項。
-如果 Junie 這時停在「Unknown custom model profile」，而那個模型確實存在，表示
+如果 Junie 這時停在「Unknown custom model profile」，而那個模型確實存在，多半是
 alc 看的家目錄和 Junie 實際使用的不同：請如上所述設定 `JUNIE_HOME`。
 
 **重新開啟的對話。** Junie 重新開啟對話時，會在該對話紀錄的專案裡執行，不管

@@ -1158,8 +1158,8 @@ folders holds anything, alc leaves them on, because Junie could not start
 without them when `config.json` named a custom model from one of those
 folders. `alc --dry-run junie` shows whether the option is passed. If
 Junie then stops with "Unknown custom model profile" for a model that
-exists, alc looked at another home than Junie uses: set `JUNIE_HOME`, as
-described above.
+exists, alc probably looked at another home than Junie uses: set
+`JUNIE_HOME`, as described above.
 
 **Reopened sessions.** Junie runs a session it reopens in the project
 recorded for that session, whatever the working directory and `--project`
