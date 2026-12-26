@@ -45,17 +45,28 @@ pub(crate) fn build_with_env(
     config_env: &str,
     agent: Agent,
 ) -> Result<()> {
-    // Kilo shares this builder but reads project settings differently.
-    // Unit tests pass explicit temporary directories to check_settings.
+    // Kilo shares this builder but reads project settings differently:
+    // other files, and it takes no `{env:…}` or `{file:…}` from a project.
+    // Unit tests pass explicit temporary directories to the checks.
     let check_project = |id: &str, keys: &[&str]| -> Result<()> {
-        if agent == Agent::Opencode && !cfg!(test) {
-            let home = home_dir();
-            check_settings(&env::current_dir()?, home.as_deref(), passthrough, id, keys)?;
-            if uses_launch_model(passthrough) {
-                let var = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
-                for path in own_settings(home.as_deref(), var) {
-                    check_lists(&path, id)?;
-                }
+        if cfg!(test) {
+            return Ok(());
+        }
+        let home = home_dir();
+        let cwd = env::current_dir()?;
+        if agent == Agent::Kilo {
+            return super::project_models::refuse_kilo_provider(
+                &cwd,
+                home.as_deref(),
+                passthrough,
+                id,
+            );
+        }
+        check_settings(&cwd, home.as_deref(), passthrough, id, keys)?;
+        if uses_launch_model(passthrough) {
+            let var = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
+            for path in own_settings(home.as_deref(), var) {
+                check_lists(&path, id)?;
             }
         }
         Ok(())

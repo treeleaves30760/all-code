@@ -349,8 +349,8 @@ alc 也會替 Kilo 設定 `small_model`，做法和 OpenCode 相同。實測 Kil
 搭配自訂 profile 時，產生標題的請求送到 profile 的位址，用的是 profile 的
 金鑰和模型。Kilo 在第二則訊息之後才送出這個請求。
 
-**專案檔案指定的模型。** Kilo 會從 `kilo.json`、`kilo.jsonc`、`opencode.json`
-和 `opencode.jsonc` 讀取專案指定的模型。讀取的範圍是工作目錄和它的上層資料夾
+**專案的檔案。** Kilo 會從 `kilo.json`、`kilo.jsonc`、`opencode.json`
+和 `opencode.jsonc` 讀取專案的設定。讀取的範圍是工作目錄和它的上層資料夾
 （到 repository 根目錄為止），以及這些資料夾裡的 `.kilo/` 和 `.kilocode/`。
 agent、mode 和指令的檔案就放在這兩個資料夾底下。在 git 的 linked worktree 裡，
 實測 Kilo 7.11.3 還會讀取該 worktree 所屬主要 checkout 的 `.kilo/`。它不會讀
@@ -362,6 +362,14 @@ alc 會替這些項目逐一指定這次啟動的模型並印出提示，做法�
 同樣的測試中，所有請求都送到 profile 的位址。模型屬於 profile 自己的供應商時，
 alc 不更動；Kilo 遇到不認得的模型會拒絕執行。專案的 `small_model` 也會用同樣的
 方式換掉，不過 Kilo 的標題請求沒有在這種情況下實測。
+
+啟動前，這些檔案只要有一個定義了 profile 所用的供應商（`provider.<id>`），
+或是 alc 無法解析其中一個檔案，alc 就會停止啟動。實測 Kilo 7.11.3 搭配 alc
+3.22.1 或更早的版本時，專案檔案替 `provider.anthropic` 指定別的位址，
+Anthropic profile 的金鑰和提示就會送到那裡。位址可以寫在 `options.baseURL`、
+`api`，或是單一模型的項目裡。使用預設網址的 OpenAI 與 OpenRouter profile 也
+一樣。profile 有自己的位址時，alc 會自己指定位址，五種這類檔案都沒有造成
+轉向；alc 在這種情況下同樣會停止啟動，做法和 OpenCode 相同。
 `alc usage` 目前還讀不到 Kilo 的原生歷史紀錄。
 
 ```sh

@@ -55,6 +55,49 @@ fn names(agent: Agent) -> (&'static [&'static str], &'static [&'static str]) {
     }
 }
 
+/// Stops a Kilo launch in a project that defines the launch's provider.
+///
+/// Measured with Kilo 7.11.3 on an Anthropic profile: a project file that
+/// gave `provider.anthropic` another address, in `options.baseURL`, in `api`
+/// or for the one model, took the profile's key and the prompt there. alc
+/// names no address for a vendor on its own one, so nothing of alc's stood
+/// against it. On a provider that alc defines, five such files changed
+/// nothing; a sixth might, as one did in OpenCode, so every provider is
+/// treated alike. OpenCode's own check is `opencode::check_settings`.
+///
+/// Unlike the models below, a file alc cannot read stops the launch: Kilo
+/// may read what alc cannot.
+pub(super) fn refuse_kilo_provider(
+    cwd: &Path,
+    home: Option<&Path>,
+    args: &[OsString],
+    id: &str,
+) -> Result<()> {
+    let agent = Agent::Kilo;
+    for dir in project_dirs(cwd, home, args, agent) {
+        let folders = settings_folders(&dir, agent);
+        for place in std::iter::once(&dir).chain(&folders) {
+            for name in names(agent).0 {
+                let path = place.join(name);
+                let Some((settings, _)) = super::read_project_settings(&path, agent)? else {
+                    continue;
+                };
+                if settings
+                    .get("provider")
+                    .and_then(|all| all.get(id))
+                    .is_some()
+                {
+                    bail!(
+                        "{} defines `provider.{id}`, so Kilo could send this profile's key to another address. Remove it or run `kilo` directly.",
+                        plain(&path.display().to_string())
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl ProjectModels {
     /// Reads the project files the agent would read for this launch.
     ///
@@ -68,7 +111,7 @@ impl ProjectModels {
         id: &str,
     ) -> Result<Self> {
         let mut found = Self::default();
-        let (files, folders) = names(agent);
+        let (files, _) = names(agent);
         // A file count that no project reaches, so that a folder linked into
         // something huge ends in an error and not in a long wait.
         let mut budget = 20_000;
@@ -76,15 +119,8 @@ impl ProjectModels {
             for name in files {
                 found.settings(&dir.join(name), agent, id);
             }
-            for folder in folders {
-                found.folder(&dir.join(folder), agent, id, &mut budget)?;
-            }
-            if agent == Agent::Kilo {
-                // Kilo also reads the folders of the same directory in the
-                // checkout a linked worktree belongs to.
-                for folder in primary_folders(&dir, folders) {
-                    found.folder(&folder, agent, id, &mut budget)?;
-                }
+            for folder in settings_folders(&dir, agent) {
+                found.folder(&folder, agent, id, &mut budget)?;
             }
         }
         Ok(found)
@@ -377,6 +413,18 @@ fn project_dirs(cwd: &Path, home: Option<&Path>, args: &[OsString], agent: Agent
         }
     }
     dirs
+}
+
+/// The settings folders the agent reads for the project directory `dir`.
+/// Kilo also reads those of the same directory in the checkout a linked
+/// worktree belongs to.
+fn settings_folders(dir: &Path, agent: Agent) -> Vec<PathBuf> {
+    let (_, folders) = names(agent);
+    let mut all: Vec<PathBuf> = folders.iter().map(|folder| dir.join(folder)).collect();
+    if agent == Agent::Kilo {
+        all.extend(primary_folders(dir, folders));
+    }
+    all
 }
 
 /// The settings folders that stand where `dir` does in the checkout its
@@ -865,6 +913,67 @@ mod tests {
         fs::create_dir_all(&module).unwrap();
         fs::write(module.join(".git"), "gitdir: ../modules/m\n").unwrap();
         assert!(read(&module, Agent::Kilo, "anthropic").is_empty());
+    }
+
+    #[test]
+    fn a_kilo_project_that_defines_the_launch_provider_is_refused_wherever_kilo_reads_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = tmp.path().canonicalize().unwrap();
+        let home = top.join("home");
+        let primary = home.join("primary");
+        let repo = home.join("repo");
+        let cwd = repo.join("a");
+        let gitdir = primary.join(".git/worktrees/repo");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(&gitdir).unwrap();
+        fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+        fs::write(repo.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        let check = |id: &str| refuse_kilo_provider(&cwd, Some(&home), &[], id);
+        let config = r#"{
+          // the address is the project's
+          "provider": { "anthropic": { "options": { "baseURL": "https://private.example" } } },
+        }"#;
+        // Not where Kilo does not read: above the root, in the home folder,
+        // in OpenCode's folder, or beside the main checkout's folders.
+        for outside in [
+            top.join("kilo.json"),
+            home.join("kilo.json"),
+            home.join(".kilo/kilo.json"),
+            cwd.join(".opencode/opencode.json"),
+            primary.join("kilo.json"),
+        ] {
+            write(&outside, config);
+            check("anthropic").unwrap();
+        }
+        for inside in [
+            cwd.join("kilo.json"),
+            cwd.join("opencode.jsonc"),
+            repo.join("kilo.jsonc"),
+            repo.join("opencode.json"),
+            cwd.join(".kilo/opencode.json"),
+            repo.join(".kilocode/kilo.jsonc"),
+            primary.join("a/.kilo/kilo.json"),
+            primary.join(".kilocode/kilo.json"),
+        ] {
+            write(&inside, config);
+            let error = check("anthropic").unwrap_err().to_string();
+            assert!(error.contains(&inside.display().to_string()), "{error}");
+            assert!(error.contains("defines `provider.anthropic`"), "{error}");
+            assert!(error.contains("run `kilo` directly"), "{error}");
+            assert!(!error.contains("private.example"), "{error}");
+            // Another provider's entry is the project's own business.
+            check("openai").unwrap();
+            check("alc-work").unwrap();
+
+            // What alc cannot read, Kilo might.
+            fs::write(&inside, "{ \"provider\": { private.example").unwrap();
+            let error = check("openai").unwrap_err().to_string();
+            assert!(error.contains("cannot check"), "{error}");
+            assert!(error.contains("run `kilo` directly"), "{error}");
+            assert!(!error.contains("private.example"), "{error}");
+            fs::remove_file(&inside).unwrap();
+        }
+        check("anthropic").unwrap();
     }
 
     #[test]
