@@ -1144,18 +1144,21 @@ the same folder. alc leaves the default model folders enabled because
 Junie could not start without them when `config.json` named a custom
 model from one of those folders.
 
-**Reopened sessions.** Junie runs a session it reopens in the project that
-session was made in, whatever the working directory and `--project` say. In
-testing, `--session-id` with or without `--resume`, `--fork-session`,
-`--resume` on its own and `JUNIE_SESSION_ID` from the shell each ran a
-session of another project from a clean folder. With that project trusted,
-the profile's key went to the address in its model file. From 3.23.3, alc
-looks the session up in `sessions/index.jsonl` under Junie's home, which is
-the record Junie followed, and checks that project too. For `--resume`
-without an id, that is the session updated last. A `junie://sessions/<id>`
-link given as the task is treated the same way. alc checks at launch only.
-Whether Junie's screen can switch to a session of another project was not
-tested.
+**Reopened sessions.** Junie runs a session it reopens in the project
+recorded for that session, whatever the working directory and `--project`
+say. In testing, each of these ran a session of another project from a
+clean folder: `--session-id` with or without `--resume`, `--session-id`
+with `--fork-session`, `--resume` on its own, `JUNIE_SESSION_ID` from the
+shell, and a `junie://sessions/<id>` link given as the task. With that
+project trusted, the profile's key went to the address in its model file.
+From 3.23.3, alc looks the session up in `sessions/index.jsonl` under
+Junie's home, which is the record Junie followed, and checks that project
+too. For `--resume` without an id, that is the session updated last. As a
+margin, alc also reads the session's `summary.json` and the session
+prompted last, which Junie did not follow in testing. A link passed with
+`--task` was read as plain words and is not checked. alc checks at launch
+only. Whether Junie's screen can switch to a session of another project
+was not tested.
 
 **Options.** Use `-p` before `junie` to choose an alc profile and after
 `junie` to choose the project. An immediate `--provider` still selects

@@ -8460,17 +8460,26 @@ fn junie_checks_the_project_of_the_session_it_is_asked_to_reopen() {
         ],
         &["--project=.", "--session-id=session-there"],
         &["junie://sessions/session-there"],
+        // Junie takes the last id. alc checks each one.
+        &["--session-id=session-there", "--session-id=session-here"],
+        &["--session-id=session-here", "--session-id", "session-there"],
         // The session used last, when none is named.
         &["--resume"],
         &["--resume", "a task"],
+        &["--resume", "--task=junie://sessions/session-here"],
+        &["--resume", "junie://sessions/session-here"],
     ] {
         refused(junie_cli(&temp).args(["--dry-run", "junie"]).args(args));
     }
-    refused(
-        junie_cli(&temp)
-            .env("JUNIE_SESSION_ID", "session-there")
-            .args(["--dry-run", "junie", "a task"]),
-    );
+    // From the shell, alone and beside an option that names another session.
+    for args in [&["a task"][..], &["--session-id=session-here", "--resume"]] {
+        refused(
+            junie_cli(&temp)
+                .env("JUNIE_SESSION_ID", "session-there")
+                .args(["--dry-run", "junie"])
+                .args(args),
+        );
+    }
 
     // Sessions of this folder, unknown ones and a plain task are let through.
     for args in [
@@ -8478,6 +8487,7 @@ fn junie_checks_the_project_of_the_session_it_is_asked_to_reopen() {
         &["--session-id=session", "--resume"],
         &["--session-id=session-missing"],
         &["--task", "session-there"],
+        &["--task=junie://sessions/session-there"],
         &["a task"],
     ] {
         junie_cli(&temp)

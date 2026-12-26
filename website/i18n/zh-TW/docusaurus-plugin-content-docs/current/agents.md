@@ -1017,15 +1017,17 @@ Junie 預設使用作業系統帳號的家目錄，會忽略 `HOME`。若 shell 
 實測時，如果 `config.json` 指定了這些資料夾中的自訂模型，停用預設資料夾
 會讓 Junie 無法啟動。
 
-**重新開啟的對話。** Junie 重新開啟對話時，會在建立該對話的專案裡執行，不管
-目前的工作目錄和 `--project` 是什麼。實測中，`--session-id`（有沒有加
-`--resume` 都一樣）、`--fork-session`、單獨的 `--resume`，以及 shell 裡的
-`JUNIE_SESSION_ID`，都能從乾淨的資料夾執行另一個專案的對話。那個專案受信任時，
-設定檔的金鑰就送到了它的模型檔指定的位址。從 3.23.3 起，alc 會在 Junie 家目錄的
-`sessions/index.jsonl` 查出該對話（Junie 依據的就是這份紀錄），並一併檢查那個
-專案。`--resume` 沒有指定 id 時，查的是最近更新的對話。把
-`junie://sessions/<id>` 連結當成工作內容傳入時，也同樣處理。alc 只在啟動時檢查；
-Junie 的畫面裡能不能切換到其他專案的對話，沒有測試。
+**重新開啟的對話。** Junie 重新開啟對話時，會在該對話紀錄的專案裡執行，不管
+目前的工作目錄和 `--project` 是什麼。實測中，下列每一種寫法都能從乾淨的資料夾
+執行另一個專案的對話：`--session-id`（有沒有加 `--resume` 都一樣）、
+`--session-id` 加 `--fork-session`、單獨的 `--resume`、shell 裡的
+`JUNIE_SESSION_ID`，以及把 `junie://sessions/<id>` 連結當成工作內容傳入。
+那個專案受信任時，設定檔的金鑰就送到了它的模型檔指定的位址。從 3.23.3 起，alc 會在
+Junie 家目錄的 `sessions/index.jsonl` 查出該對話（Junie 依據的就是這份紀錄），
+並一併檢查那個專案。`--resume` 沒有指定 id 時，查的是最近更新的對話。為了保險，
+alc 也會讀該對話的 `summary.json` 以及最近一次輸入提示的對話；實測中 Junie
+並不依據這兩者。用 `--task` 傳入的連結只會被當成一般文字，alc 不檢查。
+alc 只在啟動時檢查；Junie 的畫面裡能不能切換到其他專案的對話，沒有測試。
 
 **選項。** `junie` 前面的 `-p` 選擇 alc 設定檔，後面的 `-p` 指定專案。
 緊接在 `junie` 後的 `--provider` 仍用來選擇 alc 設定檔。開始傳入 Junie 的
