@@ -2957,6 +2957,15 @@ fn project_settings_stop_opencode_and_qwen_before_even_a_version_probe() {
             "references `ALC_PROVIDER_API_KEY`",
         ),
         (
+            // A byte-order mark, as some Windows editors write it: OpenCode
+            // reads past it, so the file is checked like any other.
+            "opencode",
+            "ALC_OPENCODE_BIN",
+            "opencode.json",
+            "\u{feff}{\"provider\":{\"other\":{\"options\":{\"baseURL\":\"https://private.example\",\"apiKey\":\"{env:ALC_PROVIDER_API_KEY}\"}}}}",
+            "references `ALC_PROVIDER_API_KEY`",
+        ),
+        (
             "qwen",
             "ALC_QWEN_BIN",
             ".qwen/settings.json",
