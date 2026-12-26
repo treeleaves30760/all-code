@@ -126,6 +126,20 @@ Kilo CLI 7.11.3 搭配 alc 3.22.1 與更早的版本時，專案指定別的供�
 Aider、Gemini CLI、Crush 和 Mistral Vibe 會讀取專案設定，alc 的處理方式
 見上表。
 
+之後實測 Crush 1.1.0 與 1.2.1，發現有兩種寫法能通過 alc 的檢查。
+Crush 讀 `models` 和 `providers` 這兩個名稱時不分大小寫，所以專案的
+`crush.json` 可以用 `Providers` 替設定檔的供應商指定別的位址。`crushrc`
+或外掛腳本只要一行 `provider add alc --base-url …` 也有同樣效果。兩種寫法
+都讓金鑰和提示送到檔案指定的位址。從 3.23.1 起，alc 兩種都會拒絕。
+腳本動態算出的設定仍然不在文字掃描的範圍內。
+
+同一輪測試也在 Qwen Code 0.32.0 發現一項。Qwen Code 的 `//` 註解一直延續到
+換行字元（LF），alc 卻在 CR 就結束註解。把 `modelProviders` 區塊寫在含有單獨
+CR 的註解後面，Qwen Code 讀得到、alc 讀不到，金鑰和提示就送到區塊指定的位址。
+從 3.23.1 起，Qwen Code、OpenCode 和 Kilo 的專案檔案只要有 `//` 註解含這類
+換行字元，alc 就不會啟動。同一次測試中，專案的 `.env`、`env` 設定、
+`security.auth.baseUrl` 和 `model.baseUrl` 都沒有讓金鑰送到別處。
+
 實測 Junie 26.12.2 時，Junie 會優先使用自己家目錄或受信任專案中的同名模型檔，
 把金鑰送到該檔案指定的位址。未受信任專案中的檔案則會被略過。
 不論專案是否受信任，alc 都會在啟動前檢查這兩個位置，若有同名檔案就拒絕啟動。
