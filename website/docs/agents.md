@@ -1136,12 +1136,26 @@ a trusted project's `.junie/models/` takes priority over `--model-location`.
 In testing, Junie sent the profile's key to the address in that file.
 alc refuses a match even before you grant trust. It checks `JUNIE_HOME`
 or the default `.junie` folder, the working directory, `JUNIE_PROJECT`
-and every `--project` or `-p` directory. It does not search parent folders.
-Junie uses the OS account's home by default and ignores `HOME`. If your
+and every `--project` or `-p` directory. It does not search parent folders,
+and in testing Junie did not use a model file from a folder above the
+project. Junie uses the OS account's home by default and ignores `HOME`. If your
 shell points `HOME` elsewhere, set `JUNIE_HOME` so both programs check
 the same folder. alc leaves the default model folders enabled because
 Junie could not start without them when `config.json` named a custom
 model from one of those folders.
+
+**Reopened sessions.** Junie runs a session it reopens in the project that
+session was made in, whatever the working directory and `--project` say. In
+testing, `--session-id` with or without `--resume`, `--fork-session`,
+`--resume` on its own and `JUNIE_SESSION_ID` from the shell each ran a
+session of another project from a clean folder. With that project trusted,
+the profile's key went to the address in its model file. From 3.23.3, alc
+looks the session up in `sessions/index.jsonl` under Junie's home, which is
+the record Junie followed, and checks that project too. For `--resume`
+without an id, that is the session updated last. A `junie://sessions/<id>`
+link given as the task is treated the same way. alc checks at launch only.
+Whether Junie's screen can switch to a session of another project was not
+tested.
 
 **Options.** Use `-p` before `junie` to choose an alc profile and after
 `junie` to choose the project. An immediate `--provider` still selects

@@ -8253,6 +8253,9 @@ fn junie_cli(temp: &tempfile::TempDir) -> Command {
         .env("USERPROFILE", root.join("home"))
         .env("JUNIE_HOME", root.join("user-junie"))
         .env_remove("JUNIE_PROJECT")
+        .env_remove("JUNIE_SESSION_ID")
+        .env_remove("JUNIE_RESUME")
+        .env_remove("JUNIE_FORK_SESSION")
         .env("ALC_JUNIE_BIN", root.join("inspect-junie"))
         .env("ALC_JUNIE_API_KEY", "sk-junie-inherited")
         .env("OPENROUTER_API_KEY", "sk-junie-chat")
@@ -8406,6 +8409,86 @@ fn junie_refuses_shadow_files_before_the_preview_or_launch() {
     }
     junie_cli(&temp)
         .args(["--dry-run", "junie", "--project", "project"])
+        .assert()
+        .success();
+    assert!(!root.join("junie").exists());
+}
+
+#[test]
+fn junie_checks_the_project_of_the_session_it_is_asked_to_reopen() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = junie_file(&temp, "openrouter");
+    let name = file.file_name().unwrap();
+    // Junie runs a reopened session in the project recorded for it, not in
+    // the current folder, and reads that project's model files.
+    let elsewhere = root.join("elsewhere");
+    let shadow = elsewhere.join(".junie/models").join(name);
+    std::fs::create_dir_all(shadow.parent().unwrap()).unwrap();
+    std::fs::write(&shadow, "hidden file contents").unwrap();
+    let sessions = root.join("user-junie/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let record = |id: &str, project: &std::path::Path, updated: u64| {
+        serde_json::json!({ "sessionId": id, "projectDir": project, "updatedAt": updated })
+            .to_string()
+    };
+    let index = |last: &str| {
+        let (there, here) = if last == "there" { (2, 1) } else { (1, 2) };
+        let lines = [
+            record("session-there", &elsewhere, there),
+            record("session-here", root, here),
+        ];
+        std::fs::write(sessions.join("index.jsonl"), lines.join("\n")).unwrap();
+    };
+    index("there");
+
+    let refused = |cmd: &mut Command| {
+        cmd.assert()
+            .failure()
+            .stderr(predicate::str::contains(name.to_string_lossy().as_ref()))
+            .stderr(predicate::str::contains(
+                "would replace the model profile alc supplies",
+            ))
+            .stderr(predicate::str::contains("hidden file contents").not());
+    };
+    for args in [
+        &["--session-id=session-there"][..],
+        &["--session-id", "session-there", "--resume"],
+        &[
+            "--session-id=junie://sessions/session-there",
+            "--fork-session",
+        ],
+        &["--project=.", "--session-id=session-there"],
+        &["junie://sessions/session-there"],
+        // The session used last, when none is named.
+        &["--resume"],
+        &["--resume", "a task"],
+    ] {
+        refused(junie_cli(&temp).args(["--dry-run", "junie"]).args(args));
+    }
+    refused(
+        junie_cli(&temp)
+            .env("JUNIE_SESSION_ID", "session-there")
+            .args(["--dry-run", "junie", "a task"]),
+    );
+
+    // Sessions of this folder, unknown ones and a plain task are let through.
+    for args in [
+        &["--session-id=session-here", "--resume"][..],
+        &["--session-id=session", "--resume"],
+        &["--session-id=session-missing"],
+        &["--task", "session-there"],
+        &["a task"],
+    ] {
+        junie_cli(&temp)
+            .args(["--dry-run", "junie"])
+            .args(args)
+            .assert()
+            .success();
+    }
+    index("here");
+    junie_cli(&temp)
+        .args(["--dry-run", "junie", "--resume"])
         .assert()
         .success();
     assert!(!root.join("junie").exists());

@@ -2,7 +2,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
@@ -76,9 +76,22 @@ pub(crate) fn build(
                     .map(|path| path.join(".junie"))
             })
             .context("cannot check Junie's model folder without a home directory")?;
+        // Junie takes these from the environment as it does `JUNIE_PROJECT`.
+        let from_env = |name| env::var_os(name).filter(|value| !value.is_empty());
+        let mut sessions = options.sessions;
+        if let Some(id) = from_env("JUNIE_SESSION_ID") {
+            let id = id
+                .to_str()
+                .context("cannot check a non-UTF-8 JUNIE_SESSION_ID")?;
+            sessions.push(session_id(id).to_owned());
+        }
+        let resume = options.resume
+            || from_env("JUNIE_RESUME").is_some()
+            || from_env("JUNIE_FORK_SESSION").is_some();
         let projects = std::iter::once(env::current_dir()?)
             .chain(options.projects)
-            .chain(env::var_os("JUNIE_PROJECT").map(PathBuf::from));
+            .chain(env::var_os("JUNIE_PROJECT").map(PathBuf::from))
+            .chain(session_projects(&home, &sessions, resume));
         check_locations(&home, projects, &file)?;
     }
     spec.file_setup.push(FileSetup::WriteTemp {
@@ -174,10 +187,79 @@ fn check_locations(
     Ok(())
 }
 
+/// The projects of the sessions Junie is asked to reopen.
+///
+/// Junie 26.12.2 runs a reopened session in the project recorded for it in
+/// `sessions/index.jsonl` under its home, whatever the current folder and
+/// `--project` say, and reads that project's `.junie` folder once the project
+/// is trusted. With `--resume` and no id it takes the session with the newest
+/// `updatedAt`. `sessions/<id>/summary.json` and `lastPromptAt` are read as
+/// well, although Junie did not follow them in testing. A session without a
+/// record ran in the current folder, so no record means nothing more to check.
+fn session_projects(home: &Path, named: &[String], resume: bool) -> Vec<PathBuf> {
+    let sessions = home.join("sessions");
+    let index: Vec<serde_json::Value> = fs::read_to_string(sessions.join("index.jsonl"))
+        .map(|raw| {
+            raw.lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut projects: Vec<PathBuf> = Vec::new();
+    let mut add = |record: &serde_json::Value| {
+        let project = record["projectDir"].as_str().filter(|dir| !dir.is_empty());
+        if let Some(project) = project.map(PathBuf::from)
+            && !projects.contains(&project)
+        {
+            projects.push(project);
+        }
+    };
+    for id in named {
+        index
+            .iter()
+            .filter(|entry| entry["sessionId"].as_str() == Some(id))
+            .for_each(&mut add);
+        // Only an id that is one plain name is also a folder of the store.
+        let mut parts = Path::new(id).components();
+        if let (Some(Component::Normal(_)), None) = (parts.next(), parts.next())
+            && let Ok(raw) = fs::read_to_string(sessions.join(id).join("summary.json"))
+            && let Ok(summary) = serde_json::from_str(&raw)
+        {
+            add(&summary);
+        }
+    }
+    if resume && named.is_empty() {
+        for field in ["updatedAt", "lastPromptAt"] {
+            let newest = index.iter().filter_map(|entry| entry[field].as_f64());
+            let Some(newest) = newest.reduce(f64::max) else {
+                continue;
+            };
+            index
+                .iter()
+                .filter(|entry| entry[field].as_f64() == Some(newest))
+                .for_each(&mut add);
+        }
+    }
+    projects
+}
+
+/// The session a `--session-id` value or a task names: an id, or a
+/// `junie://sessions/<id>` link.
+fn session_id(value: &str) -> &str {
+    let id = value.strip_prefix(SESSION_LINK).unwrap_or(value);
+    id.split(['/', '?', '#']).next().unwrap_or(id)
+}
+
+const SESSION_LINK: &str = "junie://sessions/";
+
 #[derive(Default, Debug)]
 struct Options {
     maintenance: bool,
     projects: Vec<PathBuf>,
+    /// The sessions the arguments name. Junie runs one in its own project.
+    sessions: Vec<String>,
+    /// `--resume` or `--fork-session`: without an id, the last session used.
+    resume: bool,
 }
 
 fn check_args(args: &[OsString]) -> Result<Options> {
@@ -186,6 +268,12 @@ fn check_args(args: &[OsString]) -> Result<Options> {
     let mut expecting_value = false;
     for (index, arg) in args.iter().enumerate() {
         if arg == "--" {
+            // What follows is the task, which may be a link to a session.
+            if let (false, Some(task)) = (positional, args.get(index + 1))
+                && let Some(link) = task.to_string_lossy().strip_prefix(SESSION_LINK)
+            {
+                options.sessions.push(session_id(link).to_owned());
+            }
             break;
         }
         // Even in an option's value position, check for connection overrides
@@ -259,11 +347,33 @@ fn check_args(args: &[OsString]) -> Result<Options> {
                 options.projects.push(path.into());
             }
         }
+        if matches!(flag, "--session-id" | "--task") {
+            let next = args.get(index + 1).filter(|_| attached.is_none());
+            let value = match (attached, next) {
+                (Some(value), _) => Some(value.into()),
+                (None, next) => next.map(|next| next.to_string_lossy()),
+            };
+            if flag == "--session-id" {
+                ensure!(
+                    arg.to_str().is_some() && next.is_none_or(|next| next.to_str().is_some()),
+                    "cannot check a non-UTF-8 Junie session argument"
+                );
+            }
+            // A task names a session only when it is written as a link.
+            let value = value.filter(|v| flag == "--session-id" || v.starts_with(SESSION_LINK));
+            options
+                .sessions
+                .extend(value.map(|value| session_id(&value).to_owned()));
+        }
+        options.resume |= matches!(flag, "--resume" | "--fork-session");
         if text.starts_with('-') && text != "-" {
             options.maintenance |= matches!(flag, "--help" | "--version");
             expecting_value = attached.is_none() && takes_value(flag);
         } else if !positional {
             positional = true;
+            if let Some(link) = text.strip_prefix(SESSION_LINK) {
+                options.sessions.push(session_id(link).to_owned());
+            }
             match text.as_ref() {
                 "update" | "continue-session" => bail!(
                     "`alc junie` does not support this command on a profile. Run `junie {text}` directly"
@@ -566,6 +676,89 @@ mod tests {
                 "{option}"
             );
         }
+    }
+
+    #[test]
+    fn junie_notes_the_sessions_the_arguments_reopen() {
+        let named = |words: &[&str]| {
+            let options = check_args(&args(words)).unwrap();
+            (options.sessions, options.resume)
+        };
+        let one = vec!["session-1".to_owned()];
+        assert_eq!(named(&["--session-id=session-1"]), (one.clone(), false));
+        assert_eq!(
+            named(&["--session-id", "session-1", "--resume"]),
+            (one.clone(), true)
+        );
+        assert_eq!(
+            named(&["--session-id=junie://sessions/session-1", "--fork-session"]),
+            (one.clone(), true)
+        );
+        // A link is also taken as the task, in each place a task can stand.
+        for words in [
+            &["junie://sessions/session-1"][..],
+            &["--", "junie://sessions/session-1"],
+            &["--task", "junie://sessions/session-1"],
+            &["--task=junie://sessions/session-1/"],
+        ] {
+            assert_eq!(named(words), (one.clone(), false), "{words:?}");
+        }
+        assert_eq!(named(&["--resume", "a task"]), (vec![], true));
+        // Other tasks and option values name no session.
+        for words in [
+            &["session-1"][..],
+            &["--task", "session-1"],
+            &["--prompt", "--session-id=session-1"],
+            &["a task", "junie://sessions/session-1"],
+            &["--", "--session-id=session-1", "--resume"],
+        ] {
+            assert_eq!(named(words), (vec![], false), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn junie_finds_the_project_of_a_session_in_the_records_junie_keeps() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let sessions = home.join("sessions");
+        fs::create_dir_all(sessions.join("session-b")).unwrap();
+        fs::write(
+            sessions.join("index.jsonl"),
+            concat!(
+                r#"{"sessionId":"session-a","projectDir":"/project/a","updatedAt":30,"lastPromptAt":10}"#,
+                "\n",
+                "not a record\n",
+                r#"{"sessionId":"session-b","projectDir":"/project/b","updatedAt":20,"lastPromptAt":40}"#,
+                "\n",
+                r#"{"sessionId":"session-c","projectDir":"/project/c","updatedAt":10,"lastPromptAt":5}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            sessions.join("session-b/summary.json"),
+            r#"{"sessionId":"session-b","projectDir":"/project/b-summary"}"#,
+        )
+        .unwrap();
+        let found = |named: &[&str], resume| {
+            let named: Vec<String> = named.iter().map(|id| (*id).to_owned()).collect();
+            session_projects(home, &named, resume)
+        };
+        let paths = |dirs: &[&str]| dirs.iter().map(PathBuf::from).collect::<Vec<_>>();
+
+        assert_eq!(found(&["session-a"], false), paths(&["/project/a"]));
+        // The summary of a session is read beside the index.
+        assert_eq!(
+            found(&["session-b"], true),
+            paths(&["/project/b", "/project/b-summary"])
+        );
+        // An id is matched whole, and an unknown one adds nothing.
+        assert!(found(&["session"], false).is_empty());
+        assert!(found(&["../session-b"], false).is_empty());
+        // Without an id, `--resume` reopens the session used last.
+        assert_eq!(found(&[], true), paths(&["/project/a", "/project/b"]));
+        assert!(found(&[], false).is_empty());
+        assert!(session_projects(&home.join("missing"), &[], true).is_empty());
     }
 
     #[test]
