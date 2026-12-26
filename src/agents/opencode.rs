@@ -7,6 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
+use super::project_models::ProjectModels;
 use crate::config::{Agent, AuthStyle, Protocol, Provider, ProviderKind, Store};
 use crate::launch::{
     BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, bridge_plan, has_model_override, home_dir,
@@ -59,8 +60,32 @@ pub(crate) fn build_with_env(
         }
         Ok(())
     };
+    // The models a project's files give to another provider than `id`.
+    let project_models = |id: &str| -> Result<ProjectModels> {
+        match env::current_dir() {
+            Ok(cwd) if !cfg!(test) && opens_session(passthrough) => {
+                ProjectModels::read(&cwd, home_dir().as_deref(), passthrough, agent, id)
+            }
+            _ => Ok(ProjectModels::default()),
+        }
+    };
     if let Some(plan) = bridge_plan(provider, overrides, BridgeApi::Responses)? {
         check_project("alc-codex", &["ALC_BRIDGE_API_KEY"])?;
+        // `apply_bridge_with_env` adds the rest to this document once the
+        // bridge has a port. It names the title model itself unless the
+        // arguments name a model.
+        let model = format!("alc-codex/{}", plan.model);
+        let small = has_model_override(passthrough).then_some(model.as_str());
+        let mut inline = inline_document(&spec.env, config_env);
+        if let Some(note) =
+            project_models("alc-codex")?.keep(&mut inline, &model, small, profile_name, agent)
+        {
+            eprintln!("note: {note}");
+            spec.env.insert(
+                OsString::from(config_env),
+                OsString::from(serde_json::to_string(&inline)?),
+            );
+        }
         spec.bridge = Some(plan);
         spec.args.extend_from_slice(passthrough);
         return Ok(());
@@ -204,6 +229,17 @@ pub(crate) fn build_with_env(
                 _ => "OPENROUTER_BASE_URL",
             }));
         }
+    }
+
+    let title_model = format!("{provider_id}/{}", small.unwrap_or(model));
+    if let Some(note) = project_models(&provider_id)?.keep(
+        &mut inline,
+        &model_reference,
+        Some(&title_model),
+        profile_name,
+        agent,
+    ) {
+        eprintln!("note: {note}");
     }
 
     spec.env.insert(
@@ -356,6 +392,11 @@ fn check_settings(
 /// Whether the launch asks the model alc names. An unavailable model given
 /// with `--model` is an error in OpenCode 2.4.5, not a reason to take another.
 fn uses_launch_model(args: &[OsString]) -> bool {
+    !has_model_override(args) && opens_session(args)
+}
+
+/// Whether the arguments start something that asks a model at all.
+fn opens_session(args: &[OsString]) -> bool {
     const NO_MODEL: &[&str] = &[
         "upgrade",
         "update",
@@ -378,10 +419,8 @@ fn uses_launch_model(args: &[OsString]) -> bool {
         "-v",
         "--version",
     ];
-    !has_model_override(args)
-        && args
-            .first()
-            .is_none_or(|first| !NO_MODEL.contains(&first.to_string_lossy().as_ref()))
+    args.first()
+        .is_none_or(|first| !NO_MODEL.contains(&first.to_string_lossy().as_ref()))
 }
 
 /// The settings OpenCode reads besides a project's: the user's, those named
@@ -944,6 +983,43 @@ mod tests {
         assert_eq!(inline["model"], "alc-codex/gpt-6.1-sol");
         assert_eq!(inline["small_model"], "alc-codex/gpt-6.1-sol");
         assert!(inline["provider"]["alc-codex"].is_object());
+    }
+
+    #[test]
+    fn the_models_kept_from_a_project_survive_the_provider_config_written_after_them() {
+        // The launch writes them before the bridge has a port, and names the
+        // title model there too when the arguments name a model.
+        let kept = json!({
+            "agent": { "build": { "model": "alc-codex/gpt-6.1-sol" } },
+            "command": { "go": { "model": "alc-codex/gpt-6.1-sol" } },
+            "small_model": "alc-codex/gpt-6.1-sol",
+        });
+        let plan = BridgePlan {
+            model: "gpt-6.1-sol".to_owned(),
+            effort: None,
+            context_window: None,
+            options: Vec::new(),
+            api: BridgeApi::Responses,
+            upstream: None,
+        };
+        for args in [
+            &["run", "hi"][..],
+            &["run", "--model", "alc-codex/other", "hi"],
+        ] {
+            let mut spec = LaunchSpec::for_test();
+            spec.args = args.iter().map(OsString::from).collect();
+            spec.env
+                .insert(INLINE_CONFIG.into(), kept.to_string().into());
+            apply_bridge(&mut spec, "http://127.0.0.1:1", "test-session", &plan).unwrap();
+            let inline: Value =
+                serde_json::from_str(&spec.env[&OsString::from(INLINE_CONFIG)].to_string_lossy())
+                    .unwrap();
+            for key in ["agent", "command", "small_model"] {
+                assert_eq!(inline[key], kept[key], "{args:?}");
+            }
+            assert!(inline["provider"]["alc-codex"].is_object());
+            assert_eq!(inline.get("model").is_some(), args.len() == 2);
+        }
     }
 
     #[test]
