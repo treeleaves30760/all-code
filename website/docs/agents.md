@@ -213,13 +213,17 @@ of these:
 
 - one is part of a setting's name;
 - one does not end in the string value or the comment it begins in;
-- a `{file:…}` stands in a `/* */` comment.
+- a `{file:…}` stands in a `/* */` comment;
+- an `{env:…}` names a variable whose value would end the string or the
+  comment it stands in. A project cannot set variables, but it names the
+  folders that `PWD` and similar variables hold.
 
 One inside a single value is fine, such as `"apiKey": "{env:MY_KEY}"` or
-`"prompt": "{file:./prompt.txt}"`. With OpenCode 2.4.5 and alc 3.22.1 or
-earlier, a project file written in each of these three ways defined the
-profile's provider without alc seeing it, and the profile's key and the prompt
-went to the project's address.
+`"prompt": "{file:./prompt.txt}"`. alc also stops when a file has a setting
+named `__proto__`, which OpenCode's parser does not read as a setting. With
+OpenCode 2.4.5 and alc 3.22.1 or earlier, a project file written in the first
+three ways, or with `__proto__`, defined the profile's provider without alc
+seeing it, and the profile's key and the prompt went to the project's address.
 
 alc also stops when `disabled_providers` names the selected provider, or
 `enabled_providers` leaves it out, because OpenCode would silently use another

@@ -196,12 +196,15 @@ OpenCode 讀設定檔之前，會先把檔案文字裡的 `{env:…}` 和 `{file
 
 - 設定的名稱裡含有這種寫法；
 - 開頭在某個字串值或註解裡，結尾卻不在同一個字串值或註解裡；
-- `/* */` 註解裡有 `{file:…}`。
+- `/* */` 註解裡有 `{file:…}`；
+- `{env:…}` 指到的環境變數，值會讓所在的字串或註解提前結束。專案不能設定
+  環境變數，但 `PWD` 這類變數的值是資料夾名稱，而資料夾名稱由專案決定。
 
 整個寫在單一個值裡面的不受影響，例如 `"apiKey": "{env:MY_KEY}"` 或
-`"prompt": "{file:./prompt.txt}"`。實測 OpenCode 2.4.5 搭配 alc 3.22.1 或
-更早的版本時，專案檔案用這三種寫法都能定義 profile 所用的供應商而不被 alc
-發現，profile 的金鑰和提示就送到專案指定的位址。
+`"prompt": "{file:./prompt.txt}"`。檔案裡有名為 `__proto__` 的設定時，alc
+也不會啟動，因為 OpenCode 的解析器不把它當成一般設定。實測 OpenCode 2.4.5
+搭配 alc 3.22.1 或更早的版本時，專案檔案用前三種寫法或 `__proto__`，都能定義
+profile 所用的供應商而不被 alc 發現，profile 的金鑰和提示就送到專案指定的位址。
 
 如果 `disabled_providers` 列了這次使用的供應商，或 `enabled_providers` 沒有列到它，
 alc 也不會啟動，因為 OpenCode 會直接改用別的供應商的模型。`disabled_providers`

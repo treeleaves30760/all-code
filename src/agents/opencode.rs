@@ -46,7 +46,9 @@ pub(crate) fn build_with_env(
     agent: Agent,
 ) -> Result<()> {
     // Kilo shares this builder but reads project settings differently:
-    // other files, and it takes no `{env:…}` or `{file:…}` from a project.
+    // other files, and by its source it refuses `{env:…}` in a project's
+    // file and keeps `{file:…}` inside the project, so alc does not look
+    // for the key's name there.
     // Unit tests pass explicit temporary directories to the checks.
     let check_project = |id: &str, keys: &[&str]| -> Result<()> {
         if cfg!(test) {
@@ -479,7 +481,7 @@ fn check_lists(path: &Path, id: &str) -> Result<()> {
         ("lists it in `disabled_providers`", "Take it out of")
     } else if list("disabled_providers").is_some_and(|list| {
         list.iter()
-            .any(|entry| entry.as_str().is_some_and(super::substituted))
+            .any(|entry| entry.as_str().is_some_and(|entry| may_name(entry, id)))
     }) {
         bail!(
             "cannot tell whether OpenCode would use the provider `{id}`, because {} writes an entry of `disabled_providers` with `{{env:…}}` or `{{file:…}}`. Write the entry out or run `opencode` directly.",
@@ -494,6 +496,19 @@ fn check_lists(path: &Path, id: &str) -> Result<()> {
         "OpenCode would not use the provider `{id}`, because {} {issue}. It would silently use another provider's model instead. {fix} the list or run `opencode` directly.",
         path.display()
     )
+}
+
+/// Whether a list entry that holds `{env:…}` or `{file:…}` could come out
+/// as `id`, whatever those are replaced with. What stands before the first
+/// and after the last is kept as written.
+fn may_name(entry: &str, id: &str) -> bool {
+    let found = |open: &'static str| super::substitutions(entry, open);
+    let Some(start) = found("{env:").chain(found("{file:")).map(|at| at.0).min() else {
+        return false;
+    };
+    let end = found("{env:").chain(found("{file:")).map(|at| at.1).max();
+    let (before, after) = (&entry[..start], &entry[end.unwrap_or(start) + 1..]);
+    id.len() >= before.len() + after.len() && id.starts_with(before) && id.ends_with(after)
 }
 
 fn references<'a>(text: &'a str, prefix: &str) -> impl Iterator<Item = &'a str> {
@@ -885,7 +900,7 @@ mod tests {
                 "cannot tell",
             ),
             (
-                r#"{"disabled_providers": ["openai", "x{env:WHO}"]}"#,
+                r#"{"disabled_providers": ["openai", "an{env:WHO}ic"]}"#,
                 "cannot tell",
             ),
             (r#"{"enabled_providers": ["{env:WHO}"]}"#, "Add it"),
@@ -898,6 +913,8 @@ mod tests {
             check(&["run", "--model", "openai/x", "hello"]).unwrap();
         }
         for text in [
+            // Whatever is put in, these do not come out as `anthropic`.
+            r#"{"disabled_providers": ["vendor-{env:REGION}", "{file:a}-eu", "{env:}", "anthropic{env:A}x"]}"#,
             r#"{"enabled_providers": ["{env:WHO}", "anthropic"]}"#,
             r#"{"disabled_providers": ["openai"], "provider": {"other": {"options": {"apiKey": "{env:KEY}"}}}}"#,
             r#"{"agent": {"build": {"prompt": "{file:./prompt.txt}"}}}"#,

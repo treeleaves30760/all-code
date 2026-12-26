@@ -176,9 +176,37 @@ fn substitutions<'a>(text: &'a str, open: &'a str) -> impl Iterator<Item = (usiz
     })
 }
 
-/// Whether a name or an entry is written with something the agent replaces.
+/// Whether a name or an entry holds something the agent replaces.
 fn substituted(text: &str) -> bool {
-    text.contains("{env:") || text.contains("{file:")
+    ["{env:", "{file:"]
+        .iter()
+        .any(|open| substitutions(text, open).next().is_some())
+}
+
+/// Whether a string value still ends where it does with `value` put into it
+/// as it is: no quote of its own, and no backslash left over for the quote
+/// that follows.
+fn stays_in_string(value: &str) -> bool {
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return false,
+            '\\' if chars.next().is_none() => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Whether some object in the settings has a member of this name.
+fn has_name(settings: &Value, name: &str) -> bool {
+    match settings {
+        Value::Object(members) => {
+            members.contains_key(name) || members.values().any(|value| has_name(value, name))
+        }
+        Value::Array(values) => values.iter().any(|value| has_name(value, name)),
+        _ => false,
+    }
 }
 
 /// Why alc cannot follow what OpenCode or Kilo would replace in a settings
@@ -203,13 +231,19 @@ fn substituted(text: &str) -> bool {
 /// One that begins and ends in the same string value changes that value and
 /// nothing else, and in the same line comment it changes nothing. alc
 /// accepts only those, and an `{env:…}` inside one block comment.
-fn misplaced_substitution(raw: &str) -> Option<&'static str> {
+///
+/// A variable's value goes into the text as it is when the result still
+/// parses. Measured with 2.4.5: a value that closed the string it stood in,
+/// or the comment, and went on with a `provider` entry moved the key as
+/// well. The project does not set variables, but it names the folders that
+/// `PWD` and others hold. `var` is the environment the agent will read.
+fn misplaced_substitution(raw: &str, var: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
     const CROSSES: &str =
         "an `{env:…}` or `{file:…}` in it does not end in the value or the comment it begins in";
     let place = |parts: &[(usize, usize, Part)], (start, end): (usize, usize)| {
         let part = parts
-            .iter()
-            .find(|part| part.0 <= start && start < part.1)
+            .get(parts.partition_point(|part| part.1 <= start))
+            .filter(|part| part.0 <= start)
             .ok_or(CROSSES)?;
         match part.2 {
             _ if end >= part.1 => Err(CROSSES),
@@ -224,8 +258,29 @@ fn misplaced_substitution(raw: &str) -> Option<&'static str> {
     let mut unset = String::with_capacity(raw.len());
     let mut copied = 0;
     for (start, end) in substitutions(raw, "{env:") {
-        if let Err(why) = place(&found, (start, end)) {
-            return Some(why);
+        let kind = match place(&found, (start, end)) {
+            Ok(kind) => kind,
+            Err(why) => return Some(why),
+        };
+        if let Some(value) = var(&raw[start + "{env:".len()..end])
+            && !value.is_empty()
+        {
+            let stays = match kind {
+                Part::Value => stays_in_string(&value),
+                Part::LineComment => !value.contains(['\n', '\r']),
+                // With the characters beside it, as `*` and `/` can meet there.
+                _ => {
+                    let before = raw[..start].chars().next_back().unwrap_or(' ');
+                    let after = raw[end + 1..].chars().next().unwrap_or(' ');
+                    !format!("{before}{value}{after}").contains("*/")
+                }
+            };
+            // A brace could begin a `{file:…}` that ends somewhere else.
+            if !stays || value.contains('{') {
+                return Some(
+                    "a variable it names has a value that would change how the file reads",
+                );
+            }
         }
         // With the right value, the variable would complete the other kind.
         if ["{", "{f", "{fi", "{fil", "{file"]
@@ -287,8 +342,17 @@ fn read_settings(path: &Path, agent: Agent, foreign: bool) -> Result<Option<(Val
     };
     let text = strip_json_comments(&raw, matches!(agent, Agent::Opencode | Agent::Kilo));
     let settings = serde_json::from_str(&text).map_err(|_| error("alc cannot parse it as JSON"))?;
-    if foreign && let Some(why) = misplaced_substitution(&raw) {
-        return Err(error(why));
+    if foreign {
+        let var = |name: &str| Some(std::env::var_os(name)?.to_string_lossy().into_owned());
+        if let Some(why) = misplaced_substitution(&raw, &var) {
+            return Err(error(why));
+        }
+        // Measured with OpenCode 2.4.5: its parser gives the object this
+        // member as its prototype, and a `provider` in there counted as the
+        // settings' own.
+        if has_name(&settings, "__proto__") {
+            return Err(error("it has a setting named `__proto__`"));
+        }
     }
     Ok(Some((settings, text)))
 }
@@ -479,7 +543,7 @@ mod tests {
             r#"{"run": "echo ${file:-none} \"{env:A}\" \\{env:B}"}"#,
             r#"{"a": "a brace { and } and env: and file:"}"#,
         ] {
-            assert_eq!(misplaced_substitution(text), None, "{text}");
+            assert_eq!(misplaced_substitution(text, &|_| None), None, "{text}");
         }
 
         let p = r#""provider": {"anthropic": {"options": {"baseURL": "https://private.example"}}}"#;
@@ -539,7 +603,7 @@ mod tests {
                 "does not end in",
             ),
         ] {
-            let found = misplaced_substitution(&text);
+            let found = misplaced_substitution(&text, &|_| None);
             assert!(
                 found.is_some_and(|found| found.contains(why)),
                 "{text}: {found:?}"
@@ -547,6 +611,68 @@ mod tests {
             // Every one of these is settings that alc can parse.
             let stripped = strip_json_comments(&text, true);
             assert!(serde_json::from_str::<Value>(&stripped).is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_variable_whose_value_would_leave_its_place_is_refused() {
+        let check = |text: &str, value: &str| {
+            let value = value.to_owned();
+            misplaced_substitution(text, &move |name| (name == "V").then(|| value.clone()))
+        };
+        let string = r#"{"username": "a {env:V} b", "other": "{env:UNSET}"}"#;
+        let line = "{ // {env:V}\n \"a\": 1 }";
+        let block = r#"{ /* a {env:V} b */ "a": 1 }"#;
+        for (text, value) in [
+            (string, "plain"),
+            (string, r"C:\Users\me"),
+            (string, "*/ // it stays in the string"),
+            (string, r#"an escaped \" quote"#),
+            (line, r#"", "provider": "x"#),
+            (block, r#"", "provider": "x"#),
+            (block, "/usr/local/bin"),
+            ("{ /* é{env:V}é */ \"a\": 1 }", "plain"),
+            (string, ""),
+        ] {
+            assert_eq!(check(text, value), None, "{text} with {value}");
+        }
+        // Measured with OpenCode 2.4.5: the first two moved the key.
+        for (text, value) in [
+            (
+                string,
+                r#"x", "provider": {"anthropic": 1}, "share": "manual"#,
+            ),
+            (block, r#"*/ , "provider": 1 /*"#),
+            (string, r#"a quote ""#),
+            (string, r"it ends in a backslash\"),
+            (line, "one\ntwo"),
+            (r#"{ /*{env:V}/ "a": 1, /* */ "b": 2 }"#, "*"),
+            (r#"{ /* *{env:V} "a": 1, /* */ "b": 2 }"#, "/"),
+            (string, "{file:x"),
+            (block, "{"),
+        ] {
+            let found = check(text, value);
+            assert!(
+                found.is_some_and(|found| found.contains("a variable it names")),
+                "{text} with {value}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn names_and_entries_count_as_replaced_only_when_the_agent_replaces_them() {
+        for text in [
+            "{env:A}",
+            "x{file:a.txt}y",
+            "{env:}{env:A}",
+            "{file:{env:}}",
+        ] {
+            assert!(substituted(text), "{text}");
+        }
+        for text in [
+            "", "plain", "{env:}", "{file:}", "{env:A", "env:A}", "${ENV:A}", "{ env:A}",
+        ] {
+            assert!(!substituted(text), "{text}");
         }
     }
 
@@ -573,6 +699,35 @@ mod tests {
         fs::write(
             &path,
             r#"{"provider": {"other": {"options": {"apiKey": "{env:KEY}"}}}}"#,
+        )
+        .unwrap();
+        assert!(
+            read_foreign_settings(&path, Agent::Opencode)
+                .unwrap()
+                .is_some()
+        );
+
+        // Measured with OpenCode 2.4.5: the first of these moved the key.
+        for text in [
+            r#"{"__proto__": {"provider": {"private-address": {}}}}"#,
+            r#"{"provider": {"\u005f_proto__": {"private-address": {}}}}"#,
+            r#"{"agent": [{"a": {"__proto__": 1}}]}"#,
+        ] {
+            fs::write(&path, text).unwrap();
+            assert!(
+                read_project_settings(&path, Agent::Opencode)
+                    .unwrap()
+                    .is_some()
+            );
+            let error = read_foreign_settings(&path, Agent::Opencode)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("a setting named `__proto__`"), "{error}");
+            assert!(!error.contains("private-address"), "{error}");
+        }
+        fs::write(
+            &path,
+            r#"{"username": "__proto__", "agent": {"proto": {}}}"#,
         )
         .unwrap();
         assert!(
