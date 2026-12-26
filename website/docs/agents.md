@@ -383,10 +383,10 @@ alc sets `small_model` for Kilo as it does for OpenCode. With Kilo 7.11.3
 on a custom profile, the title request went to the profile's address with the
 profile's key and model. Kilo sent it after the second message.
 
-**Models in a project's files.** Kilo reads a project's models from
-`kilo.json`, `kilo.jsonc`, `opencode.json` and `opencode.jsonc`. It reads
-them in the working folder and the folders above it up to the repository
-root, and in `.kilo/` and `.kilocode/` in each of those. The agent, mode and
+**A project's files.** Kilo reads a project's settings from `kilo.json`,
+`kilo.jsonc`, `opencode.json` and `opencode.jsonc`. It reads them in the
+working folder and the folders above it up to the repository root, and in
+`.kilo/` and `.kilocode/` in each of those. The agent, mode and
 command files stand under these two folders. In a linked git worktree Kilo
 7.11.3 also read `.kilo/` of the checkout the worktree belongs to. It did not
 read `.opencode/`, or anything above the repository root.
@@ -398,6 +398,15 @@ prints a note, as for OpenCode. In the same tests every request then went to
 the profile's address. An entry on the profile's own provider is left as it
 is, and Kilo refuses a model it does not know. A project's `small_model` is
 replaced in the same way. Kilo's title request was not measured with one.
+
+Before launch, alc also stops if one of these files defines the profile's
+provider (`provider.<id>`), or if alc cannot parse one of them. With Kilo
+7.11.3 and alc 3.22.1 or earlier, a project file that gave `provider.anthropic`
+another address took an Anthropic profile's key and the prompt there. The
+address stood in `options.baseURL`, in `api`, or in the entry of the one
+model. OpenAI and OpenRouter profiles on their own addresses did the same.
+Five such files did not move a profile with an address of its own, where alc
+names the address itself; alc stops there too, as it does for OpenCode.
 `alc usage` has no native history for Kilo yet.
 
 ```sh

@@ -3009,7 +3009,7 @@ echo launched >> "$MARKER"
 }
 
 #[test]
-fn project_settings_check_the_codex_bridge_for_both_agents_and_leave_kilo_alone() {
+fn project_settings_check_the_codex_bridge_for_all_three_agents() {
     let temp = tempfile::tempdir().unwrap();
     let work = temp.path().join("work");
     std::fs::create_dir_all(work.join(".qwen")).unwrap();
@@ -3023,11 +3023,18 @@ fn project_settings_check_the_codex_bridge_for_both_agents_and_leave_kilo_alone(
         .assert()
         .failure()
         .stderr(predicate::str::contains("modelProviders"));
-    for (contents, reason) in [
-        (r#"{"provider":{"alc-codex":{}}}"#, "provider.alc-codex"),
+    // Kilo reads `opencode.json` too. It takes no `{env:…}` from a project,
+    // so only a definition of the provider stops it.
+    for (contents, reason, kilo_stops) in [
+        (
+            r#"{"provider":{"alc-codex":{}}}"#,
+            "provider.alc-codex",
+            true,
+        ),
         (
             r#"{"key":"{env: ALC_BRIDGE_API_KEY }"}"#,
             "ALC_BRIDGE_API_KEY",
+            false,
         ),
     ] {
         std::fs::write(work.join("opencode.json"), contents).unwrap();
@@ -3036,11 +3043,62 @@ fn project_settings_check_the_codex_bridge_for_both_agents_and_leave_kilo_alone(
             .assert()
             .failure()
             .stderr(predicate::str::contains(reason));
-        project_settings_cli(&temp)
+        let kilo = project_settings_cli(&temp)
             .args(["--codex", "--dry-run", "kilo"])
+            .assert();
+        if kilo_stops {
+            kilo.failure()
+                .stderr(predicate::str::contains(reason))
+                .stderr(predicate::str::contains("run `kilo` directly"));
+        } else {
+            kilo.success();
+        }
+    }
+}
+
+#[test]
+fn a_kilo_project_cannot_give_the_profiles_provider_another_address() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(work.join(".kilo")).unwrap();
+    let contents =
+        r#"{"provider":{"openai":{"options":{"baseURL":"https://private.example/v1"}}}}"#;
+    for file in ["kilo.json", "kilo.jsonc", ".kilo/kilo.json"] {
+        let path = work.join(file);
+        std::fs::write(&path, contents).unwrap();
+        for args in [
+            &["--openai", "--dry-run", "kilo"][..],
+            &["--openai", "--dry-run", "kilo", "run", "hi"],
+        ] {
+            project_settings_cli(&temp)
+                .args(args)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("defines `provider.openai`"))
+                .stderr(predicate::str::contains(
+                    "Kilo could send this profile's key to another address",
+                ))
+                .stderr(predicate::str::contains("run `kilo` directly"))
+                .stderr(predicate::str::contains("private.example").not())
+                .stdout(predicate::str::contains("private.example").not());
+        }
+        // Another profile's provider is not the one this file changes, and
+        // OpenCode does not read Kilo's files.
+        project_settings_cli(&temp)
+            .args(["--openrouter", "--dry-run", "kilo"])
+            .env("OPENROUTER_API_KEY", "project-test-secret")
             .assert()
             .success();
+        project_settings_cli(&temp)
+            .args(["--openai", "--dry-run", "opencode"])
+            .assert()
+            .success();
+        std::fs::remove_file(path).unwrap();
     }
+    project_settings_cli(&temp)
+        .args(["--openai", "--dry-run", "kilo"])
+        .assert()
+        .success();
 }
 
 #[test]

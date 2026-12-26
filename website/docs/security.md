@@ -95,6 +95,16 @@ The same test did not redirect the profile's key with Kilo CLI 7.11.2 and 7.11.3
 Claude Code 2.1.352 or Codex CLI 0.177.3 and 0.180.0. Kilo sent requests to the
 project's provider using the project's own key.
 
+A later test found a case in Kilo that the first one missed. On a profile for
+Anthropic, OpenAI or OpenRouter on its own address, a project's `kilo.json`
+that gave that provider another address took the profile's key and the prompt
+there. This was measured with Kilo CLI 7.11.3 and alc 3.22.1. A profile with
+an address of its own was not moved by the same files. From 3.23.0, alc stops
+a Kilo launch when a project file defines the profile's provider, as it does
+for OpenCode. If you ran `alc kilo` on one of these three profiles in a
+project you did not write, check its `kilo.json`, `opencode.json` and `.kilo/`
+for a `provider` entry and consider replacing the key.
+
 A project's files can also give a model to an agent, a command or the title
 request. With OpenCode 2.4.5 and Kilo CLI 7.11.3, in alc 3.22.1 and earlier,
 a model of another provider took the prompt to that provider. The profile's
