@@ -5,6 +5,30 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.3] - 2026-12-27
+
+Update if you use `alc junie` and reopen earlier sessions, in projects
+whose files you did not write yourself. Junie runs a reopened session in
+the project that session belongs to, which alc did not check, and the
+profile's key could go to an address a file in that project chose. The
+project has to be one Junie trusts. If you think it happened, replace the
+key. Seen with Junie 26.12.2.
+
+### Fixed
+
+- Junie: a session reopened with `--session-id`, `--fork-session`,
+  `--resume`, `JUNIE_SESSION_ID` or a `junie://sessions/<id>` link runs in
+  the project recorded for it, whatever the working directory and
+  `--project` say. A model file there with the name of alc's own was used,
+  and the key went to the address in it. alc now reads the session's
+  project from `sessions/index.jsonl` under Junie's home and checks it like
+  the working directory. For `--resume` without an id it checks the session
+  used last. alc checks at launch only.
+- Mistral Vibe: `alc vibe --resume <id>` no longer stops because of the
+  folder a session was made in when `/cd` has since moved it elsewhere. In
+  testing, Vibe ran such a session in the folder it was moved to, also with
+  `--continue` from the old folder, and alc checks that one.
+
 ## [3.23.2] - 2026-12-27
 
 Update if you use `alc vibe` in projects whose files you did not write
@@ -949,7 +973,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.2...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.3...HEAD
+[3.23.3]: https://github.com/treeleaves30760/all-code/compare/v3.23.2...v3.23.3
 [3.23.2]: https://github.com/treeleaves30760/all-code/compare/v3.23.1...v3.23.2
 [3.23.1]: https://github.com/treeleaves30760/all-code/compare/v3.23.0...v3.23.1
 [3.23.0]: https://github.com/treeleaves30760/all-code/compare/v3.22.1...v3.23.0
