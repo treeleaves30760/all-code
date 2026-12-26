@@ -5,6 +5,34 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.5] - 2026-12-27
+
+For people who run `alc vibe` where neither `HOME` nor `VIBE_HOME` is
+set, as some service managers and `env -i` scripts do, on macOS or Linux.
+Everyone else can update at their convenience: with `HOME` set, the only
+change is the `~name` refusal below.
+
+### Fixed
+
+- Mistral Vibe: Vibe keeps its records in `.vibe` under the home that
+  Python finds, which is the home the system records for the account
+  when `HOME` is not set. alc read `HOME` only. With `HOME` and
+  `VIBE_HOME` both unset it found no session records and skipped the
+  check of the folder a resumed session runs in, the check 3.23.2 added.
+  alc now falls back to the account's home the same way. If the account
+  cannot be looked up and `VIBE_HOME` is not set, alc stops and says so.
+  That Vibe falls back this way is from its source and Python's, not from
+  a run: the case needs the real home of the test machine's account.
+- Mistral Vibe: an empty `HOME` is the root folder to Python, so `~/x`
+  is `/x`. alc read it as a folder of the working directory.
+
+### Changed
+
+- Mistral Vibe: a `VIBE_HOME`, `VIBE_CWD`, `--workdir` or `--add-dir`
+  written as `~name/...` stops the launch. Python reads it as the home of
+  the account `name`; alc read it as a folder of the working directory
+  and checked the wrong place without saying so. Write the path out.
+
 ## [3.23.4] - 2026-12-27
 
 For people who run `alc junie` from a shell whose `HOME` is not their
@@ -1012,7 +1040,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.4...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.5...HEAD
+[3.23.5]: https://github.com/treeleaves30760/all-code/compare/v3.23.4...v3.23.5
 [3.23.4]: https://github.com/treeleaves30760/all-code/compare/v3.23.3...v3.23.4
 [3.23.3]: https://github.com/treeleaves30760/all-code/compare/v3.23.2...v3.23.3
 [3.23.2]: https://github.com/treeleaves30760/all-code/compare/v3.23.1...v3.23.2
