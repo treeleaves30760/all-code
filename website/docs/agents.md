@@ -769,10 +769,12 @@ keeps no such record, alc has no other folder to check,
 and it does not follow a session store moved with
 `session_logging.save_dir`.
 
-Vibe's home is `VIBE_HOME`, else `.vibe` in your home folder. When `HOME` is
-not set, Vibe takes the home the system records for your account. From
-3.23.5 alc does the same on macOS and Linux. Earlier versions found no
-records in that case and skipped this check.
+Vibe's home is `VIBE_HOME`, else `.vibe` in your home folder. When neither
+`VIBE_HOME` nor `HOME` is set, Vibe takes the home the system records for
+your account. From 3.23.5 alc does the same on macOS and Linux. Earlier
+versions found no records in that case and skipped this check. A
+`VIBE_HOME`, `--workdir` or `--add-dir` written as `~name/…` stops the
+launch, because alc does not look other accounts up: write the path out.
 
 alc checks at launch only. Inside Vibe, `/cd`, `/sessions` and the picker of
 a bare `--resume` take the session to another folder, and alc has not looked

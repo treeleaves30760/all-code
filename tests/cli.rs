@@ -7076,12 +7076,34 @@ fn vibe_finds_its_sessions_in_the_home_of_the_account_when_the_shell_names_none(
     resume(&temp.path().join("another-account"))
         .assert()
         .success();
-    // `VIBE_HOME` and `HOME` still come first.
+    // `HOME` and `VIBE_HOME` each come before the account's home: neither
+    // of theirs holds that session, so there is nothing to refuse.
+    for removed in ["HOME", "VIBE_HOME"] {
+        vibe_preview(&temp)
+            .env_remove(removed)
+            .env("ALC_TEST_ACCOUNT_HOME", &account)
+            .args(["--resume", "fc14dcd4"])
+            .assert()
+            .success();
+    }
+    // Python reads an empty `HOME` as the root folder, so `~/x` is `/x`.
+    let from_root = format!("~{}", made_in.display());
     vibe_preview(&temp)
-        .env("ALC_TEST_ACCOUNT_HOME", &account)
-        .args(["--resume", "fc14dcd4"])
+        .env("HOME", "")
+        .env_remove("VIBE_HOME")
+        .args(["--workdir", &from_root])
         .assert()
-        .success();
+        .failure()
+        .stderr(predicate::str::contains("default.toml"));
+    // Python expands `~name` to that account's home. alc cannot follow, and
+    // says so where it used to read it as a folder of the working directory.
+    for (name, value) in [("VIBE_HOME", "~someone/vibe"), ("VIBE_CWD", "~someone")] {
+        vibe_preview(&temp)
+            .env(name, value)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("write the path out"));
+    }
 }
 
 #[test]

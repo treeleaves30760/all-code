@@ -690,9 +690,11 @@ agent 設定檔讓設定檔的金鑰送到了它指定的位址。alc 會從 Vib
 從 3.23.3 起 alc 不再檢查它。Vibe 沒有這些紀錄時，alc 就沒有其他資料夾可以檢查；
 用 `session_logging.save_dir` 改過存放位置的對話紀錄，alc 也不會去讀。
 
-Vibe 的家目錄是 `VIBE_HOME`，沒有設定時是你家目錄下的 `.vibe`。如果連 `HOME`
-都沒有設定，Vibe 會使用作業系統為帳號記錄的家目錄。從 3.23.5 起，alc 在 macOS
-和 Linux 上也這樣找。更早的版本在這種情況下找不到對話紀錄，會略過這項檢查。
+Vibe 的家目錄是 `VIBE_HOME`，沒有設定時是你家目錄下的 `.vibe`。如果 `VIBE_HOME`
+和 `HOME` 都沒有設定，Vibe 會使用作業系統為帳號記錄的家目錄。從 3.23.5 起，alc 在
+macOS 和 Linux 上也這樣找。更早的版本在這種情況下找不到對話紀錄，會略過這項檢查。
+`VIBE_HOME`、`--workdir` 或 `--add-dir` 如果寫成 `~名稱/…`，alc 會停止啟動，
+因為 alc 不會去查其他帳號的家目錄：請寫出完整路徑。
 
 alc 只在啟動時檢查。進入 Vibe 之後，`/cd`、`/sessions` 以及不帶 id 的 `--resume`
 選單都能把對話帶到別的資料夾，那裡的專案檔案 alc 沒有檢查過。
