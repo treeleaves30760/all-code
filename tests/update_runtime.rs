@@ -889,10 +889,10 @@ impl Drop for OwnedChild {
 fn await_ready(path: &Path, child: &mut OwnedChild) {
     let start = Instant::now();
     while !path.is_file() {
-        assert!(
-            child.0.try_wait().unwrap().is_none(),
-            "fixture exited before ready"
-        );
+        // How it ended is the only evidence there is: nothing else of the
+        // fixture reaches the test's output.
+        let ended = child.0.try_wait().unwrap();
+        assert!(ended.is_none(), "fixture exited before ready: {ended:?}");
         assert!(
             // A deadline, not a wait: generous for a loaded CI runner.
             start.elapsed() < Duration::from_secs(30),

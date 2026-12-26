@@ -179,6 +179,11 @@ Both paths must be absolute, `codex_home` belongs to a `codex` profile and
 environment variable so a shell setting cannot move which account a named
 profile spends. [Usage](./usage.md) has the whole flow.
 
+`alc doctor` asks Codex about each login that an enabled `codex` profile
+uses. A login in a `codex_home` gets a row of its own that names the folder
+and its profiles, and a signed-out one comes with the folder to set
+`CODEX_HOME` to when you sign in again.
+
 ## Pricing sidecar
 
 [`alc usage`](./usage.md#what-an-estimated-dollar-means) estimates with a bundled,
