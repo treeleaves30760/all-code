@@ -140,6 +140,7 @@ struct Options<'a> {
     own_permissions: bool,
     worktree: bool,
     resume: Option<&'a OsStr>,
+    continues: bool,
 }
 
 /// Inspect Vibe's flags without changing their order or treating a prompt
@@ -178,6 +179,10 @@ fn options(args: &[OsString]) -> Result<Options<'_>> {
             "--approval-policy" | "--auto-approve" | "--smart-approve" | "--agent"
         ) {
             options.own_permissions = true;
+        }
+        // `-c` may lead a group of short options, as in `-cp`.
+        if flag == "--continue" || (flag.starts_with("-c") && !flag.starts_with("--")) {
+            options.continues = true;
         }
         match flag {
             "--workdir" | "--add-dir" => {
@@ -286,58 +291,104 @@ fn check_projects(options: &Options<'_>) -> Result<()> {
     for path in &options.add_dirs {
         check_root(&resolve_dir(&workdir, path, home.as_deref())?)?;
     }
-    // A resumed session runs in the folder it was made in, whatever the
-    // working directory is. With Vibe 3.2.7, resuming from another folder
+    // A resumed session runs in the folder Vibe recorded for it, whatever
+    // the working directory is. With Vibe 3.2.7, resuming from another folder
     // sent the profile's key where an agent file in the session's own folder
     // said, also with `--workdir`.
-    if let (Some(id), Some(personal)) = (options.resume, &personal) {
-        for folder in session_folders(personal, id)? {
-            check_folder(&folder)?;
+    if let Some(personal) = &personal {
+        let mut folders = Vec::new();
+        if let Some(id) = options.resume.and_then(OsStr::to_str) {
+            folders.extend(session_folders(personal, Session::Named(id))?);
+        }
+        if options.continues {
+            folders.extend(session_folders(personal, Session::Of(&workdir))?);
+        }
+        for folder in folders {
+            if !same_directory(&folder, &workdir) {
+                check_folder(&folder)?;
+            }
         }
     }
     Ok(())
 }
 
-/// The folders of the saved sessions `--resume <id>` could mean.
+/// Which saved sessions a launch could reopen.
+enum Session<'a> {
+    /// `--resume <id>`: Vibe takes a whole id or its first or last eight
+    /// characters. alc takes any start or end, which covers both.
+    Named(&'a str),
+    /// `--continue`: a session of this folder. Vibe's code also matches the
+    /// folder a session was made in before `/cd` moved it, and reopens it
+    /// where it is now.
+    Of(&'a Path),
+}
+
+/// Every folder Vibe recorded for the sessions `wanted` could mean.
 ///
-/// Read from Vibe's own record of each session,
-/// `logs/session/unified/<session id>/meta.json` under its home, as Vibe
-/// 3.2.7 writes it; Vibe also takes the start of an id. No such record means
-/// nothing more to check: Vibe then has no session to move to.
-fn session_folders(personal: &Path, id: &OsStr) -> Result<Vec<PathBuf>> {
-    let Some(id) = id.to_str().filter(|id| !id.is_empty()) else {
+/// Read from Vibe's own records under its home, as Vibe 3.2.7 writes them:
+/// `logs/session/unified/<session id>/meta.json` and `listing-summary.json`.
+/// All recorded folders are returned, old and new, because which of them a
+/// moved session reopens in was not measured. No record means nothing more
+/// to check. A store moved with `session_logging.save_dir` is not followed.
+fn session_folders(personal: &Path, wanted: Session<'_>) -> Result<Vec<PathBuf>> {
+    if matches!(wanted, Session::Named("")) {
         return Ok(Vec::new());
-    };
+    }
     let Ok(sessions) = fs::read_dir(personal.join("logs/session/unified")) else {
         return Ok(Vec::new());
     };
-    let mut folders = Vec::new();
+    let mut folders: Vec<PathBuf> = Vec::new();
     for session in sessions.flatten() {
-        if !session
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(id))
+        let named = match wanted {
+            Session::Named(id) => session
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(id) || name.ends_with(id)),
+            Session::Of(_) => false,
+        };
+        if matches!(wanted, Session::Named(_)) && !named {
+            continue;
+        }
+        let mut recorded = Vec::new();
+        for (file, fields) in [
+            (
+                "meta.json",
+                &["/environment/working_directory", "/origin_directory"][..],
+            ),
+            ("listing-summary.json", &["/entry/metadata/cwd"]),
+        ] {
+            let path = session.path().join(file);
+            let name = path.display();
+            let reason = "alc reads it to check the folder Vibe would resume in";
+            let record = match fs::read_to_string(&path) {
+                Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+                    .map_err(|_| anyhow::anyhow!("cannot parse {name} as JSON. {reason}")),
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                Err(err) => Err(anyhow::anyhow!("cannot read {name}: {err}. {reason}")),
+            };
+            let record = match record {
+                Ok(record) => record,
+                // The session asked for by name must be readable. One that
+                // only might be this folder's is skipped, so that a broken
+                // record of another project does not stop `--continue`.
+                Err(err) if named => return Err(err),
+                Err(_) => continue,
+            };
+            recorded.extend(
+                fields
+                    .iter()
+                    .filter_map(|field| record.pointer(field)?.as_str())
+                    .map(PathBuf::from),
+            );
+        }
+        if let Session::Of(folder) = wanted
+            && !recorded.iter().any(|known| same_directory(known, folder))
         {
             continue;
         }
-        let path = session.path().join("meta.json");
-        let name = path.display();
-        let reason = "alc reads it to check the folder Vibe would resume in";
-        let raw = match fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(err) if err.kind() == ErrorKind::NotFound => continue,
-            Err(err) => bail!("cannot read {name}: {err}. {reason}"),
-        };
-        let meta: serde_json::Value = serde_json::from_str(&raw)
-            .map_err(|_| anyhow::anyhow!("cannot parse {name} as JSON. {reason}"))?;
-        for folder in [
-            meta.pointer("/environment/working_directory"),
-            meta.get("origin_directory"),
-        ] {
-            if let Some(folder) = folder.and_then(serde_json::Value::as_str)
-                && !folders.iter().any(|known| known == Path::new(folder))
-            {
-                folders.push(PathBuf::from(folder));
+        for folder in recorded {
+            if !folders.contains(&folder) {
+                folders.push(folder);
             }
         }
     }
@@ -781,55 +832,61 @@ mod tests {
     }
 
     #[test]
-    fn a_resumed_session_names_the_folder_it_runs_in() {
+    fn a_resumed_session_names_the_folders_vibe_recorded_for_it() {
         let temp = tempfile::tempdir().unwrap();
         let personal = temp.path().join("vibe-home");
-        let id = OsStr::new("fc14dcd4-2d5d");
-        assert!(session_folders(&personal, id).unwrap().is_empty());
+        let named = |id| session_folders(&personal, Session::Named(id));
+        assert!(named("fc14dcd4").unwrap().is_empty());
         let sessions = personal.join("logs/session/unified");
-        let write = |name: &str, meta: &str| {
+        let write = |name: &str, file: &str, text: &str| {
             fs::create_dir_all(sessions.join(name)).unwrap();
-            fs::write(sessions.join(name).join("meta.json"), meta).unwrap();
+            fs::write(sessions.join(name).join(file), text).unwrap();
         };
+        let id = "fc14dcd4-2d5d-2100-fe32-176cc81c9769";
         write(
-            "fc14dcd4-2d5d-2100",
+            id,
+            "meta.json",
             r#"{"environment": {"working_directory": "/moved/here"}, "origin_directory": "/made/here"}"#,
         );
         write(
-            "fc14dcd4-2d5d-9999",
-            r#"{"environment": {"working_directory": "/made/here"}, "origin_directory": null}"#,
+            id,
+            "listing-summary.json",
+            r#"{"entry": {"metadata": {"cwd": "/listed/here"}}}"#,
         );
         write(
-            "0000",
-            r#"{"environment": {"working_directory": "/other"}}"#,
+            "00000000-aaaa-bbbb-cccc-000000000001",
+            "meta.json",
+            r#"{"environment": {"working_directory": "/other"}, "origin_directory": null}"#,
         );
-        fs::create_dir_all(sessions.join("fc14dcd4-2d5d-empty")).unwrap();
-        let mut folders = session_folders(&personal, id).unwrap();
-        folders.sort();
-        assert_eq!(folders, [Path::new("/made/here"), Path::new("/moved/here")]);
-        // The whole id, the start of one, and one Vibe does not have.
-        assert_eq!(
-            session_folders(&personal, OsStr::new("0000")).unwrap(),
-            [Path::new("/other")]
-        );
-        assert!(
-            session_folders(&personal, OsStr::new("ffff"))
-                .unwrap()
-                .is_empty()
-        );
-        assert!(
-            session_folders(&personal, OsStr::new(""))
-                .unwrap()
-                .is_empty()
-        );
+        fs::create_dir_all(sessions.join("fc14dcd4-no-record")).unwrap();
+        let all = ["/moved/here", "/made/here", "/listed/here"].map(PathBuf::from);
+        // The whole id, and the first and the last eight characters as Vibe
+        // prints them.
+        for short in [id, "fc14dcd4", "c81c9769"] {
+            assert_eq!(named(short).unwrap(), all, "{short}");
+        }
+        assert_eq!(named("00000000").unwrap(), [Path::new("/other")]);
+        assert!(named("ffffffff").unwrap().is_empty());
+        assert!(named("").unwrap().is_empty());
 
-        write("fc14dcd4-2d5d-bad", "{secret-in-record");
-        let msg = session_folders(&personal, id).unwrap_err().to_string();
+        // `--continue` reopens a session of this folder, also one that was
+        // made here and has moved.
+        let of = |folder: &str| session_folders(&personal, Session::Of(Path::new(folder)));
+        assert_eq!(of("/made/here").unwrap(), all);
+        assert_eq!(of("/other").unwrap(), [Path::new("/other")]);
+        assert!(of("/nowhere").unwrap().is_empty());
+
+        // A record alc cannot read stops the session it was asked for by
+        // name, and nothing else.
+        write("fc14dcd4-bad0", "meta.json", "{secret-in-record");
+        let msg = named("fc14dcd4").unwrap_err().to_string();
         assert!(
             msg.contains("meta.json") && msg.contains("cannot parse") && msg.contains("resume in"),
             "{msg}"
         );
         assert!(!msg.contains("secret-in-record"), "{msg}");
+        assert_eq!(of("/made/here").unwrap(), all);
+        assert_eq!(named("00000000").unwrap(), [Path::new("/other")]);
     }
 
     #[cfg(unix)]
@@ -970,6 +1027,18 @@ mod tests {
             assert_eq!(parsed.workdir, Some(Path::new("project")));
             assert_eq!(parsed.add_dirs, [Path::new("one"), Path::new("two")]);
             assert_eq!(parsed.worktree, option == "--worktree");
+        }
+        for (args, continues) in [
+            (&["--continue"][..], true),
+            (&["-c", "--trust"], true),
+            (&["-cp", "again"], true),
+            (&["--prompt", "-c"], true),
+            (&["--model", "-c"], false),
+            (&["--", "-c"], false),
+            (&["--resume", "abc"], false),
+        ] {
+            let args: Vec<_> = args.iter().map(OsString::from).collect();
+            assert_eq!(options(&args).unwrap().continues, continues, "{args:?}");
         }
         for (args, resume) in [
             (&["--resume", "abc"][..], Some("abc")),

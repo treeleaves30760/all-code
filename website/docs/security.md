@@ -167,7 +167,7 @@ the words typed with them, and alc refuses that from 3.23.2 too. And with
 file that was not in the working folder sent the key to its own address.
 From 3.23.2, `alc vibe` does not take `--worktree`. A session resumed by id
 ran in the folder it was made in, with that folder's agent files, and from
-3.23.2 alc checks that folder as well. Moving to another folder inside Vibe
+3.23.2 alc checks the folders Vibe recorded for that session as well. Moving to another folder inside Vibe
 is not something alc can check.
 
 With Junie 26.12.2, a same-named model in Junie's home or a trusted

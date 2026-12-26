@@ -682,9 +682,12 @@ alc 就會檢查它。
 用 `--resume <id>` 接續的對話會在建立它的資料夾執行，即使 `--workdir` 指定了別的
 資料夾也一樣。用 Vibe 3.2.7 實測，從另一個資料夾接續對話時，對話原本資料夾裡的
 agent 設定檔讓設定檔的金鑰送到了它指定的位址。alc 會從 Vibe 的對話紀錄
-（Vibe 家目錄下的 `logs/session/unified/<id>/meta.json`）讀出那個資料夾，並比照
-工作目錄檢查。Vibe 沒有這份紀錄時，alc 就沒有其他資料夾可以檢查。`--continue`
-只會接續目前資料夾的對話。
+（Vibe 家目錄下 `logs/session/unified/<id>/` 裡的 `meta.json` 和
+`listing-summary.json`）讀出 Vibe 為這個對話記下的資料夾，並逐一比照工作目錄
+檢查。使用 `--continue` 時，alc 對屬於目前工作目錄的對話做同樣的檢查，因為依
+Vibe 的程式碼，被 `/cd` 搬移過的對話會在它現在所在的資料夾重新開啟；這一種情況
+是讀程式碼得知，沒有實跑。Vibe 沒有這些紀錄時，alc 就沒有其他資料夾可以檢查；
+用 `session_logging.save_dir` 改過存放位置的對話紀錄，alc 也不會去讀。
 
 alc 只在啟動時檢查。進入 Vibe 之後，`/cd`、`/sessions` 以及不帶 id 的 `--resume`
 選單都能把對話帶到別的資料夾，那裡的專案檔案 alc 沒有檢查過。
