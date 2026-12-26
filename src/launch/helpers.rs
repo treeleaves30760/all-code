@@ -39,6 +39,17 @@ pub(crate) fn account_home() -> std::io::Result<Option<PathBuf>> {
     Ok(None)
 }
 
+/// The home an agent's own runtime works in: the one the shell names, else
+/// the one the system records for the account. Node and Python fall back
+/// that way when `HOME` is not set, so a check that read `HOME` alone would
+/// look nowhere while the agent finds its files.
+pub(crate) fn home_or_account() -> std::io::Result<Option<PathBuf>> {
+    match home_dir() {
+        Some(home) => Ok(Some(home)),
+        None => account_home(),
+    }
+}
+
 /// The home in the account entry of `uid`. `room` is the first size tried
 /// for the buffer the entry's strings are written to.
 #[cfg(unix)]

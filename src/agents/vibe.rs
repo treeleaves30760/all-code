@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::config::{ApiWire, AuthStyle, Provider, Store};
 use crate::launch::{
-    BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, bridge_plan, home_dir, key_or_error,
+    BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, bridge_plan, home_or_account, key_or_error,
     openai_style_base_url,
 };
 
@@ -239,6 +239,17 @@ fn resolve_dir(base: &Path, path: &Path, home: Option<&Path>) -> Result<PathBuf>
             .context("cannot resolve ~ in a Vibe directory")?
             .join(suffix));
     }
+    // Python expands `~name` to the home of that account. alc does not look
+    // accounts up by name, and reading it as a folder here would check the
+    // wrong place without saying so.
+    ensure!(
+        !path
+            .components()
+            .next()
+            .is_some_and(|first| first.as_os_str().to_string_lossy().starts_with('~')),
+        "cannot resolve {} in a Vibe directory: write the path out",
+        path.display()
+    );
     Ok(base.join(path))
 }
 
@@ -250,7 +261,23 @@ fn check_projects(options: &Options<'_>) -> Result<()> {
         !options.worktree,
         "`alc vibe` does not take `--worktree`: Vibe would run in a checkout of a branch, whose project files alc cannot check from here. Make the worktree with `git worktree add` and pass its folder with `--workdir`"
     );
-    let home = home_dir();
+    // Vibe's home is `.vibe` under Python's `Path.home()`, which is the
+    // account's home when `HOME` is not set. Without that, alc would find no
+    // session records and skip the check below while Vibe finds them.
+    let named = env::var_os("VIBE_HOME").filter(|path| !path.is_empty());
+    let home = match home_or_account() {
+        // Python reads an empty `HOME` as the root folder.
+        Ok(Some(home)) if cfg!(unix) && home.as_os_str().is_empty() => Some(PathBuf::from("/")),
+        Ok(home) => home,
+        // `VIBE_HOME` names Vibe's home, so the launch does not hang on the
+        // lookup. A `~` in a path then stops below, with nothing to stand for.
+        Err(_) if named.is_some() => None,
+        Err(error) => {
+            return Err(error).context(
+                "cannot look up the home of this account, where Vibe keeps its sessions. Set `HOME` or `VIBE_HOME`, or run `vibe` directly.",
+            );
+        }
+    };
     let cwd = env::current_dir()?;
     let inherited = env::var_os("VIBE_CWD");
     let workdir = options
@@ -260,8 +287,7 @@ fn check_projects(options: &Options<'_>) -> Result<()> {
         .transpose()?
         .unwrap_or(cwd);
     // Vibe switches to --workdir before resolving relative --add-dir paths.
-    let personal = env::var_os("VIBE_HOME")
-        .filter(|path| !path.is_empty())
+    let personal = named
         .map(|path| resolve_dir(&workdir, Path::new(&path), home.as_deref()))
         .transpose()?
         .or_else(|| home.as_ref().map(|path| path.join(".vibe")));
