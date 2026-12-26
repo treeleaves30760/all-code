@@ -8451,6 +8451,18 @@ fn junie_turns_off_its_own_model_folders_only_when_they_hold_nothing() {
         std::fs::remove_file(mine).unwrap();
     }
     assert!(preview(&["--project", "project"]).contains(off));
+
+    // The project of a session that is reopened counts like the others.
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join(".junie/models")).unwrap();
+    let sessions = root.join("user-junie/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let record = serde_json::json!({ "sessionId": "session-there", "projectDir": elsewhere });
+    std::fs::write(sessions.join("index.jsonl"), record.to_string()).unwrap();
+    assert!(preview(&["--session-id=session-there"]).contains(off));
+    std::fs::write(elsewhere.join(".junie/models/.hidden"), "").unwrap();
+    assert!(!preview(&["--session-id=session-there"]).contains(off));
+    assert!(preview(&["a task"]).contains(off));
     assert!(!root.join("junie").exists());
 }
 

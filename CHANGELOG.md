@@ -17,18 +17,21 @@ key. Seen with Junie 26.12.2.
 alc checks when it starts Junie. Inside Junie, `/history <id>` opens a
 session of another project, whose files alc has not checked. From this
 version alc starts Junie with its own model folders turned off when they
-hold nothing, and that project's model file is then not read. If you keep
-model files of your own in `~/.junie/models` or a project's
-`.junie/models`, the folders stay on, and in testing a session opened that
-way sent the key to the address that project's model file named.
+hold nothing, and that project's model file is then not read. If
+`~/.junie/models` or a project's `.junie/models` holds anything, the
+folders stay on, and in testing a session opened that way sent the key to
+the address that project's model file named. `alc --dry-run junie` shows
+which of the two applies.
 
 ### Changed
 
 - Junie is started with `--model-default-locations=false` when the
   `models/` folder of Junie's home and the `.junie/models/` of the projects
-  alc checks hold no file. Junie then reads model files from alc's own
-  folder only. With a model file of your own in one of them, nothing
-  changes.
+  alc checks are missing or empty. Junie then reads model files from alc's
+  own folder only. With anything in one of them, nothing changes. Junie
+  uses the OS account's home and ignores `HOME`: if your shell points
+  `HOME` elsewhere and Junie stops with "Unknown custom model profile", set
+  `JUNIE_HOME`.
 
 ### Fixed
 

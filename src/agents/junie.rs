@@ -167,7 +167,9 @@ fn model_settings(provider: &Provider, id: &str) -> Result<String> {
 
 // Junie gives both default locations priority over --model-location.
 // Check projects even before trust is granted in the interactive screen.
-// The answer is whether any of these folders holds a file at all.
+// The answer is whether any of these folders holds anything at all. That
+// covers every project handed in, also the ones `session_projects` adds as
+// a margin, so a folder Junie will not read can keep the answer at "yes".
 fn check_locations(
     home: &Path,
     projects: impl IntoIterator<Item = PathBuf>,
@@ -187,6 +189,7 @@ fn check_locations(
         };
         // A filename lookup alone can succeed even if the folder is unreadable.
         match fs::read_dir(&folder) {
+            // An entry that cannot be read counts as one that is there.
             Ok(mut entries) => in_use |= entries.next().is_some(),
             Err(error) if error.kind() == ErrorKind::NotFound && !folder.is_symlink() => continue,
             Err(_) => return Err(cannot_check()),
@@ -830,6 +833,16 @@ mod tests {
             fs::remove_file(file).unwrap();
             fs::remove_file(folder.join("other.json")).unwrap();
         }
+        // A file of the user's own in one folder does not end the search.
+        fs::write(home.join("models/other.json"), "other").unwrap();
+        let later = project.join(".junie/models/alc-test.json");
+        fs::write(&later, "shadow-file-body").unwrap();
+        assert!(check().is_err());
+        fs::remove_file(later).unwrap();
+        // Anything in a folder counts, not only model files.
+        fs::remove_file(home.join("models/other.json")).unwrap();
+        fs::create_dir(home.join("models/.kept")).unwrap();
+        assert!(check().unwrap());
         let bad = temp.path().join("unreadable");
         fs::create_dir(&bad).unwrap();
         fs::write(bad.join("models"), "file in place of directory").unwrap();

@@ -1144,13 +1144,16 @@ shell points `HOME` elsewhere, set `JUNIE_HOME` so both programs check
 the same folder.
 
 From 3.23.3, alc starts Junie with these default model folders turned off
-(`--model-default-locations=false`) when none of them holds a file: the
-`models/` folder of Junie's home and the `.junie/models/` of each project
-it checks. Junie then reads model files from alc's folder only, and one
-that turns up later in a project is not read. When one of the folders
-holds a model file of your own, alc leaves them on, because Junie could not
-start without them when `config.json` named a custom model from one of
-those folders.
+(`--model-default-locations=false`) when each of them is missing or empty:
+the `models/` folder of Junie's home and the `.junie/models/` of each
+project it checks. Junie then reads model files from alc's folder only,
+and one that turns up later in a project is not read. When one of the
+folders holds anything, alc leaves them on, because Junie could not start
+without them when `config.json` named a custom model from one of those
+folders. `alc --dry-run junie` shows whether the option is passed. If
+Junie then stops with "Unknown custom model profile" for a model that
+exists, alc probably looked at another home than Junie uses: set
+`JUNIE_HOME`, as described above.
 
 **Reopened sessions.** Junie runs a session it reopens in the project
 recorded for that session, whatever the working directory and `--project`
@@ -1171,8 +1174,8 @@ another project, and alc has not checked that project. With the default
 model folders turned off, as described above, that project's model files
 are not read: in testing the request went to the profile's address. With
 the folders left on, a session opened that way sent the key to the address
-in that project's model file, in a run started with `--trust-project`. If
-you keep model files of your own in those folders, start Junie again in
+in that project's model file, in a run started with `--trust-project`.
+When `alc --dry-run junie` does not show the option, start Junie again in
 the project you want to work in instead of switching to it from the
 screen.
 
