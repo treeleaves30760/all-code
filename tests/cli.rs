@@ -8252,6 +8252,9 @@ fn junie_cli(temp: &tempfile::TempDir) -> Command {
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
         .env("JUNIE_HOME", root.join("user-junie"))
+        // Without `JUNIE_HOME` alc looks in the home the system records for
+        // the account too. Tests keep it out of the home of whoever runs them.
+        .env("ALC_TEST_ACCOUNT_HOME", root.join("home"))
         .env_remove("JUNIE_PROJECT")
         .env_remove("JUNIE_SESSION_ID")
         .env_remove("JUNIE_RESUME")
@@ -8463,6 +8466,79 @@ fn junie_turns_off_its_own_model_folders_only_when_they_hold_nothing() {
     std::fs::write(elsewhere.join(".junie/models/.hidden"), "").unwrap();
     assert!(!preview(&["--session-id=session-there"]).contains(off));
     assert!(preview(&["a task"]).contains(off));
+    assert!(!root.join("junie").exists());
+}
+
+// Junie 26.12.2 on macOS worked in the home the system records for the
+// account and did not read `HOME`. alc checks both when they differ. Only a
+// debug build lets a test say where the account's home is.
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn junie_checks_the_home_of_the_account_when_the_shell_names_another() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = junie_file(&temp, "openrouter");
+    let name = file.file_name().unwrap();
+    let off = "--model-default-locations=false";
+    let account = root.join("account/.junie");
+    let cli = |args: &[&str]| {
+        let mut cmd = junie_cli(&temp);
+        cmd.env_remove("JUNIE_HOME")
+            .env("ALC_TEST_ACCOUNT_HOME", root.join("account"))
+            .args(["--dry-run", "junie"])
+            .args(args);
+        cmd
+    };
+    let preview = |args: &[&str]| {
+        let result = cli(args).assert().success();
+        String::from_utf8_lossy(&result.get_output().stdout).into_owned()
+    };
+    let refused = |args: &[&str]| {
+        cli(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "would replace the model profile alc supplies",
+            ))
+            .stderr(predicate::str::contains("hidden file contents").not());
+    };
+    // Neither home holds anything.
+    assert!(preview(&[]).contains(off));
+
+    // A model of the user's own in the account's home keeps the folders on.
+    let models = account.join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("mine.json"), "{}").unwrap();
+    assert!(!preview(&[]).contains(off));
+    // The file that would replace alc's stops the launch there too.
+    let shadow = models.join(name);
+    std::fs::write(&shadow, "hidden file contents").unwrap();
+    refused(&[]);
+    std::fs::remove_file(&shadow).unwrap();
+
+    // So does the project of a session that the account's home records.
+    let elsewhere = root.join("elsewhere");
+    let shadow = elsewhere.join(".junie/models").join(name);
+    std::fs::create_dir_all(shadow.parent().unwrap()).unwrap();
+    std::fs::write(&shadow, "hidden file contents").unwrap();
+    let sessions = account.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let record = serde_json::json!({
+        "sessionId": "session-there", "projectDir": elsewhere, "updatedAt": 1
+    });
+    std::fs::write(sessions.join("index.jsonl"), record.to_string()).unwrap();
+    refused(&["--session-id=session-there"]);
+    refused(&["--resume"]);
+    assert!(!preview(&["a task"]).contains(off));
+
+    // `JUNIE_HOME` names the one folder Junie uses, so the account's home,
+    // with all of the above still in it, is left alone.
+    let named = junie_cli(&temp)
+        .env("ALC_TEST_ACCOUNT_HOME", root.join("account"))
+        .args(["--dry-run", "junie", "--session-id=session-there"])
+        .assert()
+        .success();
+    assert!(String::from_utf8_lossy(&named.get_output().stdout).contains(off));
     assert!(!root.join("junie").exists());
 }
 

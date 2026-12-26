@@ -1139,8 +1139,14 @@ alc refuses a match even before you grant trust. It checks `JUNIE_HOME`
 or the default `.junie` folder, the working directory, `JUNIE_PROJECT`
 and every `--project` or `-p` directory. It does not search parent folders,
 and in testing Junie did not use a model file from a folder above the
-project. Junie uses the OS account's home by default and ignores `HOME`. If your
-shell points `HOME` elsewhere, set `JUNIE_HOME` so both programs check
+project.
+
+Without `JUNIE_HOME`, Junie on macOS used the home the system records for
+the account and did not read `HOME`. From 3.23.4, on macOS and Linux alc
+looks in the `.junie` folder under both when your shell points `HOME`
+elsewhere, for model files and for session records alike. Earlier versions
+looked under `HOME` only. On Windows alc looks under `USERPROFILE` only:
+if that is not your profile folder, set `JUNIE_HOME` so both programs use
 the same folder.
 
 From 3.23.3, alc starts Junie with these default model folders turned off
