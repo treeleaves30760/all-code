@@ -91,6 +91,13 @@ Goose 1.64.0、Copilot CLI 1.0.129、Claude Code 2.1.352 和 Codex CLI 0.177.3 �
 都沒有把設定檔的金鑰送到別處。Kilo 連到專案指定的供應商時，用的是專案
 自己的金鑰。
 
+專案的檔案還可以替 agent、指令或標題請求指定模型。實測 OpenCode 2.4.5 與
+Kilo CLI 7.11.3 搭配 alc 3.22.1 與更早的版本時，專案指定別的供應商的模型，
+提示就會送到那個供應商。設定檔的金鑰沒有跟著過去：shell 裡有那個供應商的
+金鑰時，它拿到的是自己的金鑰；`opencode.ai` 和 Kilo gateway 的免費模型則不需要
+金鑰就收到提示。從 3.23.0 起，alc 會替這些項目指定這次啟動的模型，並印出提示。
+詳見 [OpenCode](./agents.md#opencode) 與 [Kilo CLI](./agents.md#kilo-cli)。
+
 另一項較簡短的測試，是在工作資料夾放入 `.env` 和檔名與該 agent 設定檔
 相同的檔案（Hermes Agent 1.0.8、OpenHands CLI 1.16.0、Cline CLI 3.0.77），
 以及 `.grok/config.toml`（Grok Build 1.0.116）。它們都沒有把金鑰送到別處。

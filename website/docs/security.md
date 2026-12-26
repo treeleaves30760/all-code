@@ -95,6 +95,15 @@ The same test did not redirect the profile's key with Kilo CLI 7.11.2 and 7.11.3
 Claude Code 2.1.352 or Codex CLI 0.177.3 and 0.180.0. Kilo sent requests to the
 project's provider using the project's own key.
 
+A project's files can also give a model to an agent, a command or the title
+request. With OpenCode 2.4.5 and Kilo CLI 7.11.3, in alc 3.22.1 and earlier,
+a model of another provider took the prompt to that provider. The profile's
+key did not go along. The other provider got its own key when the shell had
+one, and the free models of `opencode.ai` and of Kilo's gateway took the
+prompt with no key. From 3.23.0, alc names the launch's model for those
+entries and says so. See [OpenCode](./agents.md#opencode) and
+[Kilo CLI](./agents.md#kilo-cli).
+
 A shorter test put a `.env` and files named like the agent's own settings
 in the working folder for Hermes Agent 1.0.8, OpenHands CLI 1.16.0 and
 Cline CLI 3.0.77, and a `.grok/config.toml` for Grok Build 1.0.116. None

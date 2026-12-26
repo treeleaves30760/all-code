@@ -148,19 +148,51 @@ Which model alc names depends on the profile:
   login.
 - Nothing for Anthropic, OpenAI and OpenRouter on their own addresses.
   OpenCode picks a small model of the same provider, and a `small_model`
-  of your own still applies there.
+  of your own still applies there. A project's is replaced, as described
+  under "Models in a project's files".
 
-alc sets neither model when you pass `--model` yourself.
+alc sets neither model when you pass `--model` yourself. A project's
+`small_model` is still replaced.
 
 **Resumed sessions.** `opencode run` with `--continue` or `--session` keeps the
 model the session was made with, even when that belongs to another provider.
 alc adds `--model` with the launch's model to such a run, unless you pass your
 own. OpenCode's own screen switches to the launch's model by itself.
 
-alc does not set the model of the other agents. With `agent.build.model`
-in your own settings, OpenCode 2.4.5 sent the main request to the provider
-named there, with that provider's key, and showed that model. A project's
-settings and agent files were not measured for this.
+alc does not set the model of the agents in your own settings. With
+`agent.build.model` there, OpenCode 2.4.5 sent the main request to the
+provider named there, with that provider's key, and showed that model.
+
+**Models in a project's files.** A project can give a model of its own to an
+agent, a mode, a command and the title request. It does so in `opencode.json`
+and `opencode.jsonc`, directly and under `.opencode/`, or in the header of a
+file under `.opencode/agent`, `.opencode/mode` or `.opencode/command`.
+OpenCode 2.4.5 read these in the working folder and in the folders above it,
+above the repository root too.
+
+With alc 3.22.1 or earlier, a model of another provider took the request
+there, prompt included. This was measured for an agent's model, a mode's
+model, and agent and mode files. The other provider got its own key when the
+shell had one. A free model of `opencode.ai` took the prompt with no key at
+all. Where alc names no `small_model`, a project's took the title request the
+same way. That was measured on an Anthropic profile.
+
+From 3.23.0, alc names the launch's model for each such entry in the inline
+settings, which win over the project's files. It prints a note that lists the
+entries and the files. In the same tests every request then went to the
+profile's address.
+
+- An entry whose model is on the profile's own provider is left as it is.
+  OpenCode ran a model it did not know on the launch's model.
+- Your own settings are not read for this. They are your choice. An agent
+  that should use another provider under alc belongs there.
+- alc stops the launch when an agent, mode or command file names a model
+  and alc cannot read the `name` in its header. Write the name as plain
+  text on one line.
+- To use the project's models, run `opencode` directly.
+
+Commands were measured with Kilo only. `opencode run` has no option that
+starts one, and OpenCode's own screen was not measured.
 
 Before launch, alc checks `opencode.json` and `opencode.jsonc` both directly
 and under `.opencode/` in the working folder, each directory passed as an
@@ -342,8 +374,25 @@ too, and alc removes an address in your shell, as for OpenCode. Kilo 7.11.2 took
 the profile's key to such an address.
 When you resume a session, alc adds `--model` with the launch's model, for
 `kilo run` and for Kilo's own screen.
-alc sets `small_model` for Kilo as it does for OpenCode. Kilo's title
-requests were not measured.
+alc sets `small_model` for Kilo as it does for OpenCode. With Kilo 7.11.3
+on a custom profile, the title request went to the profile's address with the
+profile's key and model. Kilo sent it after the second message.
+
+**Models in a project's files.** Kilo reads a project's models from
+`kilo.json`, `kilo.jsonc`, `opencode.json` and `opencode.jsonc`. It reads
+them in the working folder and the folders above it up to the repository
+root, and in `.kilo/` and `.kilocode/` in each of those. The agent, mode and
+command files stand under these two folders. In a linked git worktree Kilo
+7.11.3 also read `.kilo/` of the checkout the worktree belongs to. It did not
+read `.opencode/`, or anything above the repository root.
+
+With alc 3.22.1 or earlier, an agent's model or a command's model of another
+provider took the prompt there. A free model of Kilo's own gateway took it
+with no key. From 3.23.0, alc names the launch's model for each such entry and
+prints a note, as for OpenCode. In the same tests every request then went to
+the profile's address. An entry on the profile's own provider is left as it
+is, and Kilo refuses a model it does not know. A project's `small_model` is
+replaced in the same way. Kilo's title request was not measured with one.
 `alc usage` has no native history for Kilo yet.
 
 ```sh

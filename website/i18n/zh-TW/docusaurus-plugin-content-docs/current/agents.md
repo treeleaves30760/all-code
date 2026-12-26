@@ -137,18 +137,48 @@ alc 指定哪個模型，依 profile 而定：
   2.4.5 會改用主要模型產生標題。
 - 由 alc 定義的供應商，以及使用 Codex 登入時，使用這次啟動的模型。
 - 使用預設網址的 Anthropic、OpenAI 與 OpenRouter 不設定。OpenCode 會從
-  同一個供應商挑小模型，你自己的 `small_model` 在這裡仍然有效。
+  同一個供應商挑小模型，你自己的 `small_model` 在這裡仍然有效。專案的
+  `small_model` 會被換掉，見下方「專案檔案指定的模型」。
 
-如果你自己傳了 `--model`，alc 兩個模型都不設定。
+如果你自己傳了 `--model`，alc 兩個模型都不設定。專案的 `small_model` 仍然
+會被換掉。
 
 **接續對話。** `opencode run` 搭配 `--continue` 或 `--session` 時，會沿用建立對話
 當時的模型，即使那個模型屬於別的供應商。alc 會替這種執行補上 `--model`，指定
 這次啟動的模型；你自己傳了 `--model` 就不補。OpenCode 自己的畫面會自動切換到這次
 啟動的模型。
 
-alc 不會設定其他 agent 的模型。實測 OpenCode 2.4.5 時，你自己的設定若有
-`agent.build.model`，主要請求會送到它指定的供應商，用的是那個供應商的
-金鑰，畫面也會顯示那個模型。專案的設定和 agent 檔案沒有針對這點實測。
+alc 不會更動你自己的設定替 agent 指定的模型。實測 OpenCode 2.4.5 時，你自己的
+設定若有 `agent.build.model`，主要請求會送到它指定的供應商，用的是那個
+供應商的金鑰，畫面也會顯示那個模型。
+
+**專案檔案指定的模型。** 專案可以替 agent、mode、指令和標題請求各自指定模型。
+寫的位置是 `opencode.json` 與 `opencode.jsonc`（專案目錄或 `.opencode/` 底下），
+或是 `.opencode/agent`、`.opencode/mode`、`.opencode/command` 底下檔案的檔頭。
+實測 OpenCode 2.4.5 會讀取工作目錄和它上層資料夾裡的這些檔案，連 repository
+根目錄以上的也會讀。
+
+alc 3.22.1 與更早的版本中，專案指定別的供應商的模型時，請求連同提示都會送到
+那個供應商。實測過的有 agent 的模型、mode 的模型，以及 agent 檔案和 mode
+檔案。shell 裡有那個供應商的金鑰時，它會拿到自己的金鑰；`opencode.ai` 的
+免費模型則完全不需要金鑰就收到提示。alc 沒有指定 `small_model` 時，專案的
+`small_model` 也會用同樣的方式帶走標題請求，這點是在 Anthropic 的 profile 上
+量測的。
+
+從 3.23.0 起，alc 會在行內設定替這些項目逐一指定這次啟動的模型，行內設定的
+優先順序高於專案的檔案。alc 會印出一則提示，列出這些項目和所在的檔案。
+同樣的測試中，所有請求都送到 profile 的位址。
+
+- 模型屬於 profile 自己的供應商時，alc 不更動。OpenCode 遇到不認得的模型，
+  會改用這次啟動的模型。
+- alc 不會為此讀取你自己的設定，那是你的選擇。想讓某個 agent 在 alc 底下
+  使用別的供應商，請把它寫在你自己的設定裡。
+- agent、mode 或指令的檔案指定了模型，而 alc 讀不出檔頭裡的 `name` 時，
+  alc 會停止啟動。請把名稱寫成同一行的純文字。
+- 想使用專案指定的模型，請直接執行 `opencode`。
+
+指令只用 Kilo 實測過。`opencode run` 沒有執行指令的選項，OpenCode 自己的畫面
+則沒有實測。
 
 啟動前，alc 會檢查工作目錄、參數指定的目錄（含 `--dir`），以及往上直到根目錄的
 每一層，略過家目錄本身。每一層都會檢查該目錄和 `.opencode/` 裡的
@@ -311,8 +341,23 @@ profile。自己傳 `-m`／`--model` 可以指定這一次執行的模型，和 
 一樣，alc 會移除 shell 裡的位址，因為 Kilo 7.11.2 會把設定檔的金鑰送到那個位址。
 接續對話時，不論是 `kilo run` 還是 Kilo 自己的畫面，alc 都會補上 `--model`，指定
 這次啟動的模型。
-alc 也會替 Kilo 設定 `small_model`，做法和 OpenCode 相同。Kilo 產生標題的
-請求沒有實測。
+alc 也會替 Kilo 設定 `small_model`，做法和 OpenCode 相同。實測 Kilo 7.11.3
+搭配自訂 profile 時，產生標題的請求送到 profile 的位址，用的是 profile 的
+金鑰和模型。Kilo 在第二則訊息之後才送出這個請求。
+
+**專案檔案指定的模型。** Kilo 會從 `kilo.json`、`kilo.jsonc`、`opencode.json`
+和 `opencode.jsonc` 讀取專案指定的模型。讀取的範圍是工作目錄和它的上層資料夾
+（到 repository 根目錄為止），以及這些資料夾裡的 `.kilo/` 和 `.kilocode/`。
+agent、mode 和指令的檔案就放在這兩個資料夾底下。在 git 的 linked worktree 裡，
+實測 Kilo 7.11.3 還會讀取該 worktree 所屬主要 checkout 的 `.kilo/`。它不會讀
+`.opencode/`，也不會讀 repository 根目錄以上的檔案。
+
+alc 3.22.1 與更早的版本中，agent 或指令指定別的供應商的模型時，提示會送到
+那個供應商。Kilo 自家 gateway 的免費模型不需要金鑰就收到提示。從 3.23.0 起，
+alc 會替這些項目逐一指定這次啟動的模型並印出提示，做法和 OpenCode 相同。
+同樣的測試中，所有請求都送到 profile 的位址。模型屬於 profile 自己的供應商時，
+alc 不更動；Kilo 遇到不認得的模型會拒絕執行。專案的 `small_model` 也會用同樣的
+方式換掉，不過 Kilo 的標題請求沒有在這種情況下實測。
 `alc usage` 目前還讀不到 Kilo 的原生歷史紀錄。
 
 ```sh

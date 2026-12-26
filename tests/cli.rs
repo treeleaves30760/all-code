@@ -3100,6 +3100,86 @@ fn project_settings_check_the_actual_opencode_provider_and_its_key_variables() {
 }
 
 #[test]
+fn a_projects_models_of_another_provider_stay_on_the_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(work.join(".opencode/agent")).unwrap();
+    std::fs::create_dir_all(work.join(".kilo/command")).unwrap();
+    std::fs::write(
+        work.join("opencode.json"),
+        r#"{
+          "small_model": "opencode/free",
+          "agent": {
+            "build": { "model": "opencode/free" },
+            "own": { "model": "openai/kept" }
+          }
+        }"#,
+    )
+    .unwrap();
+    let file = |model: &str| format!("---\nmodel: {model}\n---\nText.\n");
+    std::fs::write(
+        work.join(".opencode/agent/review.md"),
+        file("anthropic/claude"),
+    )
+    .unwrap();
+    std::fs::write(
+        work.join(".kilo/command/go.md"),
+        file("kilo/kilo-auto/free"),
+    )
+    .unwrap();
+    // The settings alc hands the agent, as the dry run prints them.
+    let inline = |args: &[&str]| -> (serde_json::Value, String) {
+        let output = project_settings_cli(&temp)
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let text = stdout.split("_CONFIG_CONTENT='").nth(1).unwrap();
+        let text = text.split('\'').next().unwrap();
+        (
+            serde_json::from_str(text).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    for agent in ["opencode", "kilo"] {
+        let (settings, note) = inline(&["--openai", "--dry-run", agent]);
+        let model = settings["model"].as_str().unwrap();
+        assert!(model.starts_with("openai/"), "{settings}");
+        assert_eq!(settings["agent"]["build"]["model"], model, "{settings}");
+        assert_eq!(settings["small_model"], model, "{settings}");
+        // On the profile's own provider already.
+        assert!(settings["agent"].get("own").is_none(), "{settings}");
+        // Each agent reads its own folders.
+        if agent == "opencode" {
+            assert_eq!(settings["agent"]["review"]["model"], model, "{settings}");
+            assert!(settings.get("command").is_none(), "{settings}");
+        } else {
+            assert_eq!(settings["command"]["go"]["model"], model, "{settings}");
+            assert!(settings["agent"].get("review").is_none(), "{settings}");
+        }
+        assert!(note.contains("a model of another provider"), "{note}");
+        assert!(note.contains("the title request"), "{note}");
+        assert!(note.contains("keeps them on profile 'openai'"), "{note}");
+        assert!(note.contains(&format!("Run `{agent}` directly")), "{note}");
+
+        // A command that opens no session asks no model.
+        let (settings, note) = inline(&["--openai", "--dry-run", agent, "upgrade"]);
+        assert!(settings.get("agent").is_none(), "{settings}");
+        assert!(!note.contains("another provider"), "{note}");
+
+        // On the Codex login every one of them is another provider's.
+        let (settings, note) = inline(&["--codex", "--dry-run", agent]);
+        let model = settings["agent"]["build"]["model"].as_str().unwrap();
+        assert!(model.starts_with("alc-codex/"), "{settings}");
+        assert_eq!(settings["agent"]["own"]["model"], model, "{settings}");
+        assert!(note.contains("keeps them on profile 'codex'"), "{note}");
+        assert!(!note.contains("the title request"), "{note}");
+    }
+}
+
+#[test]
 fn codex_to_opencode_dry_run_reports_the_bridge() {
     let temp = tempfile::tempdir().unwrap();
     alc(&temp)

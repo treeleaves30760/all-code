@@ -18,6 +18,7 @@ pub(crate) mod metrics;
 pub mod opencode;
 pub mod openhands;
 pub mod pi;
+mod project_models;
 pub mod qwen;
 pub mod vibe;
 
@@ -102,8 +103,8 @@ fn strip_json_comments(input: &str, trailing_commas: bool) -> String {
     out
 }
 
-/// Qwen Code and OpenCode read project settings before a request. Keep the
-/// stripped text for OpenCode's substitutions. A parse error can quote file
+/// Qwen Code, OpenCode and Kilo read project settings before a request. Keep
+/// the stripped text for OpenCode's substitutions. A parse error can quote file
 /// contents, so report only the file name and the reason we cannot check it.
 fn read_project_settings(path: &Path, agent: Agent) -> Result<Option<(Value, String)>> {
     let error = |reason: &str| {
@@ -126,7 +127,7 @@ fn read_project_settings(path: &Path, agent: Agent) -> Result<Option<(Value, Str
     } else {
         raw
     };
-    let text = strip_json_comments(&raw, agent == Agent::Opencode);
+    let text = strip_json_comments(&raw, matches!(agent, Agent::Opencode | Agent::Kilo));
     let settings = serde_json::from_str(&text).map_err(|_| error("alc cannot parse it as JSON"))?;
     Ok(Some((settings, text)))
 }
