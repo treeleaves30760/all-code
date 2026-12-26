@@ -7025,6 +7025,10 @@ fn vibe_checks_the_folder_of_the_session_it_is_asked_to_resume() {
             .stderr(predicate::str::contains("providers"));
     }
     resume(&[]).assert().success();
+
+    // A session that has moved away from a folder no longer runs there.
+    record("0c0c0c0c-0000-0000-0000-00000000000d", &work, &made_in);
+    resume(&["--resume", "0c0c0c0c"]).assert().success();
 }
 
 #[test]
