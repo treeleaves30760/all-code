@@ -5,6 +5,26 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.4] - 2026-12-27
+
+For people who run `alc junie` from a shell whose `HOME` is not their
+account's home folder, on macOS or Linux, without `JUNIE_HOME`. Everyone
+else can update at their convenience: nothing changes for them.
+
+### Fixed
+
+- Junie: without `JUNIE_HOME`, Junie on macOS works in the home the system
+  records for the account and does not read `HOME`. alc looked under `HOME`
+  only. With `HOME` pointing elsewhere it therefore missed a model file
+  with the name of alc's own in the real home, did not look up the project
+  of a reopened session, and could start Junie with its model folders
+  turned off although the real home held models. On macOS and Linux alc
+  now checks `.junie` under both homes when they differ. `JUNIE_HOME`
+  still names the one folder. If the account cannot be looked up, alc
+  stops and asks for `JUNIE_HOME`. Windows is unchanged: alc looks under
+  `USERPROFILE` only. The case could not be run end to end in testing,
+  because it needs the real home of the test machine's account.
+
 ## [3.23.3] - 2026-12-27
 
 Update if you use `alc junie` and reopen earlier sessions, in projects
@@ -992,7 +1012,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.3...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.4...HEAD
+[3.23.4]: https://github.com/treeleaves30760/all-code/compare/v3.23.3...v3.23.4
 [3.23.3]: https://github.com/treeleaves30760/all-code/compare/v3.23.2...v3.23.3
 [3.23.2]: https://github.com/treeleaves30760/all-code/compare/v3.23.1...v3.23.2
 [3.23.1]: https://github.com/treeleaves30760/all-code/compare/v3.23.0...v3.23.1
