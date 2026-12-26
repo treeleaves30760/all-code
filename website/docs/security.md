@@ -174,6 +174,12 @@ With Junie 26.12.2, a same-named model in Junie's home or a trusted
 project took priority over `--model-location`. Junie sent the key to the
 address in that file. An untrusted project's file was ignored. alc checks
 both locations before launch, regardless of trust, and refuses a match.
+A later test found one project alc did not check. Junie runs a session it
+reopens in the project recorded for that session, not in the working
+directory. Reopened from a clean folder with `--session-id`, `--resume` or
+a session link, a session of a trusted project used that project's model
+file, and the key went to the address in it. From 3.23.3, alc reads the
+session's project from Junie's own record and checks it as well.
 
 These results cover the files that were tested. A newer agent version can
 read other files, and a project's plugins, hooks and MCP commands run with

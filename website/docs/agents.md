@@ -1136,12 +1136,29 @@ a trusted project's `.junie/models/` takes priority over `--model-location`.
 In testing, Junie sent the profile's key to the address in that file.
 alc refuses a match even before you grant trust. It checks `JUNIE_HOME`
 or the default `.junie` folder, the working directory, `JUNIE_PROJECT`
-and every `--project` or `-p` directory. It does not search parent folders.
-Junie uses the OS account's home by default and ignores `HOME`. If your
+and every `--project` or `-p` directory. It does not search parent folders,
+and in testing Junie did not use a model file from a folder above the
+project. Junie uses the OS account's home by default and ignores `HOME`. If your
 shell points `HOME` elsewhere, set `JUNIE_HOME` so both programs check
 the same folder. alc leaves the default model folders enabled because
 Junie could not start without them when `config.json` named a custom
 model from one of those folders.
+
+**Reopened sessions.** Junie runs a session it reopens in the project
+recorded for that session, whatever the working directory and `--project`
+say. In testing, each of these ran a session of another project from a
+clean folder: `--session-id` with or without `--resume`, `--session-id`
+with `--fork-session`, `--resume` on its own, `JUNIE_SESSION_ID` from the
+shell, and a `junie://sessions/<id>` link given as the task. With that
+project trusted, the profile's key went to the address in its model file.
+From 3.23.3, alc looks the session up in `sessions/index.jsonl` under
+Junie's home, which is the record Junie followed, and checks that project
+too. For `--resume` without an id, that is the session updated last. As a
+margin, alc also reads the session's `summary.json` and the session
+prompted last, which Junie did not follow in testing. A link passed with
+`--task` was read as plain words and is not checked. alc checks at launch
+only. Whether Junie's screen can switch to a session of another project
+was not tested.
 
 **Options.** Use `-p` before `junie` to choose an alc profile and after
 `junie` to choose the project. An immediate `--provider` still selects
