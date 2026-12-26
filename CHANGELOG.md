@@ -15,8 +15,20 @@ project has to be one Junie trusts. If you think it happened, replace the
 key. Seen with Junie 26.12.2.
 
 alc checks when it starts Junie. Inside Junie, `/history <id>` opens a
-session of another project, whose files alc has not checked. In testing
-the key then went to the address that project's model file named.
+session of another project, whose files alc has not checked. From this
+version alc starts Junie with its own model folders turned off when they
+hold nothing, and that project's model file is then not read. If you keep
+model files of your own in `~/.junie/models` or a project's
+`.junie/models`, the folders stay on, and in testing a session opened that
+way sent the key to the address that project's model file named.
+
+### Changed
+
+- Junie is started with `--model-default-locations=false` when the
+  `models/` folder of Junie's home and the `.junie/models/` of the projects
+  alc checks hold no file. Junie then reads model files from alc's own
+  folder only. With a model file of your own in one of them, nothing
+  changes.
 
 ### Fixed
 

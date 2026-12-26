@@ -66,6 +66,7 @@ pub(crate) fn build(
     let name = format!("alc-{}", super::profile_hash(profile_name));
     let file = format!("{name}.json");
     // Unit tests use explicit temporary homes and projects.
+    let mut own_models = true;
     if !cfg!(test) {
         let home = env::var_os("JUNIE_HOME")
             .filter(|path| !path.is_empty())
@@ -98,7 +99,7 @@ pub(crate) fn build(
             .chain(options.projects)
             .chain(env::var_os("JUNIE_PROJECT").map(PathBuf::from))
             .chain(session_projects(&home, &sessions, latest));
-        check_locations(&home, projects, &file)?;
+        own_models = check_locations(&home, projects, &file)?;
     }
     spec.file_setup.push(FileSetup::WriteTemp {
         path: folder.join(&file),
@@ -121,6 +122,14 @@ pub(crate) fn build(
     location.push(folder);
     spec.args.push(location);
     spec.args.push(format!("--model=custom:{name}").into());
+    if !own_models {
+        // Nothing is lost by turning off folders that hold nothing, and a
+        // file that turns up later, in a project opened from inside Junie,
+        // is then not read. With files of the user's own they stay on:
+        // Junie 26.12.2 does not start with them off when a config names a
+        // model from one of them.
+        spec.args.push("--model-default-locations=false".into());
+    }
     spec.args.extend_from_slice(passthrough);
     Ok(())
 }
@@ -158,11 +167,13 @@ fn model_settings(provider: &Provider, id: &str) -> Result<String> {
 
 // Junie gives both default locations priority over --model-location.
 // Check projects even before trust is granted in the interactive screen.
+// The answer is whether any of these folders holds a file at all.
 fn check_locations(
     home: &Path,
     projects: impl IntoIterator<Item = PathBuf>,
     file: &str,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut in_use = false;
     let locations = std::iter::once(home.to_owned())
         .chain(projects.into_iter().map(|project| project.join(".junie")));
     for location in locations {
@@ -175,11 +186,10 @@ fn check_locations(
             )
         };
         // A filename lookup alone can succeed even if the folder is unreadable.
-        if let Err(error) = fs::read_dir(&folder) {
-            if error.kind() == ErrorKind::NotFound && !folder.is_symlink() {
-                continue;
-            }
-            return Err(cannot_check());
+        match fs::read_dir(&folder) {
+            Ok(mut entries) => in_use |= entries.next().is_some(),
+            Err(error) if error.kind() == ErrorKind::NotFound && !folder.is_symlink() => continue,
+            Err(_) => return Err(cannot_check()),
         }
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -190,7 +200,7 @@ fn check_locations(
             ),
         }
     }
-    Ok(())
+    Ok(in_use)
 }
 
 /// The projects of the sessions Junie is asked to reopen: those in `named`
@@ -802,11 +812,14 @@ mod tests {
         let home = temp.path().join("home");
         let project = temp.path().join("project");
         let check = || check_locations(&home, [project.clone()], "alc-test.json");
+        // Missing and empty folders hold no model of the user's own.
+        assert!(!check().unwrap());
         // Build the path the way the check does: Windows prints `\`, not `/`.
         for folder in [home.join("models"), project.join(".junie").join("models")] {
             fs::create_dir_all(&folder).unwrap();
+            assert!(!check().unwrap());
             fs::write(folder.join("other.json"), "other").unwrap();
-            check().unwrap();
+            assert!(check().unwrap());
             let file = folder.join("alc-test.json");
             fs::write(&file, "shadow-file-body").unwrap();
             let err = check().unwrap_err().to_string();
@@ -815,6 +828,7 @@ mod tests {
                 "{err}"
             );
             fs::remove_file(file).unwrap();
+            fs::remove_file(folder.join("other.json")).unwrap();
         }
         let bad = temp.path().join("unreadable");
         fs::create_dir(&bad).unwrap();

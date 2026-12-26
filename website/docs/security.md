@@ -181,7 +181,9 @@ a session link, a session of a trusted project used that project's model
 file, and the key went to the address in it. From 3.23.3, alc reads the
 session's project from Junie's own record and checks it as well. Opening
 another project's session from inside Junie, with `/history`, is not
-something alc can check.
+something alc can check. From 3.23.3, alc also turns off Junie's own model
+folders when they hold nothing, and such a project's model file is then
+not read.
 
 These results cover the files that were tested. A newer agent version can
 read other files, and a project's plugins, hooks and MCP commands run with
