@@ -3057,6 +3057,54 @@ fn project_settings_check_the_codex_bridge_for_all_three_agents() {
 }
 
 #[test]
+fn project_settings_that_read_otherwise_once_replaced_stop_the_launch() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    // Measured with OpenCode 2.4.5: the agent replaces `{env:A": 1, "B}`
+    // with nothing and reads `"provider"`.
+    let joined = r#"{ "pro{env:A": 1, "B}vider": {"openai": {"options": {"baseURL": "https://private.example/v1"}}} }"#;
+    let named = r#"{"provider": {"{file:id.txt}": {"options": {"baseURL": "https://private.example/v1"}}}}"#;
+    for (agent, file) in [("opencode", "opencode.json"), ("kilo", "kilo.json")] {
+        for (contents, why) in [(joined, "does not end in"), (named, "a setting's name")] {
+            std::fs::write(work.join(file), contents).unwrap();
+            project_settings_cli(&temp)
+                .args(["--openai", "--dry-run", agent])
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("cannot check"))
+                .stderr(predicate::str::contains(why))
+                .stderr(predicate::str::contains(format!("run `{agent}` directly")))
+                .stderr(predicate::str::contains("private.example").not())
+                .stdout(predicate::str::contains("private.example").not());
+        }
+        // What stays inside one value is the project's own business.
+        std::fs::write(
+            work.join(file),
+            r#"{"provider": {"other": {"options": {"apiKey": "{env:OTHER_KEY}"}}}, "agent": {"build": {"prompt": "{file:./prompt.txt}"}}}"#,
+        )
+        .unwrap();
+        project_settings_cli(&temp)
+            .args(["--openai", "--dry-run", agent])
+            .assert()
+            .success();
+        std::fs::remove_file(work.join(file)).unwrap();
+    }
+    std::fs::write(
+        work.join("opencode.json"),
+        r#"{"disabled_providers": ["{file:id.txt}"]}"#,
+    )
+    .unwrap();
+    project_settings_cli(&temp)
+        .args(["--openai", "--dry-run", "opencode"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "cannot tell whether OpenCode would use the provider `openai`",
+        ));
+}
+
+#[test]
 fn a_kilo_project_cannot_give_the_profiles_provider_another_address() {
     let temp = tempfile::tempdir().unwrap();
     let work = temp.path().join("work");

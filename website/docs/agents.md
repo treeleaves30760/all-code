@@ -206,9 +206,30 @@ It skips your home folder itself. It stops if a file defines the selected
 provider, references a variable carrying this launch's key or reads from
 `/proc/` with `{file:...}`. Even a title request can send the key elsewhere.
 
+OpenCode replaces `{env:…}` and `{file:…}` in the text of a settings file
+before it reads the file, from the opening brace to the next closing one. alc
+reads the file as it is written, so it also stops when it cannot follow one
+of these:
+
+- one is part of a setting's name;
+- one does not end in the string value or the comment it begins in;
+- a `{file:…}` stands in a `/* */` comment;
+- an `{env:…}` names a variable whose value would end the string or the
+  comment it stands in. A project cannot set variables, but it names the
+  folders that `PWD` and similar variables hold.
+
+One inside a single value is fine, such as `"apiKey": "{env:MY_KEY}"` or
+`"prompt": "{file:./prompt.txt}"`. alc also stops when a file has a setting
+named `__proto__`, which OpenCode's parser does not read as a setting. With
+OpenCode 2.4.5 and alc 3.22.1 or earlier, a project file written in the first
+three ways, or with `__proto__`, defined the profile's provider without alc
+seeing it, and the profile's key and the prompt went to the project's address.
+
 alc also stops when `disabled_providers` names the selected provider, or
 `enabled_providers` leaves it out, because OpenCode would silently use another
-provider's model. This check includes your home folder, OpenCode's own settings
+provider's model. It stops as well when an entry of `disabled_providers` is
+written with `{env:…}` or `{file:…}`, because it cannot tell what the entry
+names. This check includes your home folder, OpenCode's own settings
 folder, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` and the settings a company
 installs for every user of the machine (`/etc/opencode`,
 `/Library/Application Support/opencode` or `%ProgramData%\opencode`). It does
@@ -407,6 +428,11 @@ address stood in `options.baseURL`, in `api`, or in the entry of the one
 model. OpenAI and OpenRouter profiles on their own addresses did the same.
 Five such files did not move a profile with an address of its own, where alc
 names the address itself; alc stops there too, as it does for OpenCode.
+
+Kilo replaces `{env:…}` and `{file:…}` in these files as OpenCode does, and
+alc holds them to the rules given [above for OpenCode](#opencode). Measured
+with Kilo 7.11.3: a provider's name written as `{file:id.txt}` was read as the
+contents of that file.
 `alc usage` has no native history for Kilo yet.
 
 ```sh

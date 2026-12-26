@@ -190,8 +190,26 @@ alc 3.22.1 與更早的版本中，專案指定別的供應商的模型時，請
 引用存放金鑰的環境變數，或用 `{file:...}` 讀取 `/proc/` 下的檔案，alc
 就不會啟動 OpenCode。即使只是產生對話標題，也可能把金鑰送到別的網址。
 
+OpenCode 讀設定檔之前，會先把檔案文字裡的 `{env:…}` 和 `{file:…}` 換掉，
+範圍是從左大括號到下一個右大括號。alc 讀的是檔案原本的內容，所以遇到下列
+無法判斷結果的寫法，也不會啟動：
+
+- 設定的名稱裡含有這種寫法；
+- 開頭在某個字串值或註解裡，結尾卻不在同一個字串值或註解裡；
+- `/* */` 註解裡有 `{file:…}`；
+- `{env:…}` 指到的環境變數，值會讓所在的字串或註解提前結束。專案不能設定
+  環境變數，但 `PWD` 這類變數的值是資料夾名稱，而資料夾名稱由專案決定。
+
+整個寫在單一個值裡面的不受影響，例如 `"apiKey": "{env:MY_KEY}"` 或
+`"prompt": "{file:./prompt.txt}"`。檔案裡有名為 `__proto__` 的設定時，alc
+也不會啟動，因為 OpenCode 的解析器不把它當成一般設定。實測 OpenCode 2.4.5
+搭配 alc 3.22.1 或更早的版本時，專案檔案用前三種寫法或 `__proto__`，都能定義
+profile 所用的供應商而不被 alc 發現，profile 的金鑰和提示就送到專案指定的位址。
+
 如果 `disabled_providers` 列了這次使用的供應商，或 `enabled_providers` 沒有列到它，
-alc 也不會啟動，因為 OpenCode 會直接改用別的供應商的模型。這項檢查還包括家目錄、
+alc 也不會啟動，因為 OpenCode 會直接改用別的供應商的模型。`disabled_providers`
+裡有項目用 `{env:…}` 或 `{file:…}` 寫成時，alc 無法判斷它指的是誰，同樣不會
+啟動。這項檢查還包括家目錄、
 OpenCode 自己的設定目錄、`OPENCODE_CONFIG`、`OPENCODE_CONFIG_DIR`，以及公司替整台
 電腦安裝的設定（`/etc/opencode`、`/Library/Application Support/opencode` 或
 `%ProgramData%\opencode`）。你自己傳了 `--model`，或執行 `auth`、`models`
@@ -370,6 +388,10 @@ Anthropic profile 的金鑰和提示就會送到那裡。位址可以寫在 `opt
 `api`，或是單一模型的項目裡。使用預設網址的 OpenAI 與 OpenRouter profile 也
 一樣。profile 有自己的位址時，alc 會自己指定位址，五種這類檔案都沒有造成
 轉向；alc 在這種情況下同樣會停止啟動，做法和 OpenCode 相同。
+
+Kilo 和 OpenCode 一樣，會先換掉這些檔案裡的 `{env:…}` 和 `{file:…}`，alc
+對它們套用[上面 OpenCode 一節](#opencode)的同一套規則。實測 Kilo 7.11.3：
+供應商名稱寫成 `{file:id.txt}` 時，Kilo 讀到的是那個檔案的內容。
 `alc usage` 目前還讀不到 Kilo 的原生歷史紀錄。
 
 ```sh

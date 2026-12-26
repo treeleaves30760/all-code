@@ -75,11 +75,11 @@ pub(super) fn refuse_kilo_provider(
 ) -> Result<()> {
     let agent = Agent::Kilo;
     for dir in project_dirs(cwd, home, args, agent) {
-        let folders = settings_folders(&dir, agent);
+        let folders = settings_folders(&dir, home, agent);
         for place in std::iter::once(&dir).chain(&folders) {
             for name in names(agent).0 {
                 let path = place.join(name);
-                let Some((settings, _)) = super::read_project_settings(&path, agent)? else {
+                let Some((settings, _)) = super::read_foreign_settings(&path, agent)? else {
                     continue;
                 };
                 if settings
@@ -119,9 +119,23 @@ impl ProjectModels {
             for name in files {
                 found.settings(&dir.join(name), agent, id);
             }
-            for folder in settings_folders(&dir, agent) {
+            for folder in settings_folders(&dir, home, agent) {
                 found.folder(&folder, agent, id, &mut budget)?;
             }
+        }
+        // The agent replaces `{env:…}` and `{file:…}` in the inline settings
+        // too, so such a name would be kept on the profile under another one.
+        if let Some(name) = found
+            .agents
+            .iter()
+            .chain(&found.commands)
+            .find(|name| super::substituted(name))
+        {
+            bail!(
+                "cannot keep `{}` on this profile: the project gives it a model of another provider, and its name holds `{{env:…}}` or `{{file:…}}`. Rename it or run `{}` directly.",
+                plain(name),
+                agent.as_str()
+            );
         }
         Ok(found)
     }
@@ -418,11 +432,17 @@ fn project_dirs(cwd: &Path, home: Option<&Path>, args: &[OsString], agent: Agent
 /// The settings folders the agent reads for the project directory `dir`.
 /// Kilo also reads those of the same directory in the checkout a linked
 /// worktree belongs to.
-fn settings_folders(dir: &Path, agent: Agent) -> Vec<PathBuf> {
+fn settings_folders(dir: &Path, home: Option<&Path>, agent: Agent) -> Vec<PathBuf> {
     let (_, folders) = names(agent);
     let mut all: Vec<PathBuf> = folders.iter().map(|folder| dir.join(folder)).collect();
     if agent == Agent::Kilo {
-        all.extend(primary_folders(dir, folders));
+        // The home folder's own are the user's, there as in the walk.
+        let home = home.and_then(|home| home.canonicalize().ok());
+        all.extend(
+            primary_folders(dir, folders)
+                .into_iter()
+                .filter(|folder| folder.parent() != home.as_deref()),
+        );
     }
     all
 }
@@ -971,9 +991,55 @@ mod tests {
             assert!(error.contains("cannot check"), "{error}");
             assert!(error.contains("run `kilo` directly"), "{error}");
             assert!(!error.contains("private.example"), "{error}");
+            // Nor can alc tell what Kilo reads once it has replaced a name.
+            // Measured with Kilo 7.11.3: this one took the key.
+            fs::write(
+                &inside,
+                r#"{"provider": {"{file:id.txt}": {"options": {"baseURL": "https://private.example"}}}}"#,
+            )
+            .unwrap();
+            let error = check("anthropic").unwrap_err().to_string();
+            assert!(error.contains("cannot check"), "{error}");
+            assert!(error.contains("a setting's name"), "{error}");
+            assert!(!error.contains("private.example"), "{error}");
             fs::remove_file(&inside).unwrap();
         }
         check("anthropic").unwrap();
+    }
+
+    #[test]
+    fn a_name_the_agent_would_replace_is_not_kept_under_another_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().canonicalize().unwrap();
+        let read = |agent| ProjectModels::read(&cwd, None, &[], agent, "anthropic");
+        for (agent, folder) in [(Agent::Opencode, ".opencode"), (Agent::Kilo, ".kilo")] {
+            let file = cwd.join(folder).join("agent/reviewer.md");
+            write(
+                &file,
+                "---\nname: \"{file:name.txt}\"\nmodel: openai/gpt-6\n---\n",
+            );
+            let error = read(agent).unwrap_err().to_string();
+            assert!(error.contains("cannot keep `{file:name.txt}`"), "{error}");
+            assert!(
+                error.contains(&format!("run `{}` directly", agent.as_str())),
+                "{error}"
+            );
+            // On the launch's own provider it is the agent's business.
+            write(
+                &file,
+                "---\nname: \"{file:name.txt}\"\nmodel: anthropic/x\n---\n",
+            );
+            assert!(read(agent).unwrap().is_empty());
+            fs::remove_file(&file).unwrap();
+            // Windows has no file of such a name.
+            if cfg!(unix) {
+                let file = cwd.join(folder).join("command/{env:WHO}.md");
+                write(&file, "---\nmodel: openai/gpt-6\n---\n");
+                let error = read(agent).unwrap_err().to_string();
+                assert!(error.contains("cannot keep `{env:WHO}`"), "{error}");
+                fs::remove_file(&file).unwrap();
+            }
+        }
     }
 
     #[test]

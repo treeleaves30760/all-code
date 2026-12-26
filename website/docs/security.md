@@ -105,6 +105,22 @@ for OpenCode. If you ran `alc kilo` on one of these three profiles in a
 project you did not write, check its `kilo.json`, `opencode.json` and `.kilo/`
 for a `provider` entry and consider replacing the key.
 
+The check for OpenCode could be passed as well. OpenCode and Kilo replace
+`{env:…}` and `{file:…}` in the text of a settings file before they read it,
+and a project file can use that to keep a `provider` entry from alc. It can
+write part of a name that way, let one of them run from one string or comment
+into the next, or name a file whose text ends a comment. It can also put the
+entry under a setting named `__proto__`. Measured with OpenCode 2.4.5 and alc
+3.22.1: in each case the profile's key and the prompt went to the project's
+address. An entry of `disabled_providers` written as
+`{file:…}` sent the prompt to a free model of `opencode.ai`. From 3.23.0, alc
+stops when a project's settings file holds one that it cannot follow, or a
+setting named `__proto__`. One inside a single value, such as
+`"apiKey": "{env:MY_KEY}"`, is not affected.
+If you ran `alc opencode` in a project you did not write, look in its
+`opencode.json`, `opencode.jsonc` and `.opencode/` for `__proto__` and for
+`{env:` or `{file:` in a name or a comment, and consider replacing the key.
+
 A project's files can also give a model to an agent, a command or the title
 request. With OpenCode 2.4.5 and Kilo CLI 7.11.3, in alc 3.22.1 and earlier,
 a model of another provider took the prompt to that provider. The profile's
