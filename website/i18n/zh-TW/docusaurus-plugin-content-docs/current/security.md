@@ -100,6 +100,18 @@ OpenAI 或 OpenRouter 的預設網址時，專案的 `kilo.json` 只要替該供
 專案的 `kilo.json`、`opencode.json` 和 `.kilo/` 裡有沒有 `provider` 項目，並
 考慮更換金鑰。
 
+OpenCode 的檢查同樣可以被繞過。OpenCode 和 Kilo 讀設定檔之前，會先把檔案
+文字裡的 `{env:…}` 和 `{file:…}` 換掉，專案檔案可以利用這一點，讓 alc 看不到
+`provider` 項目：把名稱的一部分寫成這種形式、讓它從一個字串或註解延伸到
+下一個，或是指向一個內容會結束註解的檔案。實測 OpenCode 2.4.5 搭配 alc
+3.22.1：每一種寫法都讓設定檔的金鑰和提示送到專案指定的位址。
+`disabled_providers` 裡寫成 `{file:…}` 的項目，則讓提示送到 `opencode.ai` 的
+免費模型。從 3.23.0 起，專案設定檔裡有 alc 無法判斷結果的這類寫法時，alc 會
+停止啟動。整個寫在單一個值裡面的不受影響，例如 `"apiKey": "{env:MY_KEY}"`。
+如果你曾經在不是自己寫的專案裡執行 `alc opencode`，請檢查專案的
+`opencode.json`、`opencode.jsonc` 和 `.opencode/`，看名稱或註解裡有沒有
+`{env:` 或 `{file:`，並考慮更換金鑰。
+
 專案的檔案還可以替 agent、指令或標題請求指定模型。實測 OpenCode 2.4.5 與
 Kilo CLI 7.11.3 搭配 alc 3.22.1 與更早的版本時，專案指定別的供應商的模型，
 提示就會送到那個供應商。設定檔的金鑰沒有跟著過去：shell 裡有那個供應商的

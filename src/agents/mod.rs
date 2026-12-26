@@ -103,10 +103,168 @@ fn strip_json_comments(input: &str, trailing_commas: bool) -> String {
     out
 }
 
+/// A string or a comment of a settings text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Name,
+    Value,
+    LineComment,
+    BlockComment,
+}
+
+/// The strings and comments of a settings text, each from its first byte to
+/// one past its last. They are told apart as `strip_json_comments` does.
+fn parts(text: &str) -> Vec<(usize, usize, Part)> {
+    let bytes = text.as_bytes();
+    let mut parts: Vec<(usize, usize, Part)> = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let start = at;
+        match (bytes[at], bytes.get(at + 1)) {
+            (b'"', _) => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at = (at + 1).min(bytes.len());
+                parts.push((start, at, Part::Value));
+            }
+            (b'/', Some(b'/')) => {
+                while at < bytes.len() && bytes[at] != b'\n' {
+                    at += 1;
+                }
+                parts.push((start, at, Part::LineComment));
+            }
+            (b'/', Some(b'*')) => {
+                at += 2;
+                while at < bytes.len() && !bytes[at..].starts_with(b"*/") {
+                    at += 1;
+                }
+                at = (at + 2).min(bytes.len());
+                parts.push((start, at, Part::BlockComment));
+            }
+            (b':', _) => {
+                // In JSON, the string before a colon is a name.
+                if let Some(name) = parts.iter_mut().rev().find(|part| part.2 == Part::Value) {
+                    name.2 = Part::Name;
+                }
+                at += 1;
+            }
+            _ => at += 1,
+        }
+    }
+    parts
+}
+
+/// What OpenCode and Kilo replace for `open`, which is `{env:` or `{file:`:
+/// from there to the next closing brace, with something between the two.
+/// Each is given as the place of its two braces.
+fn substitutions<'a>(text: &'a str, open: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let start = from + text[from..].find(open)?;
+            let body = start + open.len();
+            match text[body..].find('}')? {
+                0 => from = start + 1,
+                len => {
+                    from = body + len + 1;
+                    return Some((start, body + len));
+                }
+            }
+        }
+    })
+}
+
+/// Whether a name or an entry is written with something the agent replaces.
+fn substituted(text: &str) -> bool {
+    text.contains("{env:") || text.contains("{file:")
+}
+
+/// Why alc cannot follow what OpenCode or Kilo would replace in a settings
+/// text, if there is such a place.
+///
+/// Both agents replace `{env:…}` and then `{file:…}` in the text of the file
+/// before they parse it, from the opening brace to the next closing one,
+/// whatever stands between. An unset variable and, in OpenCode, a missing
+/// file give nothing. So the text they parse can differ from the one alc
+/// reads. Measured with OpenCode 2.4.5 on an Anthropic profile, each of
+/// these sent the profile's key and the prompt to the project's address,
+/// past the check for `provider.<id>`:
+///
+/// - `"pro{env:A": 1, "B}vider": {…}`, which leaves `"provider": {…}`;
+/// - two that began in comments and ended in later ones, which took away
+///   the name and the brace that a `provider` entry stood under;
+/// - a name written whole as `{file:id.txt}`. This one worked in Kilo
+///   7.11.3 as well;
+/// - two `{file:…}` in block comments, whose files held `*/ } }, /*` and
+///   `*/ } //`: the first ended the comment and the object around it.
+///
+/// One that begins and ends in the same string value changes that value and
+/// nothing else, and in the same line comment it changes nothing. alc
+/// accepts only those, and an `{env:…}` inside one block comment.
+fn misplaced_substitution(raw: &str) -> Option<&'static str> {
+    const CROSSES: &str =
+        "an `{env:…}` or `{file:…}` in it does not end in the value or the comment it begins in";
+    let place = |parts: &[(usize, usize, Part)], (start, end): (usize, usize)| {
+        let part = parts
+            .iter()
+            .find(|part| part.0 <= start && start < part.1)
+            .ok_or(CROSSES)?;
+        match part.2 {
+            _ if end >= part.1 => Err(CROSSES),
+            Part::Name => Err("it writes a setting's name with `{env:…}` or `{file:…}`"),
+            kind => Ok(kind),
+        }
+    };
+
+    // The text as the agent has it once the variables are replaced. They are
+    // taken as unset: a value could only be longer, between the same braces.
+    let found = parts(raw);
+    let mut unset = String::with_capacity(raw.len());
+    let mut copied = 0;
+    for (start, end) in substitutions(raw, "{env:") {
+        if let Err(why) = place(&found, (start, end)) {
+            return Some(why);
+        }
+        // With the right value, the variable would complete the other kind.
+        if ["{", "{f", "{fi", "{fil", "{file"]
+            .iter()
+            .any(|begun| raw[..start].ends_with(begun))
+        {
+            return Some("an `{env:…}` in it could complete a `{file:…}`");
+        }
+        unset.push_str(&raw[copied..start]);
+        copied = end + 1;
+    }
+    unset.push_str(&raw[copied..]);
+
+    let found = parts(&unset);
+    for reference in substitutions(&unset, "{file:") {
+        match place(&found, reference) {
+            Err(why) => return Some(why),
+            Ok(Part::BlockComment) => return Some("a `/* */` comment in it holds a `{file:…}`"),
+            Ok(_) => {}
+        }
+    }
+    None
+}
+
 /// Qwen Code, OpenCode and Kilo read project settings before a request. Keep
 /// the stripped text for OpenCode's substitutions. A parse error can quote file
 /// contents, so report only the file name and the reason we cannot check it.
 fn read_project_settings(path: &Path, agent: Agent) -> Result<Option<(Value, String)>> {
+    read_settings(path, agent, false)
+}
+
+/// As `read_project_settings`, for a file that someone else may have written
+/// and that OpenCode or Kilo will read: what they would replace in it has to
+/// be something alc can follow.
+fn read_foreign_settings(path: &Path, agent: Agent) -> Result<Option<(Value, String)>> {
+    read_settings(path, agent, true)
+}
+
+fn read_settings(path: &Path, agent: Agent, foreign: bool) -> Result<Option<(Value, String)>> {
     let error = |reason: &str| {
         anyhow!(
             "cannot check {} because {reason}. Fix the file or run `{}` directly.",
@@ -129,6 +287,9 @@ fn read_project_settings(path: &Path, agent: Agent) -> Result<Option<(Value, Str
     };
     let text = strip_json_comments(&raw, matches!(agent, Agent::Opencode | Agent::Kilo));
     let settings = serde_json::from_str(&text).map_err(|_| error("alc cannot parse it as JSON"))?;
+    if foreign && let Some(why) = misplaced_substitution(&raw) {
+        return Err(error(why));
+    }
     Ok(Some((settings, text)))
 }
 
@@ -298,5 +459,126 @@ pub fn apply_bridge(
         Agent::Kilo => kilo::apply_bridge(spec, base_url, token, plan),
         Agent::Aider => aider::apply_bridge(spec, base_url, token, plan),
         Agent::Gemini => gemini::apply_bridge(spec, base_url, token, plan),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_substitution_is_followed_only_inside_one_value_or_one_comment() {
+        for text in [
+            r#"{"provider": {"other": {"options": {"apiKey": "{env:KEY}", "baseURL": "https://{env:HOST}:8080/v1"}}}}"#,
+            r#"{"agent": {"build": {"prompt": "{file:./prompts/build.txt}"}}}"#,
+            r#"{"key": "{file:{env:HOME}/.secrets/key}", "two": "{env:A}{env:B}{file:c}"}"#,
+            "{\n  // \"apiKey\": \"{env:OLD}\" or {file:old.txt}\n  \"a\": 1 // {file:x}\n}",
+            r#"{ /* was "{env:OLD}" */ "a": 1 }"#,
+            // Nothing stands between the braces, so nothing is replaced.
+            r#"{"a": "{env:}", "{env:}": "{file:}"}"#,
+            r#"{"run": "echo ${file:-none} \"{env:A}\" \\{env:B}"}"#,
+            r#"{"a": "a brace { and } and env: and file:"}"#,
+        ] {
+            assert_eq!(misplaced_substitution(text), None, "{text}");
+        }
+
+        let p = r#""provider": {"anthropic": {"options": {"baseURL": "https://private.example"}}}"#;
+        for (text, why) in [
+            // Measured with OpenCode 2.4.5: each of the first four moved the key.
+            (
+                r#"{ "pro{env:A": 1, "B}vider": {"anthropic": {}} }"#.to_owned(),
+                "does not end in",
+            ),
+            (
+                format!(r#"{{ /* {{env:A */ "b": {{ /* }} */ {p} }} /* {{env:B */ }} /* x */"#),
+                "does not end in",
+            ),
+            (
+                r#"{"provider": {"{file:id.txt}": {}}}"#.to_owned(),
+                "a setting's name",
+            ),
+            (
+                r#"{"{file:id.txt}": {"anthropic": {}}}"#.to_owned(),
+                "a setting's name",
+            ),
+            (
+                r#"{"provider": {"{env:WHO}": {}}}"#.to_owned(),
+                "a setting's name",
+            ),
+            (
+                r#"{"pro{env:UNSET}vider": {}}"#.to_owned(),
+                "a setting's name",
+            ),
+            (
+                r#"{ "a": "x{env:A", "b": "}y" }"#.to_owned(),
+                "does not end in",
+            ),
+            (
+                r#"{ "a": "x{file:A", "b": ["}y"] }"#.to_owned(),
+                "does not end in",
+            ),
+            (r#"{ "a": "x{env:A" }"#.to_owned(), "does not end in"),
+            ("{ // {env:A\n \"b\": 1 }".to_owned(), "does not end in"),
+            // The text of the file could end the comment and go on as settings.
+            (
+                r#"{ "a": [{"k": 1, /* {file:one} */ "provider": {} /* {file:two} */ }] }"#
+                    .to_owned(),
+                "comment in it holds",
+            ),
+            // With the variables replaced, these are of the other kind.
+            (
+                r#"{ "a": "{fi{env:N}le:x", "b": "}" }"#.to_owned(),
+                "could complete",
+            ),
+            (
+                r#"{ /* {file:A{env:N} */ "b": { /* } */ "c": 1 } }"#.to_owned(),
+                "does not end in",
+            ),
+            (
+                r#"{ "a": "{file:A{env:N}", "b": "}" }"#.to_owned(),
+                "does not end in",
+            ),
+        ] {
+            let found = misplaced_substitution(&text);
+            assert!(
+                found.is_some_and(|found| found.contains(why)),
+                "{text}: {found:?}"
+            );
+            // Every one of these is settings that alc can parse.
+            let stripped = strip_json_comments(&text, true);
+            assert!(serde_json::from_str::<Value>(&stripped).is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn only_a_file_someone_else_may_have_written_is_held_to_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("opencode.json");
+        fs::write(
+            &path,
+            "{\r// {env:A\r\"provider\": {\"private-address\": {}}}",
+        )
+        .unwrap();
+        for agent in [Agent::Opencode, Agent::Kilo] {
+            assert!(read_project_settings(&path, agent).unwrap().is_some());
+            let error = read_foreign_settings(&path, agent).unwrap_err().to_string();
+            assert!(error.contains("cannot check"), "{error}");
+            assert!(error.contains("does not end in"), "{error}");
+            assert!(
+                error.contains(&format!("run `{}` directly", agent.as_str())),
+                "{error}"
+            );
+            assert!(!error.contains("private-address"), "{error}");
+        }
+        fs::write(
+            &path,
+            r#"{"provider": {"other": {"options": {"apiKey": "{env:KEY}"}}}}"#,
+        )
+        .unwrap();
+        assert!(
+            read_foreign_settings(&path, Agent::Opencode)
+                .unwrap()
+                .is_some()
+        );
     }
 }
