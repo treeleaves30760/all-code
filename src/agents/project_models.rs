@@ -13,6 +13,10 @@
 //! provider is left alone: OpenCode ran an unknown one on the launch's model,
 //! and Kilo refused it.
 //!
+//! alc does not work out which of two project files wins. An entry that any
+//! of them gives to another provider gets the launch's model, also when a
+//! nearer file names one of the profile's own for it.
+//!
 //! What the user's own settings say is their choice and is not read here.
 
 use std::collections::{BTreeSet, HashSet};
@@ -68,19 +72,18 @@ impl ProjectModels {
         // A file count that no project reaches, so that a folder linked into
         // something huge ends in an error and not in a long wait.
         let mut budget = 20_000;
-        let mut seen = HashSet::new();
         for dir in project_dirs(cwd, home, args, agent) {
             for name in files {
                 found.settings(&dir.join(name), agent, id);
             }
             for folder in folders {
-                found.folder(&dir.join(folder), agent, id, &mut budget, &mut seen)?;
+                found.folder(&dir.join(folder), agent, id, &mut budget)?;
             }
             if agent == Agent::Kilo {
                 // Kilo also reads the folders of the same directory in the
                 // checkout a linked worktree belongs to.
                 for folder in primary_folders(&dir, folders) {
-                    found.folder(&folder, agent, id, &mut budget, &mut seen)?;
+                    found.folder(&folder, agent, id, &mut budget)?;
                 }
             }
         }
@@ -198,14 +201,7 @@ impl ProjectModels {
 
     /// One settings folder: its settings files and its agent, mode and
     /// command files.
-    fn folder(
-        &mut self,
-        dir: &Path,
-        agent: Agent,
-        id: &str,
-        budget: &mut usize,
-        seen: &mut HashSet<PathBuf>,
-    ) -> Result<()> {
+    fn folder(&mut self, dir: &Path, agent: Agent, id: &str, budget: &mut usize) -> Result<()> {
         if !dir.is_dir() {
             return Ok(());
         }
@@ -221,9 +217,9 @@ impl ProjectModels {
             for kind in kinds {
                 let root = dir.join(kind);
                 let mut files = Vec::new();
-                if markdown(&root, nested, budget, seen, &mut files).is_err() {
+                if let Err(why) = markdown(&root, nested, budget, &mut Vec::new(), &mut files) {
                     bail!(
-                        "cannot check the files under {}: there are too many. Run `{}` directly.",
+                        "cannot check the files under {}: {why}. Run `{}` directly.",
                         plain(&root.display().to_string()),
                         agent.as_str()
                     );
@@ -245,9 +241,20 @@ impl ProjectModels {
         agent: Agent,
         id: &str,
     ) -> Result<()> {
-        let Some(header) = read_head(path).as_deref().and_then(Header::read) else {
+        let Some((text, whole)) = read_head(path) else {
             return Ok(());
         };
+        let Some(header) = Header::read(&text) else {
+            return Ok(());
+        };
+        if !whole && !header.closed {
+            bail!(
+                "cannot check {}: its header does not end in the first {} KiB. Run `{}` directly.",
+                plain(&path.display().to_string()),
+                HEAD / 1024,
+                agent.as_str()
+            );
+        }
         let other = match &header.model {
             Field::Absent => false,
             Field::Plain(model) => !on_provider(model, id),
@@ -332,6 +339,12 @@ fn project_dirs(cwd: &Path, home: Option<&Path>, args: &[OsString], agent: Agent
     let mut seen = HashSet::new();
     let mut dirs = Vec::new();
     let mut walk = |start: &Path| {
+        let Ok(start) = start.canonicalize() else {
+            return;
+        };
+        if !start.is_dir() {
+            return;
+        }
         for dir in start.ancestors() {
             if !seen.insert(dir.to_owned()) {
                 break;
@@ -345,15 +358,22 @@ fn project_dirs(cwd: &Path, home: Option<&Path>, args: &[OsString], agent: Agent
         }
     };
     walk(&cwd);
-    for arg in args {
-        let path = match arg.to_str().and_then(|arg| arg.strip_prefix("--dir=")) {
-            Some(dir) => cwd.join(dir),
-            None => cwd.join(arg),
-        };
-        if path.is_dir()
-            && let Ok(path) = path.canonicalize()
-        {
-            walk(&path);
+    // After `run` stands a prompt, and a word of it can be a folder's name.
+    // There only `--dir` names a directory.
+    let run = args
+        .iter()
+        .find(|arg| !arg.as_encoded_bytes().starts_with(b"-"))
+        .is_some_and(|first| first == "run");
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--dir" {
+            if let Some(dir) = args.next() {
+                walk(&cwd.join(dir));
+            }
+        } else if let Some(dir) = arg.to_str().and_then(|arg| arg.strip_prefix("--dir=")) {
+            walk(&cwd.join(dir));
+        } else if !run {
+            walk(&cwd.join(arg));
         }
     }
     dirs
@@ -381,49 +401,62 @@ fn primary_folders(dir: &Path, folders: &[&str]) -> Vec<PathBuf> {
 }
 
 /// The `.md` files under `dir`, in the folders below it as well when
-/// `nested`. Links are followed, as both agents follow them; a folder is
-/// read once, so a link back to a parent ends. An error means the budget
-/// ran out.
+/// `nested`. Links are followed, as both agents follow them, and a folder
+/// reached twice is read twice, since its files have a name under each.
+/// `above` holds the folders this one is in. The error says why alc cannot
+/// tell what the agent would find.
 fn markdown(
     dir: &Path,
     nested: bool,
     budget: &mut usize,
-    seen: &mut HashSet<PathBuf>,
+    above: &mut Vec<PathBuf>,
     out: &mut Vec<PathBuf>,
-) -> Result<(), ()> {
-    let Ok(entries) = fs::read_dir(dir) else {
+) -> Result<(), &'static str> {
+    let (Ok(entries), Ok(real)) = (fs::read_dir(dir), dir.canonicalize()) else {
         return Ok(());
     };
-    if !dir.canonicalize().is_ok_and(|real| seen.insert(real)) {
-        return Ok(());
+    if above.contains(&real) {
+        return Err("a link there leads back to a folder it is in");
     }
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    let mut paths = Vec::new();
+    for entry in entries.flatten() {
+        *budget = budget.checked_sub(1).ok_or("there are too many")?;
+        paths.push(entry.path());
+    }
     paths.sort();
+    above.push(real);
     for path in paths {
-        *budget = budget.checked_sub(1).ok_or(())?;
         let Ok(meta) = fs::metadata(&path) else {
             continue;
         };
         if meta.is_dir() {
             if nested {
-                markdown(&path, nested, budget, seen, out)?;
+                markdown(&path, nested, budget, above, out)?;
             }
-        } else if path.extension().is_some_and(|ext| ext == "md") {
+        } else if meta.is_file() && path.extension().is_some_and(|ext| ext == "md") {
+            // Only a regular file: reading a pipe would never end.
             out.push(path);
         }
     }
+    above.pop();
     Ok(())
 }
 
-/// The start of a file, which is where its header stands.
-fn read_head(path: &Path) -> Option<String> {
+/// How much of a file is read for its header.
+const HEAD: usize = 256 * 1024;
+
+/// The start of a file, which is where its header stands, and whether that
+/// was all of the file.
+fn read_head(path: &Path) -> Option<(String, bool)> {
     let mut bytes = Vec::new();
     fs::File::open(path)
         .ok()?
-        .take(256 * 1024)
+        .take(HEAD as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    let whole = bytes.len() <= HEAD;
+    bytes.truncate(HEAD);
+    Some((String::from_utf8_lossy(&bytes).into_owned(), whole))
 }
 
 /// What a header says under one key.
@@ -439,13 +472,16 @@ enum Field {
 /// The `name` and `model` in the header of an agent, mode or command file.
 ///
 /// The header is YAML, and this reads only what such files hold in practice:
-/// `key: value` lines at the left margin, the value bare or in quotes.
-/// Whatever else names one of the two keys is `Unclear`, and the caller
-/// takes that as a model of another provider.
+/// `key: value` lines, the value bare or in quotes, or the whole header as
+/// one JSON object. Whatever else may name one of the two keys is `Unclear`.
+/// The caller takes an unclear model as one of another provider, and stops
+/// at an unclear name.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Header {
     name: Field,
     model: Field,
+    /// Whether the line that ends the header was there.
+    closed: bool,
 }
 
 impl Header {
@@ -455,44 +491,114 @@ impl Header {
         if lines.next()?.trim_end() != "---" {
             return None;
         }
-        // Without a closing line all of the file is the header.
-        let lines: Vec<&str> = lines
-            .take_while(|line| !matches!(line.trim_end(), "---" | "..."))
-            .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
-            .collect();
         let mut header = Self::default();
-        if lines
-            .first()
-            .is_some_and(|line| line.starts_with(['{', '[']))
-        {
-            // The whole header in one pair of braces.
-            if lines.iter().any(|line| line.contains("model")) {
-                header.model = Field::Unclear;
-                header.name = Field::Unclear;
+        // Without a closing line all of the file is the header.
+        let mut body = Vec::new();
+        for line in lines {
+            if matches!(line.trim_end(), "---" | "...") {
+                header.closed = true;
+                break;
             }
+            if !line.trim().is_empty() && !line.trim_start().starts_with('#') {
+                body.push(line);
+            }
+        }
+        let Some(first) = body.first() else {
+            return Some(header);
+        };
+        if first.trim_start().starts_with(['{', '[']) {
+            header.braces(&body.join("\n"));
             return Some(header);
         }
-        for line in lines {
-            // An indented line belongs to the key above it. A value that
-            // goes on there left its key's own line empty.
-            if line.starts_with([' ', '\t']) {
+        // The keys stand as far in as the first of them.
+        let indent = |line: &str| line.len() - line.trim_start().len();
+        let margin = indent(first);
+        // Which of the two keys the last key line was, if either.
+        let mut last: Option<bool> = None;
+        for line in body {
+            if indent(line) != margin || line.trim_start().starts_with("- ") {
+                // More of the value of the key above. Less far in than the
+                // first key is no YAML at all.
+                match last {
+                    _ if indent(line) < margin => header.unclear(),
+                    Some(name) => *header.field(name) = Field::Unclear,
+                    None => {}
+                }
                 continue;
             }
-            let Some((key, value)) = line.trim_end().split_once(':') else {
+            let line = line.trim();
+            // `?` starts a key written out in full, on lines of its own.
+            if line.starts_with('?') {
+                header.unclear();
+                continue;
+            }
+            let Some((key, value)) = line.split_once(':') else {
+                // Not a key, and no YAML that an agent would load.
                 continue;
             };
-            let field = match unquote(key.trim()) {
-                Some("name") => &mut header.name,
-                Some("model") => &mut header.model,
-                _ => continue,
+            last = match unquote(key.trim_end()) {
+                Some("name") => Some(true),
+                Some("model") => Some(false),
+                // An escape can spell either name, `<<` takes keys from
+                // elsewhere, and a tag or an anchor stands before a key.
+                None | Some("<<") => {
+                    header.unclear();
+                    None
+                }
+                Some(key) if key.starts_with(['!', '&', '*']) => {
+                    header.unclear();
+                    None
+                }
+                Some(_) => None,
             };
-            *field = match (&*field, value_of(value)) {
-                (Field::Absent, Some(value)) => Field::Plain(value),
-                // No plain value, or the same key twice.
-                _ => Field::Unclear,
-            };
+            if let Some(name) = last {
+                let field = header.field(name);
+                *field = match (&*field, value_of(value)) {
+                    (Field::Absent, Some(value)) => Field::Plain(value),
+                    // No plain value, or the same key twice.
+                    _ => Field::Unclear,
+                };
+            }
         }
         Some(header)
+    }
+
+    fn field(&mut self, name: bool) -> &mut Field {
+        if name {
+            &mut self.name
+        } else {
+            &mut self.model
+        }
+    }
+
+    fn unclear(&mut self) {
+        self.name = Field::Unclear;
+        self.model = Field::Unclear;
+    }
+
+    /// A header written as one pair of braces. JSON is YAML too, and the
+    /// one form of this that can be read exactly.
+    fn braces(&mut self, text: &str) {
+        if let Ok(Value::Object(map)) = serde_json::from_str(text) {
+            for (key, name) in [("name", true), ("model", false)] {
+                *self.field(name) = match map.get(key) {
+                    None => Field::Absent,
+                    Some(Value::String(value)) => Field::Plain(value.clone()),
+                    Some(_) => Field::Unclear,
+                };
+            }
+            return;
+        }
+        // `model` as a key: the word, perhaps a closing quote, and a colon.
+        let key = text.match_indices("model").any(|(at, word)| {
+            text[at + word.len()..]
+                .trim_start_matches(['"', '\''])
+                .trim_start()
+                .starts_with(':')
+        });
+        if key || text.contains('\\') {
+            self.unclear();
+        }
     }
 }
 
@@ -517,13 +623,18 @@ fn value_of(rest: &str) -> Option<String> {
     for quote in ['"', '\''] {
         if let Some(inner) = rest.strip_prefix(quote) {
             let (value, after) = inner.split_once(quote)?;
-            let after = after.trim_start();
-            let ends = after.is_empty() || after.starts_with('#');
-            return (ends && !value.contains('\\') && !after.starts_with(quote))
-                .then(|| value.to_owned());
+            // Nothing after it but a comment, which needs a space before it.
+            let ends = after.trim().is_empty()
+                || (after.starts_with([' ', '\t']) && after.trim_start().starts_with('#'));
+            return (ends && !value.contains('\\')).then(|| value.to_owned());
         }
     }
-    let value = rest.split(" #").next().unwrap_or(rest).trim_end();
+    // A comment starts at a `#` with a space or a tab before it.
+    let comment = rest
+        .match_indices('#')
+        .find(|(at, _)| rest[..*at].ends_with([' ', '\t']))
+        .map_or(rest.len(), |(at, _)| at);
+    let value = rest[..comment].trim_end();
     // Empty, or the start of a block, an alias, a tag or a nested value.
     let simple = !value.is_empty()
         && !value.starts_with(['|', '>', '&', '*', '!', '{', '[', '%', '@', '`', '#']);
@@ -702,6 +813,10 @@ mod tests {
         };
         assert!(read(&[]).is_empty());
         assert!(read(&["run", "a prompt"]).is_empty());
+        // After `run` a folder's name is a word of the prompt.
+        assert!(read(&["run", "../other"]).is_empty());
+        assert!(read(&["--print-logs", "run", "../other"]).is_empty());
+        assert!(read(&["--dir"]).is_empty());
         for args in [
             &["../other"][..],
             &["run", "--dir", "../other"],
@@ -757,12 +872,17 @@ mod tests {
         let header = |text: &str| Header::read(text).unwrap();
         let plain = |value: &str| Field::Plain(value.to_owned());
         assert_eq!(Header::read("no header\n---\nmodel: x\n"), None);
-        assert_eq!(header("---\n---\n"), Header::default());
+        let empty = Header {
+            closed: true,
+            ..Default::default()
+        };
+        assert_eq!(header("---\n---\n"), empty);
         assert_eq!(
             header("\u{feff}---\r\nname: a b\r\nmodel: openai/x#high\r\n---\r\nmodel: body\r\n"),
             Header {
                 name: plain("a b"),
                 model: plain("openai/x#high"),
+                closed: true,
             }
         );
         // No closing line: all of it is the header.
@@ -791,7 +911,48 @@ mod tests {
             header("---\n{name: a, model: b}\n---\n").name,
             Field::Unclear
         );
-        assert_eq!(header("---\n{description: a}\n---\n"), Header::default());
+        assert_eq!(header("---\n{description: a}\n---\n"), empty);
+        // A word in a value is not a key.
+        assert_eq!(
+            header("---\n{description: \"review model changes\"}\n---\n"),
+            empty
+        );
+        // JSON is read as it stands.
+        let json = header("---\n{\"name\": \"n\",\n \"model\": \"openai/x\"}\n---\n");
+        assert_eq!((json.name, json.model), (plain("n"), plain("openai/x")));
+        assert_eq!(
+            header("---\n{\"model\": [\"openai/x\"]}\n---\n").model,
+            Field::Unclear
+        );
+
+        // Keys can all stand further in, and a comment can follow a tab.
+        let indented =
+            header("---\n  name: review\t# who\n  model: openai/x\n  tools:\n    model: no\n---\n");
+        assert_eq!(
+            (indented.name, indented.model),
+            (plain("review"), plain("openai/x"))
+        );
+        // A name that goes on in the next line is not the first line alone.
+        assert_eq!(
+            header("---\nname: review\n  more\nmodel: openai/x\n---\n").name,
+            Field::Unclear
+        );
+        for hidden in [
+            "---\n\"mo\\u0064el\": openai/x\n---\n",
+            "---\n? model\n: openai/x\n---\n",
+            "---\n<<: *base\n---\n",
+            "---\n!!str model: openai/x\n---\n",
+            "---\n  description: x\nmodel: openai/x\n---\n",
+        ] {
+            let found = header(hidden);
+            assert_eq!(
+                (found.name, found.model),
+                (Field::Unclear, Field::Unclear),
+                "{hidden:?}"
+            );
+        }
+        // A list under another key, and a line that is no key at all.
+        assert_eq!(header("---\ntools:\n- model: x\nstray words\n---\n"), empty);
     }
 
     #[test]
@@ -912,27 +1073,76 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_back_to_a_parent_folder_ends_and_too_many_files_are_an_error() {
+    fn links_are_followed_and_what_alc_cannot_walk_stops_the_launch() {
+        use std::os::unix::fs::symlink;
+
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
         let agents = dir.join(".opencode/agent");
-        write(&agents.join("a.md"), "---\nmodel: openai/x\n---\n");
-        std::os::unix::fs::symlink(&agents, agents.join("again")).unwrap();
-        std::os::unix::fs::symlink(dir.join("missing"), agents.join("gone.md")).unwrap();
-        assert_eq!(read(&dir, Agent::Opencode, "anthropic").agents, set(&["a"]));
+        let other = "---\nmodel: openai/x\n---\n";
+        write(&agents.join("a.md"), other);
+        write(&agents.join("team/b.md"), other);
+        // The same folder under a second name, and the agent files as
+        // commands too: each name is one the agent would use.
+        symlink(agents.join("team"), agents.join("alias")).unwrap();
+        symlink(&agents, dir.join(".opencode/command")).unwrap();
+        // Neither a file that is gone nor a pipe is read.
+        symlink(dir.join("missing"), agents.join("gone.md")).unwrap();
+        let pipe = agents.join("pipe.md");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let found = read(&dir, Agent::Opencode, "anthropic");
+        assert_eq!(found.agents, set(&["a", "alias/b", "team/b"]));
+        assert_eq!(found.commands, set(&["a", "alias/b", "team/b"]));
 
-        let mut found = ProjectModels::default();
-        let error = found
-            .folder(
-                &dir.join(".opencode"),
-                Agent::Opencode,
-                "anthropic",
-                &mut 1,
-                &mut HashSet::new(),
-            )
+        let folder = |budget: usize| {
+            let mut budget = budget;
+            ProjectModels::default()
+                .folder(
+                    &dir.join(".opencode"),
+                    Agent::Opencode,
+                    "anthropic",
+                    &mut budget,
+                )
+                .map_err(|error| error.to_string())
+        };
+        let error = folder(3).unwrap_err();
+        assert!(error.contains("there are too many"), "{error}");
+        assert!(error.contains("Run `opencode` directly"), "{error}");
+
+        symlink(&agents, agents.join("team/back")).unwrap();
+        let error = folder(1000).unwrap_err();
+        assert!(error.contains("leads back to a folder it is in"), "{error}");
+    }
+
+    #[test]
+    fn a_header_that_does_not_end_in_what_alc_reads_stops_the_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let file = dir.join(".opencode/agent/long.md");
+        let filler = "# filler\n".repeat(HEAD / 9 + 1);
+        write(&file, &format!("---\n{filler}model: openai/x\n---\n"));
+        let error = ProjectModels::read(&dir, None, &[], Agent::Opencode, "anthropic")
             .unwrap_err()
             .to_string();
-        assert!(error.contains("too many"), "{error}");
-        assert!(error.contains("Run `opencode` directly"), "{error}");
+        assert!(error.contains("long.md"), "{error}");
+        assert!(
+            error.contains("does not end in the first 256 KiB"),
+            "{error}"
+        );
+
+        // A long text after a header that ends is no trouble.
+        write(&file, &format!("---\nmodel: openai/x\n---\n{filler}"));
+        assert_eq!(
+            read(&dir, Agent::Opencode, "anthropic").agents,
+            set(&["long"])
+        );
+        write(&file, &filler);
+        assert!(read(&dir, Agent::Opencode, "anthropic").is_empty());
     }
 }

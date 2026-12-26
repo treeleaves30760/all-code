@@ -184,11 +184,16 @@ profile's address.
 
 - An entry whose model is on the profile's own provider is left as it is.
   OpenCode ran a model it did not know on the launch's model.
+- alc does not work out which of two project files wins. An entry that any
+  of them gives to another provider gets the launch's model.
 - Your own settings are not read for this. They are your choice. An agent
   that should use another provider under alc belongs there.
-- alc stops the launch when an agent, mode or command file names a model
-  and alc cannot read the `name` in its header. Write the name as plain
-  text on one line.
+- alc stops the launch when it cannot tell what OpenCode would read. That
+  is the case when an agent, mode or command file names a model and alc
+  cannot read the `name` in its header: write the name as plain text on one
+  line. It is also the case when a header does not end in the first 256 KiB
+  of its file, and when a link in those folders leads back to a folder it
+  is in.
 - To use the project's models, run `opencode` directly.
 
 Commands were measured with Kilo only. `opencode run` has no option that
