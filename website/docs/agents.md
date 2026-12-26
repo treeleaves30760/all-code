@@ -1156,9 +1156,14 @@ Junie's home, which is the record Junie followed, and checks that project
 too. For `--resume` without an id, that is the session updated last. As a
 margin, alc also reads the session's `summary.json` and the session
 prompted last, which Junie did not follow in testing. A link passed with
-`--task` was read as plain words and is not checked. alc checks at launch
-only. Whether Junie's screen can switch to a session of another project
-was not tested.
+`--task` was read as plain words and is not checked.
+
+alc checks at launch only. Inside Junie, `/history <id>` opens a session of
+another project, and alc has not checked that project. In testing, a
+session opened that way sent the key to the address in that project's
+model file, in a run started with `--trust-project`. Start Junie again in
+the project you want to work in instead of switching to it from the
+screen.
 
 **Options.** Use `-p` before `junie` to choose an alc profile and after
 `junie` to choose the project. An immediate `--provider` still selects

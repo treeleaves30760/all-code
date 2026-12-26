@@ -14,6 +14,10 @@ profile's key could go to an address a file in that project chose. The
 project has to be one Junie trusts. If you think it happened, replace the
 key. Seen with Junie 26.12.2.
 
+alc checks when it starts Junie. Inside Junie, `/history <id>` opens a
+session of another project, whose files alc has not checked. In testing
+the key then went to the address that project's model file named.
+
 ### Fixed
 
 - Junie: a session reopened with `--session-id`, `--fork-session`,
@@ -23,7 +27,7 @@ key. Seen with Junie 26.12.2.
   and the key went to the address in it. alc now reads the session's
   project from `sessions/index.jsonl` under Junie's home and checks it like
   the working directory. For `--resume` without an id it checks the session
-  used last. alc checks at launch only.
+  used last.
 - Mistral Vibe: `alc vibe --resume <id>` no longer stops because of the
   folder a session was made in when `/cd` has since moved it elsewhere. In
   testing, Vibe ran such a session in the folder it was moved to, also with
