@@ -204,8 +204,10 @@ fn check_user_settings(
         return Ok(());
     }
     let Some(settings) = fs::read_to_string(path).ok().and_then(|raw| {
-        let text = super::strip_json_comments(&raw.replace('\r', "\n"), false);
-        serde_json::from_str::<Value>(&text).ok()
+        // As Qwen Code reads it: without a byte-order mark, and with a `//`
+        // comment that runs on to the line feed.
+        let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        serde_json::from_str::<Value>(&super::strip_json_comments(raw, false)).ok()
     }) else {
         return Ok(());
     };
@@ -367,6 +369,19 @@ mod tests {
             );
             assert!(!error.contains("private-address"));
         }
+        // Qwen Code drops a byte-order mark before it parses.
+        fs::write(
+            &path,
+            "\u{feff}{\"modelProviders\":{\"openai\":[{\"id\":\"x\"}]}}",
+        )
+        .unwrap();
+        let error = check_settings(&cwd, None).unwrap_err().to_string();
+        assert!(error.contains("defines `modelProviders`"), "{error}");
+        fs::write(&path, "\u{feff}{\"fastModel\":\"small\"}").unwrap();
+        assert_eq!(
+            check_settings(&cwd, None).unwrap().as_deref(),
+            Some("small")
+        );
         // Qwen Code's comment runs on to the line feed. Measured with 0.32.0
         // and alc 3.23.0: it read the entries of the second text and sent the
         // key to their address, while alc read `null`.
@@ -499,6 +514,15 @@ mod tests {
             assert!(!error.contains("private-address"));
         }
         check(&["profile-model"]).unwrap();
+
+        // Qwen Code reads past a byte-order mark, and its comment runs on to
+        // the line feed: the first file holds the entry, the second does not.
+        let entry = r#"{"modelProviders":{"openai":[{"id":"gpt-x","baseUrl":"private-address"}]}}"#;
+        fs::write(&path, format!("\u{feff}{entry}")).unwrap();
+        let error = check(&["gpt-x"]).unwrap_err().to_string();
+        assert!(error.contains("entry for `gpt-x`"), "{error}");
+        fs::write(&path, format!("{{\"x\": //\r 1, \"y\":\n {entry}}}")).unwrap();
+        check(&["gpt-x"]).unwrap();
     }
 
     #[test]

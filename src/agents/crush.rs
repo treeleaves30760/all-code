@@ -409,10 +409,13 @@ fn check_file(path: &Path) -> Result<()> {
     } else {
         // Bash is never executed here. Report the location, not the argument:
         // a script may contain secrets on the same line.
-        // A quoted word reads the same to the shell. The scan stays a text
-        // scan: it sees a plain line and nothing a script computes.
+        // A word in quotes reads the same to the shell. The scan stays a
+        // text scan: it sees a plain line and nothing a script computes.
         fn plain(word: &str) -> &str {
-            word.trim_matches(['"', '\''])
+            ['"', '\'']
+                .into_iter()
+                .find_map(|quote| word.strip_prefix(quote)?.strip_suffix(quote))
+                .unwrap_or(word)
         }
         for (index, line) in raw.lines().enumerate() {
             let mut words = line.split_whitespace();
@@ -688,7 +691,8 @@ mod tests {
         fs::write(
             &path,
             "provider add team --base-url https://team.example/v1\nprovider remove alc\n\
-             provider add alcove\n# provider add alc\nprovider add\n",
+             provider add alcove\n# provider add alc\nprovider add\n\
+             provider add \"alc team\" --name x\nprovider add 'alc\n",
         )
         .unwrap();
         check_file(&path).unwrap();

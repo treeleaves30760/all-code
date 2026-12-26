@@ -352,6 +352,11 @@ fn read_settings(path: &Path, agent: Agent, foreign: bool) -> Result<Option<(Val
         Ok(_) => {}
     }
     let raw = fs::read_to_string(path).map_err(|_| error("alc cannot read it"))?;
+    // Qwen Code drops a byte-order mark before it parses.
+    let raw = match raw.strip_prefix('\u{feff}') {
+        Some(rest) if matches!(agent, Agent::Qwen) => rest.to_owned(),
+        _ => raw,
+    };
     if foreign && unclear_comment_end(&raw) {
         return Err(error(
             "a `//` comment in it holds a line break that only some parsers end the comment at",
