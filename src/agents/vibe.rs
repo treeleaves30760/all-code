@@ -317,19 +317,19 @@ enum Session<'a> {
     /// `--resume <id>`: Vibe takes a whole id or its first or last eight
     /// characters. alc takes any start or end, which covers both.
     Named(&'a str),
-    /// `--continue`: a session of this folder. Vibe's code also matches the
-    /// folder a session was made in before `/cd` moved it, and reopens it
-    /// where it is now.
+    /// `--continue`: a session of this folder. Vibe also takes one that was
+    /// made here before `/cd` moved it, and reopens it where it is now.
     Of(&'a Path),
 }
 
-/// Every folder Vibe recorded for the sessions `wanted` could mean.
+/// The folders the sessions `wanted` could mean would reopen in.
 ///
 /// Read from Vibe's own records under its home, as Vibe 3.2.7 writes them:
 /// `logs/session/unified/<session id>/meta.json` and `listing-summary.json`.
-/// All recorded folders are returned, old and new, because which of them a
-/// moved session reopens in was not measured. No record means nothing more
-/// to check. A store moved with `session_logging.save_dir` is not followed.
+/// A session that `/cd` moved reopened in the folder it was moved to, and
+/// its old folder played no part, so only the present folder is returned.
+/// No record means nothing more to check. A store moved with
+/// `session_logging.save_dir` is not followed.
 fn session_folders(personal: &Path, wanted: Session<'_>) -> Result<Vec<PathBuf>> {
     if matches!(wanted, Session::Named("")) {
         return Ok(Vec::new());
@@ -349,13 +349,18 @@ fn session_folders(personal: &Path, wanted: Session<'_>) -> Result<Vec<PathBuf>>
         if matches!(wanted, Session::Named(_)) && !named {
             continue;
         }
-        let mut recorded = Vec::new();
-        for (file, fields) in [
+        let (mut present, mut made_in) = (Vec::new(), Vec::new());
+        for (file, now, origin) in [
             (
                 "meta.json",
-                &["/environment/working_directory", "/origin_directory"][..],
+                "/environment/working_directory",
+                "/origin_directory",
             ),
-            ("listing-summary.json", &["/entry/metadata/cwd"]),
+            (
+                "listing-summary.json",
+                "/entry/metadata/cwd",
+                "/entry/metadata/origin_cwd",
+            ),
         ] {
             let path = session.path().join(file);
             let name = path.display();
@@ -374,19 +379,19 @@ fn session_folders(personal: &Path, wanted: Session<'_>) -> Result<Vec<PathBuf>>
                 Err(err) if named => return Err(err),
                 Err(_) => continue,
             };
-            recorded.extend(
-                fields
-                    .iter()
-                    .filter_map(|field| record.pointer(field)?.as_str())
-                    .map(PathBuf::from),
-            );
+            let folder = |field| Some(PathBuf::from(record.pointer(field)?.as_str()?));
+            present.extend(folder(now));
+            made_in.extend(folder(origin));
         }
         if let Session::Of(folder) = wanted
-            && !recorded.iter().any(|known| same_directory(known, folder))
+            && !present
+                .iter()
+                .chain(&made_in)
+                .any(|known| same_directory(known, folder))
         {
             continue;
         }
-        for folder in recorded {
+        for folder in present {
             if !folders.contains(&folder) {
                 folders.push(folder);
             }
@@ -859,7 +864,7 @@ mod tests {
             r#"{"environment": {"working_directory": "/other"}, "origin_directory": null}"#,
         );
         fs::create_dir_all(sessions.join("fc14dcd4-no-record")).unwrap();
-        let all = ["/moved/here", "/made/here", "/listed/here"].map(PathBuf::from);
+        let all = ["/moved/here", "/listed/here"].map(PathBuf::from);
         // The whole id, and the first and the last eight characters as Vibe
         // prints them.
         for short in [id, "fc14dcd4", "c81c9769"] {
@@ -870,9 +875,10 @@ mod tests {
         assert!(named("").unwrap().is_empty());
 
         // `--continue` reopens a session of this folder, also one that was
-        // made here and has moved.
+        // made here and has moved: where it is now is what counts.
         let of = |folder: &str| session_folders(&personal, Session::Of(Path::new(folder)));
         assert_eq!(of("/made/here").unwrap(), all);
+        assert_eq!(of("/moved/here").unwrap(), all);
         assert_eq!(of("/other").unwrap(), [Path::new("/other")]);
         assert!(of("/nowhere").unwrap().is_empty());
 

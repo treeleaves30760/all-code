@@ -757,13 +757,15 @@ then checks that folder.
 A session resumed with `--resume <id>` runs in the folder it was made in,
 also when `--workdir` names another. In testing with Vibe 3.2.7, resuming
 from another folder sent the profile's key where an agent file in the
-session's own folder said. alc reads the folders Vibe recorded for the
+session's own folder said. alc reads the folder Vibe recorded for the
 session (`meta.json` and `listing-summary.json` in
-`logs/session/unified/<id>/` under Vibe's home) and checks each like the
+`logs/session/unified/<id>/` under Vibe's home) and checks it like the
 working directory. With `--continue` it does the same for the sessions of
-the working directory, because Vibe's code reopens a session that `/cd`
-moved in the folder it is in now. That last case was read from the code and
-not run. Where Vibe keeps no such record, alc has no other folder to check,
+the working directory. In testing, a session that `/cd` had moved was
+continued from the folder it was made in, ran in the folder it was moved
+to, and sent the key where an agent file there said. The folder a session
+has left plays no part, and from 3.23.3 alc no longer checks it. Where Vibe
+keeps no such record, alc has no other folder to check,
 and it does not follow a session store moved with
 `session_logging.save_dir`.
 
