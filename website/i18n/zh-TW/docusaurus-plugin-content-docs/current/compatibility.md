@@ -52,7 +52,7 @@ PATH 上第一個找到的 pairmux。若有設定 `ALC_PAIRMUX`，也要確認�
 | Claude Code（`claude`） | 透過 `--settings` 傳入設定，由 alc 管理憑證時會用 `apiKeyHelper`。[模型選單](./codex-to-claude.md)採用 2.1.243 加入的 `modelPicker`，舊版仍可選取啟動時的預設模型。 |
 | Codex CLI（`codex`） | 支援 0.177.3 以上。透過橋接使用 ChatGPT 帳號需要 `codex login` 寫入的 `auth.json`。原生的 `alc codex` 能處理 `persistent` 推理強度。另外在 macOS 上用 0.180.0 檢查過：在 Responses 設定檔上執行一次 `codex exec`，送出的請求和 0.177.3 相同，都只有一個；alc 為共享 session 傳入的沙箱與核准選項，Codex 也都接受。沒有用 0.180.0 測試透過橋接使用 ChatGPT 帳號。 |
 | OpenCode（`opencode`） | alc 會檢查主要版本號。一般 session 從第 2 版起會加上 `--standalone`，讓這次啟動的環境獨立運作。第 1 版不接受這個參數。 |
-| Kilo CLI（`kilo`） | 已以 7.10.0（`@kilocode/cli`）實測。透過 `KILO_CONFIG_CONTENT` 設定，並一律設定 `KILO_NO_DAEMON=1`，避免執行中的 Kilo daemon 接手 session 而忽略設定檔。 |
+| Kilo CLI（`kilo`） | 已以 7.10.0（`@kilocode/cli`）實測。透過 `KILO_CONFIG_CONTENT` 設定，並一律設定 `KILO_NO_DAEMON=1`，避免執行中的 Kilo daemon 接手 session 而忽略設定檔。搭配 alc 3.22.1，已在 macOS 以 7.11.3 重新檢查金鑰和提示文字送往何處。 |
 | Aider（`aider`） | 以 0.86.2（`aider-chat`）實測。透過 LiteLLM 支援 Chat Completions 與 Anthropic Messages。alc 會用命令列參數和自己的模型設定檔指定端點，專案的 `.env`、`.aider.conf.yml` 或 `.aider.model.settings.yml` 都無法改變請求的去向；代價見 [Aider](agents.md#aider)。 |
 | Gemini CLI（`gemini`） | 已以 0.74.1（`@google/gemini-cli`）核對。僅支援指向 Google 自身位址的 `google` 設定檔；目前尚未支援自訂 `base_url`。啟動前會讀取使用者、工作區與系統設定檔，若選用或強制了 `gemini-api-key` 以外的登入方式就會拒絕啟動。 |
 | Crush（`crush`） | 以 1.1.0 實測 API 直連與設定載入順序。尚未測試 Windows，也未對 Codex 橋接路徑做端對端測試。啟動前的檢查請見 [Crush](./agents.md#crush)。 |
@@ -62,10 +62,10 @@ PATH 上第一個找到的 pairmux。若有設定 `ALC_PAIRMUX`，也要確認�
 | [Hermes Agent](./agents.md#hermes-agent)（`hermes`） | 在 macOS 上以 1.0.8 和獨立家目錄實測三種 API 格式及閘道隔離。未測試 Windows、Linux 和透過 Hermes 官方安裝程式安裝的版本。不支援 Codex 登入。 |
 | [Grok Build](./agents.md#grok-build)（`grok`） | 在 macOS 上以 1.0.116 和獨立家目錄實測單次請求和互動式 session。未測試 Linux 和 Windows。不支援 Codex 登入。 |
 | [Junie CLI](./agents.md#junie-cli)（`junie`） | 在 macOS arm64 上以 26.12.2（4327.12）實測。未登入 JetBrains 也能執行單次任務和使用互動畫面。未測試 Windows 和 Linux。 |
-| Pi（`pi`） | 使用 `models.json`、`--provider`、`--model`，設定推理強度時還會用 `--thinking`。使用 Codex 帳號時，Pi 會從環境變數讀取 session 權杖，並在 `authHeader: true` 時以 Bearer 權杖送出。 |
+| Pi（`pi`） | 使用 `models.json`、`--provider`、`--model`，設定推理強度時還會用 `--thinking`。使用 Codex 帳號時，Pi 會從環境變數讀取 session 權杖，並在 `authHeader: true` 時以 Bearer 權杖送出。搭配 alc 3.22.1，已在 macOS 以 0.74.2、1.11.0 和 1.12.0 檢查金鑰和提示文字送往何處。 |
 | Copilot CLI（`copilot`） | 透過 `COPILOT_PROVIDER_*` 和 `COPILOT_MODEL` 環境變數傳入 provider 金鑰並選擇模型。 |
 | Goose（`goose`） | 使用 `GOOSE_PROVIDER`、`GOOSE_MODEL` 和對應 provider 的環境變數。 |
-| Qwen Code（`qwen`） | 使用 `--auth-type` 和對應的 OpenAI、Anthropic 或 Gemini 環境變數。 |
+| Qwen Code（`qwen`） | 使用 `--auth-type` 和對應的 OpenAI、Anthropic 或 Gemini 環境變數。搭配 alc 3.22.1，已在 macOS 以 0.31.0 和 0.32.0 檢查金鑰和提示文字送往何處。 |
 | Kimi Code CLI（`kimi`） | 透過 `KIMI_MODEL_*` 環境變數在該次執行時設定（不寫檔，`~/.kimi-code/config.toml` 維持原樣）。傳入 `-m`／`--model` 會改用自己設定檔裡的別名並繞過 alc profile。不支援已封存的 `kimi-cli`，macOS 與 Linux 上會拒絕啟動。 |
 | Antigravity CLI（`agy`） | 使用自己的 Google 帳號登入。橋接時，RPC 和資源請求都必須保留 `CLOUD_CODE_URL` 的網址路徑，已在 1.5.32 確認。MCP 的 `stream-json` 範例來自 1.5.18。這兩個版本都沒有列為最低版本。 |
 
