@@ -985,7 +985,8 @@ alc --openai junie --skip-update-check --share-anonymous-statistics=false
 **自訂模型。** alc 沿用 Junie 原本的家目錄。原有的 session、信任設定、MCP 伺服器、
 技能和自訂 agent 都會保留。每次啟動時，alc 會在自己的設定目錄下改寫一個檔案
 `junie/data-<hash>/alc-<hash>.json`，每個設定檔各有一份。alc 會在你的引數前面加上
-`--model-location=<資料夾>` 和 `--model=custom:alc-<hash>`。
+`--model-location=<資料夾>` 和 `--model=custom:alc-<hash>`；在下方「同名模型檔」
+所說的情況下，還會加上 `--model-default-locations=false`。
 `alc --dry-run junie` 會顯示 JSON 內容，不會寫入檔案。
 
 Junie 直接使用檔案裡的完整 `baseUrl`。`id` 是設定檔指定的模型。
@@ -1013,9 +1014,16 @@ Junie 也會把 `apiKey` 放在 `Authorization: Bearer …` 標頭中。
 和每個 `--project` 或 `-p` 指定的專案目錄，不會往上檢查父目錄；實測中 Junie
 也沒有使用專案上層資料夾裡的模型檔。
 Junie 預設使用作業系統帳號的家目錄，會忽略 `HOME`。若 shell 的 `HOME`
-指向別處，請設定 `JUNIE_HOME`，讓兩個程式檢查同一個資料夾。alc 會保留預設模型資料夾。
-實測時，如果 `config.json` 指定了這些資料夾中的自訂模型，停用預設資料夾
-會讓 Junie 無法啟動。
+指向別處，請設定 `JUNIE_HOME`，讓兩個程式檢查同一個資料夾。
+
+從 3.23.3 起，只要這些預設模型資料夾都不存在或是空的，alc 就會停用它們
+（`--model-default-locations=false`）再啟動 Junie。這些資料夾是 Junie 家目錄的
+`models/`，以及每個受檢查專案的 `.junie/models/`。停用後 Junie 只從 alc 的資料夾
+讀取模型檔，之後才出現在某個專案裡的模型檔不會被讀到。只要其中一個資料夾裡有任何
+東西，alc 就保留它們：實測時，如果 `config.json` 指定了這些資料夾中的自訂模型，
+停用預設資料夾會讓 Junie 無法啟動。`alc --dry-run junie` 會顯示有沒有加上這個選項。
+如果 Junie 這時停在「Unknown custom model profile」，而那個模型確實存在，多半是
+alc 看的家目錄和 Junie 實際使用的不同：請如上所述設定 `JUNIE_HOME`。
 
 **重新開啟的對話。** Junie 重新開啟對話時，會在該對話紀錄的專案裡執行，不管
 目前的工作目錄和 `--project` 是什麼。實測中，下列每一種寫法都能從乾淨的資料夾
@@ -1027,7 +1035,13 @@ Junie 家目錄的 `sessions/index.jsonl` 查出該對話（Junie 依據的就�
 並一併檢查那個專案。`--resume` 沒有指定 id 時，查的是最近更新的對話。為了保險，
 alc 也會讀該對話的 `summary.json` 以及最近一次輸入提示的對話；實測中 Junie
 並不依據這兩者。用 `--task` 傳入的連結只會被當成一般文字，alc 不檢查。
-alc 只在啟動時檢查；Junie 的畫面裡能不能切換到其他專案的對話，沒有測試。
+
+alc 只在啟動時檢查。進入 Junie 之後，`/history <id>` 可以開啟另一個專案的對話，
+而那個專案 alc 沒有檢查過。預設模型資料夾如上所述被停用時，那個專案的模型檔不會
+被讀取：實測中請求送到了設定檔的位址。資料夾保留時，以 `--trust-project` 啟動後
+用這個方式開啟的對話，把金鑰送到了那個專案的模型檔指定的位址。
+`alc --dry-run junie` 沒有顯示這個選項時，要在另一個專案工作，請在那個專案重新
+啟動 Junie，不要從畫面裡切換過去。
 
 **選項。** `junie` 前面的 `-p` 選擇 alc 設定檔，後面的 `-p` 指定專案。
 緊接在 `junie` 後的 `--provider` 仍用來選擇 alc 設定檔。開始傳入 Junie 的

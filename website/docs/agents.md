@@ -1108,8 +1108,9 @@ alc --openai junie --skip-update-check --share-anonymous-statistics=false
 decisions, MCP servers, skills and custom agents stay there. For each
 profile alc rewrites one file under its own config directory at launch,
 `junie/data-<hash>/alc-<hash>.json`. It passes `--model-location=<folder>`
-and `--model=custom:alc-<hash>` before your arguments. `alc --dry-run junie`
-shows the JSON without writing the file.
+and `--model=custom:alc-<hash>` before your arguments, and in the case
+described under "Model files" also `--model-default-locations=false`.
+`alc --dry-run junie` shows the JSON without writing the file.
 
 Junie uses the full `baseUrl` in that file. The `id` is the profile's model.
 
@@ -1140,9 +1141,19 @@ and every `--project` or `-p` directory. It does not search parent folders,
 and in testing Junie did not use a model file from a folder above the
 project. Junie uses the OS account's home by default and ignores `HOME`. If your
 shell points `HOME` elsewhere, set `JUNIE_HOME` so both programs check
-the same folder. alc leaves the default model folders enabled because
-Junie could not start without them when `config.json` named a custom
-model from one of those folders.
+the same folder.
+
+From 3.23.3, alc starts Junie with these default model folders turned off
+(`--model-default-locations=false`) when each of them is missing or empty:
+the `models/` folder of Junie's home and the `.junie/models/` of each
+project it checks. Junie then reads model files from alc's folder only,
+and one that turns up later in a project is not read. When one of the
+folders holds anything, alc leaves them on, because Junie could not start
+without them when `config.json` named a custom model from one of those
+folders. `alc --dry-run junie` shows whether the option is passed. If
+Junie then stops with "Unknown custom model profile" for a model that
+exists, alc probably looked at another home than Junie uses: set
+`JUNIE_HOME`, as described above.
 
 **Reopened sessions.** Junie runs a session it reopens in the project
 recorded for that session, whatever the working directory and `--project`
@@ -1156,9 +1167,17 @@ Junie's home, which is the record Junie followed, and checks that project
 too. For `--resume` without an id, that is the session updated last. As a
 margin, alc also reads the session's `summary.json` and the session
 prompted last, which Junie did not follow in testing. A link passed with
-`--task` was read as plain words and is not checked. alc checks at launch
-only. Whether Junie's screen can switch to a session of another project
-was not tested.
+`--task` was read as plain words and is not checked.
+
+alc checks at launch only. Inside Junie, `/history <id>` opens a session of
+another project, and alc has not checked that project. With the default
+model folders turned off, as described above, that project's model files
+are not read: in testing the request went to the profile's address. With
+the folders left on, a session opened that way sent the key to the address
+in that project's model file, in a run started with `--trust-project`.
+When `alc --dry-run junie` does not show the option, start Junie again in
+the project you want to work in instead of switching to it from the
+screen.
 
 **Options.** Use `-p` before `junie` to choose an alc profile and after
 `junie` to choose the project. An immediate `--provider` still selects

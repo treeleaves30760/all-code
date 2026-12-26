@@ -8415,6 +8415,58 @@ fn junie_refuses_shadow_files_before_the_preview_or_launch() {
 }
 
 #[test]
+fn junie_turns_off_its_own_model_folders_only_when_they_hold_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let off = "--model-default-locations=false";
+    let preview = |args: &[&str]| {
+        let result = junie_cli(&temp)
+            .args(["--dry-run", "junie"])
+            .args(args)
+            .assert()
+            .success();
+        String::from_utf8_lossy(&result.get_output().stdout).into_owned()
+    };
+    // Nothing there, or folders without a file: a model file that turns up
+    // later in another project is then not read.
+    assert!(preview(&[]).contains(off));
+    let own = [
+        root.join("user-junie/models"),
+        root.join(".junie/models"),
+        root.join("project/.junie/models"),
+    ];
+    for folder in &own {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    assert!(preview(&["--project", "project"]).contains(off));
+    // A model of the user's own in any of them: Junie needs the folders when
+    // a config names it, so they stay on and the name check does the work.
+    for folder in &own {
+        let mine = folder.join("mine.json");
+        std::fs::write(&mine, "{}").unwrap();
+        assert!(
+            !preview(&["--project", "project"]).contains(off),
+            "{folder:?}"
+        );
+        std::fs::remove_file(mine).unwrap();
+    }
+    assert!(preview(&["--project", "project"]).contains(off));
+
+    // The project of a session that is reopened counts like the others.
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join(".junie/models")).unwrap();
+    let sessions = root.join("user-junie/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let record = serde_json::json!({ "sessionId": "session-there", "projectDir": elsewhere });
+    std::fs::write(sessions.join("index.jsonl"), record.to_string()).unwrap();
+    assert!(preview(&["--session-id=session-there"]).contains(off));
+    std::fs::write(elsewhere.join(".junie/models/.hidden"), "").unwrap();
+    assert!(!preview(&["--session-id=session-there"]).contains(off));
+    assert!(preview(&["a task"]).contains(off));
+    assert!(!root.join("junie").exists());
+}
+
+#[test]
 fn junie_checks_the_project_of_the_session_it_is_asked_to_reopen() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -8622,15 +8674,16 @@ if [ "$1" = "list-models" ]; then
     if printenv ALC_JUNIE_API_KEY >/dev/null; then exit 3; fi
     exit 0
 fi
-test "$#" = 7
+test "$#" = 8
 test "$1" = "--model-location=$FOLDER"
 test "$2" = "--model=custom:$NAME"
 test -f "$FOLDER/$NAME.json"
-test "$3" = "-p"
-test "$4" = "a folder"
-test "$5" = "--skip-update-check"
-test "$6" = "--"
-test "$7" = "@a task"
+test "$3" = "--model-default-locations=false"
+test "$4" = "-p"
+test "$5" = "a folder"
+test "$6" = "--skip-update-check"
+test "$7" = "--"
+test "$8" = "@a task"
 if [ -n "$EXPECTED_KEY" ]; then
     test "$ALC_JUNIE_API_KEY" = "$EXPECTED_KEY"
 elif printenv ALC_JUNIE_API_KEY >/dev/null; then exit 4; fi
