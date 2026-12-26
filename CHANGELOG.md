@@ -5,6 +5,40 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.1] - 2026-12-27
+
+Update if you use `alc crush` or `alc qwen` in projects whose files you did
+not write yourself. In such a project, up to 3.23.0, the profile's key and
+your prompt could go to an address the project chose. If you think that
+happened, replace the key. The entries below say what to look for in the
+project's files.
+
+### Fixed
+
+- Crush: a project's `crush.json` that wrote `providers` or `models` in
+  another letter case, such as `Providers`, passed alc's check, and the key
+  went to the address in it. Crush reads these two names in any letter case.
+  alc now reads them the same way. Seen with Crush 1.1.0 and 1.2.1.
+- Crush: a project's `crushrc`, `.crushrc` or plugin script with the line
+  `provider add alc --base-url …` did the same. alc's scan of these files
+  looked for `model large` and `model small` only, and now refuses this line
+  too. The scan still reads the text and cannot see what a script computes,
+  so use Crush through alc in projects you trust.
+- Qwen Code: a project's `.qwen/settings.json` could hide a `modelProviders`
+  block from alc behind a `//` comment that holds a carriage return with no
+  line feed after it. Qwen Code read the block, and the key went to its
+  address. alc now stops at such a comment. Seen with Qwen Code 0.32.0.
+- A settings file of OpenCode, Kilo or Qwen Code that starts with a
+  byte-order mark, as some Windows editors write it, is now read. The agents
+  read such a file, but alc could not: it stopped the launch for a project
+  file and skipped a file of your own without checking it.
+
+### Changed
+
+- `alc opencode` and `alc kilo` also stop at a `//` comment that holds a
+  carriage return with no line feed after it, or U+2028 or U+2029, in a
+  project's settings file. No way past their checks was found with one.
+
 ## [3.23.0] - 2026-12-26
 
 Update if you use `alc opencode` or `alc kilo` in projects whose files you did
@@ -876,7 +910,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.1...HEAD
+[3.23.1]: https://github.com/treeleaves30760/all-code/compare/v3.23.0...v3.23.1
 [3.23.0]: https://github.com/treeleaves30760/all-code/compare/v3.22.1...v3.23.0
 [3.22.1]: https://github.com/treeleaves30760/all-code/compare/v3.22.0...v3.22.1
 [3.22.0]: https://github.com/treeleaves30760/all-code/compare/v3.21.1...v3.22.0
