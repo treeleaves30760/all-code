@@ -5,6 +5,57 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.0] - 2026-12-26
+
+Update if you use `alc opencode` or `alc kilo` in projects whose files you did
+not write yourself. In such a project, up to 3.22.1:
+
+- the profile's key could go to an address the project chose. If you think
+  that happened, replace the key. The first two entries below say what to
+  look for in the project's files;
+- your prompt could go to another provider, without the key.
+
+### Fixed
+
+- Kilo: a project's `kilo.json`, `opencode.json` or `.kilo/` that gave the
+  profile's provider another address took the key and the prompt there, on a
+  profile for Anthropic, OpenAI or OpenRouter on its own address. The entry is
+  `provider.<name>` with `options.baseURL` or `api`. alc now stops when a
+  project file defines the profile's provider, as it does for OpenCode. Seen
+  with Kilo 7.11.3.
+- OpenCode: the same check could be passed, and the key went to the project's
+  address. OpenCode replaces `{env:…}` and `{file:…}` in a settings file
+  before it reads it, and a project could hide a `provider` entry that way: in
+  a name, across two strings or comments, or through a file that ends a
+  comment. An entry under a setting named `__proto__` did the same. alc now
+  stops when a project's settings file holds one of these. A reference inside
+  a single value, such as `"apiKey": "{env:MY_KEY}"`, works as before. Seen
+  with OpenCode 2.4.5. The first form also passed the new check for Kilo.
+- A project's files could send your prompt to another provider than the
+  profile's, in OpenCode and Kilo. A project can give a model of its own to an
+  agent, a mode, a command and the title request. When that model belonged to
+  another provider, the request went there. The free models of `opencode.ai`
+  and of Kilo's gateway took it without any key. The profile's key was not
+  sent. Seen with OpenCode 2.4.5 and Kilo 7.11.3.
+- `alc doctor` asked about one Codex login only, the shell's. A profile with a
+  Codex login in a folder of its own (`codex_home`) was reported as signed in
+  when it was not, and the suggested `codex login` signed in elsewhere. Doctor
+  now checks each login an enabled profile uses and names the folder.
+
+### Changed
+
+- `alc opencode` and `alc kilo` now name the launch's model for each agent,
+  mode, command and title request that a project's files give to another
+  provider, and print a note that lists them. A model on the profile's own
+  provider is left as it is, and so are your own settings. To use the
+  project's models, run `opencode` or `kilo` directly.
+- alc now reads Kilo's project files for this and for the check above:
+  `kilo.json`, `kilo.jsonc`, `opencode.json` and `opencode.jsonc` up to the
+  repository root, and the `.kilo/` and `.kilocode/` folders.
+- A project file that alc cannot follow now stops `alc opencode` and
+  `alc kilo` with the file's name and the reason. Run `opencode` or `kilo`
+  directly to use such a project as it is.
+
 ## [3.22.1] - 2026-12-25
 
 Update if you use `alc crush` or `alc pi` in a shell that sets a gateway's
@@ -825,7 +876,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.22.1...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.0...HEAD
+[3.23.0]: https://github.com/treeleaves30760/all-code/compare/v3.22.1...v3.23.0
 [3.22.1]: https://github.com/treeleaves30760/all-code/compare/v3.22.0...v3.22.1
 [3.22.0]: https://github.com/treeleaves30760/all-code/compare/v3.21.1...v3.22.0
 [3.21.1]: https://github.com/treeleaves30760/all-code/compare/v3.21.0...v3.21.1
