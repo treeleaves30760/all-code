@@ -83,6 +83,16 @@ session](./background-sessions.md)。Ollama profile 拿到的還更多 ——
 `NODE_TLS_REJECT_UNAUTHORIZED=0`，那個 proxy 就能讀到金鑰與提示文字。只在你信任其
 檔案的資料夾裡使用 `alc claude -p`，就像直接使用 `claude -p` 一樣。
 
+**session 執行期間金鑰在哪裡。** 以自訂 Messages profile、alc 3.23.8 和 Claude Code
+2.1.352 實測。用 `alc config key` 儲存的金鑰不在上述 hook 的環境變數裡：
+`ANTHROPIC_API_KEY` 與 `ANTHROPIC_AUTH_TOKEN` 都在，但值不是金鑰。來自 shell 變數的
+金鑰會留在那個變數裡，hook 也在那裡找到了它。Claude Code 的
+`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` 不能可靠地移除它：名為 `LAB_KEY` 的變數從 hook
+的環境裡消失了，名為 `MYCO_GATEWAY_CRED`、值相同的變數卻還在。如果你不希望金鑰出現在
+agent 啟動的程式的環境裡，請用 `alc config key <profile>` 儲存它，並取消設定 shell
+變數。這只是減少不小心執行 `env` 時會露出的內容，不能保護你不受不信任專案的影響：它的
+hook 以你的身分執行，你能讀的檔案它都能讀。
+
 ```sh
 alc claude
 alc --openrouter claude

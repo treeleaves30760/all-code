@@ -91,6 +91,19 @@ a proxy and `NODE_TLS_REJECT_UNAUTHORIZED=0` let that proxy read the key and
 the prompt. Use `alc claude -p` only in folders whose files you trust, as you
 would plain `claude -p`.
 
+**Where the key is while the session runs.** Measured with a custom Messages
+profile, alc 3.23.8 and Claude Code 2.1.352. A key saved with `alc config key`
+was not in the environment of the hook above: `ANTHROPIC_API_KEY` and
+`ANTHROPIC_AUTH_TOKEN` were there and did not hold it. A key that comes from a
+shell variable stays in that variable, and the hook found it there. Claude
+Code's `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` did not remove it dependably: a
+variable named `LAB_KEY` was gone from the hook's environment, and one named
+`MYCO_GATEWAY_CRED` with the same value was still there. If you would rather
+not have the key in the environment of what the agent starts, save it with
+`alc config key <profile>` and unset the shell variable. This narrows what a
+stray `env` shows. It is not protection from a project you do not trust: its
+hook runs as you and can read the files you can.
+
 ```sh
 alc claude
 alc --openrouter claude
