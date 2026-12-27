@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::process::{is_secret_env, shell_quote};
+use super::process::{is_route_env, is_secret_env, shell_quote};
 use crate::config::{Agent, ProviderKind, ReasoningEffort};
 use crate::model_catalog::ModelInfo;
 
@@ -314,7 +314,10 @@ impl LaunchSpec {
     pub fn redacted_command(&self) -> String {
         let mut parts = Vec::new();
         for (name, value) in &self.env {
-            let rendered = if self.secret_env.contains(name) || is_secret_env(name) {
+            let rendered = if self.secret_env.contains(name)
+                || is_secret_env(name)
+                || (is_route_env(name) && !value.is_empty())
+            {
                 "<redacted>".to_owned()
             } else {
                 self.mask(&shell_quote(value))

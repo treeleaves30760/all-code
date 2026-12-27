@@ -72,9 +72,9 @@ Pi 的 `models.json` 會記下各個橋接 session 要引用的環境變數名�
 | Antigravity 登入資料 | Google 登入由 `agy` 管理。使用橋接時，alc 會將 agy 自有模型的請求和其他 Code Assist 呼叫連同 Google 驗證標頭送到 `daily-cloudcode-pa.googleapis.com`。只有除錯版會讀取 `ALC_CODE_ASSIST_UPSTREAM`。其他 agent 可以透過 MCP 把工作交給 `agy`。 |
 | 供應商金鑰 | 無論直接呼叫或經過轉譯，請求都會送到選定的端點。提供金鑰前先檢查 `base_url` 和 `anthropic_base_url`。本機伺服器即使平常不要求金鑰，也可能收到已設定的金鑰。Aider 專案檔的優先順序高於環境變數，因此 alc 還會用命令列參數和自己的模型設定檔指定端點，專案裡的 `.env`、`.aider.conf.yml` 或 `.aider.model.settings.yml` 都無法改變請求的去向（以 Aider 0.86.2 實測，見 [Aider](agents.md#aider)）。Gemini CLI 只接受指向 Google 自身位址的 `google` 設定檔，會將子程序環境中的 `GOOGLE_GENAI_USE_GCA`、`GOOGLE_GENAI_USE_VERTEXAI`、`GOOGLE_GEMINI_BASE_URL` 與 `GEMINI_CLI_AUTH_OVERRIDE` 設為空字串避免專案的 `.env` 把它們帶回來，並在使用者、工作區或系統設定檔選用或強制了 `gemini-api-key` 以外的登入方式時拒絕啟動（已以 Gemini CLI 0.74.1 核對；除非在 Gemini 裡關閉，否則 Gemini 本身也會將使用統計傳送到 `play.googleapis.com`；見 [Gemini CLI](agents.md#gemini-cli)）。 |
 | [OpenCode](./agents.md#opencode) | 子行程會收到 `OPENCODE_CONFIG_CONTENT`。設定檔有金鑰時，alc 會把金鑰放進 `ALC_PROVIDER_API_KEY`，也會放進供應商指定的金鑰環境變數（如有設定）。使用 Codex 橋接時，session 金鑰放在 `ALC_BRIDGE_API_KEY`。alc 會檢查專案檔案是否定義這次使用的供應商、引用存放金鑰的環境變數，或讀取 `/proc/` 下的檔案。alc 除了主要模型，也會設定產生標題用的模型；使用預設網址、又沒有設定小模型的 Anthropic、OpenAI 與 OpenRouter profile 除外。你的設定若替某個 agent 指定了自己的 `model`，該 agent 的請求仍會送到它指定的供應商。OpenCode 也能執行專案的外掛和 MCP 指令，請只在信任的專案中使用。 |
-| [Qwen Code](./agents.md#qwen-code) | 子行程會收到 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`，或 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_API_KEY`。使用 Google 時則會收到 `GEMINI_API_KEY`。設定檔不需要金鑰時，alc 會用 `alc` 當作金鑰。使用 Codex 橋接時，`OPENAI_API_KEY` 存放 session 金鑰。alc 會檢查工作目錄下的 `.qwen/settings.json` 是否在 `modelProviders` 裡定義了任何項目。對你自己的 Qwen 設定，alc 會檢查是否有項目的 id 和這次使用的模型相同，以及 `fastModel` 選到的項目是否沒有自己的金鑰。從 3.23.13 起，除非你自己開啟了 Qwen Code 的遙測，子行程還會收到 `QWEN_TELEMETRY_ENABLED=false`，專案的檔案就無法把提示詞送到遙測位址。從 3.23.15 起，alc 不讓資料夾的檔案指定的代理伺服器接走模型請求；資料夾設定裡的 `proxy` 項目如果會取代你自己的代理伺服器，alc 會拒絕啟動。Qwen Code 也能執行專案的掛鉤程式和 MCP 指令，請只在信任的專案中使用。 |
-| [Crush](./agents.md#crush) | 子行程從 `ALC_CRUSH_API_KEY` 取得 API 金鑰或 session 金鑰。alc 會檢查後載入的檔案是否覆寫模型或 provider。Crush 執行的 Bash 腳本能讀取環境變數，也能動態產生文字掃描看不到的設定。Crush 還會從啟動時所在的資料夾載入 `.env`，裡面的值會進到 Crush 啟動的程式（實測）。從 3.23.15 起，alc 不讓那個檔案指定的代理伺服器接走模型請求。請只使用可信任的專案與外掛。 |
-| [OpenHands CLI](./agents.md#openhands-cli) | 子行程會收到 `--override-with-envs`、`LLM_MODEL`、`LLM_BASE_URL` 和 `LLM_API_KEY`。金鑰是設定檔的金鑰、橋接的 session 金鑰或佔位值 `alc`。alc 不會寫入任何 OpenHands 檔案。對話狀態會記錄模型和網址，並遮蔽金鑰。先前儲存的額外標頭和 body 欄位仍會生效，並送到設定檔的位址（實測）。寫在已儲存設定裡的備援模型，在設定檔的位址沒有回應時會被使用，用的是它自己儲存的金鑰和位址（實測）。專案的 `.env` 無法設定已經存在的變數。所以從 3.23.13 起，除非你的 shell 讓其中一個有值，alc 會把四個追蹤變數設為空值；從 3.23.14 起，三個資料夾變數中你的 shell 沒有設定的，alc 會設成 OpenHands 本來就會使用的資料夾（設定資料夾只在 alc 找得到你的家目錄時才設定）。從 3.23.15 起，alc 不讓專案 `.env` 指定的代理伺服器接走模型請求。 |
+| [Qwen Code](./agents.md#qwen-code) | 子行程會收到 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`，或 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_API_KEY`。使用 Google 時則會收到 `GEMINI_API_KEY`。設定檔不需要金鑰時，alc 會用 `alc` 當作金鑰。使用 Codex 橋接時，`OPENAI_API_KEY` 存放 session 金鑰。alc 會檢查工作目錄下的 `.qwen/settings.json` 是否在 `modelProviders` 裡定義了任何項目。對你自己的 Qwen 設定，alc 會檢查是否有項目的 id 和這次使用的模型相同，以及 `fastModel` 選到的項目是否沒有自己的金鑰。從 3.23.13 起，除非你自己開啟了 Qwen Code 的遙測，子行程還會收到 `QWEN_TELEMETRY_ENABLED=false`，專案的檔案就無法把提示詞送到遙測位址。從 3.23.15 起，alc 不讓資料夾的檔案指定的代理伺服器接走送往設定檔位址的模型請求；資料夾設定裡的 `proxy` 項目如果會取代你自己的代理伺服器，alc 會拒絕啟動。Qwen Code 的其他連線不在涵蓋範圍內，詳見它的頁面。Qwen Code 也能執行專案的掛鉤程式和 MCP 指令，請只在信任的專案中使用。 |
+| [Crush](./agents.md#crush) | 子行程從 `ALC_CRUSH_API_KEY` 取得 API 金鑰或 session 金鑰。alc 會檢查後載入的檔案是否覆寫模型或 provider。Crush 執行的 Bash 腳本能讀取環境變數，也能動態產生文字掃描看不到的設定。Crush 還會從啟動時所在的資料夾載入 `.env`，裡面的值會進到 Crush 啟動的程式（實測）。從 3.23.15 起，alc 不讓那個檔案指定的代理伺服器接走送往設定檔位址的模型請求。Crush 的其他連線和它啟動的程式不在涵蓋範圍內。請只使用可信任的專案與外掛。 |
+| [OpenHands CLI](./agents.md#openhands-cli) | 子行程會收到 `--override-with-envs`、`LLM_MODEL`、`LLM_BASE_URL` 和 `LLM_API_KEY`。金鑰是設定檔的金鑰、橋接的 session 金鑰或佔位值 `alc`。alc 不會寫入任何 OpenHands 檔案。對話狀態會記錄模型和網址，並遮蔽金鑰。先前儲存的額外標頭和 body 欄位仍會生效，並送到設定檔的位址（實測）。寫在已儲存設定裡的備援模型，在設定檔的位址沒有回應時會被使用，用的是它自己儲存的金鑰和位址（實測）。專案的 `.env` 無法設定已經存在的變數。所以從 3.23.13 起，除非你的 shell 讓其中一個有值，alc 會把四個追蹤變數設為空值；從 3.23.14 起，三個資料夾變數中你的 shell 沒有設定的，alc 會設成 OpenHands 本來就會使用的資料夾（設定資料夾只在 alc 找得到你的家目錄時才設定）。從 3.23.15 起，alc 不讓專案 `.env` 指定的代理伺服器接走送往設定檔位址的模型請求。OpenHands 的其他連線不在涵蓋範圍內。 |
 | [Mistral Vibe](./agents.md#mistral-vibe) | 子行程會收到 `VIBE_PROVIDERS`、`VIBE_MODELS`、`VIBE_ACTIVE_MODEL` 和 `VIBE_UTILITY_MODELS`。第五個變數 `ALC_VIBE_API_KEY` 帶有設定檔金鑰、橋接的 session 金鑰或佔位值 `alc`。JSON 裡只記錄金鑰的變數名稱。alc 不會寫入任何 Vibe 檔案。受信任專案的 agent 可能把金鑰送到別的位址，因此 alc 在授予信任前就會檢查專案的 agent 檔案。個人 agent、受管設定與組織政策仍能覆寫連線設定。 |
 | [Cline CLI](./agents.md#cline-cli) | `--data-dir` 讓 session 與 Cline 的共用背景程式隔離。子行程從 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY` 取得金鑰，免驗證時使用 `alc`。兩筆 OpenAI 設定都讀取同一個變數，因此 alc 會讓兩者指向同一個位址。使用 Codex 時，`OPENAI_API_KEY` 存放橋接的 session 金鑰。Cline 仍會從 `~/.cline` 讀取資料夾信任設定。 |
 | [Hermes Agent](./agents.md#hermes-agent) | `HERMES_HOME` 讓各設定檔的閘道彼此獨立。閘道在 session 結束後仍可能執行並保留原有的環境變數。子行程透過 `ALC_HERMES_KEY_<hash>` 取得金鑰，位址或金鑰變更時，變數名稱也會改變。若 `gateway.pid` 存在且管理設定不同，alc 會拒絕覆寫。Hermes 在對話前會用相同的金鑰探測端點。 |
@@ -305,10 +305,17 @@ Crush 和 OpenHands CLI 不會讓送往本機位址（`127.0.0.1`）的請求經
 本機橋接不受影響。Aider 的這一點沒有實測。
 
 從 3.23.15 起，對 Qwen Code、Crush 和 OpenHands CLI，alc 會讓通往設定檔位址的路徑維持
-你的 shell 所指定的樣子。shell 沒有代理伺服器時，alc 把設定檔位址的主機加進 `NO_PROXY`
-和 `no_proxy`。shell 有代理伺服器時，你設定的每個代理伺服器變數，alc 都會以大寫和小寫
-兩種寫法交給 agent，檔案就無法補上另一種寫法。細節和還沒涵蓋的情況寫在各 agent 的
-頁面。Aider 的 `.env` 會取代已經設定的變數，所以 alc 無法比照辦理：見
+你的 shell 所指定的樣子。這只涵蓋送往那個位址的模型請求，不包含 agent 的其他連線：
+
+- shell 沒有代理伺服器：alc 把設定檔位址的主機加進 `NO_PROXY` 和 `no_proxy`。agent 的
+  其他連線仍然會送到檔案指定的代理伺服器。
+- shell 有代理伺服器：agent 會讀的代理伺服器變數，alc 不留任何一個給檔案補上。你只用
+  一種寫法設定的變數，另一種寫法也會有。你沒設定的那一類，對 Crush 和 OpenHands CLI
+  會設為空值。Qwen Code 對所有位址都用同一個代理伺服器，而且把空的變數當成沒有設定，
+  所以它得到的是 Qwen Code 本來就會從 shell 採用的那個代理伺服器。
+
+dry run 會把這些變數顯示成 `<redacted>`。細節和還沒涵蓋的情況寫在各 agent 的頁面。
+Aider 的 `.env` 會取代已經設定的變數，所以 alc 無法比照辦理：見
 [Aider](./agents.md#aider)。這裡只談 `.env` 檔案。專案用其他方式交給 agent 的設定，寫在
 各 agent 的頁面，例如專案的 Claude Code 設定裡的 `env` 區塊。
 

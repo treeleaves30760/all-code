@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::LaunchSpec;
-use super::process::is_secret_env;
+use super::process::{is_route_env, is_secret_env};
 use crate::agents::claude_settings;
 
 /// What a dry run shows of a Claude Code settings document.
@@ -92,8 +92,7 @@ fn redact_secret_env(document: &mut serde_json::Value) {
             && (is_secret_env(OsStr::new(name))
                 || upper.contains("SECRET")
                 || upper.contains("PASSWORD")
-                // Proxy URLs can carry credentials and exclusions can name private hosts.
-                || matches!(upper.as_str(), "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "NO_PROXY"));
+                || is_route_env(OsStr::new(name)));
         if secret && value.as_str().is_some_and(|text| !text.is_empty()) {
             *value = serde_json::Value::String("<redacted>".to_owned());
         }

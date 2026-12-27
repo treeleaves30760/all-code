@@ -1968,7 +1968,9 @@ fn run_spec(
     }
     if let Some(exclusions) = exclusions {
         for (name, value) in exclusions {
-            spec.env.insert(name.into(), value.into());
+            // An adapter that set the lists itself already has these hosts
+            // in them, and the host of the profile's address besides.
+            spec.env.entry(name.into()).or_insert_with(|| value.into());
         }
     }
     if share_now {

@@ -9913,22 +9913,38 @@ fn the_route_to_a_profile_stays_the_one_the_shell_gives() {
             ),
             "{agent}"
         );
-        let shell = [
-            ("all_proxy", "socks5://proxy.corp.example:1080"),
-            ("NO_PROXY", "corp"),
-        ];
-        let rest = if blank {
-            "HTTPS_PROXY= https_proxy= HTTP_PROXY= http_proxy= "
+        // A kind the shell leaves out is left for no file to supply. Qwen
+        // Code uses one proxy for every address, the first of four names,
+        // and takes an empty variable as one that is not set: it gets that
+        // proxy in the names the shell left out.
+        let filled = if blank {
+            format!(
+                "HTTPS_PROXY= https_proxy= HTTP_PROXY={proxy} http_proxy={proxy} ALL_PROXY= all_proxy= "
+            )
         } else {
-            ""
+            format!(
+                "HTTPS_PROXY={proxy} https_proxy={proxy} HTTP_PROXY={proxy} http_proxy={proxy} "
+            )
         };
         assert_eq!(
-            seen(agent, &shell),
-            format!(
-                "{rest}ALL_PROXY=socks5://proxy.corp.example:1080 all_proxy=socks5://proxy.corp.example:1080 {lists}"
-            ),
+            seen(agent, &[("HTTP_PROXY", proxy), ("NO_PROXY", "corp")]),
+            format!("{filled}{lists}"),
             "{agent}"
         );
+        // Only `ALL_PROXY`, which Qwen Code does not read: its route to the
+        // address is the direct one, and stays that.
+        let all = "socks5://proxy.corp.example:1080";
+        let shell = [("all_proxy", all), ("NO_PROXY", "corp")];
+        let expected = if blank {
+            format!(
+                "HTTPS_PROXY= https_proxy= HTTP_PROXY= http_proxy= ALL_PROXY={all} all_proxy={all} {lists}"
+            )
+        } else {
+            format!(
+                "all_proxy={all} NO_PROXY=corp,api.openai.com,127.0.0.1,localhost,::1 no_proxy=corp,api.openai.com,127.0.0.1,localhost,::1"
+            )
+        };
+        assert_eq!(seen(agent, &shell), expected, "{agent}");
     }
 }
 
@@ -9987,6 +10003,24 @@ fn qwen_does_not_let_a_folders_settings_replace_the_users_proxy() {
         assert_eq!(seen.as_deref(), Some(""), "{args:?}");
         assert!(!stderr.contains("names a proxy"), "{stderr}");
     }
+    // The system's settings file is read before the folder's, so the
+    // folder's entry replaces nothing.
+    let (seen, stderr) = proxy_variables_seen_by(
+        "qwen",
+        &[],
+        |root: &std::path::Path| {
+            system(root);
+            project(root);
+        },
+        &[],
+    );
+    assert_eq!(seen.as_deref(), Some(""));
+    assert!(!stderr.contains("names a proxy"), "{stderr}");
+    // The option with no address is no proxy of the user's own: Qwen Code
+    // goes on to its settings, the folder's included.
+    let (seen, stderr) = proxy_variables_seen_by("qwen", &[], project, &["--proxy="]);
+    assert_eq!(seen.as_deref(), Some(direct));
+    assert!(stderr.contains(note), "{stderr}");
     // After the end of options it is a prompt, not an option. alc takes
     // the first `--` for itself.
     let (seen, _) = proxy_variables_seen_by("qwen", &[], nothing, &["--", "--", "--proxy=x"]);
@@ -10033,7 +10067,7 @@ fn qwen_does_not_let_a_folders_settings_replace_the_users_proxy() {
     assert_eq!(
         seen.unwrap(),
         format!(
-            "HTTPS_PROXY={proxy} https_proxy={proxy} NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1"
+            "HTTPS_PROXY={proxy} https_proxy={proxy} HTTP_PROXY={proxy} http_proxy={proxy} NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1"
         )
     );
     assert!(!stderr.contains("names a proxy"), "{stderr}");
@@ -10045,4 +10079,122 @@ fn qwen_does_not_let_a_folders_settings_replace_the_users_proxy() {
     let (seen, stderr) = proxy_variables_seen_by("qwen", &shell, empty, &[]);
     assert!(seen.is_some());
     assert!(!stderr.contains("names a proxy"), "{stderr}");
+}
+
+/// A proxy address can hold a password and an exclusion list can name
+/// private hosts. A dry run says that alc sets them and not what they are.
+#[test]
+fn a_dry_run_names_the_proxy_variables_alc_sets_without_their_values() {
+    for agent in ["qwen", "crush", "openhands"] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut cmd = match agent {
+            "crush" => crush_cli(&temp),
+            "openhands" => openhands_cli(&temp),
+            _ => {
+                let mut cmd = alc(&temp);
+                cmd.current_dir(temp.path())
+                    .env("HOME", temp.path())
+                    .env("QWEN_HOME", temp.path().join(".qwen"))
+                    .env(
+                        "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+                        temp.path().join("system/settings.json"),
+                    )
+                    .env_remove("QWEN_CODE_SYSTEM_DEFAULTS_PATH")
+                    .env("OPENAI_API_KEY", "secret");
+                cmd
+            }
+        };
+        for name in PROXY_VARIABLES {
+            cmd.env_remove(name);
+        }
+        let output = cmd
+            .env("https_proxy", "http://user:hunter2@proxy.corp.example:3128")
+            .env("no_proxy", "intranet.corp.example")
+            .args(["--openai", "--dry-run", agent])
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let text =
+            String::from_utf8(output.stdout).unwrap() + &String::from_utf8(output.stderr).unwrap();
+        for hidden in ["hunter2", "proxy.corp.example", "intranet"] {
+            assert!(!text.contains(hidden), "{agent}: {text}");
+        }
+        for shown in [
+            "HTTPS_PROXY=<redacted>",
+            "NO_PROXY=<redacted>",
+            "no_proxy=<redacted>",
+        ] {
+            assert!(text.contains(shown), "{agent}: {text}");
+        }
+        // An empty value holds nothing to hide, and says what alc did.
+        assert_eq!(
+            text.contains("HTTP_PROXY=''"),
+            agent != "qwen",
+            "{agent}: {text}"
+        );
+    }
+}
+
+/// A profile can have a second address on this machine. The launch then
+/// adds the loopback names to the lists, and must not drop the host of the
+/// address the agent uses.
+#[cfg(unix)]
+#[test]
+fn a_profile_with_a_local_second_address_keeps_its_remote_host_off_a_proxy() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    alc(&temp)
+        .args([
+            "config",
+            "upsert",
+            "mixed",
+            "--kind",
+            "custom",
+            "--model",
+            "m",
+            "--auth",
+            "bearer",
+            "--protocol",
+            "openai",
+            "--base-url",
+            "http://llm.corp.example:8080/v1",
+            "--anthropic-base-url",
+            "http://127.0.0.1:9/",
+            "--api-key-env",
+            "MIXED_KEY",
+        ])
+        .assert()
+        .success();
+    let seen = root.join("seen");
+    let binary = root.join("stand-in");
+    fs::write(
+        &binary,
+        "#!/bin/sh\nset -eu\necho \"NO_PROXY=${NO_PROXY-} no_proxy=${no_proxy-}\" > \"$SEEN\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    for agent in ["crush", "openhands"] {
+        let mut cmd = match agent {
+            "crush" => crush_cli(&temp),
+            _ => openhands_cli(&temp),
+        };
+        for name in PROXY_VARIABLES {
+            cmd.env_remove(name);
+        }
+        cmd.env("MIXED_KEY", "secret")
+            .env(format!("ALC_{}_BIN", agent.to_uppercase()), &binary)
+            .env("SEEN", &seen)
+            .args(["-p", "mixed", "--no-share", agent])
+            .assert()
+            .success();
+        assert_eq!(
+            fs::read_to_string(&seen).unwrap(),
+            "NO_PROXY=llm.corp.example,127.0.0.1,localhost,::1 no_proxy=llm.corp.example,127.0.0.1,localhost,::1\n",
+            "{agent}"
+        );
+    }
 }

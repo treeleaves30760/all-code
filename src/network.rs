@@ -241,69 +241,104 @@ const PROXY_NAMES: [[&str; 2]; 3] = [
     ["ALL_PROXY", "all_proxy"],
 ];
 
-/// The proxies the shell names, as written there.
-pub(crate) fn shell_proxies() -> Vec<String> {
-    PROXY_NAMES
-        .iter()
-        .flatten()
-        .filter_map(env::var_os)
-        .filter(|value| !value.is_empty())
-        .map(|value| value.to_string_lossy().into_owned())
-        .collect()
+/// How the agent that gets the variables picks its proxy from them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProxyReader {
+    /// A variable for each kind of address, and an empty variable counts as
+    /// one that is set.
+    EachKind,
+    /// One proxy for every address: the first of `HTTPS_PROXY`,
+    /// `https_proxy`, `HTTP_PROXY` and `http_proxy` that is not empty. An
+    /// empty variable counts as one that is not set.
+    FirstOfFour,
+}
+
+/// What [`kept_route`] asks of an agent's environment.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct KeptRoute {
+    pub(crate) set: Vec<(&'static str, OsString)>,
+    pub(crate) remove: Vec<&'static str>,
 }
 
 /// Proxy variables for an agent that also takes them from a file in the
 /// folder it runs in, where the file supplies what the environment leaves
 /// out. They keep the route to `address` the one the shell gives:
 ///
-/// - The shell names no proxy: the host of `address` joins both exclusion
-///   lists, so a proxy the file names is not used for it.
-/// - The shell names one: a name it gives in one spelling only is given in
-///   the other too, and both exclusion lists carry what either had. With
-///   `blank`, each name the shell leaves out is set to empty, for an agent
-///   that takes an empty variable as one that is set.
-pub(crate) fn kept_route(address: &str, blank: bool) -> Vec<(&'static str, OsString)> {
-    route(&|name| env::var_os(name), address, blank)
+/// - The shell names no proxy the agent would use: the host of `address`
+///   joins both exclusion lists, so a proxy the file names is not used for
+///   it.
+/// - The shell names one: both exclusion lists carry what either had, and
+///   no proxy variable the agent reads is left for the file to supply. A
+///   name the shell gives in one spelling is given in the other. A kind the
+///   shell leaves out is set to empty for [`ProxyReader::EachKind`], and to
+///   the proxy the agent takes from the shell for
+///   [`ProxyReader::FirstOfFour`], which changes nothing for the agent and
+///   lets the programs it starts see that proxy too. `ALL_PROXY`, which the
+///   second reader does not read, is removed when the shell leaves it out,
+///   so that a hub started in another shell does not supply it.
+pub(crate) fn kept_route(address: &str, reader: ProxyReader) -> KeptRoute {
+    route(&|name| env::var_os(name), address, reader)
 }
 
-fn route(get: &Lookup<'_>, address: &str, blank: bool) -> Vec<(&'static str, OsString)> {
-    let value = |name: &str| get(name).filter(|value| !value.is_empty());
+fn route(get: &Lookup<'_>, address: &str, reader: ProxyReader) -> KeptRoute {
+    // Under CGI a stranger can supply `HTTP_PROXY` as a request header, and
+    // clients skip that spelling for it. Never copy it to another name.
+    let cgi = get("REQUEST_METHOD").is_some();
+    let value =
+        |name: &str| get(name).filter(|value| !value.is_empty() && !(cgi && name == "HTTP_PROXY"));
     let lists = |hosts: String| {
         vec![
             ("NO_PROXY", hosts.clone().into()),
             ("no_proxy", hosts.into()),
         ]
     };
-    if !PROXY_NAMES
+    let mut kept = KeptRoute::default();
+    let first = PROXY_NAMES[..2]
         .iter()
         .flatten()
-        .any(|name| value(name).is_some())
-    {
+        .find_map(|name| value(name));
+    let named = match reader {
+        ProxyReader::EachKind => PROXY_NAMES
+            .iter()
+            .flatten()
+            .any(|name| value(name).is_some()),
+        ProxyReader::FirstOfFour => first.is_some(),
+    };
+    if !named {
         let Ok(url) = Url::parse(address) else {
-            return Vec::new();
+            return kept;
         };
         let Some(host) = url.host_str() else {
-            return Vec::new();
+            return kept;
         };
         // The lists take an IPv6 address without its brackets.
         let host = host
             .strip_prefix('[')
             .and_then(|inner| inner.strip_suffix(']'))
             .unwrap_or(host);
-        return lists(exclusions(get, &[host]));
+        kept.set = lists(exclusions(get, &[host]));
+        return kept;
     }
-    let mut vars = lists(exclusions(get, &[]));
-    for [upper, lower] in PROXY_NAMES {
+    kept.set = lists(exclusions(get, &[]));
+    for (index, [upper, lower]) in PROXY_NAMES.into_iter().enumerate() {
         match (value(upper), value(lower)) {
-            (Some(proxy), None) => vars.push((lower, proxy)),
-            (None, Some(proxy)) => vars.push((upper, proxy)),
-            (None, None) if blank => {
-                vars.extend([(upper, OsString::new()), (lower, OsString::new())])
-            }
-            _ => {}
+            (Some(proxy), None) => kept.set.push((lower, proxy)),
+            (None, Some(proxy)) => kept.set.push((upper, proxy)),
+            (Some(_), Some(_)) => {}
+            (None, None) => match (reader, &first) {
+                (ProxyReader::EachKind, _) => {
+                    kept.set
+                        .extend([(upper, OsString::new()), (lower, OsString::new())]);
+                }
+                (ProxyReader::FirstOfFour, Some(proxy)) if index < 2 => {
+                    kept.set
+                        .extend([(upper, proxy.clone()), (lower, proxy.clone())]);
+                }
+                (ProxyReader::FirstOfFour, _) => kept.remove.extend([upper, lower]),
+            },
         }
     }
-    vars
+    kept
 }
 
 pub(crate) fn loopback(url: &Url) -> bool {

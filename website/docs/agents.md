@@ -482,46 +482,62 @@ or the option is what turned it on. alc reads settings files and not `.env`
 files, so telemetry you turned on in a `.env` of your own needs the variable
 in your shell.
 
-**A proxy the folder names.** Qwen Code takes a proxy from the `proxy` entry
-of the working folder's `.qwen/settings.json`, and from proxy variables in a
-`.env` or a `.qwen/.env` there, for each name your shell leaves out. Measured
-with Qwen Code 0.32.0 through alc 3.23.13, on a profile at a plain `http://`
-address on another machine: with either file, the model requests went through
-the proxy the file named, and that proxy read the profile's key and the
-prompt. The `proxy` entry was used in place of a proxy in the shell, which
-got nothing. A shell with only the lower-case `https_proxy` and `http_proxy`
-lost to a `.env` with the upper-case names. On an `https://` address the
-proxy saw the host name and nothing more: Qwen Code does not take
-certificate settings from a project's `.env`. Requests to an address on this
-machine did not go through the proxy.
+**A proxy the folder names.** Qwen Code uses one proxy for every address. It
+takes the first of these that names one: the `--proxy` option, the `proxy`
+entry of its settings, then the variables `HTTPS_PROXY`, `https_proxy`,
+`HTTP_PROXY` and `http_proxy`. It does not read `ALL_PROXY`. Among the
+settings files, the system's file was read first, then the working folder's
+`.qwen/settings.json`, then your own (measured). Qwen Code also takes proxy
+variables from a `.env` or a `.qwen/.env` in the folder, for each name your
+shell leaves out.
+
+Measured with Qwen Code 0.32.0 through alc 3.23.13, on a profile at a plain
+`http://` address on another machine: with either file, the model requests
+went through the proxy the file named, and that proxy read the profile's key
+and the prompt. The `proxy` entry was used in place of a proxy in the shell
+or in your own settings, which got nothing. A shell with only the lower-case
+`https_proxy` and `http_proxy`, or with only the two `HTTP_PROXY` spellings,
+lost to a `.env` that named `HTTPS_PROXY`. On an `https://` address the proxy
+saw the host name and nothing more: Qwen Code does not take certificate
+settings from a project's `.env`. Requests to an address on this machine did
+not go through the proxy.
 
 From 3.23.15 alc keeps the route to the profile's address the one your shell
 gives:
 
-- No proxy in your shell: alc adds the host of the profile's address to
-  `NO_PROXY` and `no_proxy`. With the same files, the model requests went
-  straight to the profile's address. Qwen Code's other connections, such as
-  its usage statistics, still went to the proxy the file named.
-- A proxy in your shell: alc gives Qwen Code each proxy variable you set in
-  both spellings, upper and lower case, and gives both exclusion lists what
-  either had. With the same `.env`, the model requests went through your
-  proxy.
-- A `proxy` entry in the folder's `.qwen/settings.json`, when you have a
-  proxy of your own, in the shell or in your own Qwen Code settings, and it
-  is another address: alc refuses to start, because Qwen Code would use the
-  folder's in place of yours. Remove the entry or run `qwen` directly. When
-  it is the same address as yours, nothing changes. When you have no proxy,
-  alc starts, keeps the profile's address off the folder's proxy as in the
-  first case, and says so in a note.
+- None of the four variables names a proxy in your shell: alc adds the host
+  of the profile's address to `NO_PROXY` and `no_proxy`. With the same files,
+  the model requests went straight to the profile's address. Qwen Code's
+  other connections, such as its usage statistics, still went to the proxy
+  the file named.
+- One of the four does: alc gives Qwen Code all four, so a `.env` has none
+  left to supply. A variable you set in one spelling gets the other spelling
+  too. A kind you left out, such as `HTTPS_PROXY` when you set only
+  `HTTP_PROXY`, gets the proxy Qwen Code takes from your shell. That changes
+  nothing for Qwen Code, which uses that proxy for every address already. The
+  programs Qwen Code starts now see it for both kinds of address. Both
+  exclusion lists get what either had. With the same `.env`, the model
+  requests went through your proxy.
+- The folder's `.qwen/settings.json` has a `proxy` entry that would replace a
+  proxy of your own, and names another address: alc refuses to start. Your
+  own is the one in your own Qwen Code settings, or else in the system's
+  defaults file, or else in your shell. Remove the entry or run `qwen`
+  directly. When the entry is the same address as yours, nothing changes.
+  When you have no proxy, alc starts, keeps the profile's address off the
+  folder's proxy as in the first case, and says so in a note. On `--codex`
+  the requests go to alc on this machine, which Qwen Code does not send
+  through a proxy, so alc starts and prints a note.
 
-alc leaves the variables as they are when your own Qwen Code settings name a
-proxy, and does none of this when you pass `--proxy`: Qwen Code reads both
-before the variables.
+alc leaves the variables as they are when a Qwen Code settings file of your
+own names a proxy. It does none of this when you pass `--proxy` with an
+address, or when the system's settings file names a proxy: Qwen Code reads
+both before the folder's files.
 
-Not covered: with only `HTTP_PROXY` or `ALL_PROXY` in your shell, a `.env`
-can still add `HTTPS_PROXY`, which Qwen Code reads first. alc cannot close
-that with an empty variable, because Qwen Code treats an empty variable as
-one that is not set (measured). The case itself was not measured.
+`alc --dry-run qwen` shows the proxy variables and exclusion lists that alc
+sets as `<redacted>`, because a proxy address can hold a password.
+
+Not covered: when your shell leaves `ALL_PROXY` out, a `.env` can still give
+it to the programs Qwen Code starts.
 
 Qwen Code uploads usage statistics by default. In a measured run of 0.31.0
 they included the profile's base URL and the model name. The key and the

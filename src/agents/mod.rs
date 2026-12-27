@@ -36,6 +36,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{Agent, Provider, Store};
 use crate::launch::{BridgePlan, LaunchOverrides, LaunchSpec};
+use crate::network::ProxyReader;
 
 /// Strips `//` line comments and `/* */` block comments outside JSON double-quoted
 /// strings, preserving `//` and `/*` sequences inside string literals.
@@ -480,16 +481,21 @@ fn profile_hash(profile: &str) -> String {
 /// Measured with Qwen Code 0.32.0, Crush 1.2.1 and OpenHands CLI 1.16.0:
 /// each takes proxy variables from a `.env` in the folder it runs in, for
 /// every name the environment leaves out, and a proxy in front of a plain
-/// `http://` address reads the key and the prompt. `blank` is for an agent
-/// that takes an empty variable as one that is set.
-fn keep_route(spec: &mut LaunchSpec, address: &str, blank: bool) {
+/// `http://` address reads the key and the prompt.
+fn keep_route(spec: &mut LaunchSpec, address: &str, reader: ProxyReader) {
     // Crate-wide unit tests build every agent: what they see must not
     // depend on the proxy variables of the machine they run on.
     if cfg!(test) {
         return;
     }
-    for (name, value) in crate::network::kept_route(address, blank) {
+    let kept = crate::network::kept_route(address, reader);
+    for (name, value) in kept.set {
         spec.env.insert(name.into(), value);
+    }
+    for name in kept.remove {
+        if !spec.env_remove.iter().any(|known| known == name) {
+            spec.env_remove.push(name.into());
+        }
     }
 }
 
