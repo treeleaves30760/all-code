@@ -150,6 +150,34 @@ alc 會設定一個行內的 `OPENCODE_CONFIG_CONTENT` JSON 變數，不寫任�
 這時 alc 也會移除 shell 裡的 `ANTHROPIC_BASE_URL`、`OPENAI_BASE_URL` 或
 `OPENROUTER_BASE_URL`；你自己的 OpenCode 設定裡的位址仍然有效。
 
+**OpenCode 自己的登入。** OpenCode 會保存你用 `opencode auth login` 做的登入，
+而且會優先使用它，而不是外部給它的金鑰。實測 OpenCode 1.19.6、2.4.5 和 2.6.7，
+各自存有這次啟動所用供應商的登入時：
+
+- 已存的 `anthropic` 或 `openai` 金鑰或訂閱登入，會取代 profile 的金鑰。存有
+  ChatGPT 登入時，OpenCode 1.19.6 把提示送到了 `chatgpt.com`。
+- Anthropic 或 OpenAI 類型的 profile 指到別的位址（例如閘道）時，送到那個位址
+  的是已存的登入，不是 profile 自己的金鑰：OpenCode 2 送出已存的金鑰或權杖，
+  OpenCode 1.19.6 送出已存的 ChatGPT 登入。
+- 存有 ChatGPT 登入（測試用的假資料）時，OpenCode 2 完全沒有使用 OpenAI 類型的
+  profile。提示被送到 `opencode.ai` 上的免費模型；同時存有 Anthropic 的登入時，
+  則被送到 Anthropic。
+
+到 3.23.10 為止，alc 會照常啟動這樣的工作階段。從 3.23.11 起，alc 會停下來並
+指出是哪個供應商。請用 `opencode auth logout` 移除那個登入，或直接執行
+`opencode` 來使用它。如果是閘道，也可以把 profile 改成 `custom` 類型：它的
+供應商 id 是 `alc-<profile>`，在同一批實測中，三個版本都沒有把自己的登入用在
+它身上。
+
+對 OpenCode 2，alc 用 `opencode --standalone auth list --format json` 詢問，
+實測每次花半秒到一秒。對 OpenCode 1，alc 讀取 OpenCode 資料夾裡的
+`auth.json`，有設定 `OPENCODE_AUTH_CONTENT` 時則讀它。讀不出 OpenCode 的版本時，
+alc 會先詢問，沒有答案才讀檔案。讀不到可用的答案時，alc 同樣會停下來。放在
+`OPENCODE_AUTH_CONTENT` 裡的登入無法用 `auth logout` 移除，請取消設定這個變數。
+其他供應商的登入不受影響。Anthropic、OpenAI、OpenRouter 類型的
+profile 如果本身沒有金鑰，而且用的是廠商自己的位址，就不做這項檢查：這時你要
+用的就是 OpenCode 的登入。
+
 走 Anthropic 協定的 provider，`options.baseURL` 會是 profile 的 base URL 再加上
 `/v1`（原本就以 `/v1` 結尾則不動）。OpenCode 的 Anthropic 套件只會在後面接
 `/messages`，Claude Code 接的則是 `/v1/messages`，這樣同一個 profile 兩邊都能用。
@@ -447,6 +475,13 @@ Anthropic profile 的金鑰和提示就會送到那裡。位址可以寫在 `opt
 `api`，或是單一模型的項目裡。使用預設網址的 OpenAI 與 OpenRouter profile 也
 一樣。profile 有自己的位址時，alc 會自己指定位址，五種這類檔案都沒有造成
 轉向；alc 在這種情況下同樣會停止啟動，做法和 OpenCode 相同。
+
+Kilo 自己保存的登入同樣會優先於 profile 的金鑰，詳見[上面](#opencode)的
+「OpenCode 自己的登入」。實測 Kilo 7.11.3：已存的 `anthropic` 或 `openai` 金鑰
+會取代 profile 的金鑰；OpenAI 類型的 profile 指到閘道時，已存的 ChatGPT 登入會
+被送到那個位址。從 3.23.11 起，alc 會停止這樣的啟動。alc 讀取 Kilo 資料夾裡的
+`auth.json`，有設定 `KILO_AUTH_CONTENT` 時則讀它。請用 `kilo auth logout` 移除
+那個登入（登入放在變數裡時，請取消設定該變數），或直接執行 `kilo` 來使用它。
 
 Kilo 和 OpenCode 一樣，會先換掉這些檔案裡的 `{env:…}` 和 `{file:…}`，alc
 對它們套用[上面 OpenCode 一節](#opencode)的同一套規則。實測 Kilo 7.11.3：

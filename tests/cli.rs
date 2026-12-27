@@ -42,6 +42,9 @@ fn alc_in(config: &std::path::Path) -> Command {
         "OPENROUTER_HOST",
         "GOOGLE_GEMINI_BASE_URL",
         "GEMINI_API_BASE",
+        // Logins a developer hands OpenCode or Kilo in the shell.
+        "OPENCODE_AUTH_CONTENT",
+        "KILO_AUTH_CONTENT",
     ] {
         command.env_remove(name);
     }
@@ -2989,6 +2992,7 @@ fn project_settings_stop_opencode_and_qwen_before_even_a_version_probe() {
 set -eu
 echo "$*" >> "$MARKER"
 if [ "$1" = --version ]; then echo 2.4.5; exit 0; fi
+if [ "$*" = "--standalone auth list --format json" ]; then echo "[]"; exit 0; fi
 test "$OPENAI_API_KEY" = project-test-secret
 echo launched >> "$MARKER"
 "#,
@@ -3017,6 +3021,207 @@ echo launched >> "$MARKER"
         fs::remove_file(path).unwrap();
         launch().success();
         assert!(fs::read_to_string(marker).unwrap().contains("launched"));
+    }
+}
+
+/// Measured with OpenCode 1.19.6, 2.4.5 and 2.6.7 and with Kilo 7.11.3: a
+/// login the agent holds itself for the profile's provider is used in place
+/// of the profile's key, and a profile at a gateway has it sent there.
+#[cfg(unix)]
+#[test]
+fn a_login_of_the_agents_own_stops_opencode_and_kilo() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    const STORED: &str = r#"[{"id":"openai","name":"OpenAI","connections":[{"type":"credential","id":"cred_1","label":"OAuth","method":"oauth"},{"type":"env","name":"OPENAI_API_KEY"}]}]"#;
+    const OTHERS: &str = r#"[{"id":"openai","name":"OpenAI","connections":[{"type":"env","name":"OPENAI_API_KEY"}]},{"id":"github-copilot","name":"GitHub Copilot","connections":[{"type":"credential","id":"cred_2","label":"OAuth","method":"oauth"}]}]"#;
+
+    for (agent, binary_env, version, name) in [
+        (
+            "opencode",
+            "ALC_OPENCODE_BIN",
+            "opencode v2.6.7",
+            "OpenCode",
+        ),
+        ("opencode", "ALC_OPENCODE_BIN", "1.19.6", "OpenCode"),
+        ("kilo", "ALC_KILO_BIN", "7.11.3", "Kilo"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let marker = root.join("started");
+        let asked = root.join("asked");
+        let listed = root.join("listed");
+        let binary = root.join(agent);
+        fs::write(
+            &binary,
+            r#"#!/bin/sh
+set -eu
+if [ "${1-}" = --version ]; then echo "$VERSION"; exit 0; fi
+if [ "$*" = "--standalone auth list --format json" ]; then
+  echo asked >> "$ASKED"
+  cat "$LISTED"
+  exit "$LIST_STATUS"
+fi
+echo "launched: $*" >> "$MARKER"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        // OpenCode 2 is asked. OpenCode 1 and Kilo keep a file.
+        let lists = version.contains("v2");
+        let data = root.join("data");
+        let file = data.join(agent).join("auth.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let store = |list: &str, in_file: &str| {
+            fs::write(&listed, list).unwrap();
+            fs::write(&file, in_file).unwrap();
+        };
+        let launch = |args: &[&str], status: &str| {
+            project_settings_cli(&temp)
+                .env(binary_env, &binary)
+                .env("MARKER", &marker)
+                .env("ASKED", &asked)
+                .env("LISTED", &listed)
+                .env("LIST_STATUS", status)
+                .env("VERSION", version)
+                .env("XDG_DATA_HOME", &data)
+                .args(args)
+                .assert()
+        };
+        let session = ["--openai", "--no-share", agent];
+        let launched = || {
+            let text = fs::read_to_string(&marker).unwrap_or_default();
+            let _ = fs::remove_file(&marker);
+            text
+        };
+
+        // Nothing stored, then a login for another provider only.
+        store("[]", "{}");
+        launch(&session, "0").success();
+        assert!(launched().contains("launched:"), "{agent} {version}");
+        assert_eq!(asked.exists(), lists, "{agent} {version}");
+        store(OTHERS, r#"{"github-copilot":{"type":"oauth"}}"#);
+        launch(&session, "0").success();
+        assert!(launched().contains("launched:"), "{agent} {version}");
+
+        // A login for the profile's provider.
+        store(
+            STORED,
+            r#"{"openai":{"type":"oauth","access":"stored-login-secret"}}"#,
+        );
+        launch(&session, "0")
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "{name} has a login of its own for `openai` and prefers it to the key of profile '"
+            )))
+            .stderr(predicate::str::contains(format!(
+                "Remove it with `{agent} auth logout`, or run `{agent}` directly to use it."
+            )))
+            .stderr(predicate::str::contains("stored-login-secret").not())
+            .stderr(predicate::str::contains("project-test-secret").not());
+        assert_eq!(launched(), "", "{agent} {version}");
+
+        // The agent's own commands still run: that is how a login goes.
+        for own in [&["auth", "logout"][..], &["--print-logs", "auth", "logout"]] {
+            launch(&[&["--openai", "--no-share", agent], own].concat(), "0").success();
+            // alc may put `--standalone` first for OpenCode 2.
+            let ran = launched();
+            assert!(
+                ran.starts_with("launched: ") && ran.trim_end().ends_with(&own.join(" ")),
+                "{agent} {version}: {ran}"
+            );
+        }
+        // An option that takes a value may hold any word, so what follows
+        // it is not read as a command.
+        launch(&["--openai", "--no-share", agent, "--agent", "auth"], "0").failure();
+        assert_eq!(launched(), "", "{agent} {version}");
+
+        // A login the shell hands over cannot be logged out of.
+        let variable = if agent == "kilo" {
+            "KILO_AUTH_CONTENT"
+        } else {
+            "OPENCODE_AUTH_CONTENT"
+        };
+        if !lists {
+            store("[]", "{}");
+            project_settings_cli(&temp)
+                .env(binary_env, &binary)
+                .env("MARKER", &marker)
+                .env("VERSION", version)
+                .env("XDG_DATA_HOME", &data)
+                .env(variable, r#"{"openai":{"type":"api","key":"stored-login-secret"}}"#)
+                .args(session)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(format!(
+                    "{name} has a login of its own for `openai` in `{variable}` and prefers it to the key of profile '"
+                )))
+                .stderr(predicate::str::contains(format!(
+                    "Unset `{variable}`, or run `{agent}` directly to use it."
+                )))
+                .stderr(predicate::str::contains("stored-login-secret").not());
+            assert_eq!(launched(), "", "{agent} {version}");
+            store(
+                STORED,
+                r#"{"openai":{"type":"oauth","access":"stored-login-secret"}}"#,
+            );
+        }
+
+        // The same provider at another address.
+        alc(&temp)
+            .args([
+                "config",
+                "upsert",
+                "moved",
+                "--kind",
+                "openai",
+                "--model",
+                "big",
+                "--api-key-env",
+                "OPENAI_API_KEY",
+                "--base-url",
+                "https://gateway.example/v1",
+            ])
+            .assert()
+            .success();
+        launch(&["-p", "moved", "--no-share", agent], "0")
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "{name} has a login of its own for `openai` and prefers it to the key of profile 'moved', so it could send that login to the profile's address."
+            )))
+            .stderr(predicate::str::contains(format!(
+                "or give the profile the kind `custom`, which {name} keeps apart from its own logins."
+            )));
+        assert_eq!(launched(), "", "{agent} {version}");
+
+        // An answer alc cannot use is not "nothing stored".
+        if lists {
+            for (list, status, why) in [
+                ("OpenAI  OAuth  stored", "0", "and cannot read the answer"),
+                ("[]", "3", "which failed"),
+            ] {
+                store(list, "{}");
+                launch(&session, status)
+                    .failure()
+                    .stderr(predicate::str::contains(
+                        "alc asked OpenCode for its stored logins with `opencode --standalone auth list --format json`",
+                    ))
+                    .stderr(predicate::str::contains(why))
+                    .stderr(predicate::str::contains(
+                        "so alc does not start a session it cannot check.",
+                    ));
+                assert_eq!(launched(), "", "{agent} {version}");
+            }
+        } else {
+            store("[]", "{ not json");
+            launch(&session, "0")
+                .failure()
+                .stderr(predicate::str::contains(format!(
+                    "alc cannot read {name}'s stored logins in {}",
+                    file.display()
+                )));
+            assert_eq!(launched(), "", "{agent} {version}");
+        }
     }
 }
 
