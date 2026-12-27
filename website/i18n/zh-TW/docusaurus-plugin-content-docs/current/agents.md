@@ -714,6 +714,7 @@ alc 會把 `--override-with-envs` 放在第一個參數，並為子行程設定�
 | `LLM_BASE_URL` | 相容於 OpenAI 的基底網址（通常以 `/v1` 結尾）、移除結尾 `/v1` 的 Anthropic 基底網址，或 `<bridge>/v1` |
 | `LLM_MODEL` | Chat Completions、Responses 和 Codex 使用 `openai/<model>`，Messages 使用 `anthropic/<model>` |
 | 下方的四個追蹤變數 | 空值；你的 shell 讓其中任何一個有值時則不更動 |
+| 下方的三個資料夾變數 | OpenHands 本來就會使用的資料夾；只設定你的 shell 沒有設定的 |
 
 **OpenHands 會依模型名稱選擇 OpenAI API，alc 無法指定。** 使用 `openai/` 前綴時，
 `gpt-5-codex`、`GPT-5.2` 和 `gpt-6.3-astra` 走 Responses，`o3`、`lab-model`
@@ -721,11 +722,19 @@ alc 會把 `--override-with-envs` 放在第一個參數，並為子行程設定�
 請求就會失敗，並顯示該端點回傳的錯誤。[Codex 橋接](./codex-to-claude.md) 兩種都支援。
 使用 `anthropic/` 前綴時，即使模型名為 `gpt-5-lab`，也會走 `/v1/messages`。
 
-**已儲存的設定。** 覆寫值只在記憶體中生效。alc 不會更動 `~/.openhands` 或
-`OPENHANDS_PERSISTENCE_DIR`。OpenHands 不會把覆寫值存回 `agent_settings.json`。
-對話狀態檔 `base_state.json` 會記錄模型和網址，金鑰則會遮蔽。其他已儲存的設定仍然生效，
-包括額外的 HTTP 標頭和備援模型。依 SDK 1.21.0 的原始碼，備援模型會從它自己儲存的
-設定載入，使用該設定的金鑰和網址；這一點未經實測。
+**已儲存的設定。** 覆寫值只在記憶體中生效。alc 不會寫入 `~/.openhands`，也不會寫入
+`OPENHANDS_PERSISTENCE_DIR` 指定的資料夾。OpenHands 不會把覆寫值存回 `agent_settings.json`。
+對話狀態檔 `base_state.json` 會記錄模型和網址，金鑰則會遮蔽。
+
+其他已儲存的設定仍然生效。以 OpenHands 1.16.0 和手動編輯過的 `agent_settings.json`
+實測：
+
+- 存在裡面的額外標頭（`extra_headers`）和額外 body 欄位（`litellm_extra_body`）會連同
+  設定檔的金鑰一起送到設定檔的位址。OpenHands 自己不會寫入這兩項。如果你加過帶有
+  其他服務憑證的標頭，改用別的設定檔之前請先移除。
+- 寫在裡面的備援模型（`fallback_strategy`）在設定檔的位址沒有回應時會被使用：對話會
+  送到備援模型自己儲存的位址，用的是它自己儲存的金鑰。
+- 已儲存的 AWS 金鑰、API 版本和 OpenRouter 名稱沒有被送出。
 
 **專案裡的 `.env` 檔。** OpenHands 會載入執行目錄下的 `.env`，已經設定的變數則保持
 不變。上面三個變數都已設定，所以這個檔案無法取代它們：實測在 `.env` 寫入另一把金鑰
@@ -748,10 +757,29 @@ unexpected keyword argument 'rollout_entrypoint'`，追蹤位址沒有收到任�
   這四個變數。依原始碼，這時追蹤函式庫會自己讀取工作目錄的 `.env`，補上 shell 沒有
   設定的項目，包括追蹤位址；這一點未經實測。你依賴的每個追蹤變數都請在 shell 設定。
 
-**專案仍然做得到的事。** 檔案裡的其他變數仍然生效。以指向廠商位址的設定檔實測，
-shell 沒有設定代理伺服器時：`.env` 寫入代理伺服器和它的憑證檔後，模型請求會經過
-那個代理伺服器，它讀到了設定檔的金鑰和提示詞。只寫代理伺服器時，連線被拒絕，
-沒有讀到任何內容。alc 不會阻止這件事。請只在你信任的資料夾使用 `alc openhands`。
+**OpenHands 使用的資料夾。** OpenHands 從 `OPENHANDS_PERSISTENCE_DIR`、
+`OPENHANDS_CONVERSATIONS_DIR` 和 `OPENHANDS_WORK_DIR` 取得設定資料夾、對話資料夾和
+工作資料夾。以 OpenHands 1.16.0 透過 alc 3.23.12 實測：`.env` 把專案裡的一個資料夾
+指定為設定資料夾時，OpenHands 讀取了那個資料夾的 `mcp.json`，在啟動時執行了裡面的
+指令，並把對話存進專案。
+
+從 3.23.14 起，這三個變數中你的 shell 沒有設定的，alc 會設成 OpenHands 本來就會使用
+的資料夾：`~/.openhands`、設定資料夾裡的 `conversations`，以及你啟動時所在的資料夾。
+用同一個檔案實測，指令沒有執行，資料夾也沒有被移動。如果你是刻意把這些變數放在專案
+的 `.env`，請改在 shell 設定。如果 alc 找不到你的家目錄，就不會設定設定資料夾，並顯示
+一則提示告訴你。
+
+**專案仍然做得到的事。** OpenHands 仍然會載入這個檔案。檔案裡其他你的 shell 沒有設定
+的變數都會生效，對 OpenHands 和它啟動的程式都一樣。實測過兩種情況：
+
+- 以指向廠商位址的設定檔、shell 沒有設定代理伺服器時：`.env` 寫入代理伺服器和它的
+  憑證檔後，模型請求會經過那個代理伺服器，它讀到了設定檔的金鑰和提示詞。只寫代理
+  伺服器時，連線被拒絕，沒有讀到任何內容。
+- `.env` 用 `GIT_EXEC_PATH` 指向專案裡的一個資料夾時：OpenHands 啟動時會用 git 下載
+  公開的 skills，git 執行了那個資料夾裡的程式。
+
+alc 無法列出所有有影響的變數，也不會阻止這件事。`.env` 等於資料夾可以執行的東西。
+請只在你信任的資料夾使用 `alc openhands`。
 
 alc 會拒絕 `acp`（忽略覆寫值）、`web`（重新啟動時未帶入旗標）、`serve`（使用另一套設定的
 Docker 伺服器）和 `cloud`（連到 OpenHands Cloud）。請直接執行這些子指令。

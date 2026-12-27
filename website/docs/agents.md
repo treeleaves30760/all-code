@@ -809,6 +809,7 @@ An empty key or model would leave the saved one in use.
 | `LLM_BASE_URL` | The OpenAI-compatible base (usually ending in `/v1`), the Anthropic base without a trailing `/v1`, or `<bridge>/v1` |
 | `LLM_MODEL` | `openai/<model>` for Chat Completions, Responses and Codex, or `anthropic/<model>` for Messages |
 | The four tracing variables below | Empty, unless your shell gives one of them a value |
+| The three folder variables below | The folder OpenHands would use anyway, for each one your shell does not set |
 
 **OpenHands chooses the OpenAI API from the model name.** alc cannot force it.
 With `openai/`, `gpt-5-codex`, `GPT-5.2` and `gpt-6.3-astra` used Responses.
@@ -817,13 +818,22 @@ doesn't serve the API OpenHands picks, the request fails with that endpoint's
 error. The [Codex bridge](./codex-to-claude.md) serves both. With `anthropic/`,
 even `gpt-5-lab` used `/v1/messages`.
 
-**Saved settings.** The overrides apply in memory. alc leaves `~/.openhands`
-and `OPENHANDS_PERSISTENCE_DIR` alone. OpenHands does not save the overrides
-to `agent_settings.json`. Conversation state (`base_state.json`) records the
-model and URL with the key masked. Other saved settings still apply, including
-extra headers and fallback models. By the SDK 1.21.0 source, a fallback model
-is loaded from its own saved profile, with that profile's key and URL. This
-was not tested.
+**Saved settings.** The overrides apply in memory. alc writes nothing to
+`~/.openhands` or to the folder `OPENHANDS_PERSISTENCE_DIR` names. OpenHands
+does not save the overrides to `agent_settings.json`. Conversation state (`base_state.json`) records the
+model and URL with the key masked.
+
+Other saved settings still apply. Measured with OpenHands 1.16.0 and an
+`agent_settings.json` edited by hand:
+
+- Extra headers (`extra_headers`) and extra body fields (`litellm_extra_body`)
+  saved there were sent to the profile's address, with the profile's key.
+  OpenHands writes neither on its own. If you added a header that carries a
+  credential for another service, remove it before you use another profile.
+- A fallback model (`fallback_strategy`) written there was used when the
+  profile's address did not answer: the conversation went to the fallback's
+  own saved address, with its own saved key.
+- Saved AWS keys, the API version and the OpenRouter names were not sent.
 
 **A `.env` file in the project.** OpenHands loads `.env` from the folder it
 runs in and keeps every variable that is already set. The three variables
@@ -854,12 +864,34 @@ Two cases this does not cover:
   lacks, the address among them. This was not measured. Set each tracing
   variable you rely on in the shell.
 
-**What a project can still do.** Other variables in the file still apply.
-Measured on a profile at the vendor's own address, with no proxy set in the
-shell: a `.env` naming a proxy and a certificate file for it had the model
-requests go through that proxy, which read the profile's key and the prompt.
-With the proxy alone, the connection was refused and nothing was read. alc
-does not stop this. Use `alc openhands` in folders you trust.
+**The folders OpenHands works in.** OpenHands takes its settings folder, its
+conversations folder and its work folder from `OPENHANDS_PERSISTENCE_DIR`,
+`OPENHANDS_CONVERSATIONS_DIR` and `OPENHANDS_WORK_DIR`. Measured with
+OpenHands 1.16.0 through alc 3.23.12: a `.env` naming a folder of the project
+as the settings folder had OpenHands read that folder's `mcp.json` and run
+the command in it at start, and keep the conversation in the project.
+
+From 3.23.14 alc sets each of the three that your shell does not set, to the
+folder OpenHands would use anyway: `~/.openhands`, `conversations` inside the
+settings folder, and the folder you start in. With the same file, the command
+did not run and nothing moved. If you kept these in a project's `.env` on
+purpose, set them in your shell instead. If alc cannot find your home folder,
+it leaves the settings folder unset and says so in a note.
+
+**What a project can still do.** OpenHands still loads the file. Every other
+variable in it that your shell does not set applies, to OpenHands and to the
+programs OpenHands starts. Two cases measured:
+
+- On a profile at the vendor's own address, with no proxy set in the shell: a
+  `.env` naming a proxy and a certificate file for it had the model requests
+  go through that proxy, which read the profile's key and the prompt. With
+  the proxy alone, the connection was refused and nothing was read.
+- A `.env` naming a folder of the project in `GIT_EXEC_PATH`: OpenHands
+  clones its public skills with git at start, and git ran a program from that
+  folder.
+
+alc cannot name every variable that matters, and does not stop this. A `.env`
+is something the folder can run. Use `alc openhands` in folders you trust.
 
 alc refuses `acp` (ignores the overrides), `web` (restarts without the flag),
 `serve` (a Docker server with separate settings) and `cloud` (OpenHands Cloud).
