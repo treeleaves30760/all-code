@@ -490,12 +490,13 @@ settings files, the system's file was read first, then the working folder's
 `.qwen/settings.json`, then your own. A file that has the entry decides even
 when the entry is empty: an empty entry in a stronger file took the place of
 a proxy in a weaker one. Qwen Code also takes proxy variables from a `.env`
-or a `.qwen/.env` in the folder, for each name your shell leaves out or
-leaves empty. All of this is measured with Qwen Code 0.32.0.
+or a `.qwen/.env` in the folder, and from the `env` block of the folder's
+settings, for each name your shell leaves out or leaves empty. All of this
+is measured with Qwen Code 0.32.0.
 
 Measured through alc 3.23.13 and 3.23.14, on a profile at a plain `http://`
-address on another machine: with either file, the model requests went
-through the proxy the file named, and that proxy read the profile's key and
+address on another machine: with either file, or with the `env` block, the
+model requests went through the proxy named there, and that proxy read the profile's key and
 the prompt. The `proxy` entry was used in place of a proxy in the shell or
 in your own settings, which got nothing. A shell with only the lower-case
 `https_proxy` and `http_proxy`, or with only the two `HTTP_PROXY` spellings,

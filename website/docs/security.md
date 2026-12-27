@@ -331,7 +331,7 @@ proxy in the shell:
 
 | Used the proxy the `.env` named | Did not |
 | --- | --- |
-| Qwen Code 0.32.0 (also from the `proxy` entry of the folder's `.qwen/settings.json`), Crush 1.2.1, OpenHands CLI 1.16.0, Aider 0.86.2 | Claude Code 2.1.358, Codex CLI 0.180.0, OpenCode 2.6.7, Kilo CLI 7.11.3, Pi 1.12.0, Copilot CLI 1.0.129, Goose 1.64.0, Kimi Code CLI 2.11.0, Cline CLI 3.0.77, Grok Build 1.0.116, Mistral Vibe 3.2.9, Hermes Agent 1.0.8, Gemini CLI 0.74.1 (in a trusted folder; nor from `.gemini/.env`), Junie CLI 26.12.2 (nor from `.junie/.env`) |
+| Qwen Code 0.32.0 (also from the `proxy` entry and the `env` block of the folder's `.qwen/settings.json`), Crush 1.2.1, OpenHands CLI 1.16.0, Aider 0.86.2 | Claude Code 2.1.358, Codex CLI 0.180.0, OpenCode 2.6.7, Kilo CLI 7.11.3, Pi 1.12.0, Copilot CLI 1.0.129, Goose 1.64.0, Kimi Code CLI 2.11.0, Cline CLI 3.0.77, Grok Build 1.0.116, Mistral Vibe 3.2.9, Hermes Agent 1.0.8, Gemini CLI 0.74.1 (in a trusted folder; nor from `.gemini/.env`), Junie CLI 26.12.2 (nor from `.junie/.env`) |
 
 Each agent in the second column used that proxy when the shell named it, so
 the test could see a proxy in use. Antigravity CLI was not measured. Qwen Code, Crush and OpenHands CLI did not send requests
