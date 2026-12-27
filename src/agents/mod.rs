@@ -16,6 +16,7 @@ pub mod kilo;
 pub mod kimi;
 pub(crate) mod metrics;
 pub mod opencode;
+mod opencode_logins;
 pub mod openhands;
 pub mod pi;
 mod project_models;
@@ -407,21 +408,32 @@ fn version_output(
     cwd: Option<&Path>,
     keep_stderr: bool,
 ) -> Option<(ExitStatus, String, String)> {
+    let mut command = Command::new(program);
+    command.arg("--version");
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command_output(command, timeout, keep_stderr)
+}
+
+/// What a short command of an agent printed, as (status, stdout, stderr),
+/// under the rules of [`version_output`]: no terminal, a deadline, and a
+/// small answer.
+fn command_output(
+    mut command: Command,
+    timeout: Duration,
+    keep_stderr: bool,
+) -> Option<(ExitStatus, String, String)> {
     const OUTPUT_LIMIT: u64 = 64 * 1024;
     let mut stdout = tempfile::tempfile().ok()?;
     let mut stderr = keep_stderr.then(tempfile::tempfile).transpose().ok()?;
-    let mut command = Command::new(program);
     command
-        .arg("--version")
         .stdin(Stdio::null())
         .stdout(stdout.try_clone().ok()?);
     match &stderr {
         Some(file) => command.stderr(file.try_clone().ok()?),
         None => command.stderr(Stdio::null()),
     };
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
     let mut child = command.spawn().ok()?;
     let small = |file: &std::fs::File| file.metadata().is_ok_and(|meta| meta.len() <= OUTPUT_LIMIT);
     let deadline = Instant::now() + timeout;

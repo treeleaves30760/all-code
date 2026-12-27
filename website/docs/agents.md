@@ -164,6 +164,36 @@ alc also removes an `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` or
 `OPENROUTER_BASE_URL` of your shell there. An address in your own OpenCode
 settings still applies.
 
+**OpenCode's own logins.** OpenCode keeps the logins you make with
+`opencode auth login`, and it prefers one of them to a key it is given.
+Measured with OpenCode 1.19.6, 2.4.5 and 2.6.7, each holding a login for the
+provider of the launch:
+
+- A stored key or subscription login for `anthropic` or `openai` was used in
+  place of the profile's key. With a stored ChatGPT login, OpenCode 1.19.6
+  sent the prompt to `chatgpt.com`.
+- An Anthropic or OpenAI profile at another address, such as a gateway, had
+  the stored login sent to that address in place of its own key: a stored
+  key or token with OpenCode 2, a stored ChatGPT login with OpenCode 1.19.6.
+- With a stored ChatGPT login, made up for the test, OpenCode 2 did not use
+  an OpenAI profile at all. The prompt went to a free model on `opencode.ai`,
+  or to Anthropic when a login for Anthropic was stored as well.
+
+Up to 3.23.10, alc started such a session. From 3.23.11 it stops and names
+the provider. Remove the login with `opencode auth logout`, or run `opencode`
+directly to use it. For a gateway you can also give the profile the kind
+`custom`: its provider id is `alc-<profile>`, which all three versions kept
+apart from their own logins in the same measurements.
+
+alc asks OpenCode 2 with `opencode --standalone auth list --format json`,
+which took between half a second and a second when measured. For OpenCode 1
+it reads
+`auth.json` in OpenCode's data folder, or `OPENCODE_AUTH_CONTENT` when that
+is set. It also stops when it gets no answer it can read. Logins for other
+providers are left alone. An Anthropic, OpenAI or OpenRouter profile that has
+no key of its own is not checked on the vendor's address: there OpenCode's
+login is the one you mean.
+
 For a provider that speaks the Anthropic protocol, `options.baseURL` is the
 profile's base URL with `/v1` added (unless it already ends in `/v1`).
 OpenCode's Anthropic package appends only `/messages`, where Claude Code
@@ -499,6 +529,14 @@ address stood in `options.baseURL`, in `api`, or in the entry of the one
 model. OpenAI and OpenRouter profiles on their own addresses did the same.
 Five such files did not move a profile with an address of its own, where alc
 names the address itself; alc stops there too, as it does for OpenCode.
+
+A login that Kilo keeps itself is preferred to the profile's key as well:
+see "OpenCode's own logins" [above](#opencode). Measured with Kilo 7.11.3: a
+stored key for `anthropic` or `openai` was used in place of the profile's
+key, and a stored ChatGPT login was sent to the address of an OpenAI profile
+at a gateway. From 3.23.11 alc stops such a launch. It reads `auth.json` in
+Kilo's data folder, or `KILO_AUTH_CONTENT` when that is set. Remove the login
+with `kilo auth logout`, or run `kilo` directly to use it.
 
 Kilo replaces `{env:…}` and `{file:…}` in these files as OpenCode does, and
 alc holds them to the rules given [above for OpenCode](#opencode). Measured

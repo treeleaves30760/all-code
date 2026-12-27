@@ -607,13 +607,39 @@ pub(crate) fn set_inline_key_in(
 ///
 /// The version also decides whether a command that alc gave a model can be
 /// launched at all; see [`finish_for_major`].
-pub(crate) fn finish_for_binary(spec: &mut LaunchSpec, program: &Path) -> Result<()> {
-    let private = wants_private_server(&spec.args);
-    let bare = commands_without_text(&spec.env);
-    if !private && bare.is_empty() {
+///
+/// Kilo comes through here for one thing only: a session is not started
+/// beside a login of the agent's own for the provider it names. See
+/// [`super::opencode_logins`]. `cwd` is the session's directory when a hub
+/// launches for someone else.
+pub(crate) fn finish_for_binary(
+    spec: &mut LaunchSpec,
+    program: &Path,
+    cwd: Option<&Path>,
+) -> Result<()> {
+    let kilo = spec.agent == Agent::Kilo;
+    let private = !kilo && wants_private_server(&spec.args);
+    let bare = if kilo {
+        Vec::new()
+    } else {
+        commands_without_text(&spec.env)
+    };
+    let guarded = if super::opencode_logins::can_send(&spec.args) {
+        let config_env = if kilo {
+            super::kilo::INLINE_CONFIG
+        } else {
+            INLINE_CONFIG
+        };
+        super::opencode_logins::guarded(spec, config_env)
+    } else {
+        Vec::new()
+    };
+    if !private && bare.is_empty() && guarded.is_empty() {
         return Ok(());
     }
-    finish_for_major(spec, major_version(program), private, &bare)
+    let major = if kilo { None } else { major_version(program) };
+    super::opencode_logins::check(spec, program, major, cwd, &guarded)?;
+    finish_for_major(spec, major, private, &bare)
 }
 
 /// Measured with OpenCode 1.19.6, the version npm installs: it checks alc's
