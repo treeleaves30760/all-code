@@ -68,6 +68,12 @@ pub(super) fn process_file_setup(spec: &LaunchSpec) -> Result<CleanupFiles> {
                     crate::remote::restricted_dir(
                         path.parent().context("missing Junie models folder")?,
                     )?;
+                } else if spec.agent == Agent::Aider {
+                    // The file says where each request goes and which
+                    // variable holds its key. Nobody else may replace it.
+                    crate::remote::restricted_dir(
+                        path.parent().context("missing Aider settings folder")?,
+                    )?;
                 }
                 atomic_write(path, contents.as_bytes(), *secret)?;
                 if *cleanup {

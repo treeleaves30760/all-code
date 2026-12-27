@@ -1920,7 +1920,11 @@ fn run_spec(
                     cleanup: false,
                     contents,
                     ..
-                } if matches!(spec.agent, Agent::Cline | Agent::Hermes | Agent::Junie) => {
+                } if matches!(
+                    spec.agent,
+                    Agent::Aider | Agent::Cline | Agent::Hermes | Agent::Junie
+                ) =>
+                {
                     println!(
                         "setup: would rewrite {} at launch and keep it after exit",
                         path.display()

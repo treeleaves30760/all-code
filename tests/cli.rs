@@ -3672,7 +3672,10 @@ name=$(sed -n 's|^    api_key: "os.environ/\(.*\)"$|\1|p' "$file")
     assert_ne!(run("sk-aider-other-secret"), first);
     // The files stay for the next launch on the same endpoint and key, and
     // are their owner's alone.
-    let files: Vec<_> = fs::read_dir(root.join("aider"))
+    let folder = root.join("aider");
+    let mode = fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "{folder:?}");
+    let files: Vec<_> = fs::read_dir(&folder)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
@@ -3721,7 +3724,13 @@ fn aider_dry_run_puts_endpoint_in_argv_and_key_in_env() {
             predicate::str::is_match(r"--model-settings-file \S*endpoint-[0-9a-f]{16}\.yml")
                 .unwrap(),
         )
-        .stdout(predicate::str::contains("setup: temporary config at"))
+        // Launches on one endpoint and key share the file, so it stays.
+        .stdout(
+            predicate::str::is_match(
+                r"setup: would rewrite \S*endpoint-[0-9a-f]{16}\.yml at launch and keep it after exit",
+            )
+            .unwrap(),
+        )
         .stdout(predicate::str::contains("OPENAI_API_KEY=<redacted>"))
         // The variable alc's file reads the key from.
         .stdout(predicate::str::is_match(r"ALC_AIDER_KEY_[0-9A-F]{16}=<redacted>").unwrap())
