@@ -7,8 +7,28 @@ release commits.
 
 ## [3.23.7] - 2026-12-27
 
-A small release: clearer advice when a Codex login has to be renewed.
-Nothing changes in how sessions are started or checked.
+Update if you run `alc gemini` in projects whose files you did not write
+yourself, or with `GEMINI_CLI_AUTH_OVERRIDE` set in your shell. In both
+cases Gemini CLI could leave the profile's API key for another sign-in,
+such as Google login. Seen with Gemini CLI 0.74.1. For other agents
+nothing changes in how sessions are started or checked.
+
+### Fixed
+
+- Gemini CLI: a folder's `.gemini/settings.json` that alc could not read
+  or parse was passed over as if it were not there. Gemini reads more than
+  alc did. With one byte that is not UTF-8 in it, a lone `\ud800` escape,
+  a number like `1e999` or 300 nested arrays, a file that selects Google
+  login made Gemini start that login in a folder it trusts, and alc had
+  checked nothing. alc now reads the file the way Gemini does, and stops
+  when the file is there and alc still cannot parse it. That includes a
+  file Gemini cannot parse either (a byte-order mark, a trailing comma),
+  which Gemini used to report itself. Your own and the system files are
+  read the same new way; one alc cannot parse is still left to Gemini.
+- Gemini CLI: `GEMINI_CLI_AUTH_OVERRIDE` set in the shell took the place
+  of the sign-in, and Gemini started the Google login. alc now sets it to
+  an empty value for the session, as it does for three other variables.
+  The same line in a project's `.env` had no effect in testing.
 
 ### Changed
 
