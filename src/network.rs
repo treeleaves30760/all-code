@@ -234,6 +234,78 @@ pub(crate) fn child_exclusions(extra: &[&str]) -> [(&'static str, String); 2] {
     [("NO_PROXY", hosts.clone()), ("no_proxy", hosts)]
 }
 
+/// The two spellings of each variable an agent may read a proxy from.
+const PROXY_NAMES: [[&str; 2]; 3] = [
+    ["HTTPS_PROXY", "https_proxy"],
+    ["HTTP_PROXY", "http_proxy"],
+    ["ALL_PROXY", "all_proxy"],
+];
+
+/// The proxies the shell names, as written there.
+pub(crate) fn shell_proxies() -> Vec<String> {
+    PROXY_NAMES
+        .iter()
+        .flatten()
+        .filter_map(env::var_os)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Proxy variables for an agent that also takes them from a file in the
+/// folder it runs in, where the file supplies what the environment leaves
+/// out. They keep the route to `address` the one the shell gives:
+///
+/// - The shell names no proxy: the host of `address` joins both exclusion
+///   lists, so a proxy the file names is not used for it.
+/// - The shell names one: a name it gives in one spelling only is given in
+///   the other too, and both exclusion lists carry what either had. With
+///   `blank`, each name the shell leaves out is set to empty, for an agent
+///   that takes an empty variable as one that is set.
+pub(crate) fn kept_route(address: &str, blank: bool) -> Vec<(&'static str, OsString)> {
+    route(&|name| env::var_os(name), address, blank)
+}
+
+fn route(get: &Lookup<'_>, address: &str, blank: bool) -> Vec<(&'static str, OsString)> {
+    let value = |name: &str| get(name).filter(|value| !value.is_empty());
+    let lists = |hosts: String| {
+        vec![
+            ("NO_PROXY", hosts.clone().into()),
+            ("no_proxy", hosts.into()),
+        ]
+    };
+    if !PROXY_NAMES
+        .iter()
+        .flatten()
+        .any(|name| value(name).is_some())
+    {
+        let Ok(url) = Url::parse(address) else {
+            return Vec::new();
+        };
+        let Some(host) = url.host_str() else {
+            return Vec::new();
+        };
+        // The lists take an IPv6 address without its brackets.
+        let host = host
+            .strip_prefix('[')
+            .and_then(|inner| inner.strip_suffix(']'))
+            .unwrap_or(host);
+        return lists(exclusions(get, &[host]));
+    }
+    let mut vars = lists(exclusions(get, &[]));
+    for [upper, lower] in PROXY_NAMES {
+        match (value(upper), value(lower)) {
+            (Some(proxy), None) => vars.push((lower, proxy)),
+            (None, Some(proxy)) => vars.push((upper, proxy)),
+            (None, None) if blank => {
+                vars.extend([(upper, OsString::new()), (lower, OsString::new())])
+            }
+            _ => {}
+        }
+    }
+    vars
+}
+
 pub(crate) fn loopback(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;

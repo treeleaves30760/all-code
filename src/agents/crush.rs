@@ -105,6 +105,9 @@ pub(crate) fn build(
             )?
         };
         spec.set_secret_env("ALC_CRUSH_API_KEY", key);
+        // Crush loads `.env` from the folder it starts in, proxy variables
+        // included, and leaves a variable that is set, even to empty, alone.
+        super::keep_route(spec, &base, true);
         settings(profile_name, wire, &base, model)
     };
 

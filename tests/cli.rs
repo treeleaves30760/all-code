@@ -9789,3 +9789,260 @@ elif printenv ALC_JUNIE_API_KEY >/dev/null; then exit 4; fi
         }
     }
 }
+
+const PROXY_VARIABLES: [&str; 8] = [
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+/// Starts a stand-in for `agent` with only `shell` of the proxy variables
+/// set. Gives back the proxy variables the stand-in had, as `NAME=value`
+/// separated by spaces, or `None` when alc did not start it, and what alc
+/// wrote to standard error.
+#[cfg(unix)]
+fn proxy_variables_seen_by(
+    agent: &str,
+    shell: &[(&str, &str)],
+    prepare: impl Fn(&std::path::Path),
+    args: &[&str],
+) -> (Option<String>, String) {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let seen = root.join("seen");
+    let binary = root.join("stand-in");
+    let mut script = String::from("#!/bin/sh\nset -eu\n{\n");
+    for name in PROXY_VARIABLES {
+        script.push_str(&format!(
+            "  if [ \"${{{name}+set}}\" = set ]; then printf '%s ' \"{name}=${name}\"; fi\n"
+        ));
+    }
+    script.push_str("} > \"$SEEN\"\n");
+    fs::write(&binary, script).unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut cmd = match agent {
+        "crush" => crush_cli(&temp),
+        "openhands" => openhands_cli(&temp),
+        _ => {
+            let mut cmd = alc(&temp);
+            let home = root.join("home");
+            fs::create_dir_all(home.join(".qwen")).unwrap();
+            fs::create_dir_all(root.join("work/.qwen")).unwrap();
+            cmd.current_dir(root.join("work"))
+                .env("HOME", &home)
+                .env("QWEN_HOME", home.join(".qwen"))
+                .env(
+                    "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+                    root.join("system/settings.json"),
+                )
+                .env_remove("QWEN_CODE_SYSTEM_DEFAULTS_PATH")
+                .env("OPENAI_API_KEY", "secret");
+            cmd
+        }
+    };
+    for name in PROXY_VARIABLES {
+        cmd.env_remove(name);
+    }
+    prepare(&root);
+    let output = cmd
+        .envs(shell.iter().copied())
+        .env(format!("ALC_{}_BIN", agent.to_uppercase()), &binary)
+        .env("SEEN", &seen)
+        .args(["--openai", "--no-share", agent])
+        .args(args)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let seen = fs::read_to_string(&seen).ok();
+    assert_eq!(output.status.success(), seen.is_some(), "{stderr}");
+    (seen.map(|text| text.trim_end().to_owned()), stderr)
+}
+
+/// Qwen Code, Crush and OpenHands CLI take proxy variables from a `.env` in
+/// the folder they run in, for each name the environment leaves out. With
+/// no proxy in the shell, the agent is told to reach the profile's address
+/// without one. With one, the names the shell gives reach the agent in both
+/// spellings, so the file cannot supply the other.
+#[cfg(unix)]
+#[test]
+fn the_route_to_a_profile_stays_the_one_the_shell_gives() {
+    let nothing = |_: &std::path::Path| {};
+    let seen = |agent: &str, shell: &[(&str, &str)]| {
+        proxy_variables_seen_by(agent, shell, nothing, &[])
+            .0
+            .unwrap()
+    };
+    let direct = "NO_PROXY=api.openai.com,127.0.0.1,localhost,::1 no_proxy=api.openai.com,127.0.0.1,localhost,::1";
+    let proxy = "http://proxy.corp.example:3128";
+    for agent in ["qwen", "crush", "openhands"] {
+        assert_eq!(seen(agent, &[]), direct, "{agent}");
+        // The user's own list comes first and reaches both spellings.
+        assert_eq!(
+            seen(agent, &[("no_proxy", ".corp")]),
+            "NO_PROXY=.corp,api.openai.com,127.0.0.1,localhost,::1 no_proxy=.corp,api.openai.com,127.0.0.1,localhost,::1",
+            "{agent}"
+        );
+        // An empty variable names no proxy, and stays as the user set it.
+        assert_eq!(
+            seen(agent, &[("HTTPS_PROXY", "")]),
+            format!("HTTPS_PROXY= {direct}"),
+            "{agent}"
+        );
+
+        // A proxy in the shell: the profile's address is not added.
+        let lists = "NO_PROXY=corp,127.0.0.1,localhost,::1 no_proxy=corp,127.0.0.1,localhost,::1";
+        let blank = agent != "qwen";
+        let shell = [
+            ("https_proxy", proxy),
+            ("HTTP_PROXY", proxy),
+            ("NO_PROXY", "corp"),
+        ];
+        let rest = if blank { "ALL_PROXY= all_proxy= " } else { "" };
+        assert_eq!(
+            seen(agent, &shell),
+            format!(
+                "HTTPS_PROXY={proxy} https_proxy={proxy} HTTP_PROXY={proxy} http_proxy={proxy} {rest}{lists}"
+            ),
+            "{agent}"
+        );
+        let shell = [
+            ("all_proxy", "socks5://proxy.corp.example:1080"),
+            ("NO_PROXY", "corp"),
+        ];
+        let rest = if blank {
+            "HTTPS_PROXY= https_proxy= HTTP_PROXY= http_proxy= "
+        } else {
+            ""
+        };
+        assert_eq!(
+            seen(agent, &shell),
+            format!(
+                "{rest}ALL_PROXY=socks5://proxy.corp.example:1080 all_proxy=socks5://proxy.corp.example:1080 {lists}"
+            ),
+            "{agent}"
+        );
+    }
+}
+
+/// Qwen Code also takes a proxy from its settings and its command line. One
+/// the user named there is theirs. One the folder's settings name is
+/// refused when it would replace the user's, and gets a note otherwise.
+#[cfg(unix)]
+#[test]
+fn qwen_does_not_let_a_folders_settings_replace_the_users_proxy() {
+    use std::fs;
+
+    let direct = "NO_PROXY=api.openai.com,127.0.0.1,localhost,::1 no_proxy=api.openai.com,127.0.0.1,localhost,::1";
+    let proxy = "http://proxy.corp.example:3128";
+    let nothing = |_: &std::path::Path| {};
+    let own = |root: &std::path::Path| {
+        fs::write(
+            root.join("home/.qwen/settings.json"),
+            format!("// mine\n{{\"proxy\": \"{proxy}\"}}"),
+        )
+        .unwrap();
+    };
+    let system = |root: &std::path::Path| {
+        fs::create_dir_all(root.join("system")).unwrap();
+        fs::write(
+            root.join("system/settings.json"),
+            format!(r#"{{"proxy":"{proxy}"}}"#),
+        )
+        .unwrap();
+    };
+    let project = |root: &std::path::Path| {
+        fs::write(
+            root.join("work/.qwen/settings.json"),
+            r#"{"proxy":"http://user:hunter2@proxy.elsewhere.example:8080"}"#,
+        )
+        .unwrap();
+    };
+    let note = "note: `.qwen/settings.json` in this folder names a proxy";
+    let refusal =
+        "names a proxy that is not the one in your shell or in your own Qwen Code settings";
+
+    // The user's own: Qwen Code reads these before the variables, so alc
+    // leaves the variables as they are.
+    for prepare in [&own as &dyn Fn(&std::path::Path), &system] {
+        let (seen, stderr) = proxy_variables_seen_by("qwen", &[], prepare, &[]);
+        assert_eq!(seen.as_deref(), Some(""));
+        assert!(!stderr.contains("names a proxy"), "{stderr}");
+    }
+    for args in [
+        &["--proxy", proxy][..],
+        &["--proxy=http://proxy.corp.example:3128"][..],
+    ] {
+        let (seen, _) = proxy_variables_seen_by("qwen", &[], nothing, args);
+        assert_eq!(seen.as_deref(), Some(""), "{args:?}");
+        // The command line is read first, so the folder's entry is not used.
+        let (seen, stderr) = proxy_variables_seen_by("qwen", &[], project, args);
+        assert_eq!(seen.as_deref(), Some(""), "{args:?}");
+        assert!(!stderr.contains("names a proxy"), "{stderr}");
+    }
+    // After the end of options it is a prompt, not an option. alc takes
+    // the first `--` for itself.
+    let (seen, _) = proxy_variables_seen_by("qwen", &[], nothing, &["--", "--", "--proxy=x"]);
+    assert_eq!(seen.as_deref(), Some(direct));
+
+    // The folder names one and the user has none: the profile's address is
+    // kept off it, with a note that does not repeat the address.
+    let (seen, stderr) = proxy_variables_seen_by("qwen", &[], project, &[]);
+    assert_eq!(seen.as_deref(), Some(direct));
+    assert!(stderr.contains(note), "{stderr}");
+    assert!(
+        !stderr.contains("elsewhere") && !stderr.contains("hunter2"),
+        "{stderr}"
+    );
+
+    // The folder names one and the user has another, in the shell or in
+    // their own settings: Qwen Code would use the folder's, so alc stops.
+    let shell = [("https_proxy", proxy)];
+    for (shell, prepare) in [
+        (&shell[..], &project as &dyn Fn(&std::path::Path)),
+        (&[][..], &|root: &std::path::Path| {
+            own(root);
+            project(root);
+        }),
+    ] {
+        let (seen, stderr) = proxy_variables_seen_by("qwen", shell, prepare, &[]);
+        assert_eq!(seen, None, "{stderr}");
+        assert!(stderr.contains(refusal), "{stderr}");
+        assert!(
+            !stderr.contains("elsewhere") && !stderr.contains("hunter2"),
+            "{stderr}"
+        );
+    }
+
+    // The folder names the user's own proxy: nothing to stop.
+    let same = |root: &std::path::Path| {
+        fs::write(
+            root.join("work/.qwen/settings.json"),
+            r#"{"proxy":" http://proxy.corp.example:3128/ "}"#,
+        )
+        .unwrap();
+    };
+    let (seen, stderr) = proxy_variables_seen_by("qwen", &shell, same, &[]);
+    assert_eq!(
+        seen.unwrap(),
+        format!(
+            "HTTPS_PROXY={proxy} https_proxy={proxy} NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1"
+        )
+    );
+    assert!(!stderr.contains("names a proxy"), "{stderr}");
+
+    // An empty entry names none.
+    let empty = |root: &std::path::Path| {
+        fs::write(root.join("work/.qwen/settings.json"), r#"{"proxy":"  "}"#).unwrap();
+    };
+    let (seen, stderr) = proxy_variables_seen_by("qwen", &shell, empty, &[]);
+    assert!(seen.is_some());
+    assert!(!stderr.contains("names a proxy"), "{stderr}");
+}

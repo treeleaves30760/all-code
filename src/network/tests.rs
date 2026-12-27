@@ -214,6 +214,75 @@ fn exclusions_keep_both_lists_in_order_and_add_loopback_once() {
 }
 
 #[test]
+fn the_route_to_an_address_stays_the_one_the_shell_gives() {
+    let text = |vars: Vec<(&'static str, OsString)>| {
+        vars.into_iter()
+            .map(|(name, value)| format!("{name}={}", value.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let lists = |hosts: &str| format!("NO_PROXY={hosts} no_proxy={hosts}");
+    let address = "http://llm.corp.example:8080/v1";
+
+    // No proxy in the shell: the address joins both lists, after the user's.
+    for blank in [false, true] {
+        assert_eq!(
+            text(route(&vars(&[]), address, blank)),
+            lists("llm.corp.example,127.0.0.1,localhost,::1")
+        );
+        assert_eq!(
+            text(route(
+                &vars(&[("no_proxy", ".corp, LLM.corp.example")]),
+                address,
+                blank
+            )),
+            lists(".corp,LLM.corp.example,127.0.0.1,localhost,::1")
+        );
+        // An empty variable names no proxy.
+        assert_eq!(
+            text(route(&vars(&[("HTTPS_PROXY", "")]), address, blank)),
+            lists("llm.corp.example,127.0.0.1,localhost,::1")
+        );
+        assert_eq!(
+            text(route(&vars(&[]), "http://[2001:db8::7]:8080/v1", blank)),
+            lists("2001:db8::7,127.0.0.1,localhost,::1")
+        );
+        for address in ["", "not an address", "unix:/run/llm.sock"] {
+            assert_eq!(text(route(&vars(&[]), address, blank)), "", "{address}");
+        }
+    }
+
+    // A proxy in the shell: the address is not added, and a name given in
+    // one spelling is given in the other.
+    let proxy = "http://proxy.corp.example:3128";
+    let shell = [
+        ("https_proxy", proxy),
+        ("HTTP_PROXY", proxy),
+        ("no_proxy", ".corp"),
+    ];
+    let kept = lists(".corp,127.0.0.1,localhost,::1");
+    assert_eq!(
+        text(route(&vars(&shell), address, false)),
+        format!("{kept} HTTPS_PROXY={proxy} http_proxy={proxy}")
+    );
+    assert_eq!(
+        text(route(&vars(&shell), address, true)),
+        format!("{kept} HTTPS_PROXY={proxy} http_proxy={proxy} ALL_PROXY= all_proxy=")
+    );
+    // Both spellings set, even to different proxies: left as they are.
+    let both = [
+        ("ALL_PROXY", "socks5://a.example:1080"),
+        ("all_proxy", "socks5://b.example:1080"),
+    ];
+    let unlisted = lists("127.0.0.1,localhost,::1");
+    assert_eq!(text(route(&vars(&both), address, false)), unlisted);
+    assert_eq!(
+        text(route(&vars(&both), address, true)),
+        format!("{unlisted} HTTPS_PROXY= https_proxy= HTTP_PROXY= http_proxy=")
+    );
+}
+
+#[test]
 fn doctor_counts_exclusion_variables_by_name_not_value() {
     let check = |names: &[&str], case_insensitive, expected: &str| {
         let env = names

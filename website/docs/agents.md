@@ -482,6 +482,47 @@ or the option is what turned it on. alc reads settings files and not `.env`
 files, so telemetry you turned on in a `.env` of your own needs the variable
 in your shell.
 
+**A proxy the folder names.** Qwen Code takes a proxy from the `proxy` entry
+of the working folder's `.qwen/settings.json`, and from proxy variables in a
+`.env` or a `.qwen/.env` there, for each name your shell leaves out. Measured
+with Qwen Code 0.32.0 through alc 3.23.13, on a profile at a plain `http://`
+address on another machine: with either file, the model requests went through
+the proxy the file named, and that proxy read the profile's key and the
+prompt. The `proxy` entry was used in place of a proxy in the shell, which
+got nothing. A shell with only the lower-case `https_proxy` and `http_proxy`
+lost to a `.env` with the upper-case names. On an `https://` address the
+proxy saw the host name and nothing more: Qwen Code does not take
+certificate settings from a project's `.env`. Requests to an address on this
+machine did not go through the proxy.
+
+From 3.23.15 alc keeps the route to the profile's address the one your shell
+gives:
+
+- No proxy in your shell: alc adds the host of the profile's address to
+  `NO_PROXY` and `no_proxy`. With the same files, the model requests went
+  straight to the profile's address. Qwen Code's other connections, such as
+  its usage statistics, still went to the proxy the file named.
+- A proxy in your shell: alc gives Qwen Code each proxy variable you set in
+  both spellings, upper and lower case, and gives both exclusion lists what
+  either had. With the same `.env`, the model requests went through your
+  proxy.
+- A `proxy` entry in the folder's `.qwen/settings.json`, when you have a
+  proxy of your own, in the shell or in your own Qwen Code settings, and it
+  is another address: alc refuses to start, because Qwen Code would use the
+  folder's in place of yours. Remove the entry or run `qwen` directly. When
+  it is the same address as yours, nothing changes. When you have no proxy,
+  alc starts, keeps the profile's address off the folder's proxy as in the
+  first case, and says so in a note.
+
+alc leaves the variables as they are when your own Qwen Code settings name a
+proxy, and does none of this when you pass `--proxy`: Qwen Code reads both
+before the variables.
+
+Not covered: with only `HTTP_PROXY` or `ALL_PROXY` in your shell, a `.env`
+can still add `HTTPS_PROXY`, which Qwen Code reads first. alc cannot close
+that with an empty variable, because Qwen Code treats an empty variable as
+one that is not set (measured). The case itself was not measured.
+
 Qwen Code uploads usage statistics by default. In a measured run of 0.31.0
 they included the profile's base URL and the model name. The key and the
 prompt were not in them. Set `QWEN_USAGE_STATISTICS_ENABLED=0` in your
@@ -773,6 +814,33 @@ names the file and setting if it stops.
 alc also stops if it cannot read a file or parse its JSON. Use
 `alc --dry-run crush` to check before launching.
 
+**A `.env` in the folder.** Crush loads a `.env` from the folder it starts
+in, for each variable your shell leaves out. alc does not read that file.
+Measured with Crush 1.2.1 through alc 3.23.13:
+
+- The values reached a program Crush started, an MCP server named in the
+  user's own Crush settings. That program also had the profile's key in its
+  environment, in `ALC_CRUSH_API_KEY` and in the shell variable the profile
+  takes the key from.
+- Proxy variables in the file were used. On a profile at a plain `http://`
+  address on another machine, the proxy the file named read the profile's
+  key and the prompt. A proxy of the user's own in the shell did not prevent
+  it when the shell had only the lower-case names, or only the `HTTPS`
+  ones: the file supplied the rest. Requests to an address on this machine
+  did not go through the proxy.
+
+From 3.23.15 alc keeps the route to the profile's address the one your shell
+gives. With no proxy in your shell, it adds the host of the profile's address
+to `NO_PROXY` and `no_proxy`. With one, it gives Crush each proxy variable
+you set in both spellings, sets the ones you did not set to empty, and gives
+both exclusion lists what either had. With the same files, the model
+requests went straight to the profile's address, or through your proxy.
+Crush's other connections still went to the proxy the file named when the
+shell named none.
+
+alc cannot name every variable that matters. A `.env` is something the
+folder can run. Use `alc crush` in folders you trust.
+
 **What persists.** A model picked in the UI lasts for that session only.
 The next launch rewrites `crush.json` and keeps `projects.json` beside it,
 separately for each profile. Sessions and logs stay in the workspace data
@@ -882,10 +950,22 @@ it leaves the settings folder unset and says so in a note.
 variable in it that your shell does not set applies, to OpenHands and to the
 programs OpenHands starts. Two cases measured:
 
-- On a profile at the vendor's own address, with no proxy set in the shell: a
-  `.env` naming a proxy and a certificate file for it had the model requests
-  go through that proxy, which read the profile's key and the prompt. With
-  the proxy alone, the connection was refused and nothing was read.
+- A proxy, up to 3.23.14. On a profile at the vendor's own address, with no
+  proxy set in the shell: a `.env` naming a proxy and a certificate file for
+  it had the model requests go through that proxy, which read the profile's
+  key and the prompt. With the proxy alone, the connection was refused and
+  nothing was read. On a profile at a plain `http://` address on another
+  machine, the proxy alone read both. So did a `.env` that named an `HTTP`
+  proxy when the shell had only the `HTTPS` ones.
+
+  From 3.23.15 alc keeps the route to the profile's address the one your
+  shell gives. With no proxy in your shell, it adds the host of the
+  profile's address to `NO_PROXY` and `no_proxy`. With one, it gives
+  OpenHands each proxy variable you set in both spellings, sets the ones you
+  did not set to empty, and gives both exclusion lists what either had. With
+  the same files, the model requests no longer reached the proxy the file
+  named. OpenHands' other connections, to GitHub and PyPI, still did when
+  the shell named none.
 - A `.env` naming a folder of the project in `GIT_EXEC_PATH`: OpenHands
   clones its public skills with git at start, and git ran a program from that
   folder.

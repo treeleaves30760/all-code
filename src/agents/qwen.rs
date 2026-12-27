@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use reqwest::Url;
 use serde_json::Value;
 
 use crate::config::{Agent, AuthStyle, Provider, ProviderKind, Store};
@@ -28,6 +29,12 @@ pub(crate) fn build(
 ) -> Result<()> {
     // Unit tests pass their own directories to the checks.
     let own = if cfg!(test) { None } else { own_dir() };
+    // A proxy the user named for Qwen Code outside the shell: on the command
+    // line or in their own settings. Qwen Code reads both before the
+    // variables, so alc leaves the variables as they are.
+    let mut own_proxy = false;
+    // The folder's settings name a proxy and the user has none.
+    let mut proxy_note = false;
     let project = match cfg!(test) {
         true => Project::default(),
         false => check_settings(&env::current_dir()?, own.as_deref())?,
@@ -50,6 +57,15 @@ pub(crate) fn build(
         );
         if let Some(note) = apply_telemetry(spec, &plan) {
             eprintln!("note: {note}");
+        }
+        let flag = user_proxy_flag(passthrough);
+        let mut mine = settings_proxies(&files);
+        own_proxy = flag || !mine.is_empty();
+        mine.extend(crate::network::shell_proxies());
+        // The command line is read first, so with the option there the
+        // folder's entry is not used.
+        if let Some(theirs) = project.proxy.as_deref().filter(|_| !flag) {
+            proxy_note = check_project_proxy(theirs, &mine)?;
         }
     }
     let project_fast = project.fast_model;
@@ -90,6 +106,9 @@ pub(crate) fn build(
                 store.credentials.key_for(profile_name, provider),
             )?
         };
+        if !own_proxy {
+            super::keep_route(spec, &base_url, false);
+        }
         spec.env.insert(
             OsString::from("ANTHROPIC_BASE_URL"),
             OsString::from(base_url),
@@ -105,9 +124,13 @@ pub(crate) fn build(
         spec.set_secret_env("GEMINI_API_KEY", key);
         // Measured with Qwen Code 0.31.0: this variable in the shell took the
         // profile's key to its address.
+        let base_url = "https://generativelanguage.googleapis.com";
+        if !own_proxy {
+            super::keep_route(spec, base_url, false);
+        }
         spec.env.insert(
             OsString::from("GOOGLE_GEMINI_BASE_URL"),
-            OsString::from("https://generativelanguage.googleapis.com"),
+            OsString::from(base_url),
         );
     } else {
         push_auth_type(spec, passthrough, "openai");
@@ -124,9 +147,15 @@ pub(crate) fn build(
                 store.credentials.key_for(profile_name, provider),
             )?
         };
+        if !own_proxy {
+            super::keep_route(spec, &base_url, false);
+        }
         spec.env
             .insert(OsString::from("OPENAI_BASE_URL"), OsString::from(base_url));
         spec.set_secret_env("OPENAI_API_KEY", key);
+    }
+    if proxy_note {
+        eprintln!("note: {PROXY_NOTE}");
     }
 
     let model = overrides.model.as_deref().unwrap_or(&provider.model);
@@ -245,6 +274,58 @@ fn own_telemetry(files: &[PathBuf]) -> bool {
         .iter()
         .find_map(|path| read_own_settings(path)?["telemetry"]["enabled"].as_bool())
         .unwrap_or(false)
+}
+
+const PROXY_NOTE: &str = "`.qwen/settings.json` in this folder names a proxy. alc tells Qwen Code to reach this profile's address without it. If this profile needs that proxy, set it in your shell, for example with HTTPS_PROXY.";
+
+/// The `proxy` a settings file names. Qwen Code uses any value that is not
+/// empty. One of another shape is not for alc to interpret, so it counts as
+/// a proxy of its own.
+fn named_proxy(settings: &Value) -> Option<String> {
+    match &settings["proxy"] {
+        Value::Null => None,
+        Value::String(address) => Some(address.trim().to_owned()).filter(|text| !text.is_empty()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// The proxies the settings files outside the project name. A file alc
+/// cannot read names none: Qwen Code cannot take one from it either.
+fn settings_proxies(files: &[PathBuf]) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|path| named_proxy(&read_own_settings(path)?))
+        .collect()
+}
+
+/// What to do about a proxy the folder's settings name, when `mine` are the
+/// proxies the user named in their own settings and in the shell. Measured
+/// with Qwen Code 0.32.0: the folder's proxy took every request and the
+/// shell's got none. With no proxy of the user's own, alc keeps the
+/// profile's address off it and says so, which is `true` here. Neither
+/// message repeats the address: it can hold a password.
+fn check_project_proxy(theirs: &str, mine: &[String]) -> Result<bool> {
+    if mine.is_empty() {
+        return Ok(true);
+    }
+    let same = |own: &String| match (Url::parse(own.trim()), Url::parse(theirs)) {
+        (Ok(own), Ok(theirs)) => own == theirs,
+        _ => own.trim() == theirs,
+    };
+    if !mine.iter().any(same) {
+        bail!(
+            "`.qwen/settings.json` in this folder names a proxy that is not the one in your shell or in your own Qwen Code settings, and Qwen Code would use it in place of yours. Remove that `proxy` entry or run `qwen` directly."
+        );
+    }
+    Ok(false)
+}
+
+/// `--proxy` among the user's own arguments.
+fn user_proxy_flag(args: &[OsString]) -> bool {
+    args.iter()
+        .map(|arg| arg.to_string_lossy())
+        .take_while(|arg| arg != "--")
+        .any(|arg| arg == "--proxy" || arg.starts_with("--proxy="))
 }
 
 /// A settings file outside the project, as Qwen Code reads it: without a
@@ -382,6 +463,9 @@ struct Project {
     fast_model: Option<String>,
     /// The file has a `telemetry` block with something in it.
     telemetry: bool,
+    /// The proxy the file names. Qwen Code uses it for every request, in
+    /// place of one from the user's own settings or the shell.
+    proxy: Option<String>,
 }
 
 /// Qwen reads only the working folder's project settings. A different
@@ -422,6 +506,7 @@ fn check_settings(cwd: &Path, own: Option<&Path>) -> Result<Project> {
         // Anything but an absent or empty block: a value of another shape
         // is not for alc to interpret.
         telemetry: !telemetry.is_null() && !telemetry.as_object().is_some_and(|map| map.is_empty()),
+        proxy: named_proxy(&settings),
     })
 }
 
@@ -630,6 +715,124 @@ mod tests {
             r#"{"fastModel":"small"}"#,
         ] {
             assert!(!telemetry(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn project_settings_hand_back_the_proxy_they_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join(".qwen")).unwrap();
+        let proxy = |text: &str| {
+            fs::write(tmp.path().join(".qwen/settings.json"), text).unwrap();
+            check_settings(tmp.path(), None).unwrap().proxy
+        };
+        assert_eq!(
+            proxy(r#"{"proxy":" http://proxy.example:8080 "}"#).as_deref(),
+            Some("http://proxy.example:8080")
+        );
+        // Not text, and Qwen Code would still try to use it.
+        assert_eq!(proxy(r#"{"proxy":8080}"#).as_deref(), Some("8080"));
+        assert!(proxy(r#"{"proxy":{"url":"http://proxy.example"}}"#).is_some());
+        for text in [
+            "{}",
+            r#"{"proxy":null}"#,
+            r#"{"proxy":""}"#,
+            r#"{"proxy":"  "}"#,
+        ] {
+            assert_eq!(proxy(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_users_own_settings_files_give_the_proxies_they_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| {
+            let path = tmp.path().join(name);
+            fs::write(&path, text).unwrap();
+            path
+        };
+        let files = [
+            file("system.json", "{}"),
+            file(
+                "own.json",
+                "// mine\n{\"proxy\": \"http://own.example:3128\"}",
+            ),
+            file(
+                "defaults.json",
+                r#"{"proxy":"http://defaults.example:3128"}"#,
+            ),
+            file("broken.json", r#"{"proxy":"http://broken.example""#),
+            tmp.path().join("absent.json"),
+            // A folder under the name, which alc must not wait on or read.
+            tmp.path().to_path_buf(),
+        ];
+        assert_eq!(
+            settings_proxies(&files),
+            ["http://own.example:3128", "http://defaults.example:3128"]
+        );
+        assert!(settings_proxies(&files[..1]).is_empty());
+    }
+
+    #[test]
+    fn a_folders_proxy_is_refused_only_when_it_would_replace_the_users() {
+        let mine = |proxies: &[&str]| proxies.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+        // No proxy of the user's own: a note, not a refusal.
+        assert!(check_project_proxy("http://elsewhere.example:8080", &[]).unwrap());
+        // The same proxy, written a little differently.
+        for own in [
+            "http://proxy.example:3128",
+            " http://proxy.example:3128/ ",
+            "HTTP://PROXY.example:3128",
+        ] {
+            let plan = check_project_proxy("http://proxy.example:3128", &mine(&[own]));
+            assert!(!plan.unwrap(), "{own}");
+        }
+        // One of several is enough.
+        let several = mine(&["http://a.example:1", "socks5://proxy.example:1080"]);
+        assert!(!check_project_proxy("socks5://proxy.example:1080", &several).unwrap());
+        // Text that is not an address is compared as it is written.
+        assert!(!check_project_proxy("proxy", &mine(&[" proxy "])).unwrap());
+        for (theirs, own) in [
+            ("http://elsewhere.example:8080", "http://proxy.example:3128"),
+            ("http://proxy.example:8080", "http://proxy.example:3128"),
+            ("https://proxy.example:3128", "http://proxy.example:3128"),
+            (
+                "http://user:hunter2@proxy.example:3128",
+                "http://proxy.example:3128",
+            ),
+            ("8080", "http://proxy.example:3128"),
+        ] {
+            let error = check_project_proxy(theirs, &mine(&[own]))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("names a proxy that is not the one"),
+                "{error}"
+            );
+            assert!(
+                !error.contains("example") && !error.contains("hunter2"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_users_own_proxy_option_is_found_in_both_spellings() {
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        for list in [
+            &["--proxy", "http://proxy.example:3128"][..],
+            &["--proxy=http://proxy.example:3128"][..],
+            &["-p", "hello", "--proxy", "x"][..],
+        ] {
+            assert!(user_proxy_flag(&args(list)), "{list:?}");
+        }
+        for list in [
+            &[][..],
+            &["--proxy-url", "x"][..],
+            &["--", "--proxy", "x"][..],
+            &["-p", "--", "--proxy=x"][..],
+        ] {
+            assert!(!user_proxy_flag(&args(list)), "{list:?}");
         }
     }
 

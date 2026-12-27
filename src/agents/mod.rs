@@ -476,6 +476,23 @@ fn profile_hash(profile: &str) -> String {
         .collect()
 }
 
+/// Keeps the route to the profile's address the one the shell gives.
+/// Measured with Qwen Code 0.32.0, Crush 1.2.1 and OpenHands CLI 1.16.0:
+/// each takes proxy variables from a `.env` in the folder it runs in, for
+/// every name the environment leaves out, and a proxy in front of a plain
+/// `http://` address reads the key and the prompt. `blank` is for an agent
+/// that takes an empty variable as one that is set.
+fn keep_route(spec: &mut LaunchSpec, address: &str, blank: bool) {
+    // Crate-wide unit tests build every agent: what they see must not
+    // depend on the proxy variables of the machine they run on.
+    if cfg!(test) {
+        return;
+    }
+    for (name, value) in crate::network::kept_route(address, blank) {
+        spec.env.insert(name.into(), value);
+    }
+}
+
 /// Keep state separate even for profiles with the same endpoint. The
 /// absolute path survives a change of working directory in the hub.
 fn profile_data_dir(config_dir: &Path, agent: Agent, profile: &str) -> Result<PathBuf> {
