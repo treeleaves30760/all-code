@@ -5,6 +5,49 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.12] - 2026-12-27
+
+For people who use Aider through alc in a folder that has a `.env` file.
+Nothing changes for the other agents.
+
+### Security
+
+- Aider: a key in a `.env` file replaced the profile's key. Aider loads
+  `.env` from the home directory, the repository and the working directory
+  over its own environment. Measured with Aider 0.86.2 through alc 3.23.10,
+  with `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` in a project's `.env`: the
+  project's key was sent in place of the profile's, to the vendor on a
+  vendor profile and to the gateway on a profile at a gateway. The docs said
+  a project could do this, but a `.env` with a key for the project's own
+  program is common, so it did not take a hostile project.
+
+  alc's model settings file for Aider now names the key as well as the
+  address, through a variable alc sets for the session
+  (`ALC_AIDER_KEY_<hash>`). The key itself is still only in the
+  environment. In the twelve cases measured, only the profile's key was
+  sent.
+
+  If you ran `alc aider` on a gateway profile in such a folder, the key in
+  that `.env` was sent to the gateway.
+- Aider: the folder of alc's model settings file is now kept to its owner.
+  The file was already.
+
+### Changed
+
+- Aider: `alc --dry-run aider` no longer calls the model settings file
+  temporary. It stays for the next launch on the same endpoint and key. On
+  the Codex login the file is the session's own and is removed with it.
+
+### Added
+
+- Docs: the security page says what each agent sends when it also has a
+  login of its own, measured for Claude Code, Codex CLI, Kimi Code CLI, Pi,
+  Qwen Code, Goose and Copilot CLI. In each, the profile's key was the one
+  sent to the profile's address.
+- Docs: measured and not changed, a project `.env` that gives Aider a proxy
+  together with a certificate file reads the profile's key and the prompt.
+  Use `alc aider` in folders you trust.
+
 ## [3.23.11] - 2026-12-27
 
 A security release for people who use OpenCode or Kilo through alc and have
@@ -1225,7 +1268,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.11...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.12...HEAD
+[3.23.12]: https://github.com/treeleaves30760/all-code/compare/v3.23.11...v3.23.12
 [3.23.11]: https://github.com/treeleaves30760/all-code/compare/v3.23.10...v3.23.11
 [3.23.10]: https://github.com/treeleaves30760/all-code/compare/v3.23.9...v3.23.10
 [3.23.9]: https://github.com/treeleaves30760/all-code/compare/v3.23.8...v3.23.9
