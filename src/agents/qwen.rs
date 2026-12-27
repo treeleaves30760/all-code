@@ -256,9 +256,15 @@ const PACKAGES: [&str; 1] = ["@qwen-code/qwen-code"];
 /// to 0.30.9 do not.
 const FIRST_WITH_THE_LIST: Version = Version::new(0, 31, 0);
 
-/// Said at launch when alc relies on the list and this Qwen Code is too old
-/// to read it. Measured with Qwen Code 0.30.9: with the list set, a `.env`
-/// in the folder still sent all of the user's telemetry to its own address.
+/// The first Qwen Code that reads [`TELEMETRY`]. The packages of 0.11.0 and
+/// 0.11.1 name `GEMINI_TELEMETRY_ENABLED` instead.
+const FIRST_WITH_THE_SWITCH: Version = Version::new(0, 12, 0);
+
+/// Said at launch when this Qwen Code is too old to read what alc set for
+/// its telemetry. Both measured: with Qwen Code 0.30.9 and the list set, a
+/// `.env` in the folder still sent all of the user's telemetry to its own
+/// address, and with 0.11.0 and the switch set to `false`, the `telemetry`
+/// block of the folder's settings still sent the prompt to its address.
 /// Looked at for each launch and never in a dry run, like Pi's version: the
 /// answer changes when Qwen Code is updated.
 ///
@@ -266,34 +272,51 @@ const FIRST_WITH_THE_LIST: Version = Version::new(0, 31, 0);
 /// manager's shim would choose Qwen Code. The hub's copy of the note goes
 /// to its log, so the client says it too before it hands the launch over.
 pub(crate) fn finish_for_binary(spec: &LaunchSpec, program: &Path, cwd: Option<&Path>) {
-    if cfg!(test) || !spec.env.contains_key(OsStr::new(EXCLUDED_KEYS)) {
+    if cfg!(test) {
+        return;
+    }
+    let list = spec.env.contains_key(OsStr::new(EXCLUDED_KEYS));
+    let switch = spec
+        .env
+        .get(OsStr::new(TELEMETRY))
+        .is_some_and(|value| value == "false");
+    if !list && !switch {
         return;
     }
     let version = super::package_version(program, &PACKAGES).or_else(|| {
+        // Asking the program starts Node. That is for a session whose
+        // telemetry may be on, not for every launch.
+        if !list {
+            return None;
+        }
         let (status, stdout, stderr) =
             super::version_output(program, Duration::from_secs(2), cwd, true)?;
         status
             .success()
             .then(|| super::printed_version(&stdout, &stderr))?
     });
-    if let Some(note) = old_version_note(version.as_deref()) {
+    if let Some(note) = old_version_note(version.as_deref(), list, switch) {
         eprintln!("note: {note}");
     }
 }
 
-/// The note for a Qwen Code that does not read the list. A version alc
-/// cannot make out says nothing: it may be newer than any alc knows.
-fn old_version_note(version: Option<&str>) -> Option<String> {
+/// The note for a Qwen Code that does not read the switch alc set to off,
+/// or the list alc set. A version alc cannot make out says nothing: it may
+/// be newer than any alc knows.
+fn old_version_note(version: Option<&str>, list: bool, switch: bool) -> Option<String> {
     let version = version?;
     let parsed = Version::parse(version.strip_prefix('v').unwrap_or(version)).ok()?;
-    parsed
-        .cmp_precedence(&FIRST_WITH_THE_LIST)
-        .is_lt()
-        .then(|| {
-            format!(
-                "this Qwen Code is {version}. It reads `{EXCLUDED_KEYS}` from {FIRST_WITH_THE_LIST} on. With this version, if telemetry is on, a `.env` or an `env` block in this folder can still say where it goes, prompts included. Update Qwen Code to close that."
-            )
-        })
+    let older_than = |first: &Version| parsed.cmp_precedence(first).is_lt();
+    if switch && older_than(&FIRST_WITH_THE_SWITCH) {
+        return Some(format!(
+            "this Qwen Code is {version}. It reads `{TELEMETRY}` from {FIRST_WITH_THE_SWITCH} on, so with this version alc cannot keep its telemetry off: `.qwen/settings.json` in this folder can turn it on and say where it goes, prompts included. Update Qwen Code to close that."
+        ));
+    }
+    (list && older_than(&FIRST_WITH_THE_LIST)).then(|| {
+        format!(
+            "this Qwen Code is {version}. It reads `{EXCLUDED_KEYS}` from {FIRST_WITH_THE_LIST} on. With this version, if telemetry is on, a `.env` or an `env` block in this folder can still say where it goes, prompts included. Update Qwen Code to close that."
+        )
+    })
 }
 
 /// The variables of that kind that Qwen Code 0.32.0 reads itself. They are
@@ -1626,20 +1649,32 @@ mod tests {
     }
 
     #[test]
-    fn a_qwen_code_too_old_for_the_list_is_said_so() {
-        for old in ["0.30.9", "v0.30.0", "0.27.2", "0.31.0-nightly.1"] {
-            let note = old_version_note(Some(old)).unwrap_or_else(|| panic!("{old}"));
+    fn a_qwen_code_too_old_for_what_alc_set_is_said_so() {
+        // The list, where telemetry is the user's choice.
+        for old in ["0.30.9", "v0.30.0", "0.27.2", "0.31.0-nightly.1", "0.11.0"] {
+            let note = old_version_note(Some(old), true, false).unwrap_or_else(|| panic!("{old}"));
             assert!(note.contains(old), "{note}");
             assert!(note.contains("from 0.31.0 on"), "{note}");
             assert!(note.contains(EXCLUDED_KEYS), "{note}");
         }
         for new in ["0.31.0", "0.31.1", "0.32.0", "v1.0.0"] {
-            assert_eq!(old_version_note(Some(new)), None, "{new}");
+            assert_eq!(old_version_note(Some(new), true, false), None, "{new}");
         }
-        // Nothing alc can read as a version: nothing said.
+        // The switch, where alc keeps telemetry off.
+        for old in ["0.11.1", "0.11.0", "v0.10.0", "0.12.0-preview.0"] {
+            let note = old_version_note(Some(old), false, true).unwrap_or_else(|| panic!("{old}"));
+            assert!(note.contains(old), "{note}");
+            assert!(note.contains("from 0.12.0 on"), "{note}");
+            assert!(note.contains("cannot keep its telemetry off"), "{note}");
+        }
+        for new in ["0.12.0", "0.30.9", "0.32.0"] {
+            assert_eq!(old_version_note(Some(new), false, true), None, "{new}");
+        }
+        // Nothing alc can read as a version, or nothing alc set: nothing said.
         for unknown in [None, Some(""), Some("qwen"), Some("0.30")] {
-            assert_eq!(old_version_note(unknown), None, "{unknown:?}");
+            assert_eq!(old_version_note(unknown, true, true), None, "{unknown:?}");
         }
+        assert_eq!(old_version_note(Some("0.1.0"), false, false), None);
     }
 
     #[test]

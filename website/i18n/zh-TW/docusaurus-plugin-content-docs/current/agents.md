@@ -453,6 +453,9 @@ Qwen Code 一份清單，列出任何 `.env` 檔案和 `env` 區塊都不能設�
   0.30.9 實測，資料夾 `.env` 裡一行 `OTEL_EXPORTER_OTLP_ENDPOINT` 仍然把遙測全部帶走。
   alc 需要靠這份清單、而且讀得到你的 Qwen Code 版本時（從它的 npm 套件，否則用
   `qwen --version`），會在啟動時用一則提示告訴你。請把 Qwen Code 更新到 0.31.0 以上。
+  另外，`QWEN_TELEMETRY_ENABLED` 這個開關是 Qwen Code 0.12.0 才開始讀取的：以 0.11.0
+  經由 alc 3.23.15 實測，資料夾的 `telemetry` 區塊仍然把提示詞送到它指定的位址。從
+  3.23.16 起，你的 Qwen Code 的 npm 套件版本早於 0.12.0 時，alc 也會在啟動時提示。
 
 還沒涵蓋：遙測是由變數或選項開啟時，資料夾設定檔的 `telemetry` 區塊仍然可以決定遙測
 送到哪裡，alc 現在會用一則提示告訴你。你在自己的 `.env` 開啟的遙測，仍然需要在 shell

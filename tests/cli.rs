@@ -4660,12 +4660,13 @@ fn qwen_is_started_with_telemetry_off_or_with_the_users_own_answer() {
     assert!(!seen.contains(r#""QWEN_TELEMETRY_ENABLED""#), "{seen}");
 }
 
-/// Qwen Code reads the list of names no file may set from 0.31.0 on. Where
-/// alc relies on that list, an older Qwen Code is said so at launch. alc
-/// asks for the version only then, and never in a dry run.
+/// Qwen Code reads the list of names no file may set from 0.31.0 on, and
+/// the telemetry switch from 0.12.0 on. Where alc relies on one of them, an
+/// older Qwen Code is said so at launch. alc starts the program to ask for
+/// its version only where telemetry may be on, and never in a dry run.
 #[cfg(unix)]
 #[test]
-fn qwen_too_old_for_the_list_is_said_so_at_launch() {
+fn qwen_too_old_for_what_alc_set_is_said_so_at_launch() {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
@@ -4683,7 +4684,16 @@ fn qwen_too_old_for_the_list_is_said_so_at_launch() {
     )
     .unwrap();
     let packaged = package.join("cli.js");
-    for path in [&binary, &packaged] {
+    // And inside one from before the telemetry switch.
+    let ancient_package = root.join("old/lib/node_modules/@qwen-code/qwen-code");
+    fs::create_dir_all(&ancient_package).unwrap();
+    fs::write(
+        ancient_package.join("package.json"),
+        r#"{"name":"@qwen-code/qwen-code","version":"0.11.1"}"#,
+    )
+    .unwrap();
+    let ancient = ancient_package.join("cli.js");
+    for path in [&binary, &packaged, &ancient] {
         fs::write(path, script).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -4746,10 +4756,22 @@ fn qwen_too_old_for_the_list_is_said_so_at_launch() {
     let (stderr, _) = run(&binary, "qwen, some build", Some("true"), false);
     assert!(!stderr.contains(told), "{stderr}");
 
-    // alc keeps telemetry off itself: the list is not used, nobody is asked.
-    let (stderr, asked_for_it) = run(&binary, "0.30.9", None, false);
-    assert!(!stderr.contains(told), "{stderr}");
+    // alc keeps telemetry off itself: the list is not used, and the
+    // program is not started to ask. 0.30.9 reads the switch anyway.
+    for program in [&binary, &packaged] {
+        let (stderr, asked_for_it) = run(program, "0.30.9", None, false);
+        assert!(!stderr.contains(told), "{stderr}");
+        assert!(!asked_for_it);
+    }
+
+    // A package from before the switch: alc's `false` will not be read.
+    let (stderr, asked_for_it) = run(&ancient, "0.11.1", None, false);
+    assert!(stderr.contains("this Qwen Code is 0.11.1."), "{stderr}");
+    assert!(stderr.contains("from 0.12.0 on"), "{stderr}");
+    assert!(stderr.contains("cannot keep its telemetry off"), "{stderr}");
     assert!(!asked_for_it);
+    let (stderr, _) = run(&ancient, "0.11.1", None, true);
+    assert!(!stderr.contains(told), "{stderr}");
 
     // A dry run starts nothing.
     let (stderr, asked_for_it) = run(&binary, "0.30.9", Some("true"), true);
