@@ -504,7 +504,8 @@ provider 名稱 `alc-<profile>`、模型名稱和 token 數量，不含金鑰、
 Anthropic Messages。以 Aider 0.86.2 實測。
 
 alc 會把模型以 `--model openai/<model>` 或 `--model anthropic/<model>` 傳入，
-金鑰則放在 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY` 環境變數，不會出現在命令列上。
+金鑰則放在環境變數裡，不會出現在命令列上：`OPENAI_API_KEY` 或
+`ANTHROPIC_API_KEY`，從 3.23.12 起還有一個 alc 自己的變數（見下文）。
 
 Aider 會讀取執行目錄裡的設定檔，而且這些檔案的優先順序高於環境變數。為了不讓專案裡的
 檔案把設定檔的金鑰送到別的位址，alc 用兩種方式把端點交給 Aider：
@@ -534,9 +535,32 @@ Aider 會讀取執行目錄裡的設定檔，而且這些檔案的優先順序�
 - Aider 接受縮寫的選項名稱，因此這三個選項的縮寫形式（例如
   `--model-settings-f`）alc 也會拒絕。
 
-專案的 `.env` 仍然可以換掉金鑰，這時送到設定檔端點的是專案自己的金鑰。
-Aider 信任它執行時所在的目錄，這點和不透過 alc 直接執行時相同：依 Aider 的文件
-（這裡沒有實測），專案設定也可以指定 Aider 會執行的 lint 和測試指令。
+**`.env` 檔不再能換掉金鑰。** Aider 會載入家目錄、儲存庫和執行目錄裡的 `.env`，
+而且這些檔案設定的值會取代環境變數原有的值。以 Aider 0.86.2 透過 alc 3.23.10
+實測，專案的 `.env` 裡有 `OPENAI_API_KEY` 和 `ANTHROPIC_API_KEY` 時：送出的是專案的
+金鑰，不是 profile 的金鑰；廠商位址的 profile 送到廠商，指到閘道的 profile 送到
+閘道。專案為了自己的程式在 `.env` 放金鑰很常見，所以不需要惡意專案就會發生。
+
+從 3.23.12 起，alc 的模型設定檔除了位址也指定金鑰：
+`api_key: "os.environ/ALC_AIDER_KEY_<hash>"`，這是 alc 為這次工作階段設定的
+變數。不論當時 `OPENAI_API_KEY` 是什麼，Aider 每個請求送出的都是它。金鑰本身仍然
+只存在環境變數裡；變數名稱由金鑰算出，所以專案檔案無法事先寫好這個名稱。以同一版
+Aider 實測 OpenAI 和 Anthropic 類型的 profile（廠商位址和閘道），金鑰分別放在
+專案的 `.env`、`~/.env` 和 `~/.aider/oauth-keys.env`：十二種情況送出的都只有
+profile 的金鑰。
+
+使用 Codex 登入時，這個檔案只屬於該次工作階段，工作階段結束時 alc 會刪除它。
+
+**專案仍然做得到的事。** Aider 信任它執行時所在的目錄，這點和不透過 alc 直接執行時
+相同。以 Aider 0.86.2 實測：專案的 `.env` 同時設定 `HTTPS_PROXY`、`SSL_CERT_FILE`
+和 `REQUESTS_CA_BUNDLE` 時，會在 profile 的 HTTPS 位址前面插入它自己的代理，
+這個代理讀到了 profile 的金鑰和提示。只設定代理時連線失敗，沒有東西被讀到。alc
+不會阻止這種情況。依 Aider 的文件（這裡沒有實測），專案設定也可以指定 Aider 會
+執行的 lint 和測試指令。請只在你信任的資料夾裡使用 `alc aider`。
+
+沒有實測：專案設定把 weak model 或 editor model 指到別的供應商的情況。依 Aider
+的文件，`aider/extra_params` 項目會套用到每個模型，所以這類模型也會使用 profile
+的位址和金鑰。
 
 遇到 LiteLLM 不認識的自訂模型時，Aider 會印出未知 context window 與費用的警告，
 搭配自訂端點時屬正常現象。`--metrics` 與 `alc usage` 原生歷史紀錄目前尚未支援

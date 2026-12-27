@@ -3590,6 +3590,103 @@ fn kilo_dry_run_uses_kilo_config_content_and_disables_daemon() {
         .stdout(predicate::str::contains("KILO_NO_DAEMON=1"));
 }
 
+/// Aider loads `.env` over its environment, so a project's `OPENAI_API_KEY`
+/// replaced the profile's (measured with Aider 0.86.2). The key each request
+/// carries is the one alc's model settings file names.
+#[cfg(unix)]
+#[test]
+fn aider_is_given_the_key_in_a_variable_a_project_file_cannot_name() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let seen = root.join("seen");
+    // `aider` in the config directory is where alc keeps its files.
+    let binary = root.join("aider-stand-in");
+    // What Aider does with the file: read the name, then the variable.
+    fs::write(
+        &binary,
+        r#"#!/bin/sh
+set -eu
+file=
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --model-settings-file ]; then file=$2; fi
+  shift
+done
+name=$(sed -n 's|^    api_key: "os.environ/\(.*\)"$|\1|p' "$file")
+{
+  cat "$file"
+  echo "name: $name"
+  eval "echo \"value: \$$name\""
+  echo "plain: $OPENAI_API_KEY"
+} > "$SEEN"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    alc(&temp)
+        .args([
+            "config",
+            "upsert",
+            "gateway",
+            "--kind",
+            "custom",
+            "--base-url",
+            "https://gateway.example/v1",
+            "--model",
+            "custom-model",
+            "--api-key-env",
+            "GATEWAY_API_KEY",
+        ])
+        .assert()
+        .success();
+    let run = |key: &str| {
+        alc(&temp)
+            .env("ALC_AIDER_BIN", &binary)
+            .env("SEEN", &seen)
+            .env("GATEWAY_API_KEY", key)
+            .args(["--provider", "gateway", "--no-share", "aider"])
+            .assert()
+            .success();
+        let text = fs::read_to_string(&seen).unwrap();
+        let name = text
+            .lines()
+            .find_map(|line| line.strip_prefix("name: "))
+            .unwrap()
+            .to_owned();
+        assert!(
+            text.contains("    api_base: \"https://gateway.example/v1\"\n"),
+            "{text}"
+        );
+        assert!(text.contains(&format!("value: {key}\n")), "{text}");
+        assert!(text.contains(&format!("plain: {key}\n")), "{text}");
+        // The file names the variable and holds no key.
+        assert_eq!(text.matches(key).count(), 2, "{text}");
+        name
+    };
+    let first = run("sk-aider-pinned-secret");
+    assert!(first.starts_with("ALC_AIDER_KEY_"), "{first}");
+    assert_eq!(run("sk-aider-pinned-secret"), first);
+    // Another key is another name, so no file can be written ahead of it.
+    assert_ne!(run("sk-aider-other-secret"), first);
+    // The files stay for the next launch on the same endpoint and key, and
+    // are their owner's alone.
+    let folder = root.join("aider");
+    let mode = fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "{folder:?}");
+    let files: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 2, "{files:?}");
+    for file in files {
+        let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{file:?}");
+        assert!(!fs::read_to_string(&file).unwrap().contains("sk-aider"));
+    }
+}
+
 #[test]
 fn aider_dry_run_puts_endpoint_in_argv_and_key_in_env() {
     let temp = tempfile::tempdir().unwrap();
@@ -3627,8 +3724,16 @@ fn aider_dry_run_puts_endpoint_in_argv_and_key_in_env() {
             predicate::str::is_match(r"--model-settings-file \S*endpoint-[0-9a-f]{16}\.yml")
                 .unwrap(),
         )
-        .stdout(predicate::str::contains("setup: temporary config at"))
+        // Launches on one endpoint and key share the file, so it stays.
+        .stdout(
+            predicate::str::is_match(
+                r"setup: would rewrite \S*endpoint-[0-9a-f]{16}\.yml at launch and keep it after exit",
+            )
+            .unwrap(),
+        )
         .stdout(predicate::str::contains("OPENAI_API_KEY=<redacted>"))
+        // The variable alc's file reads the key from.
+        .stdout(predicate::str::is_match(r"ALC_AIDER_KEY_[0-9A-F]{16}=<redacted>").unwrap())
         .stdout(predicate::str::contains("sk-aider-cli-secret").not());
     assert!(
         !temp.path().join("aider").exists(),
