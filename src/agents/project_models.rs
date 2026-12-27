@@ -52,8 +52,11 @@ pub(super) struct ProjectModels {
     /// need the launch's model there too; see the module's note.
     modes: BTreeSet<String>,
     commands: BTreeSet<String>,
-    /// Where they stand, for the note.
+    /// Where the agents, modes and commands stand, for the note.
     files: BTreeSet<PathBuf>,
+    /// Where a `small_model` stands. Named in the note only when alc names
+    /// the title model because of it.
+    small_files: BTreeSet<PathBuf>,
 }
 
 /// The settings files a project folder can hold, and the folders that hold
@@ -192,35 +195,32 @@ impl ProjectModels {
             let entries = object(inline, "mode");
             object(entries, name)["model"] = Value::String(model.to_owned());
         }
+        let mut from: BTreeSet<&PathBuf> = self.files.iter().collect();
         if let Some(small) = small
             && self.small
             && inline.get("small_model").is_none()
         {
             inline["small_model"] = Value::String(small.to_owned());
             kept.push("the title request".to_owned());
+            from.extend(&self.small_files);
         }
         if kept.is_empty() {
             return None;
         }
-        let mut files: Vec<String> = self
-            .files
+        let mut files: Vec<String> = from
             .iter()
             .take(3)
             .map(|path| plain(&path.display().to_string()))
             .collect();
-        if self.files.len() > files.len() {
-            files.push(format!("{} more", self.files.len() - files.len()));
+        if from.len() > files.len() {
+            files.push(format!("{} more", from.len() - files.len()));
         }
         let them = if kept.len() == 1 && self.agents.len() + self.commands.len() <= 1 {
             "it"
         } else {
             "them"
         };
-        let verb = if self.files.len() == 1 {
-            "gives"
-        } else {
-            "give"
-        };
+        let verb = if from.len() == 1 { "gives" } else { "give" };
         Some(format!(
             "{} {verb} {} a model of another provider. This session keeps {them} on profile '{profile}'. Run `{}` directly to use the project's models.",
             join(&files),
@@ -240,7 +240,7 @@ impl ProjectModels {
             .is_some_and(|model| elsewhere(model, id))
         {
             self.small = true;
-            found = true;
+            self.small_files.insert(path.to_owned());
         }
         for (key, command) in [("agent", false), ("mode", false), ("command", true)] {
             let Some(entries) = settings.get(key).and_then(Value::as_object) else {
@@ -1223,6 +1223,7 @@ mod tests {
             modes: BTreeSet::new(),
             commands: set(&["go"]),
             files: [PathBuf::from("/repo/opencode.json")].into(),
+            small_files: [PathBuf::from("/repo/opencode.json")].into(),
         };
         let mut inline = json!({
             "default_agent": "plan",
@@ -1257,11 +1258,65 @@ mod tests {
         );
     }
 
+    /// The note named every file that gave any model, also one that gave
+    /// only a title model alc had already named itself.
+    #[test]
+    fn the_note_names_only_the_files_of_what_alc_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        write(
+            &dir.join("opencode.json"),
+            r#"{"small_model":"other/free"}"#,
+        );
+        write(
+            &dir.join(".opencode/opencode.json"),
+            r#"{"agent":{"build":{"model":"other/free"}}}"#,
+        );
+        let found = read(&dir, Agent::Opencode, "alc-work");
+        let title = dir.join("opencode.json").display().to_string();
+        let entry = dir.join(".opencode/opencode.json").display().to_string();
+
+        // alc names the title model itself: the first file gave nothing
+        // that this note is about.
+        let mut inline = json!({ "small_model": "alc-work/small" });
+        let note = found
+            .keep(
+                &mut inline,
+                "alc-work/big",
+                Some("alc-work/small"),
+                "work",
+                Agent::Opencode,
+            )
+            .unwrap();
+        assert!(
+            note.starts_with(&format!("{entry} gives the agent `build`")),
+            "{note}"
+        );
+        assert!(!note.contains(&title), "{note}");
+
+        // Kept because of the project's own: both files are named.
+        let mut inline = json!({});
+        let note = found
+            .keep(
+                &mut inline,
+                "alc-work/big",
+                Some("alc-work/small"),
+                "work",
+                Agent::Opencode,
+            )
+            .unwrap();
+        assert!(note.contains(&title) && note.contains(&entry), "{note}");
+        assert!(
+            note.contains(" give the agent `build` and the title request"),
+            "{note}"
+        );
+    }
+
     #[test]
     fn a_title_model_alc_names_itself_is_not_named_twice_or_reported() {
         let found = ProjectModels {
             small: true,
-            files: [PathBuf::from("a"), PathBuf::from("b")].into(),
+            small_files: [PathBuf::from("a"), PathBuf::from("b")].into(),
             ..Default::default()
         };
         let mut inline = json!({ "small_model": "alc-work/small" });
