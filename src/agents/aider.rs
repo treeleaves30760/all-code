@@ -34,14 +34,25 @@ fn endpoint_dir(config_dir: &Path) -> PathBuf {
 /// the endpoint flags do not beat. Both keys are set because the library
 /// takes `base_url` over `api_base`.
 ///
+/// The key is pinned the same way. Aider loads `.env` from the home
+/// directory, the repository and the working directory over its own
+/// environment, so a project's `OPENAI_API_KEY` replaced the profile's:
+/// measured with Aider 0.86.2 through alc 3.23.10, the project's key went to
+/// the vendor, and to the profile's gateway. `api_key` here is sent with each
+/// request in place of whatever the environment holds by then, and the
+/// library reads `os.environ/<NAME>` as the value of that variable (LiteLLM
+/// 1.81.10), so the file names a variable and holds no key.
+///
 /// The file holds no secret, but it names the user's endpoint, so it is kept
 /// to its owner like the settings documents alc hands Claude Code. It is named
-/// by its contents, so launches on the same endpoint share one file.
-fn endpoint_file(dir: &Path, base_url: &str) -> FileSetup {
+/// by its contents, so launches on the same endpoint and key share one file,
+/// which is why it stays. A bridge has a token of its own for each session,
+/// so its file is that session's alone and goes with it (`own`).
+fn endpoint_file(dir: &Path, base_url: &str, key_variable: &str, own: bool) -> FileSetup {
     // A JSON string is a YAML double-quoted scalar.
     let quoted = serde_json::Value::String(base_url.to_owned()).to_string();
     let contents = format!(
-        "- name: aider/extra_params\n  extra_params:\n    api_base: {quoted}\n    base_url: {quoted}\n"
+        "- name: aider/extra_params\n  extra_params:\n    api_base: {quoted}\n    base_url: {quoted}\n    api_key: \"os.environ/{key_variable}\"\n"
     );
     let name: String = Sha256::digest(contents.as_bytes())
         .iter()
@@ -52,13 +63,40 @@ fn endpoint_file(dir: &Path, base_url: &str) -> FileSetup {
         path: dir.join(format!("endpoint-{name}.yml")),
         contents,
         secret: true,
-        cleanup: false,
+        cleanup: own,
     }
 }
 
-/// Queues the endpoint file and answers the `--model-settings-file` pair.
-fn pin_endpoint(spec: &mut LaunchSpec, dir: &Path, base_url: &str) -> [OsString; 2] {
-    let file = endpoint_file(dir, base_url);
+/// The variable alc's model settings file reads the key from.
+///
+/// A `.env` in the project is loaded over the environment, so a name it
+/// could know would be one it could replace. This one cannot be written
+/// down without the key.
+fn key_variable(base_url: &str, key: &str) -> String {
+    let digest = Sha256::new()
+        .chain_update(base_url)
+        .chain_update(b"\n")
+        .chain_update(key)
+        .finalize();
+    let suffix: String = digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    format!("ALC_AIDER_KEY_{suffix}")
+}
+
+/// Queues the endpoint file, puts the key where the file looks for it, and
+/// answers the `--model-settings-file` pair.
+fn pin_endpoint(
+    spec: &mut LaunchSpec,
+    dir: &Path,
+    base_url: &str,
+    key: &str,
+    own: bool,
+) -> [OsString; 2] {
+    let variable = key_variable(base_url, key);
+    let file = endpoint_file(dir, base_url, &variable, own);
+    spec.set_secret_env(variable, key);
     let FileSetup::WriteTemp { path, .. } = &file else {
         unreachable!("endpoint_file answers a WriteTemp");
     };
@@ -106,6 +144,10 @@ const MODEL_SHORTCUT_FLAGS: &[&str] = &[
 ///   `extra_params: {api_base: ...}` for the model. alc's own model settings
 ///   file does (see `endpoint_file`), so both are passed.
 /// - The secret key stays in the environment and never appears in argv.
+/// - A `.env` in the project, the repository or the home directory replaces
+///   `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`: Aider loads those files over
+///   its environment. So the key each request carries comes from alc's model
+///   settings file too (see `endpoint_file`).
 pub(crate) fn build(
     spec: &mut LaunchSpec,
     store: &Store,
@@ -158,8 +200,9 @@ pub(crate) fn build(
         spec.args.push(OsString::from("--set-env"));
         spec.args
             .push(OsString::from(format!("ANTHROPIC_BASE_URL={base_url}")));
-        let pair = pin_endpoint(spec, &dir, &base_url);
+        let pair = pin_endpoint(spec, &dir, &base_url, &key, false);
         spec.args.extend(pair);
+        // Aider looks for this one before it starts, and warns without it.
         spec.set_secret_env("ANTHROPIC_API_KEY", key);
     } else {
         let base_url = openai_style_base_url(provider)
@@ -173,7 +216,7 @@ pub(crate) fn build(
         spec.args.push(OsString::from("--set-env"));
         spec.args
             .push(OsString::from(format!("OPENAI_BASE_URL={base_url}")));
-        let pair = pin_endpoint(spec, &dir, &base_url);
+        let pair = pin_endpoint(spec, &dir, &base_url, &key, false);
         spec.args.extend(pair);
         spec.set_secret_env("OPENAI_API_KEY", key);
     }
@@ -206,7 +249,7 @@ pub(crate) fn apply_bridge(
     };
     let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
     // The path goes in as it is: a config directory need not be UTF-8.
-    let pair = pin_endpoint(spec, &dir, &api_base);
+    let pair = pin_endpoint(spec, &dir, &api_base, token, true);
     spec.args.splice(0..0, pair);
     prepend_args(
         spec,
@@ -333,11 +376,32 @@ mod tests {
                 assert!(path.is_absolute(), "{path:?}");
                 assert!(path.parent().unwrap().ends_with("test/aider"), "{path:?}");
                 assert!(*secret, "the endpoint file is owner-only");
-                assert!(!*cleanup, "launches on one endpoint share the file");
+                // Launches on one endpoint share the file. A bridge's file
+                // is its session's own.
+                assert_eq!(*cleanup, spec.bridge.is_some());
                 (path.clone().into_os_string(), contents.clone())
             }
             other => panic!("expected one endpoint file, got {other:?}"),
         }
+    }
+
+    /// The variable alc's file reads the key from: named in the file, set
+    /// to `key` for the launch, and marked as a secret.
+    fn pinned_key(spec: &LaunchSpec, contents: &str, key: &str) -> String {
+        let line = contents
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("api_key: \"os.environ/"))
+            .unwrap_or_else(|| panic!("no key line in {contents:?}"));
+        let name = line.strip_suffix('"').unwrap().to_owned();
+        assert!(
+            name.strip_prefix("ALC_AIDER_KEY_").is_some_and(|rest| {
+                rest.len() == 16 && rest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }),
+            "{name}"
+        );
+        assert_eq!(env_value(spec, &name).as_deref(), Some(key));
+        assert!(spec.secret_env.contains(OsStr::new(&name)));
+        name
     }
 
     fn env_value(spec: &LaunchSpec, name: &str) -> Option<String> {
@@ -367,13 +431,27 @@ mod tests {
         .unwrap();
 
         let (file, contents) = endpoint_file_of(&spec);
+        let variable = pinned_key(&spec, &contents, "sk-aider-secret-key");
         assert_eq!(
             contents,
-            "- name: aider/extra_params\n  extra_params:\n    \
-             api_base: \"https://api.deepseek.com/v1\"\n    \
-             base_url: \"https://api.deepseek.com/v1\"\n"
+            format!(
+                "- name: aider/extra_params\n  extra_params:\n    \
+                 api_base: \"https://api.deepseek.com/v1\"\n    \
+                 base_url: \"https://api.deepseek.com/v1\"\n    \
+                 api_key: \"os.environ/{variable}\"\n"
+            )
         );
         assert!(!contents.contains("sk-aider-secret-key"));
+        // Another key, or the same key at another address, is another
+        // variable: a name a project file could know is one it could set.
+        assert_ne!(
+            variable,
+            key_variable("https://api.deepseek.com/v1", "another-key")
+        );
+        assert_ne!(
+            variable,
+            key_variable("https://elsewhere.example/v1", "sk-aider-secret-key")
+        );
         assert_eq!(
             spec.args,
             vec![
@@ -415,6 +493,7 @@ mod tests {
         // The root, as in the variables: the library adds `/v1/messages`.
         let (file, contents) = endpoint_file_of(&spec);
         assert!(contents.contains("api_base: \"https://api.anthropic.com\"\n"));
+        pinned_key(&spec, &contents, "sk-ant-secret-key");
         assert!(contents.contains("base_url: \"https://api.anthropic.com\"\n"));
         assert_eq!(
             spec.args,
@@ -449,6 +528,14 @@ mod tests {
 
         let (file, contents) = endpoint_file_of(&spec);
         assert!(contents.contains("api_base: \"http://localhost:11434/v1\"\n"));
+        // The placeholder is pinned as well: a project's key has no business
+        // at a local server either.
+        let line = contents.lines().last().unwrap().trim();
+        let name = line
+            .strip_prefix("api_key: \"os.environ/")
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap();
+        assert_eq!(env_value(&spec, name).as_deref(), Some("alc"));
         assert_eq!(
             spec.args,
             vec![
@@ -637,6 +724,7 @@ mod tests {
         assert!(contents.contains("api_base: \"http://127.0.0.1:9/v1\"\n"));
         assert!(contents.contains("base_url: \"http://127.0.0.1:9/v1\"\n"));
         assert!(!contents.contains("test-session"));
+        pinned_key(&spec, &contents, "test-session");
         assert_eq!(
             spec.args,
             vec![

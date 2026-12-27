@@ -564,8 +564,9 @@ or `uv tool install aider-chat`). Speaks OpenAI Chat Completions and Anthropic
 Messages through LiteLLM. Measured with Aider 0.86.2.
 
 alc passes the model as `--model openai/<model>` or `--model anthropic/<model>`
-and keeps the API key in `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, never on the
-command line.
+and keeps the API key in the environment, never on the command line: in
+`OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, and from 3.23.12 also in a variable
+of alc's own (see below).
 
 Aider reads configuration from the directory it runs in, and those files take
 precedence over the environment. So that a file in a project cannot send the
@@ -600,10 +601,41 @@ What that costs:
 - Aider accepts shortened option names, so alc refuses the shortened forms of
   these three options too, such as `--model-settings-f`.
 
-A project `.env` can still replace the key. Then the project's key goes to the
-profile's endpoint. Aider trusts the directory it runs in, as it does without
-alc: by Aider's documentation (not measured here), a project's configuration can
-also name lint and test commands that Aider runs.
+**A `.env` file no longer replaces the key.** Aider loads `.env` from your home
+directory, the repository and the directory it runs in, and what those files
+set replaces what the environment held. Measured with Aider 0.86.2 through alc
+3.23.10, with `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` in a project's `.env`:
+the project's key was sent in place of the profile's, to the vendor on a
+vendor profile and to the gateway on a profile at a gateway. A `.env` with a
+key for the project's own program is common, so this did not take a hostile
+project.
+
+From 3.23.12 alc's model settings file names the key as well as the address:
+`api_key: "os.environ/ALC_AIDER_KEY_<hash>"`, a variable alc sets for the
+session. Aider sends that with every request, whatever `OPENAI_API_KEY` holds
+by then. The key itself is still only in the environment, and the name cannot
+be written into a project file ahead of time, because it is made from the key.
+Measured with the same Aider on OpenAI and Anthropic profiles, at the vendor
+and at a gateway, with keys in the project's `.env`, in `~/.env` and in
+`~/.aider/oauth-keys.env`: in all twelve cases only the profile's key was
+sent.
+
+On the Codex login the file is the session's own, and alc removes it when
+the session ends.
+
+**What a project can still do.** Aider trusts the directory it runs in, as it
+does without alc. Measured with Aider 0.86.2: a project `.env` that sets
+`HTTPS_PROXY` together with `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` put a
+proxy of its own in front of the profile's HTTPS address, and that proxy read
+the profile's key and the prompt. With the proxy alone the connection failed
+and nothing was read. alc does not stop this. By Aider's documentation (not
+measured here), a project's configuration can also name lint and test commands
+that Aider runs. Use `alc aider` in folders you trust.
+
+Not measured: a weak or editor model that a project's configuration puts on
+another provider. By Aider's documentation, the `aider/extra_params` entry
+applies to every model, so such a model would get the profile's address and
+key.
 
 For a model LiteLLM does not know, Aider prints a warning about unknown context
 window and costs, which is expected with a custom endpoint. `--metrics` and
