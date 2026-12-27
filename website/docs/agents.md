@@ -379,6 +379,20 @@ alc sets `COPILOT_PROVIDER_TYPE`, `COPILOT_PROVIDER_BASE_URL`,
 bridge, `COPILOT_PROVIDER_API_KEY` carries the session secret. alc removes
 inherited `COPILOT_PROVIDER_BEARER_TOKEN` and `COPILOT_PROVIDER_API_KEY_COMMAND`.
 
+alc needs Copilot CLI **1.0.8 or newer**. Measured through alc with a
+gateway profile and no GitHub login: 1.0.8, 1.0.9, 1.0.12 and 1.0.129 sent
+the request to the profile's address. 0.0.354, 0.0.374, 0.0.421, 1.0.5,
+1.0.6 and 1.0.7 asked for a GitHub login and sent nothing there. With a
+GitHub token in the shell, 0.0.354 and 0.0.374 went to `api.github.com` and
+`api.githubcopilot.com` instead. Where such a version sends the prompt once
+it is signed in was not measured.
+
+From 3.23.16 alc prints a note at launch, and `alc doctor` shows a warning,
+when your Copilot CLI is an npm package older than 1.0.8 and
+`copilot --version` gives an older version too. A Copilot CLI installed
+another way is not checked. Copilot CLI normally updates itself. Where that
+is turned off or the network stops it, run `copilot update`.
+
 ```sh
 alc copilot
 alc --deepseek copilot

@@ -1,6 +1,9 @@
 use std::ffi::OsString;
+use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
+use semver::Version;
 
 use crate::config::{AuthStyle, Provider, Store};
 use crate::launch::{
@@ -71,6 +74,80 @@ pub(crate) fn build(
 
     spec.args.extend_from_slice(passthrough);
     Ok(())
+}
+
+const PACKAGES: [&str; 1] = ["@github/copilot"];
+
+/// The first Copilot CLI that uses the provider alc sets without a GitHub
+/// login. Measured through alc with a gateway profile and no GitHub login:
+/// 1.0.8, 1.0.9, 1.0.12 and 1.0.129 sent the request to the profile's
+/// address, OpenAI- and Anthropic-shaped. 0.0.354, 0.0.374, 0.0.421, 1.0.5,
+/// 1.0.6 and 1.0.7 asked for a GitHub login and sent nothing there. With a
+/// GitHub token in the shell, 0.0.354 and 0.0.374 went to `api.github.com`
+/// and `api.githubcopilot.com` instead.
+pub(crate) const FIRST_WITH_THE_PROVIDER: Version = Version::new(1, 0, 8);
+
+/// The version of the Copilot CLI behind `program`, when it is too old to
+/// use the profile on its own. For the note at launch and for `alc doctor`.
+///
+/// The npm package is read first, and a package that is new enough settles
+/// it without starting anything. An old package is not the last word:
+/// Copilot CLI updates itself, and its loader looks for a newer copy in its
+/// cache folder. So only then is the program asked what it runs as. A
+/// Copilot CLI that is not an npm package is not looked at.
+pub(crate) fn too_old(program: &Path, cwd: Option<&Path>) -> Option<String> {
+    let packaged = super::package_version(program, &PACKAGES)?;
+    if !older_than_first(&packaged) {
+        return None;
+    }
+    let (status, stdout, _) = super::version_output(program, Duration::from_secs(3), cwd, false)?;
+    let running = status.success().then(|| printed_version(&stdout))??;
+    older_than_first(&running).then_some(running)
+}
+
+/// Said at launch for a Copilot CLI that [`too_old`] found. Never in a dry
+/// run. `cwd` is the session's directory when a hub launches it. The hub's
+/// copy of the note goes to its log, so the client says it too before it
+/// hands the launch over.
+pub(crate) fn finish_for_binary(program: &Path, cwd: Option<&Path>) {
+    if cfg!(test) {
+        return;
+    }
+    if let Some(version) = too_old(program, cwd) {
+        eprintln!("note: {}", old_version_note(&version));
+    }
+}
+
+fn old_version_note(version: &str) -> String {
+    format!(
+        "this Copilot CLI is {version}. alc needs {FIRST_WITH_THE_PROVIDER} or newer: an older one asks for a GitHub login and does not send the session to the profile's address. Run `copilot update`."
+    )
+}
+
+/// Whether `version` reads as older than [`FIRST_WITH_THE_PROVIDER`]. One
+/// alc cannot read is not called old.
+fn older_than_first(version: &str) -> bool {
+    Version::parse(version.strip_prefix('v').unwrap_or(version))
+        .is_ok_and(|parsed| parsed.cmp_precedence(&FIRST_WITH_THE_PROVIDER).is_lt())
+}
+
+/// The version in what `copilot --version` printed: `0.0.354` on a line of
+/// its own up to 0.0.x, `GitHub Copilot CLI 1.0.7.` from 1.0 on. The line
+/// that names Copilot wins, so a version manager's notice before it is not
+/// taken for the answer.
+fn printed_version(stdout: &str) -> Option<String> {
+    fn reads(word: &str) -> Option<&str> {
+        let word = word.trim_end_matches('.');
+        Version::parse(word.strip_prefix('v').unwrap_or(word))
+            .is_ok()
+            .then_some(word)
+    }
+    let named = stdout
+        .lines()
+        .filter(|line| line.contains("Copilot"))
+        .find_map(|line| line.split_whitespace().find_map(reads));
+    let alone = || stdout.lines().find_map(|line| reads(line.trim()));
+    named.or_else(alone).map(str::to_owned)
 }
 
 /// Wires the bundled Codex bridge (listening on `base_url`) into Copilot's
@@ -317,5 +394,41 @@ mod tests {
             spec.args,
             vec![OsString::from("--model"), OsString::from("x")]
         );
+    }
+
+    #[test]
+    fn a_copilot_cli_older_than_the_first_with_the_provider_is_called_old() {
+        for old in ["1.0.7", "v1.0.0", "0.0.421", "0.0.354", "1.0.8-0"] {
+            assert!(older_than_first(old), "{old}");
+        }
+        for fine in ["1.0.8", "1.0.9", "1.0.129", "v2.0.0", "1.0", "dev", ""] {
+            assert!(!older_than_first(fine), "{fine}");
+        }
+        let note = old_version_note("1.0.7");
+        assert!(note.contains("this Copilot CLI is 1.0.7."), "{note}");
+        assert!(note.contains("alc needs 1.0.8 or newer"), "{note}");
+        assert!(note.contains("copilot update"), "{note}");
+    }
+
+    #[test]
+    fn the_version_copilot_printed_is_read_in_both_of_its_forms() {
+        for (printed, version) in [
+            (
+                "GitHub Copilot CLI 1.0.7.\nRun 'copilot update' to check for updates.\n",
+                Some("1.0.7"),
+            ),
+            ("GitHub Copilot CLI 1.0.129.\n", Some("1.0.129")),
+            ("0.0.354\nCommit: 076bd172b\n", Some("0.0.354")),
+            // A notice before it is not the answer.
+            (
+                "Now using node 24.1.0 (npm 11.0.0)\nGitHub Copilot CLI 1.0.7.\n",
+                Some("1.0.7"),
+            ),
+            ("Now using node v24.1.0\n0.0.421\n", Some("0.0.421")),
+            ("", None),
+            ("copilot: command failed\n", None),
+        ] {
+            assert_eq!(printed_version(printed).as_deref(), version, "{printed:?}");
+        }
     }
 }

@@ -340,6 +340,17 @@ alc 會設定 `COPILOT_PROVIDER_TYPE`、`COPILOT_PROVIDER_BASE_URL`、
 alc 會用 `COPILOT_PROVIDER_API_KEY` 傳入 session 金鑰，並移除繼承的
 `COPILOT_PROVIDER_BEARER_TOKEN` 和 `COPILOT_PROVIDER_API_KEY_COMMAND`。
 
+alc 需要 Copilot CLI **1.0.8 以上**。以閘道設定檔、沒有 GitHub 登入的情況經由 alc
+實測：1.0.8、1.0.9、1.0.12 與 1.0.129 把請求送到設定檔的位址；0.0.354、0.0.374、
+0.0.421、1.0.5、1.0.6 與 1.0.7 則要求登入 GitHub，沒有送任何東西到那個位址。shell 裡有
+GitHub token 時，0.0.354 與 0.0.374 改連 `api.github.com` 與
+`api.githubcopilot.com`。這些舊版登入後會把提示詞送到哪裡，沒有實測。
+
+從 3.23.16 起，你的 Copilot CLI 是 npm 套件且版本早於 1.0.8、`copilot --version`
+回報的版本也一樣舊時，alc 會在啟動時提示，`alc doctor` 也會顯示警告。用其他方式安裝的
+Copilot CLI 不會檢查。Copilot CLI 平常會自行更新；自動更新被關閉或被網路擋住時，請執行
+`copilot update`。
+
 ```sh
 alc copilot
 alc --deepseek copilot
