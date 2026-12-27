@@ -198,14 +198,10 @@ struct CodexNamedLimit {
 }
 
 pub(crate) fn fetch_codex(login: &CodexLogin, now_ms: u64) -> Outcome {
-    if login.expires_at_ms <= now_ms {
+    if let Err(error) = login.check_expiry(now_ms) {
         return Outcome {
             plan: login.plan_hint.clone(),
-            ..Outcome::failed(
-                AccountState::SignedOut,
-                "the Codex token has expired; run `codex login`, or start a bridged session once so the adapter refreshes it"
-                    .to_owned(),
-            )
+            ..Outcome::failed(AccountState::SignedOut, error)
         };
     }
 
@@ -230,11 +226,12 @@ pub(crate) fn fetch_codex(login: &CodexLogin, now_ms: u64) -> Outcome {
             };
         }
     };
-    if let Some(outcome) = refused(
-        fetched.status,
-        &url,
-        "the Codex login was refused; run `codex login`",
-    ) {
+    codex_outcome(login, &url, &fetched)
+}
+
+fn codex_outcome(login: &CodexLogin, url: &str, fetched: &Fetched) -> Outcome {
+    let signed_out = format!("the Codex login was refused; run {}", login.login_command);
+    if let Some(outcome) = refused(fetched.status, url, &signed_out) {
         return Outcome {
             plan: login.plan_hint.clone(),
             ..outcome
@@ -244,7 +241,7 @@ pub(crate) fn fetch_codex(login: &CodexLogin, now_ms: u64) -> Outcome {
         Ok(usage) => map_codex(usage, login),
         Err(_) => Outcome {
             plan: login.plan_hint.clone(),
-            ..unparsable(&url)
+            ..unparsable(url)
         },
     }
 }
@@ -854,6 +851,7 @@ mod tests {
 
     fn login() -> CodexLogin {
         CodexLogin {
+            login_command: "`codex login`".to_owned(),
             access_token: "a.b.c".to_owned(),
             account_id: Some("acct_1".to_owned()),
             label: Some("me@example.com".to_owned()),
@@ -939,8 +937,41 @@ mod tests {
         expired.expires_at_ms = 1_000;
         let outcome = fetch_codex(&expired, 2_000);
         assert_eq!(outcome.state, Some(AccountState::SignedOut));
-        assert!(outcome.error.unwrap().contains("codex login"));
+        assert_eq!(
+            outcome.error.unwrap(),
+            "the Codex token has expired; run `codex login`, or start a bridged session once so the adapter refreshes it"
+        );
         assert_eq!(outcome.plan.as_deref(), Some("plus"));
+    }
+
+    #[test]
+    fn quota_errors_name_the_codex_login_for_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        std::fs::write(&path, r#"{"tokens":{"access_token":"expired"}}"#).unwrap();
+        let login = crate::usage::accounts::read_codex_login(&path, None).unwrap();
+        let command = format!(
+            "`codex login` with CODEX_HOME set to {}",
+            dir.path().display()
+        );
+        assert_eq!(
+            fetch_codex(&login, 0).error.unwrap(),
+            format!(
+                "the Codex token has expired; run {command}, or start a bridged session once so the adapter refreshes it"
+            )
+        );
+        for status in [401, 403] {
+            let fetched = Fetched {
+                status,
+                body: String::new(),
+            };
+            let outcome = codex_outcome(&login, CODEX_USAGE_URL, &fetched);
+            assert_eq!(outcome.state, Some(AccountState::SignedOut));
+            assert_eq!(
+                outcome.error.unwrap(),
+                format!("the Codex login was refused; run {command}")
+            );
+        }
     }
 
     #[test]

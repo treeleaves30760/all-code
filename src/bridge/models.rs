@@ -51,13 +51,7 @@ pub(crate) fn fetch_account_models(
     client_version: &str,
     now_ms: u64,
 ) -> Result<String, String> {
-    if login.expires_at_ms <= now_ms {
-        // Word for word what `usage::quota::fetch_codex` says, so alc has one
-        // sentence for this and the user is not told two different stories
-        // about the same expired login.
-        return Err("the Codex token has expired; run `codex login`, or start a bridged session once so the adapter refreshes it"
-            .to_owned());
-    }
+    login.check_expiry(now_ms)?;
 
     let url = format!("{}?client_version={client_version}", endpoint());
     let bearer = format!("Bearer {}", login.access_token);
@@ -87,22 +81,24 @@ pub(crate) fn fetch_account_models(
 
     let response = crate::network::send(request)
         .map_err(|error| format!("could not reach chatgpt.com: {error}"))?;
-    let status = response.status().as_u16();
-    match status {
-        200..=299 => {}
-        400 => {
-            return Err(format!(
-                "chatgpt.com rejected client_version {client_version}"
-            ));
-        }
-        401 | 403 => {
-            return Err("chatgpt.com refused the Codex login; run `codex login`".to_owned());
-        }
-        429 => return Err("chatgpt.com is rate limiting alc; try again later".to_owned()),
-        other => return Err(format!("chatgpt.com answered {other}")),
-    }
+    check_status(response.status().as_u16(), login, client_version)?;
     crate::network::read_text(response, CATALOG_BODY_LIMIT)
         .map_err(|error| format!("could not read chatgpt.com's model catalog: {error}"))
+}
+
+fn check_status(status: u16, login: &CodexLogin, client_version: &str) -> Result<(), String> {
+    match status {
+        200..=299 => Ok(()),
+        400 => Err(format!(
+            "chatgpt.com rejected client_version {client_version}"
+        )),
+        401 | 403 => Err(format!(
+            "chatgpt.com refused the Codex login; run {}",
+            login.login_command
+        )),
+        429 => Err("chatgpt.com is rate limiting alc; try again later".to_owned()),
+        other => Err(format!("chatgpt.com answered {other}")),
+    }
 }
 
 /// The real endpoint, or the same path on `ALC_CODEX_API_BASE` in a debug
@@ -119,4 +115,33 @@ fn endpoint() -> String {
         return format!("{}/backend-api/codex/models", base.trim_end_matches('/'));
     }
     CODEX_MODELS_URL.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_errors_name_the_codex_login_for_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        std::fs::write(&path, r#"{"tokens":{"access_token":"expired"}}"#).unwrap();
+        let login = crate::usage::accounts::read_codex_login(&path, None).unwrap();
+        let command = format!(
+            "`codex login` with CODEX_HOME set to {}",
+            dir.path().display()
+        );
+        assert_eq!(
+            fetch_account_models(&login, "1.0.0", 0).unwrap_err(),
+            format!(
+                "the Codex token has expired; run {command}, or start a bridged session once so the adapter refreshes it"
+            )
+        );
+        for status in [401, 403] {
+            assert_eq!(
+                check_status(status, &login, "1.0.0").unwrap_err(),
+                format!("chatgpt.com refused the Codex login; run {command}")
+            );
+        }
+    }
 }

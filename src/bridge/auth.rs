@@ -157,6 +157,10 @@ impl AuthManager {
         }
     }
 
+    pub(super) fn display_path(&self) -> &Path {
+        &self.display_path
+    }
+
     fn login_command(&self) -> String {
         crate::launch::codex_login_command(&self.display_path)
     }

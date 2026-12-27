@@ -14,6 +14,7 @@
 //!   `400 {"detail":"Input must be a list"}` respectively — both captured.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::ReasoningEffort;
+use crate::launch::codex_login_command;
 use crate::usage::observer::{RequestObservation, StreamObservation, WireProtocol};
 use crate::usage::records::{Outcome, OutputBasis};
 
@@ -1035,14 +1037,7 @@ impl CodexStream {
 /// the same on both lanes.
 pub(crate) fn request_headers(
     credentials: &Credentials,
-    streaming: bool,
-    lane: Lane,
-) -> Result<HeaderMap, BridgeError> {
-    request_headers_with_affinity(credentials, streaming, lane, None)
-}
-
-pub(crate) fn request_headers_with_affinity(
-    credentials: &Credentials,
+    auth_file: &Path,
     streaming: bool,
     lane: Lane,
     affinity: Option<&RequestAffinity>,
@@ -1070,18 +1065,20 @@ pub(crate) fn request_headers_with_affinity(
     headers.insert(
         "authorization",
         HeaderValue::from_str(&format!("Bearer {}", credentials.access_token)).map_err(|_| {
-            BridgeError::auth(
-                "the stored Codex access token cannot be sent as a header; run `codex login`",
-            )
+            BridgeError::auth(format!(
+                "the stored Codex access token cannot be sent as a header; run {}",
+                codex_login_command(auth_file)
+            ))
         })?,
     );
     // Codex refuses a request without this even when the bearer token is
     // good, so a credential set that lacks it is worth naming here rather than
     // relaying a 400 that says nothing about credentials.
     let account_id = credentials.account_id.as_deref().ok_or_else(|| {
-        BridgeError::auth(
-            "the Codex credentials carry no ChatGPT account id; run `codex login` to refresh them",
-        )
+        BridgeError::auth(format!(
+            "the Codex credentials carry no ChatGPT account id; run {} to refresh them",
+            codex_login_command(auth_file)
+        ))
     })?;
     headers.insert(
         "chatgpt-account-id",
@@ -1127,8 +1124,12 @@ async fn post_with_affinity(
     lane: Lane,
     affinity: Option<&RequestAffinity>,
 ) -> Result<reqwest::Response, BridgeError> {
+    // A fallback can use a different login from the bridge's primary profile.
+    let headers = |credentials: &Credentials| {
+        request_headers(credentials, auth.display_path(), streaming, lane, affinity)
+    };
     let credentials = auth.credentials(&state.http).await?;
-    let response = post_once(state, &credentials, body.clone(), streaming, lane, affinity).await?;
+    let response = post_once(state, headers(&credentials)?, body.clone()).await?;
     if response.status() != StatusCode::UNAUTHORIZED {
         return Ok(response);
     }
@@ -1139,7 +1140,7 @@ async fn post_with_affinity(
     let refreshed = auth
         .force_refresh(&state.http, Some(&credentials.access_token))
         .await?;
-    post_once(state, &refreshed, body, streaming, lane, affinity).await
+    post_once(state, headers(&refreshed)?, body).await
 }
 
 /// Sends a translated request and hands back the events it produced.
@@ -1235,12 +1236,14 @@ pub(crate) async fn send_on(
         let headers = response.headers().clone();
         let body = response.bytes().await.unwrap_or_default();
         return Err(
-            status_error(status, &body).with_retry_after(super::failover::retry_hint(
-                status,
-                &headers,
-                &body,
-                crate::usage::ledger::now_unix(),
-            )),
+            status_error(status, &body, auth.display_path()).with_retry_after(
+                super::failover::retry_hint(
+                    status,
+                    &headers,
+                    &body,
+                    crate::usage::ledger::now_unix(),
+                ),
+            ),
         );
     }
     Ok(UpstreamStream::new(response, observed))
@@ -1248,18 +1251,9 @@ pub(crate) async fn send_on(
 
 async fn post_once(
     state: &BridgeState,
-    credentials: &Credentials,
+    headers: HeaderMap,
     body: Bytes,
-    streaming: bool,
-    lane: Lane,
-    affinity: Option<&RequestAffinity>,
 ) -> Result<reqwest::Response, BridgeError> {
-    let headers = match affinity {
-        Some(affinity) => {
-            request_headers_with_affinity(credentials, streaming, lane, Some(affinity))?
-        }
-        None => request_headers(credentials, streaming, lane)?,
-    };
     let request = state
         .http
         .client
@@ -1293,14 +1287,17 @@ async fn post_once(
 /// follows it: agents retry a `rate_limit_error` and re-authenticate on an
 /// `authentication_error`, so mislabelling either turns a recoverable refusal
 /// into an abandoned session.
-pub(crate) fn status_error(status: StatusCode, body: &[u8]) -> BridgeError {
+pub(crate) fn status_error(status: StatusCode, body: &[u8], auth_file: &Path) -> BridgeError {
     let detail = error_message(body)
         .unwrap_or_else(|| format!("chatgpt.com refused the request with status {status}"));
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => BridgeError::new(
             status,
             "authentication_error",
-            format!("{detail} (if this persists, run `codex login`)"),
+            format!(
+                "{detail} (if this persists, run {})",
+                codex_login_command(auth_file)
+            ),
         ),
         StatusCode::TOO_MANY_REQUESTS => BridgeError::new(status, "rate_limit_error", detail),
         _ => BridgeError::upstream(status, detail),
@@ -1643,7 +1640,8 @@ mod tests {
 
     #[test]
     fn the_upstream_headers_are_the_set_the_capture_shows() {
-        let headers = request_headers(&credentials(), true, Lane::Lite).unwrap();
+        let file = Path::new("test/auth.json");
+        let headers = request_headers(&credentials(), file, true, Lane::Lite, None).unwrap();
         let metadata = Case::load("chat-completions-nonstreaming").upstream_metadata();
         let captured = metadata["headers"].as_object().unwrap();
 
@@ -1672,15 +1670,15 @@ mod tests {
             cache_key: "session-a".to_owned(),
             thread_id: "agent-a".to_owned(),
         };
+        let file = Path::new("test/auth.json");
         let headers =
-            request_headers_with_affinity(&credentials(), true, Lane::Lite, Some(&affinity))
-                .unwrap();
+            request_headers(&credentials(), file, true, Lane::Lite, Some(&affinity)).unwrap();
         assert_eq!(header(&headers, "session-id"), "session-a");
         assert_eq!(header(&headers, "thread-id"), "agent-a");
         assert_eq!(header(&headers, "x-client-request-id"), "agent-a");
         assert!(headers.get("session_id").is_none());
 
-        let stateless = request_headers(&credentials(), true, Lane::Lite).unwrap();
+        let stateless = request_headers(&credentials(), file, true, Lane::Lite, None).unwrap();
         for name in ["session-id", "thread-id", "x-client-request-id"] {
             assert!(stateless.get(name).is_none(), "{name}");
         }
@@ -1690,7 +1688,8 @@ mod tests {
     fn a_non_streaming_call_asks_for_json_rather_than_events() {
         let metadata = Case::load("responses-passthrough-input-list").upstream_metadata();
         assert_eq!(metadata["headers"]["accept"], "application/json");
-        let headers = request_headers(&credentials(), false, Lane::Lite).unwrap();
+        let file = Path::new("test/auth.json");
+        let headers = request_headers(&credentials(), file, false, Lane::Lite, None).unwrap();
         assert_eq!(header(&headers, "accept"), "application/json");
     }
 
@@ -1699,8 +1698,9 @@ mod tests {
     /// demands two more fields in a body that surface did not write.
     #[test]
     fn the_plain_lane_differs_from_the_lite_one_by_exactly_the_lite_header() {
-        let lite = request_headers(&credentials(), true, Lane::Lite).unwrap();
-        let plain = request_headers(&credentials(), true, Lane::Plain).unwrap();
+        let file = Path::new("test/auth.json");
+        let lite = request_headers(&credentials(), file, true, Lane::Lite, None).unwrap();
+        let plain = request_headers(&credentials(), file, true, Lane::Plain, None).unwrap();
         assert!(plain.get(RESPONSES_LITE_HEADER).is_none());
         let mut dropped: Vec<&str> = lite
             .keys()
@@ -1715,13 +1715,37 @@ mod tests {
     }
 
     #[test]
+    fn an_invalid_token_header_names_the_codex_login_for_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("auth.json");
+        let mut credentials = credentials();
+        credentials.access_token = "invalid\ntoken".to_owned();
+        let error = request_headers(&credentials, &file, true, Lane::Lite, None).unwrap_err();
+        assert_eq!(error.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            error.message,
+            format!(
+                "the stored Codex access token cannot be sent as a header; run `codex login` with CODEX_HOME set to {}",
+                dir.path().display()
+            )
+        );
+    }
+
+    #[test]
     fn credentials_without_an_account_id_are_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("auth.json");
         let mut credentials = credentials();
         credentials.account_id = None;
-        let error = request_headers(&credentials, true, Lane::Lite).unwrap_err();
+        let error = request_headers(&credentials, &file, true, Lane::Lite, None).unwrap_err();
         assert_eq!(error.status, StatusCode::UNAUTHORIZED);
-        assert!(error.message.contains("account id"), "{}", error.message);
-        assert!(error.message.contains("codex login"), "{}", error.message);
+        assert_eq!(
+            error.message,
+            format!(
+                "the Codex credentials carry no ChatGPT account id; run `codex login` with CODEX_HOME set to {} to refresh them",
+                dir.path().display()
+            )
+        );
     }
 
     #[test]
@@ -1795,7 +1819,7 @@ mod tests {
         ] {
             let body = serde_json::to_vec(&Case::load(name).upstream_body()).unwrap();
             assert_eq!(error_message(&body).as_deref(), Some(detail), "{name}");
-            let error = status_error(StatusCode::BAD_REQUEST, &body);
+            let error = status_error(StatusCode::BAD_REQUEST, &body, Path::new("test/auth.json"));
             assert_eq!(error.status, StatusCode::BAD_REQUEST);
             assert_eq!(error.message, detail, "{name}");
         }
@@ -1819,7 +1843,11 @@ mod tests {
 
     #[test]
     fn a_refusal_that_is_not_json_at_all_is_relayed_rather_than_paraphrased() {
-        let error = status_error(StatusCode::BAD_GATEWAY, b"<html>blocked by policy</html>");
+        let error = status_error(
+            StatusCode::BAD_GATEWAY,
+            b"<html>blocked by policy</html>",
+            Path::new("test/auth.json"),
+        );
         assert!(
             error.message.contains("blocked by policy"),
             "{}",
@@ -1832,17 +1860,23 @@ mod tests {
 
     #[test]
     fn an_expired_token_is_refused_as_an_auth_problem_naming_the_fix() {
-        let error = status_error(
-            StatusCode::UNAUTHORIZED,
-            br#"{"error":{"message":"Missing or invalid token"}}"#,
-        );
-        assert_eq!(error.kind, "authentication_error");
-        assert!(
-            error.message.contains("Missing or invalid token"),
-            "{}",
-            error.message
-        );
-        assert!(error.message.contains("codex login"), "{}", error.message);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("auth.json");
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let error = status_error(
+                status,
+                br#"{"error":{"message":"Missing or invalid token"}}"#,
+                &file,
+            );
+            assert_eq!(error.kind, "authentication_error");
+            assert_eq!(
+                error.message,
+                format!(
+                    "Missing or invalid token (if this persists, run `codex login` with CODEX_HOME set to {})",
+                    dir.path().display()
+                )
+            );
+        }
     }
 
     #[test]
