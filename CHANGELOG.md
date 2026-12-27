@@ -5,6 +5,106 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.16] - 2026-12-28
+
+For people who use Qwen Code through alc: those who turned its telemetry
+on, and those whose Qwen Code is older than 0.31.0. Also for a Copilot CLI
+older than 1.0.8, and for shared sessions on Windows. Nothing changes for
+the other agents.
+
+### Security
+
+- Qwen Code: a folder's files could say where telemetry you turned on
+  yourself goes. Since 3.23.13 alc keeps Qwen Code's telemetry off unless
+  it is your own choice. Where it was your choice, Qwen Code still took the
+  telemetry variables from the `.env` and `.qwen/.env` of the folder it runs
+  in, and from the `env` block of the folder's `.qwen/settings.json`, for
+  each name your shell leaves out. Measured with Qwen Code 0.32.0 through
+  alc 3.23.14, with telemetry on in your own settings: one line such as
+  `OTEL_EXPORTER_OTLP_ENDPOINT` in the folder's `.env`, which many service
+  repositories have, sent all of it, the prompt included, to that address
+  and none to yours. With the address in your shell, the three
+  `QWEN_TELEMETRY_OTLP_*_ENDPOINT` names in a `.env` did the same. The
+  profile's key was not in what was sent.
+
+  Where telemetry is left to you, alc now gives Qwen Code a list of names
+  that no `.env` file and no `env` block may set: its own
+  `QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS`, with every name that starts with
+  `QWEN_TELEMETRY_` or `OTEL_`. Qwen Code also removes a listed name from
+  its own environment, so alc adds nothing your shell sets: when your shell
+  uses one of the two families, the other names of that family are listed
+  one by one, the twenty that Qwen Code 0.32.0 reads. A list already in the
+  variable is kept, with alc's entries added. With the same files, the
+  address the folder named received nothing in any measured case.
+
+  This needs Qwen Code 0.31.0 or later. An older one does not read the
+  list: measured with 0.30.9, the folder's `.env` still took all of it. alc
+  says so in a note at launch when it relies on the list and can read the
+  version of your Qwen Code. Update Qwen Code.
+- Qwen Code before 0.12.0 does not read `QWEN_TELEMETRY_ENABLED`, which
+  alc has set to `false` since 3.23.13. Measured with Qwen Code 0.11.0
+  through alc 3.23.15: the `telemetry` block of a folder's settings still
+  sent the prompt to its address. alc now says so in a note at launch when
+  the npm package of your Qwen Code gives such a version. Update Qwen Code.
+- Qwen Code: an empty `QWEN_TELEMETRY_ENABLED` in the shell let a folder's
+  `.env` turn telemetry on. alc took the empty variable for your answer,
+  and Qwen Code let a `.env` fill it in. Measured through 3.23.14: about
+  40 kB with the prompt at the address the folder named. An empty value now
+  counts as off, as Qwen Code itself reads it, and alc sets `false`.
+- Qwen Code: a list already in `QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS` that
+  covers `QWEN_TELEMETRY_ENABLED` made Qwen Code drop that variable,
+  whether alc or your shell had set it, and the `telemetry` block of a
+  folder's settings then decided (measured through 3.23.14). alc does not
+  start Qwen Code in a folder with such a block while your shell has such a
+  list, unless you pass `--telemetry` or `--no-telemetry`.
+
+  Not covered: the `telemetry` block of the folder's settings, when the
+  variable or the option turned telemetry on. That block can still say
+  where it goes, and alc now says so in a note.
+
+### Fixed
+
+- Copilot CLI before 1.0.8 does not use the profile alc gives it. Measured
+  through alc with a gateway profile and no GitHub login: 1.0.8 and later
+  sent the request to the profile's address, while 0.0.354 to 1.0.7 asked
+  for a GitHub login and sent nothing there. With a GitHub token in the
+  shell, 0.0.354 and 0.0.374 went to GitHub's hosts instead. Where such a
+  version sends the prompt once it is signed in was not measured. alc now
+  prints a note at launch for a Copilot CLI older than 1.0.8, when it is an
+  npm package and `copilot --version` gives an older version too. Run
+  `copilot update`.
+- Windows, shared sessions: a variable in your shell whose name differs
+  only in case from one alc sets for the agent, such as `Openai_Base_Url`,
+  could be the value the agent got: the hub kept both and applied the
+  shell's later. A name the launch sets or removes is now dropped from the
+  shell's variables in any spelling. Read in the code and covered by tests
+  on the Windows runner. Not reproduced on a Windows machine.
+
+### Changed
+
+- Qwen Code, when telemetry is your own choice: it no longer reads
+  telemetry variables from a `.env` of your own (`~/.qwen/.env`, `~/.env`)
+  or from the `env` block of your own settings, because the list holds for
+  those files too. Put them in your shell or in the `telemetry` block of
+  your settings. alc prints a note when it finds one in those files.
+- Qwen Code: an empty `QWEN_TELEMETRY_ENABLED` reaches it as `false`.
+
+### Added
+
+- `alc doctor` warns on the Qwen Code row when its npm package gives a
+  version too old for the telemetry protections (before 0.31.0, or before
+  0.12.0), and on the Copilot CLI row for a version before 1.0.8.
+- For maintainers: `scripts/check-qwen-telemetry-names.mjs` and a job in
+  the weekly workflow compare the telemetry variables the newest Qwen Code
+  reads with the ones alc lists, and check that Qwen Code still has the
+  list variable.
+- Docs: where Qwen Code's telemetry goes when you turned it on, measured.
+- Docs: Crush, Cline CLI, Hermes Agent and Mistral Vibe measured with a
+  login of their own beside the profile. Under the first three the saved
+  key was not sent anywhere. Under Vibe a key saved in `~/.vibe/.env` went
+  to Mistral's own hosts for account and event requests, without the
+  prompt, and the gateway got only the profile's key.
+
 ## [3.23.15] - 2026-12-27
 
 For people who use Qwen Code, Crush or OpenHands CLI through alc in folders
@@ -1429,7 +1529,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.15...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.16...HEAD
+[3.23.16]: https://github.com/treeleaves30760/all-code/compare/v3.23.15...v3.23.16
 [3.23.15]: https://github.com/treeleaves30760/all-code/compare/v3.23.14...v3.23.15
 [3.23.14]: https://github.com/treeleaves30760/all-code/compare/v3.23.13...v3.23.14
 [3.23.13]: https://github.com/treeleaves30760/all-code/compare/v3.23.12...v3.23.13
