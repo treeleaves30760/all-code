@@ -5,6 +5,36 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.9] - 2026-12-27
+
+Update if you run `alc kilo`, or `alc opencode` with the OpenCode that npm
+installs (1.x), in projects whose files you did not write yourself. A
+project's settings could send the prompt to a provider of its own choosing
+while alc said the session stayed on the profile.
+
+### Fixed
+
+- OpenCode 1.x and Kilo: a mode named under `mode` in a project's settings
+  file is now kept on the profile. Since 3.23.0 alc names the launch's model
+  for every agent, mode and command that a project gives to another
+  provider. For `"mode": {"build": {"model": …}}` it did so under `agent`
+  only. OpenCode 1.19.6 and Kilo 7.11.3 turn `mode` entries into agents
+  after alc's settings are merged, so the project's model won: in testing
+  the prompt went to the project's provider, one that needs no key, and
+  alc's note said it would not. alc now names the model under `mode` as
+  well. OpenCode 2.4.5 was not affected, and neither were mode files.
+
+### Changed
+
+- Docs, Claude Code: where the profile's key is while a session runs. A key
+  saved with `alc config key` was not in the environment of a project's
+  hook; a key from a shell variable was, and Claude Code's
+  `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` removed it or not depending on the
+  variable's name.
+- For maintainers: `scripts/check-claude-switches.mjs` lists the provider
+  switches a Claude Code executable reads beside the ones alc clears, and
+  the weekly workflow runs it on the newest Claude Code.
+
 ## [3.23.8] - 2026-12-27
 
 Update if you run `alc claude`. Claude Code has three newer switches that
@@ -1131,7 +1161,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.8...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.9...HEAD
+[3.23.9]: https://github.com/treeleaves30760/all-code/compare/v3.23.8...v3.23.9
 [3.23.8]: https://github.com/treeleaves30760/all-code/compare/v3.23.7...v3.23.8
 [3.23.7]: https://github.com/treeleaves30760/all-code/compare/v3.23.6...v3.23.7
 [3.23.6]: https://github.com/treeleaves30760/all-code/compare/v3.23.5...v3.23.6
