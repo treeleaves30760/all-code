@@ -5,6 +5,78 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.15] - 2026-12-27
+
+For people who use Qwen Code, Crush or OpenHands CLI through alc in folders
+with files they did not write. Nothing changes for the other agents.
+
+### Security
+
+- Qwen Code, Crush, OpenHands CLI: a folder's files could choose the proxy
+  for the profile's address. These three load a `.env` from the folder they
+  run in and take proxy variables from it, for each name your shell leaves
+  out. Qwen Code also takes them from the `env` block of the folder's
+  `.qwen/settings.json`, and takes a `proxy` entry from that file in place
+  of your own. Measured with Qwen Code
+  0.32.0, Crush 1.2.1 and OpenHands CLI 1.16.0 through alc 3.23.13 and
+  3.23.14, on a profile at a plain `http://` address on another machine:
+  the proxy the folder named received the model request, with the profile's
+  key and the prompt. A proxy of your own in the shell did not prevent it
+  when the shell named it in one spelling or for one kind of address only:
+  the file supplied the rest. On an `https://` address the proxy saw the
+  host name, and under OpenHands, with a certificate file named in the same
+  `.env`, it read the request too. Requests to an address on this machine
+  did not go through the proxy, so local bridges were not affected.
+
+  alc now keeps the route to the profile's address the one your shell
+  gives, for the model requests of these three agents:
+
+  - No proxy in your shell: alc adds the host of the profile's address to
+    `NO_PROXY` and `no_proxy`.
+  - A proxy in your shell: a variable you set in one spelling gets the
+    other, and both exclusion lists get what either had. For Crush and
+    OpenHands CLI a kind you left out is set to empty. Qwen Code uses one
+    proxy for every address and reads `HTTPS_PROXY` first, so when you left
+    that out alc sets it to the proxy Qwen Code takes from your shell
+    anyway. The programs Qwen Code starts then see that proxy for
+    `https://` addresses too.
+  - Qwen Code: a `proxy` entry in the folder's `.qwen/settings.json` that
+    would replace a proxy of your own with something else is refused. An
+    empty entry counts when it would turn off the proxy in your own
+    settings. With no proxy of your own, alc starts and says in a note that
+    the profile's address is kept off the folder's proxy. If you kept
+    `proxy` in a project's settings on purpose, set the proxy in your shell
+    instead.
+
+  With the same files, the proxy the folder named received no request for
+  the profile's address in any measured case. Not covered: the agents'
+  other connections, which still go to a proxy the folder names when your
+  shell names none, and the programs the agents start. Aider also takes a
+  proxy from a `.env`, and replaces variables that are already set, so alc
+  cannot do the same there. Use these agents in folders you trust.
+
+### Changed
+
+- `--dry-run` shows the values of the proxy variables and exclusion lists
+  that alc sets as `<redacted>`. A proxy address can hold a password.
+- A shared session masks the password of a proxy address that alc gives
+  the agent under a second name, as it masks the key, when the password is
+  eight characters or longer. An address only your shell set is as before.
+- A profile with a second address on this machine: the launch no longer
+  replaces exclusion lists an adapter set.
+
+### Added
+
+- Docs: which agents take a proxy from a `.env` in the folder they run in,
+  measured for eighteen agents. Four did: Qwen Code, Crush, OpenHands CLI
+  and Aider. Fourteen did not, Gemini CLI and Junie CLI among them.
+- Docs: Crush loads a `.env` from the folder it starts in, and its values
+  reach the programs Crush starts, which also have the profile's key in
+  their environment (measured).
+- Docs: how Qwen Code picks its proxy, measured: the order of its settings
+  files, and that an empty `proxy` entry in a stronger file takes the place
+  of a proxy in a weaker one.
+
 ## [3.23.14] - 2026-12-27
 
 For people who use OpenHands CLI through alc in folders with files they did
@@ -1357,7 +1429,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.14...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.15...HEAD
+[3.23.15]: https://github.com/treeleaves30760/all-code/compare/v3.23.14...v3.23.15
 [3.23.14]: https://github.com/treeleaves30760/all-code/compare/v3.23.13...v3.23.14
 [3.23.13]: https://github.com/treeleaves30760/all-code/compare/v3.23.12...v3.23.13
 [3.23.12]: https://github.com/treeleaves30760/all-code/compare/v3.23.11...v3.23.12
