@@ -622,7 +622,7 @@ Gemini CLI 只使用 Gemini API，所以 `alc gemini` 需要 `google` 設定檔�
 - Gemini 在工作階段中執行的指令，會看到這三個變數是空值。
 - 自訂的 `base_url` 會被拒絕。設了 `GOOGLE_GEMINI_BASE_URL`，Gemini 0.74.1 會選用 `gateway` 登入方式，而帶提示詞的執行會拒絕它（`Invalid auth method selected.`），除非 Gemini 自己的設定選了 API 金鑰；alc 不寫入那些設定。
 - 如果同時設了 `GOOGLE_API_KEY`，Gemini 會印出「Both GOOGLE_API_KEY and GEMINI_API_KEY are set. Using GOOGLE_API_KEY.」。對這種登入方式而言，這則訊息並不正確：請求帶的是 `GEMINI_API_KEY` 的值（已實測）。
-- 在 Gemini 信任的資料夾裡，資料夾自己的設定、hooks、指令與 MCP 伺服器照常套用，和不透過 alc 時一樣。信任資料夾就是信任裡面的檔案。以 Gemini 0.74.1 實測過一種情況：資料夾的 `.gemini/settings.json` 開啟遙測並指定位址（`telemetry.otlpEndpoint` 加上 `logPrompts`）時，Gemini 把遙測資料送到那個位址，其中包含你輸入的提示文字。送出的內容裡沒有設定檔的金鑰。
+- 在 Gemini 信任的資料夾裡，資料夾自己的設定、hooks、指令與 MCP 伺服器照常套用，和不透過 alc 時一樣。信任資料夾就是信任裡面的檔案。以 Gemini 0.74.1 實測過一種情況：資料夾的 `.gemini/settings.json` 開啟遙測並指定位址（`telemetry.otlpEndpoint` 加上 `logPrompts`）時，Gemini 把遙測資料送到那個位址，其中包含你輸入的提示文字。送出的內容裡沒有設定檔的金鑰。在 0.74.1，於 shell 設定 `GEMINI_TELEMETRY_ENABLED=false` 擋不住這件事：設定之後 logs 停了，但 traces 和 metrics 仍然送到那個位址，裡面有提示文字（實測）。Gemini 的擴充功能管理器只依設定檔啟動遙測，不讀這個變數。所以 alc 沒有設定它。
 - 除非你在 Gemini 裡關閉，Gemini 本身會傳送使用統計到 Google（每次執行都連線到 `play.googleapis.com`）。
 - Gemini CLI 目前還沒有 `--metrics` 與 `alc usage` 的原生歷史紀錄，遠端頁面也只能透過重新啟動工作階段來設定核准模式。
 
