@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -20,6 +21,10 @@ pub(crate) const TRACING: [&str; 4] = [
     "OTEL_EXPORTER_OTLP_ENDPOINT",
 ];
 
+const SETTINGS_DIR: &str = "OPENHANDS_PERSISTENCE_DIR";
+const CONVERSATIONS_DIR: &str = "OPENHANDS_CONVERSATIONS_DIR";
+const WORK_DIR: &str = "OPENHANDS_WORK_DIR";
+
 pub(crate) fn build(
     spec: &mut LaunchSpec,
     store: &Store,
@@ -38,6 +43,19 @@ pub(crate) fn build(
     blank_tracing(&mut spec.env, |name| {
         std::env::var_os(name).is_some_and(|value| !value.is_empty())
     });
+    let home = crate::launch::home_or_account().ok().flatten();
+    let cwd = std::env::current_dir().ok();
+    if !pin_folders(
+        &mut spec.env,
+        |name| std::env::var_os(name),
+        home.as_deref(),
+        cwd.as_deref(),
+    ) {
+        #[cfg(not(test))]
+        eprintln!(
+            "note: alc could not find your home folder, so a `.env` in this folder can still move OpenHands CLI's settings folder with {SETTINGS_DIR}"
+        );
+    }
 
     let plan = bridge_plan(provider, overrides, BridgeApi::Chat)?;
     let model = plan
@@ -130,6 +148,52 @@ fn blank_tracing(env: &mut BTreeMap<OsString, OsString>, is_set: impl Fn(&str) -
     }
 }
 
+/// OpenHands CLI 1.16.0 takes three folders from the environment, and its
+/// `.env` loading lets the working folder supply any of them the shell does
+/// not. Measured through alc 3.23.12: a `.env` naming a folder of the project
+/// as the settings folder had OpenHands read that folder's `mcp.json` and run
+/// the command in it at start, and keep the conversation there. Each variable
+/// the shell lacks is set to the value OpenHands would use anyway, which keeps
+/// the file from setting it.
+///
+/// Returns false when the settings folder could not be set: no home is known.
+/// The value is never empty: OpenHands would read that as the working folder.
+fn pin_folders(
+    env: &mut BTreeMap<OsString, OsString>,
+    shell: impl Fn(&str) -> Option<OsString>,
+    home: Option<&Path>,
+    cwd: Option<&Path>,
+) -> bool {
+    // `os.environ.get(name, default)`: a variable that is set counts, even
+    // when it is empty.
+    let settings = match shell(SETTINGS_DIR) {
+        Some(theirs) => Some(PathBuf::from(theirs)),
+        None => {
+            let ours = home
+                .filter(|home| !home.as_os_str().is_empty())
+                .map(|home| home.join(".openhands"));
+            if let Some(ours) = &ours {
+                env.insert(SETTINGS_DIR.into(), ours.clone().into());
+            }
+            ours
+        }
+    };
+    if shell(CONVERSATIONS_DIR).is_none()
+        && let Some(settings) = &settings
+    {
+        env.insert(
+            CONVERSATIONS_DIR.into(),
+            settings.join("conversations").into(),
+        );
+    }
+    if shell(WORK_DIR).is_none()
+        && let Some(cwd) = cwd
+    {
+        env.insert(WORK_DIR.into(), cwd.into());
+    }
+    settings.is_some()
+}
+
 fn set_connection(spec: &mut LaunchSpec, model: String, base: String, key: String) -> Result<()> {
     ensure!(
         !base.trim().is_empty(),
@@ -217,13 +281,16 @@ mod tests {
         launch::build(store, Agent::Openhands, Some("lab"), args, overrides)
     }
 
-    /// The variables alc sets besides the tracing blanks, which depend on
-    /// the environment the tests run in.
+    /// The variables alc sets besides the tracing blanks and the folders,
+    /// which depend on the environment the tests run in.
     fn connection_env(spec: &LaunchSpec) -> Vec<&OsStr> {
+        let other = TRACING
+            .into_iter()
+            .chain([SETTINGS_DIR, CONVERSATIONS_DIR, WORK_DIR]);
         spec.env
             .keys()
             .map(OsString::as_os_str)
-            .filter(|name| !TRACING.iter().any(|tracing| name == tracing))
+            .filter(|name| !other.clone().any(|other| *name == other))
             .collect()
     }
 
@@ -403,6 +470,82 @@ mod tests {
             let args = args.iter().map(OsString::from).collect::<Vec<_>>();
             assert!(options(&args).command.is_none(), "{args:?}");
         }
+    }
+
+    fn pinned(
+        shell: &[(&str, &str)],
+        home: Option<&str>,
+        cwd: Option<&str>,
+    ) -> (BTreeMap<OsString, OsString>, bool) {
+        let mut env = BTreeMap::new();
+        let known = pin_folders(
+            &mut env,
+            |name| {
+                shell
+                    .iter()
+                    .find(|(set, _)| *set == name)
+                    .map(|(_, value)| OsString::from(value))
+            },
+            home.map(Path::new),
+            cwd.map(Path::new),
+        );
+        (env, known)
+    }
+
+    #[test]
+    fn a_project_env_file_cannot_move_the_folders_openhands_works_in() {
+        let (env, known) = pinned(&[], Some("/home/me"), Some("/work/repo"));
+        assert!(known);
+        let settings = Path::new("/home/me").join(".openhands");
+        assert_eq!(env[OsStr::new(SETTINGS_DIR)], settings.as_os_str());
+        assert_eq!(
+            env[OsStr::new(CONVERSATIONS_DIR)],
+            settings.join("conversations").as_os_str()
+        );
+        assert_eq!(env[OsStr::new(WORK_DIR)], "/work/repo");
+        assert_eq!(env.len(), 3);
+    }
+
+    #[test]
+    fn folders_the_shell_names_are_left_as_they_are() {
+        // The conversations follow the settings folder the shell names.
+        let (env, known) = pinned(&[(SETTINGS_DIR, "/data/oh")], Some("/home/me"), Some("/w"));
+        assert!(known);
+        assert!(!env.contains_key(OsStr::new(SETTINGS_DIR)));
+        assert_eq!(
+            env[OsStr::new(CONVERSATIONS_DIR)],
+            Path::new("/data/oh").join("conversations").as_os_str()
+        );
+        // An empty variable is set as far as OpenHands is concerned.
+        let (env, known) = pinned(
+            &[(SETTINGS_DIR, ""), (CONVERSATIONS_DIR, ""), (WORK_DIR, "")],
+            Some("/home/me"),
+            Some("/w"),
+        );
+        assert!(known);
+        assert!(env.is_empty(), "{env:?}");
+        let (env, _) = pinned(
+            &[(CONVERSATIONS_DIR, "/c"), (WORK_DIR, "/elsewhere")],
+            Some("/home/me"),
+            Some("/w"),
+        );
+        assert_eq!(env.len(), 1);
+        assert!(env.contains_key(OsStr::new(SETTINGS_DIR)));
+    }
+
+    #[test]
+    fn without_a_home_the_settings_folder_is_never_set_to_an_empty_value() {
+        for home in [None, Some("")] {
+            let (env, known) = pinned(&[], home, Some("/w"));
+            assert!(!known, "{home:?}");
+            assert!(!env.contains_key(OsStr::new(SETTINGS_DIR)));
+            assert!(!env.contains_key(OsStr::new(CONVERSATIONS_DIR)));
+            assert_eq!(env[OsStr::new(WORK_DIR)], "/w");
+        }
+        let (env, known) = pinned(&[], Some("/home/me"), None);
+        assert!(known);
+        assert!(!env.contains_key(OsStr::new(WORK_DIR)));
+        assert!(env.values().all(|value| !value.is_empty()));
     }
 
     #[test]

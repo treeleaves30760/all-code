@@ -7118,6 +7118,167 @@ set -eu
     }
 }
 
+/// The folders OpenHands CLI 1.16.0 takes from the environment. A `.env` in
+/// the working folder named one of the project's as the settings folder, and
+/// OpenHands ran the command in that folder's `mcp.json`. A variable that is
+/// set is one the file cannot set.
+const OPENHANDS_FOLDERS: [&str; 3] = [
+    "OPENHANDS_PERSISTENCE_DIR",
+    "OPENHANDS_CONVERSATIONS_DIR",
+    "OPENHANDS_WORK_DIR",
+];
+
+#[cfg(unix)]
+#[test]
+fn openhands_gets_its_own_folders_unless_the_shell_names_them() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let seen = root.join("seen");
+    let binary = root.join("openhands-stand-in");
+    fs::write(
+        &binary,
+        r#"#!/bin/sh
+set -eu
+{
+  echo "OPENHANDS_PERSISTENCE_DIR: ${OPENHANDS_PERSISTENCE_DIR+set}[${OPENHANDS_PERSISTENCE_DIR-}]"
+  echo "OPENHANDS_CONVERSATIONS_DIR: ${OPENHANDS_CONVERSATIONS_DIR+set}[${OPENHANDS_CONVERSATIONS_DIR-}]"
+  echo "OPENHANDS_WORK_DIR: ${OPENHANDS_WORK_DIR+set}[${OPENHANDS_WORK_DIR-}]"
+} > "$SEEN"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let home = root.join("home");
+    let work = root.join("work");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let run = |home_variable: Option<&std::path::Path>, set: &[(&str, &str)]| {
+        let mut cmd = openhands_cli(&temp);
+        for name in OPENHANDS_FOLDERS {
+            cmd.env_remove(name);
+        }
+        match home_variable {
+            Some(home) => cmd.env("HOME", home),
+            None => cmd.env_remove("HOME"),
+        };
+        let output = cmd
+            .current_dir(&work)
+            .envs(set.iter().copied())
+            .env("ALC_OPENHANDS_BIN", &binary)
+            .env("SEEN", &seen)
+            .args(["--openai", "--no-share", "openhands"])
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        (
+            fs::read_to_string(&seen).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let line = |name: &str, value: &std::path::Path| format!("{name}: set[{}]\n", value.display());
+
+    // Nothing in the shell: each gets the value OpenHands would use anyway.
+    let (text, stderr) = run(Some(&home), &[]);
+    let settings = home.join(".openhands");
+    assert!(
+        text.contains(&line("OPENHANDS_PERSISTENCE_DIR", &settings)),
+        "{text}"
+    );
+    assert!(
+        text.contains(&line(
+            "OPENHANDS_CONVERSATIONS_DIR",
+            &settings.join("conversations")
+        )),
+        "{text}"
+    );
+    assert!(text.contains(&line("OPENHANDS_WORK_DIR", &work)), "{text}");
+    assert!(!stderr.contains("could not find your home"), "{stderr}");
+
+    // A settings folder the shell names stays, and the conversations follow it.
+    let own = root.join("own");
+    let (text, _) = run(
+        Some(&home),
+        &[("OPENHANDS_PERSISTENCE_DIR", own.to_str().unwrap())],
+    );
+    assert!(
+        text.contains(&line("OPENHANDS_PERSISTENCE_DIR", &own)),
+        "{text}"
+    );
+    assert!(
+        text.contains(&line(
+            "OPENHANDS_CONVERSATIONS_DIR",
+            &own.join("conversations")
+        )),
+        "{text}"
+    );
+
+    // The other two, named by the shell, stay too. Empty counts as named.
+    let (text, _) = run(
+        Some(&home),
+        &[
+            ("OPENHANDS_CONVERSATIONS_DIR", "/elsewhere/talks"),
+            ("OPENHANDS_WORK_DIR", ""),
+        ],
+    );
+    assert!(
+        text.contains("OPENHANDS_CONVERSATIONS_DIR: set[/elsewhere/talks]\n"),
+        "{text}"
+    );
+    assert!(text.contains("OPENHANDS_WORK_DIR: set[]\n"), "{text}");
+    assert!(
+        text.contains(&line("OPENHANDS_PERSISTENCE_DIR", &settings)),
+        "{text}"
+    );
+
+    // No `HOME`: the home the system records for the account is used, as
+    // Python does. Tests point that lookup at a folder of their own.
+    let (text, stderr) = run(None, &[]);
+    let recorded = temp.path().join("no-account-home").join(".openhands");
+    assert!(
+        text.contains(&line("OPENHANDS_PERSISTENCE_DIR", &recorded)),
+        "{text}"
+    );
+    assert!(!stderr.contains("could not find your home"), "{stderr}");
+}
+
+#[test]
+fn openhands_dry_run_names_the_folders_it_sets() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cmd = openhands_cli(&temp);
+    for name in OPENHANDS_FOLDERS {
+        cmd.env_remove(name);
+    }
+    let output = cmd
+        .args(["--openai", "--dry-run", "openhands"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for name in OPENHANDS_FOLDERS {
+        assert!(stdout.contains(&format!(" {name}=")), "{name}: {stdout}");
+        assert!(!stdout.contains(&format!(" {name}=''")), "{name}: {stdout}");
+    }
+    assert!(stdout.contains(".openhands"), "{stdout}");
+
+    // The settings folder the shell names is the user's own: not repeated.
+    let stdout = String::from_utf8(
+        openhands_preview(&temp)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    assert!(!stdout.contains(" OPENHANDS_PERSISTENCE_DIR="), "{stdout}");
+    assert!(stdout.contains(" OPENHANDS_CONVERSATIONS_DIR="), "{stdout}");
+}
+
 #[test]
 fn openhands_dry_run_names_the_empty_tracing_variables() {
     let temp = tempfile::tempdir().unwrap();
