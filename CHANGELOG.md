@@ -5,6 +5,27 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.6] - 2026-12-27
+
+Update if you set `VIBE_HOME` to a relative path, or to a path with `..`
+in it, and resume Vibe sessions in projects whose files you did not write
+yourself. If `VIBE_HOME` is not set, or is a full path with no `..` and
+no link in it, nothing changes. Seen with Vibe 3.2.7.
+
+### Fixed
+
+- Mistral Vibe: a relative `VIBE_HOME` is the folder under the one Vibe is
+  started in, also with `--workdir`. alc looked under `--workdir`, found no
+  session records there, and skipped the check of the folder a resumed
+  session runs in. In testing, with that folder trusted, the profile's key
+  went where an agent file there said. alc now looks under the folder it
+  starts in, and under `--workdir` as a margin.
+- Mistral Vibe: alc reads `VIBE_HOME` the way Vibe does, with links
+  followed and `..` taken out. A home written as `unused/../home`, where
+  `unused` does not exist, named no folder to alc and had the same effect
+  in testing. A relative home that is a link into the working directory's
+  own `.vibe` no longer makes alc take your own config for a project's.
+
 ## [3.23.5] - 2026-12-27
 
 For people who run `alc vibe` where neither `HOME` nor `VIBE_HOME` is
@@ -1040,7 +1061,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.5...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.6...HEAD
+[3.23.6]: https://github.com/treeleaves30760/all-code/compare/v3.23.5...v3.23.6
 [3.23.5]: https://github.com/treeleaves30760/all-code/compare/v3.23.4...v3.23.5
 [3.23.4]: https://github.com/treeleaves30760/all-code/compare/v3.23.3...v3.23.4
 [3.23.3]: https://github.com/treeleaves30760/all-code/compare/v3.23.2...v3.23.3
