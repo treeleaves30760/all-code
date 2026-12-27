@@ -1153,15 +1153,22 @@ for a provider key when its variable is missing. With `MISTRAL_API_KEY`
 present, Vibe still contacted `api.mistral.ai`, `chat.mistral.ai`,
 `console.mistral.ai` and `experiments.mistral.services`, and checked
 `pypi.org` for updates. Without that key in the environment, a run made no
-connection to Mistral. Telemetry is on by default. With
+connection to Mistral. A key that Vibe saved in `~/.vibe/.env` counts the
+same: measured with Vibe 3.2.9 through alc 3.23.14 on a gateway profile, the
+gateway received only the profile's key, and the saved key went to those
+Mistral hosts for account, model list and event requests. The six events of
+that run named the model and gave the number of characters in the prompt.
+The prompt, the profile's key, its address and folder paths were not in
+them. Telemetry is on by default. With
 `VIBE_ENABLE_TELEMETRY=false`, the connections to `console.mistral.ai` and
 `experiments.mistral.services` stopped and the other two remained.
 `enable_telemetry = false` in Vibe's own config is the same setting and was
 not tested. alc leaves this setting alone.
 
 Measured with Mistral Vibe 3.2.7 on macOS. Windows, Linux, project subagents
-with their own providers, vision models, managed and admin settings, and the
-contents of telemetry were not tested. The Codex bridge was not tested end to end.
+with their own providers, vision models, and managed and admin settings were
+not tested. The contents of telemetry were read for one short run only. The
+Codex bridge was not tested end to end.
 
 ## Cline CLI
 

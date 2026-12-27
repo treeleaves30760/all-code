@@ -991,13 +991,17 @@ alc 不會掃描你自己的 `~/.vibe/agents`，也不會檢查你自己 `~/.vib
 沒有供應商金鑰，Vibe 會到「鑰匙圈」查詢。實測環境中有
 `MISTRAL_API_KEY` 時，Vibe 仍會連到 `api.mistral.ai`、`chat.mistral.ai`、
 `console.mistral.ai` 和 `experiments.mistral.services`，也會連到 `pypi.org` 檢查更新。
-環境中沒有這把金鑰時，實測沒有任何連到 Mistral 的連線。遙測預設開啟。設定
+環境中沒有這把金鑰時，實測沒有任何連到 Mistral 的連線。Vibe 自己存在 `~/.vibe/.env`
+的金鑰效果相同：以 Vibe 3.2.9 經由 alc 3.23.14、指到閘道的設定檔實測，閘道只收到設定檔
+的金鑰，存下來的金鑰則送到上述 Mistral 主機，用於帳號、模型清單與事件請求。那次執行的
+六個事件裡有模型名稱和提示詞的字元數，沒有提示詞、設定檔的金鑰、它的位址或資料夾路徑。
+遙測預設開啟。設定
 `VIBE_ENABLE_TELEMETRY=false` 後，連到 `console.mistral.ai` 和
 `experiments.mistral.services` 的連線消失，另外兩個仍在。Vibe 自己設定檔裡的
 `enable_telemetry = false` 是同一項設定，未經實測。alc 不會更動這項設定。
 
 實測環境為 macOS 和 Mistral Vibe 3.2.7。未測試 Windows、Linux、由專案定義且自訂供應商的
-子代理、視覺模型、本機受管理的設定與組織管理員的設定，也未檢查遙測內容。
+子代理、視覺模型、本機受管理的設定與組織管理員的設定。遙測內容只看過一次簡短的執行。
 Codex 橋接尚未做端對端測試。
 
 ## Cline CLI

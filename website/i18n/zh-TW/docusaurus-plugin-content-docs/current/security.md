@@ -196,7 +196,7 @@ Ollama、vLLM 和自訂設定檔沒有預設的金鑰環境變數。檢查探測
 | API 金鑰的額度或餘額 | `openrouter.ai/api/v1/key`、`api.deepseek.com/user/balance`、`api.moonshot.ai/v1/users/me/balance`、`www.minimax.io/v1/token_plan/remains`、`api.z.ai/api/monitor/usage/quota/limit` |
 | 下載 | 從 `api.github.com` 查詢發行資訊，經 `github.com` 與重新導向的下載位址取得發行檔案。安裝腳本和 LiteLLM 價目表來自 `raw.githubusercontent.com`，遠端網頁套件來自 `codeload.github.com`。 |
 | OpenHands CLI 啟動時 | LiteLLM 會向 `raw.githubusercontent.com` 下載價格表。OpenHands 會從 GitHub 複製公開的技能儲存庫，並向 `pypi.org` 查詢最新版本。這些連線都與模型請求分開。 |
-| Mistral Vibe | 設有 `MISTRAL_API_KEY` 時，Vibe 也會嘗試連到 `api.mistral.ai`、`chat.mistral.ai`、`console.mistral.ai`、`experiments.mistral.services`，並向 `pypi.org` 檢查更新。預設會啟用遙測，未測試傳送的內容。 |
+| Mistral Vibe | 環境變數裡有 Mistral 金鑰、或 `~/.vibe/.env` 存有金鑰時，Vibe 也會嘗試連到 `api.mistral.ai`、`chat.mistral.ai`、`console.mistral.ai`、`experiments.mistral.services`，並向 `pypi.org` 檢查更新。預設會啟用遙測。以 Vibe 3.2.9 實測，事件裡有模型名稱和提示詞的字元數，沒有提示詞、設定檔的金鑰或它的位址。 |
 | Cline CLI | 實測每次執行都會連到 `data.cline.bot`，互動畫面也會連到 `api.cline.bot` 和 `models.dev`。Cline CLI 還會直接連到 `otel.cline.bot`，不經過代理伺服器變數指定的代理。設定 `CLINE_TELEMETRY_DISABLED=1` 也沒有阻止以上任何一項連線。 |
 | Hermes Agent | 首次執行時會連到 `api.github.com`、`github.com`、`hermes-agent.nousresearch.com` 和 `hermes-assets.nousresearch.com`。互動畫面還會從 `models.dev` 和 `raw.githubusercontent.com` 下載目錄資料。第一次進入互動畫面時會詢問是否分享資料。 |
 | Grok Build | Grok 先向設定檔指定的主機請求 `/`，不帶金鑰。沒有 xAI 金鑰時，單次請求只連到該主機。互動畫面還會從 `x.ai` 和 `storage.googleapis.com` 取得版本資訊。執行 `grok sessions list`，或用 `-m` 指定這個私有目錄沒有的模型時，也會連到 `cli-chat-proxy.grok.com`。這些請求都沒有授權標頭。 |
@@ -257,10 +257,15 @@ macOS 上實測的結果：把假造的登入放進各 agent 自己的儲存位�
 | Qwen Code 0.32.0 | `.env` 檔和 Qwen 設定的 `env` 區塊裡另有金鑰時，設定檔的金鑰仍送到設定檔的位址。Qwen 自己的 OAuth 登入已停止服務：單獨執行時，Qwen 沒有用它送出任何請求。 |
 | Goose 1.64.0 | 指到閘道時，送出的是設定檔的金鑰。單獨執行時，Goose 只在環境變數沒有金鑰時才使用 `secrets.yaml` 裡的金鑰。送往廠商位址的請求無法檢查，原因同上。 |
 | Copilot CLI 1.0.129 | 指到閘道、shell 裡設有 GitHub 權杖時，只送出設定檔的金鑰。 |
+| Crush 1.2.1 | 不論是廠商位址還是閘道，設定檔的金鑰都送到設定檔的位址。`~/.local/share/crush/crush.json` 裡存的金鑰和模型選擇沒有被使用：alc 給 Crush 一個自己的資料夾。單獨執行時，Crush 送出的是存下來的金鑰。 |
+| Cline CLI 3.0.77 | 不論是廠商位址還是閘道，設定檔的金鑰都送到設定檔的位址。用 `cline auth` 存下來的金鑰沒有送到任何地方：alc 給 Cline 一個自己的資料夾。單獨執行時，Cline 送出的是存下來的金鑰。 |
+| Hermes Agent 1.0.8 | 不論是廠商位址還是閘道，設定檔的金鑰都送到設定檔的位址。`~/.hermes/.env` 裡的金鑰沒有送到任何地方：alc 給 Hermes 一個自己的家目錄。單獨執行時，Hermes 送出的是存下來的金鑰。 |
+| Mistral Vibe 3.2.9 | 指到閘道時，閘道只收到設定檔的金鑰。存在 `~/.vibe/.env` 的金鑰只送到 Mistral 自己的主機：`api.mistral.ai`（帳號、模型清單與事件請求）、`chat.mistral.ai` 和 `console.mistral.ai`。事件裡有模型名稱和提示詞的字元數，沒有提示詞、設定檔的金鑰或它的位址。 |
 
-沒有用這種方式實測的有：Crush、Cline CLI、Mistral Vibe、Hermes Agent、Grok Build
-和 Junie CLI（alc 給這些 agent 的是自己的供應商項目），以及 Gemini CLI（設定選了
-別的登入方式時 alc 會停止啟動）。OpenHands CLI 已存的設定在撰寫轉接程式時實測過
+從 Crush 開始的幾列是經由 alc 3.23.14 實測。沒有用這種方式實測的有：Grok Build 和
+Junie CLI（它們自己的登入是帳號登入，測試沒有進行這種登入），以及 Gemini CLI（設定
+選了別的登入方式時 alc 會停止啟動）。alc 給 Grok Build 的是自己的家目錄。
+OpenHands CLI 已存的設定在撰寫轉接程式時實測過
 `--override-with-envs`。這些測試沒有使用真實帳號：登入都是假造的，回應來自本機的
 替身服務。
 
