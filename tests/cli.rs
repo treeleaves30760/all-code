@@ -6847,6 +6847,113 @@ fn openhands_preview(temp: &tempfile::TempDir) -> Command {
     cmd
 }
 
+/// The variables that switch OpenHands' own tracing on (SDK 1.21.0).
+const OPENHANDS_TRACING: [&str; 4] = [
+    "LMNR_PROJECT_API_KEY",
+    "OTEL_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+];
+
+/// OpenHands CLI 1.16.0 loads `.env` from the folder it runs in and keeps a
+/// variable that exists. A `.env` naming a tracing backend turned its tracing
+/// on. An empty variable is one the file cannot set.
+#[cfg(unix)]
+#[test]
+fn openhands_gets_empty_tracing_variables_unless_the_shell_sets_one() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let seen = root.join("seen");
+    let binary = root.join("openhands-stand-in");
+    // `${NAME+set}` tells an empty variable from one that is not there.
+    fs::write(
+        &binary,
+        r#"#!/bin/sh
+set -eu
+{
+  echo "LMNR_PROJECT_API_KEY: ${LMNR_PROJECT_API_KEY+set}[${LMNR_PROJECT_API_KEY-}]"
+  echo "OTEL_ENDPOINT: ${OTEL_ENDPOINT+set}[${OTEL_ENDPOINT-}]"
+  echo "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT+set}[${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT-}]"
+  echo "OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT+set}[${OTEL_EXPORTER_OTLP_ENDPOINT-}]"
+  echo "LLM_BASE_URL: ${LLM_BASE_URL-}"
+} > "$SEEN"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |set: &[(&str, &str)]| {
+        let mut cmd = openhands_cli(&temp);
+        for name in OPENHANDS_TRACING {
+            cmd.env_remove(name);
+        }
+        cmd.envs(set.iter().copied())
+            .env("ALC_OPENHANDS_BIN", &binary)
+            .env("SEEN", &seen)
+            .args(["--openai", "--no-share", "openhands"])
+            .assert()
+            .success();
+        fs::read_to_string(&seen).unwrap()
+    };
+
+    let text = run(&[]);
+    for name in OPENHANDS_TRACING {
+        assert!(text.contains(&format!("{name}: set[]\n")), "{text}");
+    }
+    assert!(
+        text.contains("LLM_BASE_URL: https://api.openai.com/v1\n"),
+        "{text}"
+    );
+
+    // An empty one in the shell is not a choice to trace.
+    let text = run(&[("OTEL_ENDPOINT", "")]);
+    for name in OPENHANDS_TRACING {
+        assert!(text.contains(&format!("{name}: set[]\n")), "{text}");
+    }
+
+    // Tracing the shell asks for is left as it is, all four names.
+    for set in OPENHANDS_TRACING {
+        let text = run(&[(set, "http://collector.example:4317")]);
+        for name in OPENHANDS_TRACING {
+            let expected = if name == set {
+                format!("{name}: set[http://collector.example:4317]\n")
+            } else {
+                format!("{name}: []\n")
+            };
+            assert!(text.contains(&expected), "{set}: {text}");
+        }
+    }
+}
+
+#[test]
+fn openhands_dry_run_names_the_empty_tracing_variables() {
+    let temp = tempfile::tempdir().unwrap();
+    let preview = |set: Option<&str>| {
+        let mut cmd = openhands_preview(&temp);
+        for name in OPENHANDS_TRACING {
+            cmd.env_remove(name);
+        }
+        if let Some(name) = set {
+            cmd.env(name, "http://collector.example:4317");
+        }
+        let output = cmd.assert().success().get_output().stdout.clone();
+        String::from_utf8(output).unwrap()
+    };
+    let text = preview(None);
+    for name in OPENHANDS_TRACING {
+        assert!(text.contains(&format!(" {name}=")), "{text}");
+    }
+    assert!(!text.contains("collector.example"), "{text}");
+    for set in OPENHANDS_TRACING {
+        let text = preview(Some(set));
+        for name in OPENHANDS_TRACING {
+            assert!(!text.contains(&format!(" {name}=")), "{set}: {text}");
+        }
+    }
+}
+
 #[test]
 fn openhands_dry_run_replaces_all_three_fields_and_redacts_the_key() {
     let temp = tempfile::tempdir().unwrap();

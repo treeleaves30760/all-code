@@ -775,6 +775,7 @@ An empty key or model would leave the saved one in use.
 | `LLM_API_KEY` | The profile key, `alc` for a server without authentication, or the Codex bridge session secret |
 | `LLM_BASE_URL` | The OpenAI-compatible base (usually ending in `/v1`), the Anthropic base without a trailing `/v1`, or `<bridge>/v1` |
 | `LLM_MODEL` | `openai/<model>` for Chat Completions, Responses and Codex, or `anthropic/<model>` for Messages |
+| The four tracing variables below | Empty, unless your shell sets one of them |
 
 **OpenHands chooses the OpenAI API from the model name.** alc cannot force it.
 With `openai/`, `gpt-5-codex`, `GPT-5.2` and `gpt-6.3-astra` used Responses.
@@ -790,6 +791,26 @@ model and URL with the key masked. Other saved settings still apply, including
 extra headers and fallback models. By the SDK 1.21.0 source, a fallback model
 is loaded from its own saved profile, with that profile's key and URL. This
 was not tested.
+
+**A `.env` file in the project.** OpenHands loads `.env` from the folder it
+runs in and keeps every variable that is already set. The three variables
+above are set, so the file cannot replace them: with a `.env` that named
+another key and address, only the profile's key was sent, to the profile's
+address.
+
+OpenHands also turns its own tracing on when one of `LMNR_PROJECT_API_KEY`,
+`OTEL_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set. A repository's `.env` often names the
+tracing backend of its own service. From 3.23.13 alc sets these four to empty
+for OpenHands, so the file cannot turn tracing on. Before that, with such a
+file, OpenHands 1.16.0 stopped with `TypeError: observe() got an unexpected
+keyword argument 'rollout_entrypoint'` before any model request, and nothing
+reached the tracing address. What a version without that error would send
+there was not measured.
+
+To trace on purpose, set the variables in your shell. If the shell sets any
+of the four, alc leaves all four as they are. Other variables in the file
+still apply. A proxy named there was not measured.
 
 alc refuses `acp` (ignores the overrides), `web` (restarts without the flag),
 `serve` (a Docker server with separate settings) and `cloud` (OpenHands Cloud).
