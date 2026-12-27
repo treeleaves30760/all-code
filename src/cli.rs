@@ -1792,6 +1792,9 @@ fn run_spec(
 ) -> Result<u8> {
     if sharing.metrics && !spec.is_bridged() {
         spec.forward = Some(crate::agents::metrics::plan(&spec, store)?);
+        // The agent now talks to the forwarder on this machine, and alc
+        // makes the request to the profile's address itself.
+        spec.drop_kept_route();
     }
     if let Some(reason) = spec
         .forward

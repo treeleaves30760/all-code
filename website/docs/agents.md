@@ -487,20 +487,24 @@ takes the first of these that names one: the `--proxy` option, the `proxy`
 entry of its settings, then the variables `HTTPS_PROXY`, `https_proxy`,
 `HTTP_PROXY` and `http_proxy`. It does not read `ALL_PROXY`. Among the
 settings files, the system's file was read first, then the working folder's
-`.qwen/settings.json`, then your own (measured). Qwen Code also takes proxy
-variables from a `.env` or a `.qwen/.env` in the folder, for each name your
-shell leaves out.
+`.qwen/settings.json`, then your own. A file that has the entry decides even
+when the entry is empty: an empty entry in a stronger file took the place of
+a proxy in a weaker one. Qwen Code also takes proxy variables from a `.env`
+or a `.qwen/.env` in the folder, for each name your shell leaves out or
+leaves empty. All of this is measured with Qwen Code 0.32.0.
 
-Measured with Qwen Code 0.32.0 through alc 3.23.13, on a profile at a plain
-`http://` address on another machine: with either file, the model requests
-went through the proxy the file named, and that proxy read the profile's key
-and the prompt. The `proxy` entry was used in place of a proxy in the shell
-or in your own settings, which got nothing. A shell with only the lower-case
+Measured through alc 3.23.13 and 3.23.14, on a profile at a plain `http://`
+address on another machine: with either file, the model requests went
+through the proxy the file named, and that proxy read the profile's key and
+the prompt. The `proxy` entry was used in place of a proxy in the shell or
+in your own settings, which got nothing. A shell with only the lower-case
 `https_proxy` and `http_proxy`, or with only the two `HTTP_PROXY` spellings,
-lost to a `.env` that named `HTTPS_PROXY`. On an `https://` address the proxy
-saw the host name and nothing more: Qwen Code does not take certificate
-settings from a project's `.env`. Requests to an address on this machine did
-not go through the proxy.
+lost to a `.env` that named `HTTPS_PROXY`. An empty `proxy` entry in the
+folder's settings turned off the proxy in your own settings, and the `.env`
+beside it then supplied another. On an `https://` address the proxy saw the
+host name and nothing more: Qwen Code does not take certificate settings
+from a project's `.env`. Requests to an address on this machine did not go
+through the proxy.
 
 From 3.23.15 alc keeps the route to the profile's address the one your shell
 gives:
@@ -510,34 +514,39 @@ gives:
   the model requests went straight to the profile's address. Qwen Code's
   other connections, such as its usage statistics, still went to the proxy
   the file named.
-- One of the four does: alc gives Qwen Code all four, so a `.env` has none
-  left to supply. A variable you set in one spelling gets the other spelling
-  too. A kind you left out, such as `HTTPS_PROXY` when you set only
-  `HTTP_PROXY`, gets the proxy Qwen Code takes from your shell. That changes
-  nothing for Qwen Code, which uses that proxy for every address already. The
-  programs Qwen Code starts now see it for both kinds of address. Both
-  exclusion lists get what either had. With the same `.env`, the model
-  requests went through your proxy.
+- One of the four does: a variable you set in one spelling gets the other
+  spelling too, and both exclusion lists get what either had. Qwen Code reads
+  `HTTPS_PROXY` first. When you left it out, as with only `HTTP_PROXY` set,
+  alc sets it and `https_proxy` to the proxy Qwen Code takes from your shell
+  anyway, so a `.env` cannot put another in front. That changes nothing for
+  Qwen Code. The programs Qwen Code starts now see that proxy for `https://`
+  addresses too. With the same `.env`, the model requests went through your
+  proxy.
 - The folder's `.qwen/settings.json` has a `proxy` entry that would replace a
-  proxy of your own, and names another address: alc refuses to start. Your
-  own is the one in your own Qwen Code settings, or else in the system's
-  defaults file, or else in your shell. Remove the entry or run `qwen`
-  directly. When the entry is the same address as yours, nothing changes.
-  When you have no proxy, alc starts, keeps the profile's address off the
-  folder's proxy as in the first case, and says so in a note. On `--codex`
-  the requests go to alc on this machine, which Qwen Code does not send
-  through a proxy, so alc starts and prints a note.
+  proxy of your own with something else: alc refuses to start. Your own is
+  the one in your own Qwen Code settings, or else in the system's defaults
+  file, or else in your shell. An empty entry counts when it would turn off
+  a proxy in your settings. Remove the entry or run `qwen` directly. When
+  the entry is the same address as yours, nothing changes. When you have no
+  proxy, alc starts, keeps the profile's address off the folder's proxy as
+  in the first case, and says so in a note. On `--codex` the requests go to
+  alc on this machine, which Qwen Code does not send through a proxy, so alc
+  starts and prints a note.
 
 alc leaves the variables as they are when a Qwen Code settings file of your
 own names a proxy. It does none of this when you pass `--proxy` with an
 address, or when the system's settings file names a proxy: Qwen Code reads
-both before the folder's files.
+both before the folder's files. With `--metrics`, Qwen Code talks to alc on
+this machine and alc makes the request to the profile's address itself, so
+alc also leaves the variables as your shell has them.
 
-`alc --dry-run qwen` shows the proxy variables and exclusion lists that alc
-sets as `<redacted>`, because a proxy address can hold a password.
+`alc --dry-run qwen` shows the values of the proxy variables and exclusion
+lists that alc sets as `<redacted>`, because a proxy address can hold a
+password.
 
-Not covered: when your shell leaves `ALL_PROXY` out, a `.env` can still give
-it to the programs Qwen Code starts.
+Not covered: a `.env` can still give the programs Qwen Code starts a proxy
+in the names your shell leaves out, other than the two `HTTPS_PROXY`
+spellings when you have a proxy.
 
 Qwen Code uploads usage statistics by default. In a measured run of 0.31.0
 they included the profile's base URL and the model name. The key and the

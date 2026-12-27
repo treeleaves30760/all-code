@@ -217,13 +217,11 @@ fn exclusions_keep_both_lists_in_order_and_add_loopback_once() {
 fn the_route_to_an_address_stays_the_one_the_shell_gives() {
     use ProxyReader::{EachKind, FirstOfFour};
 
-    let text = |kept: KeptRoute| {
-        let set = kept
-            .set
-            .into_iter()
-            .map(|(name, value)| format!("{name}={}", value.to_string_lossy()));
-        let remove = kept.remove.into_iter().map(|name| format!("-{name}"));
-        set.chain(remove).collect::<Vec<_>>().join(" ")
+    let text = |vars: Vec<(&str, OsString)>| {
+        vars.into_iter()
+            .map(|(name, value)| format!("{name}={}", value.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" ")
     };
     let lists = |hosts: &str| format!("NO_PROXY={hosts} no_proxy={hosts}");
     let address = "http://llm.corp.example:8080/v1";
@@ -257,6 +255,8 @@ fn the_route_to_an_address_stays_the_one_the_shell_gives() {
     // A proxy in the shell: the address is not added, and a name given in
     // one spelling is given in the other.
     let proxy = "http://proxy.corp.example:3128";
+    let other = "http://other.corp.example:3128";
+    let unlisted = lists("127.0.0.1,localhost,::1");
     let shell = [
         ("https_proxy", proxy),
         ("HTTP_PROXY", proxy),
@@ -269,29 +269,30 @@ fn the_route_to_an_address_stays_the_one_the_shell_gives() {
     );
     assert_eq!(
         text(route(&vars(&shell), address, FirstOfFour)),
-        format!("{kept} HTTPS_PROXY={proxy} http_proxy={proxy} -ALL_PROXY -all_proxy")
+        format!("{kept} HTTPS_PROXY={proxy} http_proxy={proxy}")
     );
-    let unlisted = lists("127.0.0.1,localhost,::1");
 
-    // A kind the shell leaves out is left for no file to supply: empty for
-    // the first reader, and the proxy it would take anyway for the second.
-    let other = "http://other.corp.example:3128";
+    // A kind the shell leaves out. The first reader gets it empty, so no
+    // file can supply it. The second reads `HTTPS_PROXY` first: left out,
+    // it gets the proxy that reader takes from the shell anyway. The other
+    // names cannot change its choice.
     for (shell, each, first) in [
         (
             &[("HTTP_PROXY", proxy)][..],
             format!(
                 "{unlisted} HTTPS_PROXY= https_proxy= http_proxy={proxy} ALL_PROXY= all_proxy="
             ),
-            format!(
-                "{unlisted} HTTPS_PROXY={proxy} https_proxy={proxy} http_proxy={proxy} -ALL_PROXY -all_proxy"
-            ),
+            format!("{unlisted} HTTPS_PROXY={proxy} https_proxy={proxy} http_proxy={proxy}"),
+        ),
+        (
+            &[("http_proxy", proxy), ("ALL_PROXY", other)][..],
+            format!("{unlisted} HTTPS_PROXY= https_proxy= HTTP_PROXY={proxy} all_proxy={other}"),
+            format!("{unlisted} HTTPS_PROXY={proxy} https_proxy={proxy} HTTP_PROXY={proxy}"),
         ),
         (
             &[("https_proxy", proxy)][..],
             format!("{unlisted} HTTPS_PROXY={proxy} HTTP_PROXY= http_proxy= ALL_PROXY= all_proxy="),
-            format!(
-                "{unlisted} HTTPS_PROXY={proxy} HTTP_PROXY={proxy} http_proxy={proxy} -ALL_PROXY -all_proxy"
-            ),
+            format!("{unlisted} HTTPS_PROXY={proxy}"),
         ),
         // Two proxies: each kind keeps its own in both spellings.
         (
@@ -301,13 +302,13 @@ fn the_route_to_an_address_stays_the_one_the_shell_gives() {
                 ("ALL_PROXY", other),
             ][..],
             format!("{unlisted} https_proxy={proxy} HTTP_PROXY={other} all_proxy={other}"),
-            format!("{unlisted} https_proxy={proxy} HTTP_PROXY={other} all_proxy={other}"),
+            format!("{unlisted} https_proxy={proxy} HTTP_PROXY={other}"),
         ),
         // Both spellings set, even to different proxies: left as they are.
         (
-            &[("HTTP_PROXY", proxy), ("http_proxy", other)][..],
-            format!("{unlisted} HTTPS_PROXY= https_proxy= ALL_PROXY= all_proxy="),
-            format!("{unlisted} HTTPS_PROXY={proxy} https_proxy={proxy} -ALL_PROXY -all_proxy"),
+            &[("HTTPS_PROXY", proxy), ("https_proxy", other)][..],
+            format!("{unlisted} HTTP_PROXY= http_proxy= ALL_PROXY= all_proxy="),
+            unlisted.clone(),
         ),
     ] {
         assert_eq!(
@@ -335,34 +336,30 @@ fn the_route_to_an_address_stays_the_one_the_shell_gives() {
 
     // Under CGI the upper-case `HTTP_PROXY` may be a stranger's request
     // header: it names no proxy and is never copied to another name.
-    let header = [
-        ("REQUEST_METHOD", "GET"),
-        ("HTTP_PROXY", "http://stranger.example:8080"),
-    ];
+    let stranger = "http://stranger.example:8080";
+    let header = [("REQUEST_METHOD", "GET"), ("HTTP_PROXY", stranger)];
     for reader in [EachKind, FirstOfFour] {
         assert_eq!(text(route(&vars(&header), address, reader)), direct);
     }
-    let with_own = [
-        ("REQUEST_METHOD", "GET"),
-        ("HTTP_PROXY", "http://stranger.example:8080"),
-        ("http_proxy", proxy),
-        ("HTTPS_PROXY", proxy),
-    ];
-    assert_eq!(
-        text(route(&vars(&with_own), address, EachKind)),
-        format!("{unlisted} https_proxy={proxy} HTTP_PROXY={proxy} ALL_PROXY= all_proxy=")
-    );
-    let with_other = [
-        ("REQUEST_METHOD", "GET"),
-        ("HTTP_PROXY", "http://stranger.example:8080"),
-        ("https_proxy", proxy),
-    ];
-    assert_eq!(
-        text(route(&vars(&with_other), address, FirstOfFour)),
-        format!(
-            "{unlisted} HTTPS_PROXY={proxy} HTTP_PROXY={proxy} http_proxy={proxy} -ALL_PROXY -all_proxy"
-        )
-    );
+    assert_eq!(first_of_four(&vars(&header)), None);
+    if cfg!(not(windows)) {
+        let own = [
+            ("REQUEST_METHOD", "GET"),
+            ("HTTP_PROXY", stranger),
+            ("http_proxy", proxy),
+        ];
+        assert_eq!(first_of_four(&vars(&own)), Some(proxy.into()));
+        assert_eq!(
+            text(route(&vars(&own), address, EachKind)),
+            format!(
+                "{unlisted} HTTPS_PROXY= https_proxy= HTTP_PROXY={proxy} ALL_PROXY= all_proxy="
+            )
+        );
+        assert_eq!(
+            text(route(&vars(&own), address, FirstOfFour)),
+            format!("{unlisted} HTTPS_PROXY={proxy} https_proxy={proxy} HTTP_PROXY={proxy}")
+        );
+    }
 }
 
 #[test]

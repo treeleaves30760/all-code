@@ -488,14 +488,9 @@ fn keep_route(spec: &mut LaunchSpec, address: &str, reader: ProxyReader) {
     if cfg!(test) {
         return;
     }
-    let kept = crate::network::kept_route(address, reader);
-    for (name, value) in kept.set {
+    for (name, value) in crate::network::kept_route(address, reader) {
+        spec.kept_route.push(name.into());
         spec.env.insert(name.into(), value);
-    }
-    for name in kept.remove {
-        if !spec.env_remove.iter().any(|known| known == name) {
-            spec.env_remove.push(name.into());
-        }
     }
 }
 

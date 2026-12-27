@@ -818,6 +818,7 @@ fn from_wire(spec: WireSpec, environ: &[(String, String)]) -> Result<LaunchSpec>
             .and_then(|effort| effort.parse::<ReasoningEffort>().ok()),
         secret_env: secret_env.into_iter().map(OsString::from).collect(),
         secret_values,
+        kept_route: Vec::new(),
     })
 }
 
@@ -854,6 +855,9 @@ pub(crate) fn to_wire(spec: &LaunchSpec) -> Result<WireSpec> {
         effort,
         secret_env,
         secret_values,
+        // Which of `env`'s names an adapter set for the route. `run_spec`
+        // has used it by now, and the hub has no use for it.
+        kept_route: _,
     } = spec;
 
     Ok(WireSpec {

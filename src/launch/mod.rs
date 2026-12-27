@@ -93,6 +93,7 @@ pub fn build(
         effort: None,
         secret_env: BTreeSet::new(),
         secret_values: Vec::new(),
+        kept_route: Vec::new(),
     };
 
     if let Some(override_path) = agent_binary_override(agent) {
