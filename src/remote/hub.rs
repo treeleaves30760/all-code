@@ -2028,10 +2028,19 @@ mod tests {
         spec.args = vec![OsString::from("--model"), OsString::from("gpt-5.6-terra")];
         spec.set_secret_env("ALC_PROVIDER_API_KEY", "never-print-this-value");
         spec.model = Some("gpt-5.6-terra".to_owned());
+        // A note for this process alone: the variable crosses, the note
+        // does not.
+        spec.env.insert("NO_PROXY".into(), "llm.example".into());
+        spec.kept_route.push("NO_PROXY".into());
 
         let wire = to_wire(&spec).unwrap();
         let back = from_wire(wire, &[]).unwrap();
 
+        assert!(back.kept_route.is_empty());
+        assert_eq!(
+            back.env.get(&OsString::from("NO_PROXY")),
+            Some(&OsString::from("llm.example"))
+        );
         assert_eq!(back.args, spec.args);
         assert_eq!(back.model, spec.model);
         assert_eq!(back.secret_values, spec.secret_values);

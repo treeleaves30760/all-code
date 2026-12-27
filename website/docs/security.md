@@ -346,7 +346,7 @@ requests to that address, and nothing else the agent connects to:
 - No proxy in your shell: alc adds the host of the profile's address to
   `NO_PROXY` and `no_proxy`. The agent's other connections still go to the
   proxy the file names. For Qwen Code, which does not read `ALL_PROXY`, a
-  shell with only that variable counts as no proxy.
+  shell with only that variable counts as no proxy here.
 - A proxy in your shell: a variable you set in one spelling gets the other,
   and both exclusion lists get what either had. For Crush and OpenHands CLI,
   a kind you left out is set to empty, so the file cannot supply it. Qwen
@@ -354,9 +354,10 @@ requests to that address, and nothing else the agent connects to:
   that is not set. It reads `HTTPS_PROXY` first, so when you left that out,
   alc sets it to the proxy Qwen Code takes from your shell anyway.
 
-With `--metrics`, the agent talks to alc on this machine and alc makes the
-request to the profile's address itself, so alc leaves these variables as
-your shell has them. A dry run shows the values alc sets as `<redacted>`,
+With `--metrics`, which Qwen Code and OpenHands CLI support, the agent talks
+to alc on this machine and alc makes the request to the profile's address
+itself. alc then leaves the proxy variables as your shell has them, and adds
+only the names of this machine to the exclusion lists. A dry run shows the values alc sets as `<redacted>`,
 and an empty one as `''`. Each agent's page has the details and what is
 left. Aider's `.env` replaces variables that are already set, so alc cannot
 do the same there: see [Aider](./agents.md#aider). This is about `.env` files

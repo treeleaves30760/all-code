@@ -389,8 +389,12 @@ fn shell_proxy(shell: &dyn Fn(&str) -> Option<OsString>) -> Vec<String> {
 }
 
 /// Whether two proxy addresses are the same one, written a little
-/// differently or not.
+/// differently or not. An entry that names none is the same only as itself:
+/// spaces alone are not that.
 fn same_proxy(own: &str, theirs: &str) -> bool {
+    if own.trim().is_empty() || theirs.trim().is_empty() {
+        return own == theirs;
+    }
     match (Url::parse(own.trim()), Url::parse(theirs.trim())) {
         (Ok(own), Ok(theirs)) => own == theirs,
         _ => own.trim() == theirs.trim(),
@@ -1072,6 +1076,12 @@ mod tests {
         assert!(!check_project_proxy("", &shell(&[])).unwrap());
         assert!(!check_project_proxy("", &shell(&["http://proxy.example:3128"])).unwrap());
         refused("", &settings("http://proxy.example:3128", &[]));
+        // Spaces alone are text Qwen Code would use: not the same as an
+        // entry that names none, either way round.
+        refused("", &settings("  ", &[]));
+        refused("  ", &settings("http://proxy.example:3128", &[]));
+        refused("  ", &shell(&["http://proxy.example:3128"]));
+        assert!(!check_project_proxy("  ", &settings("  ", &[])).unwrap());
     }
 
     #[test]

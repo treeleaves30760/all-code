@@ -525,8 +525,9 @@ gives:
 - The folder's `.qwen/settings.json` has a `proxy` entry that would replace a
   proxy of your own with something else: alc refuses to start. Your own is
   the one in your own Qwen Code settings, or else in the system's defaults
-  file, or else in your shell. An empty entry counts when it would turn off
-  a proxy in your settings. Remove the entry or run `qwen` directly. When
+  file, or else in your shell. For this check `ALL_PROXY` in your shell
+  counts as a proxy of your own, though Qwen Code does not read it. An empty
+  entry counts when it would turn off a proxy in your settings. Remove the entry or run `qwen` directly. When
   the entry is the same address as yours, nothing changes. When you have no
   proxy, alc starts, keeps the profile's address off the folder's proxy as
   in the first case, and says so in a note. On `--codex` the requests go to
@@ -538,7 +539,9 @@ own names a proxy. It does none of this when you pass `--proxy` with an
 address, or when the system's settings file names a proxy: Qwen Code reads
 both before the folder's files. With `--metrics`, Qwen Code talks to alc on
 this machine and alc makes the request to the profile's address itself, so
-alc also leaves the variables as your shell has them.
+alc leaves the proxy variables as your shell has them and adds only the
+names of this machine to the exclusion lists. The check of the folder's
+`proxy` entry is the same with `--metrics`.
 
 `alc --dry-run qwen` shows the values of the proxy variables and exclusion
 lists that alc sets as `<redacted>`, because a proxy address can hold a

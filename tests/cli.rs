@@ -9865,6 +9865,11 @@ fn proxy_variables_seen_with(
     }
     // With it, the upper-case `HTTP_PROXY` would not count.
     cmd.env_remove("REQUEST_METHOD");
+    // A forwarder reads these, and one that names a missing file on this
+    // machine would stop the launch before the stand-in starts.
+    for name in ["ALC_CA_BUNDLE", "SSL_CERT_FILE", "ALC_SYSTEM_CA"] {
+        cmd.env_remove(name);
+    }
     prepare(&root);
     let output = cmd
         .envs(shell.iter().copied())

@@ -309,15 +309,16 @@ Crush 和 OpenHands CLI 不會讓送往本機位址（`127.0.0.1`）的請求經
 
 - shell 沒有代理伺服器：alc 把設定檔位址的主機加進 `NO_PROXY` 和 `no_proxy`。agent 的
   其他連線仍然會送到檔案指定的代理伺服器。Qwen Code 不讀 `ALL_PROXY`，所以 shell 只有
-  這個變數時，對它來說等於沒有代理伺服器。
+  這個變數時，在這裡等於沒有代理伺服器。
 - shell 有代理伺服器：你只用一種寫法設定的變數，另一種寫法也會有；兩份排除清單也都
   帶有任一份原有的內容。對 Crush 和 OpenHands CLI，你沒設定的那一類會設為空值，檔案
   就無法補上。Qwen Code 對所有位址都用同一個代理伺服器，而且把空的變數當成沒有設定。
   它最先讀 `HTTPS_PROXY`，所以你沒有設定它時，alc 會把它設成 Qwen Code 本來就會從
   shell 採用的那個代理伺服器。
 
-使用 `--metrics` 時，agent 連到本機的 alc，由 alc 自己把請求送到設定檔的位址，所以 alc
-會讓這些變數維持 shell 原本的樣子。dry run 會把 alc 設定的值顯示成 `<redacted>`，空值
+Qwen Code 和 OpenHands CLI 支援 `--metrics`。使用時，agent 連到本機的 alc，由 alc 自己把
+請求送到設定檔的位址。alc 會讓代理伺服器變數維持 shell 原本的樣子，只在排除清單裡加上
+本機的名稱。dry run 會把 alc 設定的值顯示成 `<redacted>`，空值
 顯示成 `''`。細節和還沒涵蓋的情況寫在各 agent 的頁面。Aider 的 `.env` 會取代已經設定的
 變數，所以 alc 無法比照辦理：見 [Aider](./agents.md#aider)。這裡只談 `.env` 檔案。專案用
 其他方式交給 agent 的設定，寫在各 agent 的頁面，例如專案的 Claude Code 設定裡的 `env`
