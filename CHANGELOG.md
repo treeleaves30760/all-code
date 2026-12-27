@@ -5,6 +5,54 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.11] - 2026-12-27
+
+A security release for people who use OpenCode or Kilo through alc and have
+also logged in with `opencode auth login` or `kilo auth login`. Check with
+`opencode auth list` or `kilo auth list`. If nothing is listed for the
+vendor of your profile, nothing changes for you.
+
+### Security
+
+- OpenCode and Kilo: a login the agent keeps itself was used in place of the
+  profile's key, in every release so far. Measured with OpenCode 1.19.6,
+  2.4.5 and 2.6.7 and with Kilo 7.11.3, each holding a login for the vendor
+  of the launch:
+  - A stored key or subscription login for `anthropic` or `openai` was used
+    in place of the key of an Anthropic or OpenAI profile. With a stored
+    ChatGPT login, OpenCode 1.19.6 and Kilo sent the prompt to `chatgpt.com`.
+  - A profile of that kind at another address, such as a gateway, had the
+    stored login sent to that address: a stored key or token with OpenCode
+    2, a stored ChatGPT login with OpenCode 1.19.6 and Kilo.
+  - With a made-up ChatGPT login stored, OpenCode 2 did not use an OpenAI
+    profile at all. The prompt went to a free model on `opencode.ai`, or to
+    Anthropic when a login for Anthropic was stored as well.
+
+  OpenCode 2 has no setting that turns its stored logins off, so alc cannot
+  make the profile's key win. It now looks before a session starts and stops
+  when the agent holds a login for a provider that carries the profile's key
+  or an address. The message names the provider and what to do: remove the
+  login with `opencode auth logout` or `kilo auth logout`, run the agent
+  directly to use it, or give a gateway profile the kind `custom`, which all
+  four versions kept apart from their own logins. alc also stops when it
+  cannot read the answer.
+
+  If you had such a login and a profile at a gateway that is not the
+  vendor's, treat the stored key or token as known to that gateway.
+
+### Changed
+
+- OpenCode 2: a session start on a profile with a key or an address now runs
+  `opencode --standalone auth list --format json` first. It took between
+  half a second and a second when measured.
+
+### Fixed
+
+- OpenCode and Kilo: the note about a project's models listed a file that
+  gave only a title model, also when alc had named the title model itself.
+  It now names only the files of what alc kept on the profile. Wording
+  only.
+
 ## [3.23.10] - 2026-12-27
 
 A small release for people whose OpenCode came from npm (1.x). Nothing
@@ -1177,7 +1225,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.10...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.11...HEAD
+[3.23.11]: https://github.com/treeleaves30760/all-code/compare/v3.23.10...v3.23.11
 [3.23.10]: https://github.com/treeleaves30760/all-code/compare/v3.23.9...v3.23.10
 [3.23.9]: https://github.com/treeleaves30760/all-code/compare/v3.23.8...v3.23.9
 [3.23.8]: https://github.com/treeleaves30760/all-code/compare/v3.23.7...v3.23.8
