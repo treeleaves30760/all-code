@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "all-code"
-version = "3.23.14"
+version = "3.23.15"
 dependencies = [
  "ab_glyph",
  "anyhow",

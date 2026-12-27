@@ -23,16 +23,16 @@ user a separate configuration directory and agent logins. Review the
 
 For a managed install, take the script from the approved tag as well as
 pinning the download. Inspect it before running it. These examples assume
-you have saved [install.sh](https://github.com/treeleaves30760/all-code/blob/v3.23.14/install.sh)
-or [install.ps1](https://github.com/treeleaves30760/all-code/blob/v3.23.14/install.ps1)
+you have saved [install.sh](https://github.com/treeleaves30760/all-code/blob/v3.23.15/install.sh)
+or [install.ps1](https://github.com/treeleaves30760/all-code/blob/v3.23.15/install.ps1)
 locally and manage PATH and pairmux yourself.
 
 ```sh
-ALC_VERSION=v3.23.14 ALC_NO_PATH_UPDATE=1 ALC_NO_PAIRMUX_INSTALL=1 sh ./install.sh
+ALC_VERSION=v3.23.15 ALC_NO_PATH_UPDATE=1 ALC_NO_PAIRMUX_INSTALL=1 sh ./install.sh
 ```
 
 ```powershell
-$env:ALC_VERSION = 'v3.23.14'
+$env:ALC_VERSION = 'v3.23.15'
 $env:ALC_NO_PATH_UPDATE = '1'
 $env:ALC_NO_PAIRMUX_INSTALL = '1'
 .\install.ps1
@@ -374,7 +374,7 @@ directory normally starts at `mux/`. If the path is too long, alc uses
 
 | Variable | Use |
 | --- | --- |
-| `ALC_VERSION` | Installer release, e.g. `3.23.14` or `v3.23.14`. Default `latest`. |
+| `ALC_VERSION` | Installer release, e.g. `3.23.15` or `v3.23.15`. Default `latest`. |
 | `ALC_INSTALL_DIR` | Destination directory for the installer. |
 | `ALC_NO_PATH_UPDATE` | Set to `1` to skip installer PATH changes. |
 | `ALC_NO_PAIRMUX_INSTALL`, `ALC_NO_TMUX_INSTALL` | Either set to `1` skips pairmux setup. The second is the legacy spelling. |
