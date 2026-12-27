@@ -13,6 +13,7 @@ use crate::launch::{
     BridgeApi, BridgePlan, FileSetup, LaunchOverrides, LaunchSpec, bridge_plan, home_dir,
     key_or_error, openai_style_base_url,
 };
+use crate::network::ProxyReader;
 
 /// Crush 1.1.0 can use the small model independently. Pin both, even when
 /// the user passes a model to `run`, and leave expansion of the key to Crush.
@@ -105,6 +106,9 @@ pub(crate) fn build(
             )?
         };
         spec.set_secret_env("ALC_CRUSH_API_KEY", key);
+        // Crush loads `.env` from the folder it starts in, proxy variables
+        // included, and leaves a variable that is set, even to empty, alone.
+        super::keep_route(spec, &base, ProxyReader::EachKind);
         settings(profile_name, wire, &base, model)
     };
 

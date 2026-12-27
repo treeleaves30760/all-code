@@ -9,6 +9,7 @@ use crate::launch::{
     BridgeApi, BridgePlan, LaunchOverrides, LaunchSpec, bridge_plan, key_or_error,
     openai_style_base_url,
 };
+use crate::network::ProxyReader;
 
 pub(crate) const OVERRIDE: &str = "--override-with-envs";
 
@@ -84,6 +85,9 @@ pub(crate) fn build(
             store.credentials.key_for(profile_name, provider),
         )?
     };
+    // OpenHands loads `.env` from the folder it runs in, proxy variables
+    // included, and leaves a variable that is set, even to empty, alone.
+    super::keep_route(spec, &base, ProxyReader::EachKind);
     set_connection(spec, format!("{prefix}/{model}"), base, key)
 }
 

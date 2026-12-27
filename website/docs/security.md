@@ -76,9 +76,9 @@ environment variable reference for each bridged session.
 | Antigravity login | `agy` owns the Google login. When bridged, alc relays agy's own model requests and other Code Assist calls to `daily-cloudcode-pa.googleapis.com` with agy's Google authorization header. Only debug builds honor `ALC_CODE_ASSIST_UPSTREAM`. Other agents can delegate work to `agy` over MCP. |
 | Provider keys | Direct or translated calls go to the selected endpoint. Check `base_url` and `anthropic_base_url` before supplying a key. A local server can receive a configured key too, even when it normally works without one. For Aider, whose project files outrank the environment, alc also gives the endpoint on the command line and in a model settings file of its own, so a `.env`, `.aider.conf.yml` or `.aider.model.settings.yml` in the project does not move the request (measured with Aider 0.86.2; see [Aider](agents.md#aider)). For Gemini CLI, alc accepts `google` profiles on Google's own address only, sets `GOOGLE_GENAI_USE_GCA`, `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_GEMINI_BASE_URL` and `GEMINI_CLI_AUTH_OVERRIDE` to empty values in the child's environment so a project's `.env` cannot bring them back, and refuses to start if user, workspace or system settings select or enforce a sign-in other than `gemini-api-key` (checked against Gemini CLI 0.74.1; Gemini also sends usage statistics to `play.googleapis.com` on its own unless turned off in Gemini; see [Gemini CLI](agents.md#gemini-cli)). |
 | [OpenCode](./agents.md#opencode) | The child gets `OPENCODE_CONFIG_CONTENT` and, for a keyed profile, `ALC_PROVIDER_API_KEY` and the provider's key variable when set. On Codex it gets `ALC_BRIDGE_API_KEY`. alc checks project files for the selected provider, references to these key variables and file reads under `/proc/`. alc sets the title model as well as the main model, except for Anthropic, OpenAI and OpenRouter profiles on their own addresses that name no small model. An agent's own `model` in your settings still sends that agent's requests to the provider it names. OpenCode can also run project plugins and MCP commands. Only run it in projects you trust. |
-| [Qwen Code](./agents.md#qwen-code) | The child gets `OPENAI_BASE_URL` and `OPENAI_API_KEY`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` for Google. For a keyless profile, alc uses `alc` as the key. On Codex, `OPENAI_API_KEY` holds the session secret. alc checks the working folder's `.qwen/settings.json` for entries in `modelProviders`. In your own Qwen settings it checks for an entry with the launch's model id and for a `fastModel` entry that has no key of its own. From 3.23.13 the child also gets `QWEN_TELEMETRY_ENABLED=false`, unless you turned Qwen Code's telemetry on yourself, so a project's files cannot send prompts to a telemetry address. Qwen Code can also run project hooks and MCP commands. Only run it in projects you trust. |
-| [Crush](./agents.md#crush) | The child receives the API key or session secret in `ALC_CRUSH_API_KEY`. alc checks later config files for model or provider overrides. Crush executes Bash scripts that can read the environment and compute settings the text scan misses. Only run it in projects and with plugins you trust. |
-| [OpenHands CLI](./agents.md#openhands-cli) | The child receives `--override-with-envs`, `LLM_MODEL`, `LLM_BASE_URL` and `LLM_API_KEY`. The key is the profile key, the bridge session secret or the placeholder `alc`. alc writes no OpenHands file. Conversation state stores the model and URL with the key masked. Saved extra headers and body fields still apply and go to the profile's address (measured). A fallback model written into the saved settings is used when the profile's address does not answer, with its own saved key and address (measured). A project's `.env` cannot set a variable that is already set. So from 3.23.13 alc sets the four tracing variables to empty unless your shell gives one a value, and from 3.23.14 it sets each of the three folder variables your shell lacks to the folder OpenHands would use anyway (the settings folder only when alc can find your home folder). |
+| [Qwen Code](./agents.md#qwen-code) | The child gets `OPENAI_BASE_URL` and `OPENAI_API_KEY`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` for Google. For a keyless profile, alc uses `alc` as the key. On Codex, `OPENAI_API_KEY` holds the session secret. alc checks the working folder's `.qwen/settings.json` for entries in `modelProviders`. In your own Qwen settings it checks for an entry with the launch's model id and for a `fastModel` entry that has no key of its own. From 3.23.13 the child also gets `QWEN_TELEMETRY_ENABLED=false`, unless you turned Qwen Code's telemetry on yourself, so a project's files cannot send prompts to a telemetry address. From 3.23.15 alc keeps a proxy that the folder's files name from taking the model requests to the profile's address, and refuses a `proxy` entry in the folder's settings that would replace a proxy of your own. Qwen Code's other connections are not covered: see its page. Qwen Code can also run project hooks and MCP commands. Only run it in projects you trust. |
+| [Crush](./agents.md#crush) | The child receives the API key or session secret in `ALC_CRUSH_API_KEY`. alc checks later config files for model or provider overrides. Crush executes Bash scripts that can read the environment and compute settings the text scan misses. Crush also loads a `.env` from the folder it starts in, and its values reach the programs Crush starts (measured). From 3.23.15 alc keeps a proxy named in that file from taking the model requests to the profile's address. Crush's other connections and the programs it starts are not covered. Only run it in projects and with plugins you trust. |
+| [OpenHands CLI](./agents.md#openhands-cli) | The child receives `--override-with-envs`, `LLM_MODEL`, `LLM_BASE_URL` and `LLM_API_KEY`. The key is the profile key, the bridge session secret or the placeholder `alc`. alc writes no OpenHands file. Conversation state stores the model and URL with the key masked. Saved extra headers and body fields still apply and go to the profile's address (measured). A fallback model written into the saved settings is used when the profile's address does not answer, with its own saved key and address (measured). A project's `.env` cannot set a variable that is already set. So from 3.23.13 alc sets the four tracing variables to empty unless your shell gives one a value, and from 3.23.14 it sets each of the three folder variables your shell lacks to the folder OpenHands would use anyway (the settings folder only when alc can find your home folder). From 3.23.15 it keeps a proxy named in a project's `.env` from taking the model requests to the profile's address. OpenHands' other connections are not covered. |
 | [Mistral Vibe](./agents.md#mistral-vibe) | The child receives `VIBE_PROVIDERS`, `VIBE_MODELS`, `VIBE_ACTIVE_MODEL` and `VIBE_UTILITY_MODELS`. The fifth variable, `ALC_VIBE_API_KEY`, carries the profile key, bridge session secret or placeholder `alc`. The JSON contains only the variable name. alc writes no Vibe file. A trusted project agent can redirect the key, so alc checks project agent files even before trust is granted. Personal agents, managed settings and organisation policies can still override the connection. |
 | [Cline CLI](./agents.md#cline-cli) | `--data-dir` isolates the session from Cline's shared daemon. The child gets the key in `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, with `alc` for a keyless profile. Both OpenAI entries point to the same address because they read the same variable. For Codex, `OPENAI_API_KEY` holds the bridge session secret. Cline still reads folder trust from `~/.cline`. |
 | [Hermes Agent](./agents.md#hermes-agent) | `HERMES_HOME` separates each profile's gateway. It can outlive a session and retain its environment. The child gets the key in `ALC_HERMES_KEY_<hash>`. Changing the address or key changes the variable name. alc refuses to replace different managed settings while `gateway.pid` exists. Hermes probes the endpoint with the same key before chatting. |
@@ -320,6 +320,54 @@ including prompts and responses.
 Local bridge control and loopback connections bypass proxies. Other requests,
 including `--metrics` forwarding to an external provider, use the configured
 proxies and exclusions. See [Corporate networks](./administration.md#corporate-networks).
+
+**A proxy a project names.** Some agents take proxy variables from a `.env`
+in the folder they run in. On a profile at a plain `http://` address on
+another machine, such a proxy reads the key and the prompt. On an `https://`
+address it sees the host name, unless the agent also takes a certificate file
+from the `.env`. Measured with alc 3.23.13, a `.env` naming one proxy in
+`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and their lower-case forms, and no
+proxy in the shell:
+
+| Used the proxy the `.env` named | Did not |
+| --- | --- |
+| Qwen Code 0.32.0 (also from the `proxy` entry of the folder's `.qwen/settings.json`), Crush 1.2.1, OpenHands CLI 1.16.0, Aider 0.86.2 | Claude Code 2.1.358, Codex CLI 0.180.0, OpenCode 2.6.7, Kilo CLI 7.11.3, Pi 1.12.0, Copilot CLI 1.0.129, Goose 1.64.0, Kimi Code CLI 2.11.0, Cline CLI 3.0.77, Grok Build 1.0.116, Mistral Vibe 3.2.9, Hermes Agent 1.0.8 |
+
+Each agent in the second column used that proxy when the shell named it, so
+the test could see a proxy in use. Gemini CLI, Junie CLI and Antigravity CLI
+were not measured. Qwen Code, Crush and OpenHands CLI did not send requests
+for an address on this machine (`127.0.0.1`) through the proxy, so a local
+bridge was not affected. Aider was not measured for that.
+
+From 3.23.15, for Qwen Code, Crush and OpenHands CLI, alc keeps the route to
+the profile's address the one your shell gives. This is about the model
+requests to that address, and nothing else the agent connects to:
+
+- No proxy in your shell: alc adds the host of the profile's address to
+  `NO_PROXY` and `no_proxy`. The agent's other connections still go to the
+  proxy the file names. For Qwen Code, which does not read `ALL_PROXY`, a
+  shell with only that variable counts as no proxy here.
+- A proxy in your shell: a variable you set in one spelling gets the other,
+  and both exclusion lists get what either had. For Crush and OpenHands CLI,
+  a kind you left out is set to empty, so the file cannot supply it. Qwen
+  Code uses one proxy for every address and takes an empty variable as one
+  that is not set. It reads `HTTPS_PROXY` first, so when you left that out,
+  alc sets it to the proxy Qwen Code takes from your shell anyway.
+
+With `--metrics`, which Qwen Code and OpenHands CLI support, the agent talks
+to alc on this machine and alc makes the request to the profile's address
+itself. alc then leaves the proxy variables as your shell has them, and adds
+only the names of this machine to the exclusion lists.
+
+A dry run shows the values alc sets as `<redacted>`, and an empty one as
+`''`. Where alc gives the agent a proxy address under a second name, a shared
+session masks that address's password in what the agent prints, as it does
+the key, when the password is eight characters or longer.
+
+Each agent's page has the details and what is left. Aider's `.env` replaces variables that are already set, so alc cannot
+do the same there: see [Aider](./agents.md#aider). This is about `.env` files
+only. Settings a project can give an agent in other ways are on each agent's
+page, such as the `env` block of a project's Claude Code settings.
 
 ## Local bridges
 

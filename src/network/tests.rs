@@ -214,6 +214,155 @@ fn exclusions_keep_both_lists_in_order_and_add_loopback_once() {
 }
 
 #[test]
+fn the_route_to_an_address_stays_the_one_the_shell_gives() {
+    use ProxyReader::{EachKind, FirstOfFour};
+
+    let text = |vars: Vec<(&str, OsString)>| {
+        vars.into_iter()
+            .map(|(name, value)| format!("{name}={}", value.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let lists = |hosts: &str| format!("NO_PROXY={hosts} no_proxy={hosts}");
+    let address = "http://llm.corp.example:8080/v1";
+    let direct = lists("llm.corp.example,127.0.0.1,localhost,::1");
+
+    // No proxy in the shell: the address joins both lists, after the user's.
+    for reader in [EachKind, FirstOfFour] {
+        assert_eq!(text(route(&vars(&[]), address, reader)), direct);
+        assert_eq!(
+            text(route(
+                &vars(&[("no_proxy", ".corp, LLM.corp.example")]),
+                address,
+                reader
+            )),
+            lists(".corp,LLM.corp.example,127.0.0.1,localhost,::1")
+        );
+        // An empty variable names no proxy.
+        assert_eq!(
+            text(route(&vars(&[("HTTPS_PROXY", "")]), address, reader)),
+            direct
+        );
+        assert_eq!(
+            text(route(&vars(&[]), "http://[2001:db8::7]:8080/v1", reader)),
+            lists("2001:db8::7,127.0.0.1,localhost,::1")
+        );
+        for address in ["", "not an address", "unix:/run/llm.sock"] {
+            assert_eq!(text(route(&vars(&[]), address, reader)), "", "{address}");
+        }
+    }
+
+    // A proxy in the shell: the address is not added, and a name given in
+    // one spelling is given in the other.
+    let proxy = "http://proxy.corp.example:3128";
+    let other = "http://other.corp.example:3128";
+    let unlisted = lists("127.0.0.1,localhost,::1");
+    let shell = [
+        ("https_proxy", proxy),
+        ("HTTP_PROXY", proxy),
+        ("no_proxy", ".corp"),
+    ];
+    let kept = lists(".corp,127.0.0.1,localhost,::1");
+    assert_eq!(
+        text(route(&vars(&shell), address, EachKind)),
+        format!("{kept} HTTPS_PROXY={proxy} http_proxy={proxy} ALL_PROXY= all_proxy=")
+    );
+    assert_eq!(
+        text(route(&vars(&shell), address, FirstOfFour)),
+        format!("{kept} HTTPS_PROXY={proxy} http_proxy={proxy}")
+    );
+
+    // A kind the shell leaves out. The first reader gets it empty, so no
+    // file can supply it. The second reads `HTTPS_PROXY` first: left out,
+    // it gets the proxy that reader takes from the shell anyway. The other
+    // names cannot change its choice.
+    for (shell, each, first) in [
+        (
+            &[("HTTP_PROXY", proxy)][..],
+            format!(
+                "{unlisted} HTTPS_PROXY= https_proxy= http_proxy={proxy} ALL_PROXY= all_proxy="
+            ),
+            format!("{unlisted} HTTPS_PROXY={proxy} https_proxy={proxy} http_proxy={proxy}"),
+        ),
+        (
+            &[("http_proxy", proxy), ("ALL_PROXY", other)][..],
+            format!("{unlisted} HTTPS_PROXY= https_proxy= HTTP_PROXY={proxy} all_proxy={other}"),
+            format!("{unlisted} HTTPS_PROXY={proxy} https_proxy={proxy} HTTP_PROXY={proxy}"),
+        ),
+        (
+            &[("https_proxy", proxy)][..],
+            format!("{unlisted} HTTPS_PROXY={proxy} HTTP_PROXY= http_proxy= ALL_PROXY= all_proxy="),
+            format!("{unlisted} HTTPS_PROXY={proxy}"),
+        ),
+        // Two proxies: each kind keeps its own in both spellings.
+        (
+            &[
+                ("HTTPS_PROXY", proxy),
+                ("http_proxy", other),
+                ("ALL_PROXY", other),
+            ][..],
+            format!("{unlisted} https_proxy={proxy} HTTP_PROXY={other} all_proxy={other}"),
+            format!("{unlisted} https_proxy={proxy} HTTP_PROXY={other}"),
+        ),
+        // Both spellings set, even to different proxies: left as they are.
+        (
+            &[("HTTPS_PROXY", proxy), ("https_proxy", other)][..],
+            format!("{unlisted} HTTP_PROXY= http_proxy= ALL_PROXY= all_proxy="),
+            unlisted.clone(),
+        ),
+    ] {
+        assert_eq!(
+            text(route(&vars(shell), address, EachKind)),
+            each,
+            "{shell:?}"
+        );
+        assert_eq!(
+            text(route(&vars(shell), address, FirstOfFour)),
+            first,
+            "{shell:?}"
+        );
+    }
+
+    // Only `ALL_PROXY`: the second reader does not read it, so its route to
+    // the address is the direct one, and stays that.
+    let all = [("ALL_PROXY", "socks5://a.example:1080")];
+    assert_eq!(
+        text(route(&vars(&all), address, EachKind)),
+        format!(
+            "{unlisted} HTTPS_PROXY= https_proxy= HTTP_PROXY= http_proxy= all_proxy=socks5://a.example:1080"
+        )
+    );
+    assert_eq!(text(route(&vars(&all), address, FirstOfFour)), direct);
+
+    // Under CGI the upper-case `HTTP_PROXY` may be a stranger's request
+    // header: it names no proxy and is never copied to another name.
+    let stranger = "http://stranger.example:8080";
+    let header = [("REQUEST_METHOD", "GET"), ("HTTP_PROXY", stranger)];
+    for reader in [EachKind, FirstOfFour] {
+        assert_eq!(text(route(&vars(&header), address, reader)), direct);
+    }
+    assert_eq!(first_of_four(&vars(&header)), None);
+    if cfg!(not(windows)) {
+        let own = [
+            ("REQUEST_METHOD", "GET"),
+            ("HTTP_PROXY", stranger),
+            ("http_proxy", proxy),
+        ];
+        assert_eq!(first_of_four(&vars(&own)), Some(proxy.into()));
+        assert_eq!(
+            text(route(&vars(&own), address, EachKind)),
+            format!(
+                "{unlisted} HTTPS_PROXY= https_proxy= HTTP_PROXY={proxy} ALL_PROXY= all_proxy="
+            )
+        );
+        assert_eq!(
+            text(route(&vars(&own), address, FirstOfFour)),
+            format!("{unlisted} HTTPS_PROXY={proxy} https_proxy={proxy} HTTP_PROXY={proxy}")
+        );
+    }
+}
+
+#[test]
 fn doctor_counts_exclusion_variables_by_name_not_value() {
     let check = |names: &[&str], case_insensitive, expected: &str| {
         let env = names

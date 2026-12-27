@@ -135,6 +135,15 @@ pub(super) fn is_secret_env(name: &OsStr) -> bool {
     upper.contains("API_KEY") || upper.contains("AUTH_TOKEN") || upper.ends_with("_TOKEN")
 }
 
+/// Proxy URLs can carry a password, and exclusion lists can name private
+/// hosts.
+pub(super) fn is_route_env(name: &OsStr) -> bool {
+    matches!(
+        name.to_string_lossy().to_ascii_uppercase().as_str(),
+        "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "NO_PROXY"
+    )
+}
+
 pub(super) fn shell_quote(value: &OsStr) -> String {
     let value = value.to_string_lossy();
     if value.is_empty() {

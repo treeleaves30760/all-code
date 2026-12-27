@@ -1792,6 +1792,9 @@ fn run_spec(
 ) -> Result<u8> {
     if sharing.metrics && !spec.is_bridged() {
         spec.forward = Some(crate::agents::metrics::plan(&spec, store)?);
+        // The agent now talks to the forwarder on this machine, and alc
+        // makes the request to the profile's address itself.
+        spec.drop_kept_route();
     }
     if let Some(reason) = spec
         .forward
@@ -1968,7 +1971,9 @@ fn run_spec(
     }
     if let Some(exclusions) = exclusions {
         for (name, value) in exclusions {
-            spec.env.insert(name.into(), value.into());
+            // An adapter that set the lists itself already has these hosts
+            // in them, and the host of the profile's address besides.
+            spec.env.entry(name.into()).or_insert_with(|| value.into());
         }
     }
     if share_now {

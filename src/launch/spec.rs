@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::process::{is_secret_env, shell_quote};
+use super::process::{is_route_env, is_secret_env, shell_quote};
 use crate::config::{Agent, ProviderKind, ReasoningEffort};
 use crate::model_catalog::ModelInfo;
 
@@ -159,6 +159,11 @@ pub struct LaunchSpec {
     /// file; it does cross the hub's control socket, because the scrubber
     /// that needs it runs there.
     pub secret_values: Vec<String>,
+    /// Proxy variables an adapter put in `env` to keep the route to the
+    /// profile's address the one the shell gives. They are for an agent
+    /// that makes the request itself. Read only before the launch leaves
+    /// this process, and not sent to the hub.
+    pub kept_route: Vec<OsString>,
 }
 
 // A prepared spec contains credentials in the environment, temporary file
@@ -184,6 +189,16 @@ impl LaunchSpec {
         self.secret_env.insert(name.clone());
         self.mark_secret_value(&value);
         self.env.insert(name, OsString::from(value));
+    }
+
+    /// Takes back the proxy variables an adapter set for the route to the
+    /// profile's address. With a forwarder the agent talks to this machine
+    /// and alc makes that request itself, by the shell's own variables: in
+    /// a shared session the hub reads them from this environment.
+    pub(crate) fn drop_kept_route(&mut self) {
+        for name in std::mem::take(&mut self.kept_route) {
+            self.env.remove(&name);
+        }
     }
 
     /// Records a credential that reaches the agent by some route other than
@@ -281,6 +296,7 @@ impl LaunchSpec {
             effort: Some(ReasoningEffort::Max),
             secret_env: BTreeSet::new(),
             secret_values: Vec::new(),
+            kept_route: Vec::new(),
         };
         spec.set_secret_env("ALC_PROVIDER_API_KEY", "never-print-this-value");
         spec
@@ -308,13 +324,17 @@ impl LaunchSpec {
             effort: None,
             secret_env: BTreeSet::new(),
             secret_values: Vec::new(),
+            kept_route: Vec::new(),
         }
     }
 
     pub fn redacted_command(&self) -> String {
         let mut parts = Vec::new();
         for (name, value) in &self.env {
-            let rendered = if self.secret_env.contains(name) || is_secret_env(name) {
+            let rendered = if self.secret_env.contains(name)
+                || is_secret_env(name)
+                || (is_route_env(name) && !value.is_empty())
+            {
                 "<redacted>".to_owned()
             } else {
                 self.mask(&shell_quote(value))

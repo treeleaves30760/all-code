@@ -36,6 +36,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{Agent, Provider, Store};
 use crate::launch::{BridgePlan, LaunchOverrides, LaunchSpec};
+use crate::network::ProxyReader;
 
 /// Strips `//` line comments and `/* */` block comments outside JSON double-quoted
 /// strings, preserving `//` and `/*` sequences inside string literals.
@@ -476,6 +477,38 @@ fn profile_hash(profile: &str) -> String {
         .collect()
 }
 
+/// Keeps the route to the profile's address the one the shell gives.
+/// Measured with Qwen Code 0.32.0, Crush 1.2.1 and OpenHands CLI 1.16.0:
+/// each takes proxy variables from a `.env` in the folder it runs in, for
+/// every name the environment leaves out, and a proxy in front of a plain
+/// `http://` address reads the key and the prompt.
+fn keep_route(spec: &mut LaunchSpec, address: &str, reader: ProxyReader) {
+    // Crate-wide unit tests build every agent: what they see must not
+    // depend on the proxy variables of the machine they run on.
+    if cfg!(test) {
+        return;
+    }
+    for (name, value) in crate::network::kept_route(address, reader) {
+        // Here alc is the one that puts the address in front of the agent,
+        // under a name the shell did not use. A shared session masks what
+        // alc handed over when the agent prints it.
+        if let Some(password) = value.to_str().and_then(proxy_password) {
+            spec.mark_secret_value(password);
+        }
+        spec.kept_route.push(name.into());
+        spec.env.insert(name.into(), value);
+    }
+}
+
+/// The password in a proxy address, as it is written there.
+fn proxy_password(address: &str) -> Option<&str> {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let (userinfo, _) = authority.rsplit_once('@')?;
+    let (_, password) = userinfo.split_once(':')?;
+    (!password.is_empty()).then_some(password)
+}
+
 /// Keep state separate even for profiles with the same endpoint. The
 /// absolute path survives a change of working directory in the hub.
 fn profile_data_dir(config_dir: &Path, agent: Agent, profile: &str) -> Result<PathBuf> {
@@ -574,6 +607,29 @@ pub fn apply_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proxy_address_gives_up_its_password_as_written() {
+        for (address, password) in [
+            (
+                "http://user:hunter2-and-more@proxy.example:3128",
+                Some("hunter2-and-more"),
+            ),
+            ("http://user:p%40ss@proxy.example:3128/", Some("p%40ss")),
+            // Not encoded, as a shell would still hold it.
+            ("http://user:p@ss:w0rd@proxy.example", Some("p@ss:w0rd")),
+            ("user:secret@proxy.example:3128", Some("secret")),
+            ("socks5://user:secret@[2001:db8::7]:1080", Some("secret")),
+            ("http://user@proxy.example:3128", None),
+            ("http://user:@proxy.example:3128", None),
+            ("http://proxy.example:3128", None),
+            ("http://proxy.example:3128/path?next=a:b@c", None),
+            ("proxy.example:3128", None),
+            ("", None),
+        ] {
+            assert_eq!(proxy_password(address), password, "{address}");
+        }
+    }
 
     #[test]
     fn a_substitution_is_followed_only_inside_one_value_or_one_comment() {

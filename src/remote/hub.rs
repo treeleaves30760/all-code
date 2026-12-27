@@ -818,6 +818,7 @@ fn from_wire(spec: WireSpec, environ: &[(String, String)]) -> Result<LaunchSpec>
             .and_then(|effort| effort.parse::<ReasoningEffort>().ok()),
         secret_env: secret_env.into_iter().map(OsString::from).collect(),
         secret_values,
+        kept_route: Vec::new(),
     })
 }
 
@@ -854,6 +855,9 @@ pub(crate) fn to_wire(spec: &LaunchSpec) -> Result<WireSpec> {
         effort,
         secret_env,
         secret_values,
+        // Which of `env`'s names an adapter set for the route. `run_spec`
+        // has used it by now, and the hub has no use for it.
+        kept_route: _,
     } = spec;
 
     Ok(WireSpec {
@@ -2024,10 +2028,19 @@ mod tests {
         spec.args = vec![OsString::from("--model"), OsString::from("gpt-5.6-terra")];
         spec.set_secret_env("ALC_PROVIDER_API_KEY", "never-print-this-value");
         spec.model = Some("gpt-5.6-terra".to_owned());
+        // A note for this process alone: the variable crosses, the note
+        // does not.
+        spec.env.insert("NO_PROXY".into(), "llm.example".into());
+        spec.kept_route.push("NO_PROXY".into());
 
         let wire = to_wire(&spec).unwrap();
         let back = from_wire(wire, &[]).unwrap();
 
+        assert!(back.kept_route.is_empty());
+        assert_eq!(
+            back.env.get(&OsString::from("NO_PROXY")),
+            Some(&OsString::from("llm.example"))
+        );
         assert_eq!(back.args, spec.args);
         assert_eq!(back.model, spec.model);
         assert_eq!(back.secret_values, spec.secret_values);
