@@ -478,6 +478,8 @@ Gemini CLI 只使用 Gemini API，所以 `alc gemini` 需要 `google` 設定檔�
 
 **Gemini 不會用設定檔金鑰時，alc 拒絕啟動。** Gemini 先看自己的設定決定登入方式，其次才看環境變數，所以設定若選了 Google 登入或 Vertex AI，它就用那個方式執行，並且不聲不響地忽略金鑰。啟動前，alc 會讀取（絕不寫入）Gemini 的四個設定檔：系統預設值、你的設定（`~/.gemini/settings.json`，或 `$GEMINI_CLI_HOME` 底下）、資料夾的設定（`.gemini/settings.json`）與系統設定檔。只要 `security.auth.selectedType` 或 `security.auth.enforcedType` 最後不是 `gemini-api-key`，alc 就會停下來，並指出是哪個檔案、哪種登入方式。Gemini 只有在信任該資料夾時才套用資料夾的設定檔，而 alc 無從得知，所以 alc 兩種結果都檢查，任一種是其他登入方式就停止。`security.auth.useExternal` 不影響這條規則：設了它，Gemini 0.74.1 仍然啟動 Google 登入。
 
+**資料夾的設定檔如果 alc 讀不懂，就停止啟動。** 3.23.6 以前，alc 遇到讀不了或解析不了的 `.gemini/settings.json` 會當成檔案不存在而略過。但 Gemini 能讀的比 alc 多：以 Gemini 0.74.1 實測，檔案只要在註解或字串裡有一個不是 UTF-8 的位元組，並選了 Google 登入，Gemini 就會啟動那個登入，而 alc 什麼都沒檢查到。另外三種 Gemini 的解析器接受、alc 的解析器不接受的寫法也一樣：單獨的 `\ud800` 跳脫字元、像 `1e999` 這樣的數字、以及 300 層的巢狀陣列。從 3.23.7 起，alc 用和 Gemini 相同的方式讀取位元組；資料夾的檔案存在而 alc 仍然無法解析時，alc 會停下來並說明原因。連 Gemini 自己也無法解析的檔案（位元組順序標記、多餘的逗號、UTF-16）同樣會停止啟動，以前這是由 Gemini 自己回報。你自己的設定與系統設定檔也改用新的方式讀取，但 alc 無法解析時仍然交給 Gemini 回報。
+
 **專案的 `.env` 無法把工作階段導走。** Gemini 會從資料夾、上層資料夾或家目錄載入一個 `.env`；在它信任的資料夾裡，行程還沒有的變數都會從 `.env` 取得。以 Gemini 0.74.1 實測，專案的 `.env` 在 `GOOGLE_GEMINI_BASE_URL` 寫了另一個位址：環境中沒有這個變數時，Gemini 連到那個位址；變數存在但為空值時，Gemini 連到 Google。因此 alc 在工作階段中把 `GOOGLE_GEMINI_BASE_URL`、`GOOGLE_GENAI_USE_VERTEXAI` 與 `GOOGLE_GENAI_USE_GCA` 設為空值，這也會蓋掉你在 shell 匯出的同名變數。經由 alc 執行的五種情境（`.env` 寫了另一個位址、`.env` 切換到 Vertex AI、shell 匯出這三個變數，並分別搭配設定中已選與未選登入方式）全部只連到 Google 的位址，此外只有 Gemini 自己的使用統計。這些連線都由本機的 proxy 記錄並擋下，所以這些檢查中沒有任何請求送達 Google。
 
 代價與尚未涵蓋的部分：
