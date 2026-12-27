@@ -2,7 +2,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
@@ -285,12 +285,21 @@ fn check_projects(options: &Options<'_>) -> Result<()> {
         .or_else(|| inherited.as_deref().map(Path::new))
         .map(|path| resolve_dir(&cwd, path, home.as_deref()))
         .transpose()?
-        .unwrap_or(cwd);
+        .unwrap_or_else(|| cwd.clone());
     // Vibe switches to --workdir before resolving relative --add-dir paths.
-    let personal = named
-        .map(|path| resolve_dir(&workdir, Path::new(&path), home.as_deref()))
-        .transpose()?
-        .or_else(|| home.as_ref().map(|path| path.join(".vibe")));
+    // Its own home is another matter. With Vibe 3.2.7 a relative `VIBE_HOME`
+    // was taken from the folder Vibe was started in, also with `--workdir`:
+    // sessions, trust and logs went there. Only the log of the screen's own
+    // program followed `--workdir`, so that folder counts for the session
+    // records as a margin.
+    let named_under = |base: &Path| {
+        named
+            .as_deref()
+            .map(|path| resolve_dir(base, Path::new(path), home.as_deref()).map(resolved))
+            .transpose()
+    };
+    let personal = named_under(&cwd)?.or_else(|| home.as_ref().map(|path| path.join(".vibe")));
+    let beside = named_under(&workdir)?.filter(|other| Some(other) != personal.as_ref());
     let check_root = |root: &Path| {
         let dir = root.join(".vibe/agents");
         // Running in the home directory must not turn personal agents into
@@ -321,7 +330,7 @@ fn check_projects(options: &Options<'_>) -> Result<()> {
     // the working directory is. With Vibe 3.2.7, resuming from another folder
     // sent the profile's key where an agent file in the session's own folder
     // said, also with `--workdir`.
-    if let Some(personal) = &personal {
+    for personal in personal.iter().chain(&beside) {
         let mut folders = Vec::new();
         if let Some(id) = options.resume.and_then(OsStr::to_str) {
             folders.extend(session_folders(personal, Session::Named(id))?);
@@ -528,6 +537,36 @@ fn names_key(table: &toml::Table) -> bool {
     table
         .iter()
         .any(|(key, value)| key.contains(KEY) || value_names_key(value))
+}
+
+/// A folder as Python's `Path.resolve()` names it, which is what Vibe does
+/// to `VIBE_HOME` before it looks beside it or under it. Python walks the
+/// path part by part: links are followed as far as the path exists, and `..`
+/// drops the last part of what was resolved so far.
+fn resolved(path: PathBuf) -> PathBuf {
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(clean.components().next_back(), Some(Component::Normal(_))) {
+                    clean.pop();
+                } else if !clean.has_root() {
+                    // Above nothing stays as written; above the root is the root.
+                    clean.push("..");
+                }
+            }
+            part => {
+                clean.push(part);
+                if clean.is_absolute()
+                    && let Ok(real) = clean.canonicalize()
+                {
+                    clean = real;
+                }
+            }
+        }
+    }
+    clean
 }
 
 fn same_directory(project: &Path, personal: &Path) -> bool {
@@ -1095,6 +1134,40 @@ mod tests {
         ] {
             let args: Vec<_> = args.iter().map(OsString::from).collect();
             assert_eq!(options(&args).unwrap().worktree, worktree, "{args:?}");
+        }
+    }
+    #[test]
+    fn a_named_home_is_read_the_way_python_resolves_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        // A path that does not exist in full: `.` and `..` go, as written.
+        assert_eq!(
+            resolved(root.join("unused/../rel/./home")),
+            root.join("rel/home")
+        );
+        for kept in ["../up", "../../up"] {
+            assert_eq!(resolved(PathBuf::from(kept)), PathBuf::from(kept));
+        }
+        assert_eq!(
+            resolved(PathBuf::from("a/../../up")),
+            PathBuf::from("../up")
+        );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                resolved(PathBuf::from("/../missing")),
+                PathBuf::from("/missing")
+            );
+            // A link is followed, so the folder beside the home is the real one.
+            fs::create_dir_all(root.join("project/.vibe")).unwrap();
+            std::os::unix::fs::symlink(root.join("project/.vibe"), root.join("link")).unwrap();
+            assert_eq!(resolved(root.join("link")), root.join("project/.vibe"));
+            // `..` after a link is the folder above the link's target, also
+            // when the rest of the path does not exist.
+            assert_eq!(
+                resolved(root.join("link/../missing/home")),
+                root.join("project/missing/home")
+            );
         }
     }
 }
