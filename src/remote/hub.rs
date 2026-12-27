@@ -745,6 +745,31 @@ fn reap_orphans(config_dir: &Path) {
     }
 }
 
+/// The client's ambient variables that the session keeps: the ones the
+/// launch neither removes nor sets itself. The removed ones would go at the
+/// end anyway, and must not look like the launch's own until then.
+///
+/// Windows has one variable for every spelling of a name, and the session's
+/// variables are applied in the order of a map that tells the spellings
+/// apart. An ambient `Openai_Base_Url` sorts after the launch's
+/// `OPENAI_BASE_URL` and would be the value the agent sees, so there a name
+/// the launch sets is dropped from the ambient ones in any spelling.
+fn ambient<'a>(
+    environ: &'a [(String, String)],
+    launch_env: &'a [(String, String)],
+    env_remove: &'a [String],
+    windows: bool,
+) -> impl Iterator<Item = &'a (String, String)> {
+    let same = move |a: &str, b: &str| match windows {
+        true => a.to_uppercase() == b.to_uppercase(),
+        false => a == b,
+    };
+    environ.iter().filter(move |(name, _)| {
+        !env_remove.iter().any(|removed| same(removed, name))
+            && !(windows && launch_env.iter().any(|(own, _)| same(own, name)))
+    })
+}
+
 /// Rebuilds a `LaunchSpec` on the hub side.
 ///
 /// Destructured for the same reason [`to_wire`] is, and in the other
@@ -778,13 +803,10 @@ fn from_wire(spec: WireSpec, environ: &[(String, String)]) -> Result<LaunchSpec>
     // in a destructure whose whole purpose is that none can go unread.
     let agent: Agent = agent.parse()?;
 
-    let mut env: BTreeMap<OsString, OsString> = environ
-        .iter()
-        // Those would go at the end anyway, and must not look like the
-        // launch's own until then.
-        .filter(|(name, _)| !env_remove.contains(name))
-        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
-        .collect();
+    let mut env: BTreeMap<OsString, OsString> =
+        ambient(environ, &launch_env, &env_remove, cfg!(windows))
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+            .collect();
     // The launch's own environment wins over the client's ambient one: the
     // builder put provider credentials there deliberately.
     for (name, value) in &launch_env {
@@ -2171,6 +2193,72 @@ mod tests {
             back.env.get(&OsString::from("ANTHROPIC_API_KEY")),
             Some(&OsString::from("the-resolved-provider-key"))
         );
+    }
+
+    #[test]
+    fn an_ambient_variable_in_another_spelling_does_not_outlive_the_launchs_own() {
+        let environ: Vec<(String, String)> = [
+            ("Path", "/client/bin"),
+            ("Openai_Base_Url", "http://ambient.example/v1"),
+            ("openai_api_key", "an-ambient-key"),
+            ("anthropic_host", "an-ambient-host"),
+            ("OPENAI_BASE_URL", "http://ambient-upper.example/v1"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+        let launch_env = vec![
+            (
+                "OPENAI_BASE_URL".to_owned(),
+                "http://profile.example/v1".to_owned(),
+            ),
+            ("OPENAI_API_KEY".to_owned(), "the-profile-key".to_owned()),
+        ];
+        let removed = vec!["ANTHROPIC_HOST".to_owned()];
+        let kept = |windows: bool| -> Vec<&str> {
+            ambient(&environ, &launch_env, &removed, windows)
+                .map(|(name, _)| name.as_str())
+                .collect()
+        };
+        // One variable for every spelling: only what the launch leaves
+        // alone stays.
+        assert_eq!(kept(true), ["Path"]);
+        // Elsewhere the spellings are different variables, and the launch's
+        // own replaces the one with its exact name later on.
+        assert_eq!(
+            kept(false),
+            [
+                "Path",
+                "Openai_Base_Url",
+                "openai_api_key",
+                "anthropic_host",
+                "OPENAI_BASE_URL"
+            ]
+        );
+    }
+
+    /// The same through the whole rebuild, on the platform the tests run on.
+    #[test]
+    fn a_rebuilt_spec_has_one_value_for_each_variable_of_the_platform() {
+        let mut spec = LaunchSpec::for_test();
+        spec.env
+            .insert("OPENAI_BASE_URL".into(), "http://profile.example/v1".into());
+        let environ = vec![(
+            "Openai_Base_Url".to_owned(),
+            "http://ambient.example/v1".to_owned(),
+        )];
+        let back = from_wire(to_wire(&spec).unwrap(), &environ).unwrap();
+        let seen: Vec<String> = PtyCommand::agent(Path::new("agent"), &back)
+            .environment()
+            .into_iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("OPENAI_BASE_URL"))
+            .map(|(_, value)| value)
+            .collect();
+        let has = |value: &str| seen.iter().any(|seen| seen == value);
+        assert!(has("http://profile.example/v1"), "{seen:?}");
+        // One variable there, so the ambient spelling must be gone. Two
+        // different variables elsewhere.
+        assert_eq!(has("http://ambient.example/v1"), !cfg!(windows), "{seen:?}");
     }
 
     #[test]
