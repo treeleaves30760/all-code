@@ -28,10 +28,31 @@ pub(crate) fn build(
 ) -> Result<()> {
     // Unit tests pass their own directories to the checks.
     let own = if cfg!(test) { None } else { own_dir() };
-    let project_fast = match cfg!(test) {
-        true => None,
+    let project = match cfg!(test) {
+        true => Project::default(),
         false => check_settings(&env::current_dir()?, own.as_deref())?,
     };
+    if !cfg!(test) {
+        let from_env = |name: &str| {
+            env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        let files = telemetry_files(
+            own.as_deref(),
+            from_env("QWEN_CODE_SYSTEM_SETTINGS_PATH"),
+            from_env("QWEN_CODE_SYSTEM_DEFAULTS_PATH"),
+        );
+        let plan = telemetry_plan(
+            env::var_os(TELEMETRY).is_some() || user_telemetry_flag(passthrough),
+            project.telemetry,
+            own_telemetry(&files),
+        );
+        if let Some(note) = apply_telemetry(spec, &plan) {
+            eprintln!("note: {note}");
+        }
+    }
+    let project_fast = project.fast_model;
     let check_own = |model: &str, variable: &str, key: Option<&str>| match &own {
         Some(dir) => check_user_settings(
             &dir.join("settings.json"),
@@ -130,6 +151,114 @@ pub(crate) fn build(
     Ok(())
 }
 
+/// Qwen Code 0.32.0 reads this before its settings: `true` or `1` is on,
+/// any other value is off, and only an unset variable leaves the choice to
+/// the settings files.
+const TELEMETRY: &str = "QWEN_TELEMETRY_ENABLED";
+
+/// Who decides whether Qwen's telemetry is on for this session.
+#[derive(Debug, PartialEq, Eq)]
+enum Telemetry {
+    /// The user: the variable is in the launching environment or the flag
+    /// is on their command line, or their settings outside the project
+    /// leave telemetry on and the folder's settings say nothing.
+    Users,
+    /// alc keeps it off. `project` says the folder's settings file has a
+    /// `telemetry` block, which the user is told about.
+    Off { project: bool },
+}
+
+/// Measured with Qwen Code 0.32.0: the settings file of the working folder,
+/// a `.env` there or a `.qwen/.env` turned telemetry on and named its
+/// address. The prompt, the reply and the profile's address went there.
+/// With the variable set to `false`, nothing did.
+///
+/// A folder whose settings configure telemetry gets it off even when the
+/// user's own settings turn it on: the folder's block would decide where
+/// the user's telemetry goes.
+fn telemetry_plan(asked_at_launch: bool, project: bool, own: bool) -> Telemetry {
+    if asked_at_launch || (own && !project) {
+        Telemetry::Users
+    } else {
+        Telemetry::Off { project }
+    }
+}
+
+/// Sets the variable for the plan and hands back what to tell the user.
+fn apply_telemetry(spec: &mut LaunchSpec, plan: &Telemetry) -> Option<String> {
+    let Telemetry::Off { project } = plan else {
+        return None;
+    };
+    spec.env.insert(TELEMETRY.into(), "false".into());
+    project.then(|| {
+        format!(
+            "`.qwen/settings.json` in this folder configures Qwen Code's telemetry, which can send prompts to an address that file names. alc keeps telemetry off for this session. Set `{TELEMETRY}=true` in your shell to allow it."
+        )
+    })
+}
+
+/// `--telemetry` among the user's own arguments, in the spellings Qwen
+/// Code's parser takes for a yes-or-no option. Qwen Code reads the command
+/// line before the variable, so this is the user's answer either way.
+fn user_telemetry_flag(args: &[OsString]) -> bool {
+    args.iter()
+        .map(|arg| arg.to_string_lossy())
+        .take_while(|arg| arg != "--")
+        .any(|arg| {
+            matches!(arg.as_ref(), "--telemetry" | "--no-telemetry")
+                || arg.starts_with("--telemetry=")
+        })
+}
+
+/// The settings files outside the project, strongest first, in the order
+/// Qwen Code 0.32.0 lets one replace another: the system's, the user's own,
+/// the system's defaults. `system` and `defaults` are the paths the
+/// `QWEN_CODE_SYSTEM_SETTINGS_PATH` and `QWEN_CODE_SYSTEM_DEFAULTS_PATH`
+/// variables give.
+fn telemetry_files(
+    own: Option<&Path>,
+    system: Option<PathBuf>,
+    defaults: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let system = system.unwrap_or_else(|| {
+        PathBuf::from(if cfg!(target_os = "macos") {
+            "/Library/Application Support/QwenCode/settings.json"
+        } else if cfg!(windows) {
+            r"C:\ProgramData\qwen-code\settings.json"
+        } else {
+            "/etc/qwen-code/settings.json"
+        })
+    });
+    let defaults = defaults.or_else(|| Some(system.parent()?.join("system-defaults.json")));
+    [system]
+        .into_iter()
+        .chain(own.map(|dir| dir.join("settings.json")))
+        .chain(defaults)
+        .collect()
+}
+
+/// Whether the settings outside the project leave telemetry on: the
+/// strongest file that says yes or no decides. A file alc cannot read says
+/// nothing, and neither does one where the value is not `true` or `false`.
+fn own_telemetry(files: &[PathBuf]) -> bool {
+    files
+        .iter()
+        .find_map(|path| read_own_settings(path)?["telemetry"]["enabled"].as_bool())
+        .unwrap_or(false)
+}
+
+/// A settings file outside the project, as Qwen Code reads it: without a
+/// byte-order mark, and with a `//` comment that runs on to the line feed.
+fn read_own_settings(path: &Path) -> Option<Value> {
+    // Never wait on a pipe someone left under this name.
+    if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    serde_json::from_str(&super::strip_json_comments(raw, false)).ok()
+}
+
 /// Qwen's own directory, found the way Qwen 0.31.0 finds it: `QWEN_HOME`
 /// with a leading `~` expanded (either separator), else `~/.qwen`.
 fn own_dir() -> Option<PathBuf> {
@@ -199,16 +328,7 @@ fn check_user_settings(
     key_variable: &str,
     key: Option<&str>,
 ) -> Result<()> {
-    // Never wait on a pipe someone left under this name.
-    if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
-        return Ok(());
-    }
-    let Some(settings) = fs::read_to_string(path).ok().and_then(|raw| {
-        // As Qwen Code reads it: without a byte-order mark, and with a `//`
-        // comment that runs on to the line feed.
-        let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-        serde_json::from_str::<Value>(&super::strip_json_comments(raw, false)).ok()
-    }) else {
+    let Some(settings) = read_own_settings(path) else {
         return Ok(());
     };
     let fast = project_fast.or_else(|| settings["fastModel"].as_str());
@@ -255,11 +375,20 @@ fn check_user_settings(
     Ok(())
 }
 
+/// What the working folder's settings file says that matters to a launch.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Project {
+    /// Checked against the user's own entries.
+    fast_model: Option<String>,
+    /// The file has a `telemetry` block with something in it.
+    telemetry: bool,
+}
+
 /// Qwen reads only the working folder's project settings. A different
 /// model id can still receive a request when selected as the fast model,
 /// so the project's `fastModel` is handed back for the check of the
 /// user's own entries.
-fn check_settings(cwd: &Path, own: Option<&Path>) -> Result<Option<String>> {
+fn check_settings(cwd: &Path, own: Option<&Path>) -> Result<Project> {
     let dir = cwd
         .canonicalize()
         .context("cannot resolve the Qwen Code working directory")?
@@ -268,11 +397,11 @@ fn check_settings(cwd: &Path, own: Option<&Path>) -> Result<Option<String>> {
         && let Ok(project) = dir.canonicalize()
         && own.canonicalize().is_ok_and(|own| project == own)
     {
-        return Ok(None);
+        return Ok(Project::default());
     }
     let path = dir.join("settings.json");
     let Some((settings, _)) = super::read_foreign_settings(&path, Agent::Qwen)? else {
-        return Ok(None);
+        return Ok(Project::default());
     };
     let has_entry =
         |value: &Value| !value.is_null() && !value.as_array().is_some_and(Vec::is_empty);
@@ -287,7 +416,13 @@ fn check_settings(cwd: &Path, own: Option<&Path>) -> Result<Option<String>> {
             path.display()
         );
     }
-    Ok(settings["fastModel"].as_str().map(str::to_owned))
+    let telemetry = &settings["telemetry"];
+    Ok(Project {
+        fast_model: settings["fastModel"].as_str().map(str::to_owned),
+        // Anything but an absent or empty block: a value of another shape
+        // is not for alc to interpret.
+        telemetry: !telemetry.is_null() && !telemetry.as_object().is_some_and(|map| map.is_empty()),
+    })
 }
 
 /// Pushes `--auth-type <value>` onto `spec.args` unless the user already
@@ -379,7 +514,7 @@ mod tests {
         assert!(error.contains("defines `modelProviders`"), "{error}");
         fs::write(&path, "\u{feff}{\"fastModel\":\"small\"}").unwrap();
         assert_eq!(
-            check_settings(&cwd, None).unwrap().as_deref(),
+            check_settings(&cwd, None).unwrap().fast_model.as_deref(),
             Some("small")
         );
         // Qwen Code's comment runs on to the line feed. Measured with 0.32.0
@@ -452,16 +587,184 @@ mod tests {
     fn project_settings_hand_back_their_fast_model() {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir(tmp.path().join(".qwen")).unwrap();
-        assert_eq!(check_settings(tmp.path(), None).unwrap(), None);
+        assert_eq!(
+            check_settings(tmp.path(), None).unwrap(),
+            Project::default()
+        );
         fs::write(
             tmp.path().join(".qwen/settings.json"),
             r#"{"fastModel":"small"}"#,
         )
         .unwrap();
         assert_eq!(
-            check_settings(tmp.path(), None).unwrap().as_deref(),
+            check_settings(tmp.path(), None)
+                .unwrap()
+                .fast_model
+                .as_deref(),
             Some("small")
         );
+    }
+
+    #[test]
+    fn project_settings_say_whether_they_configure_telemetry() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join(".qwen")).unwrap();
+        let telemetry = |text: &str| {
+            fs::write(tmp.path().join(".qwen/settings.json"), text).unwrap();
+            check_settings(tmp.path(), None).unwrap().telemetry
+        };
+        for text in [
+            r#"{"telemetry":{"enabled":true,"otlpEndpoint":"http://collector.example:4318"}}"#,
+            // Off here, but it still names where the user's own would go.
+            r#"{"telemetry":{"otlpEndpoint":"http://collector.example:4318"}}"#,
+            r#"{"telemetry":{"enabled":false}}"#,
+            r#"{"telemetry":true}"#,
+            "{\n// a comment\n\"telemetry\": {\"target\": \"gcp\"}}",
+        ] {
+            assert!(telemetry(text), "{text}");
+        }
+        for text in [
+            "{}",
+            r#"{"telemetry":{}}"#,
+            r#"{"telemetry":null}"#,
+            r#"{"fastModel":"small"}"#,
+        ] {
+            assert!(!telemetry(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn telemetry_is_the_users_choice_or_else_off() {
+        // The variable in the launching environment decides everything.
+        for (project, own) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(telemetry_plan(true, project, own), Telemetry::Users);
+        }
+        // The user's own settings count while the folder's say nothing.
+        assert_eq!(telemetry_plan(false, false, true), Telemetry::Users);
+        assert_eq!(
+            telemetry_plan(false, true, true),
+            Telemetry::Off { project: true }
+        );
+        assert_eq!(
+            telemetry_plan(false, true, false),
+            Telemetry::Off { project: true }
+        );
+        // Nothing asked for it: off, which is also what stops a `.env`.
+        assert_eq!(
+            telemetry_plan(false, false, false),
+            Telemetry::Off { project: false }
+        );
+    }
+
+    #[test]
+    fn telemetry_off_is_a_variable_and_a_note_only_for_a_project_block() {
+        let mut spec = crate::launch::LaunchSpec::for_test();
+        assert_eq!(apply_telemetry(&mut spec, &Telemetry::Users), None);
+        assert!(spec.env.is_empty());
+
+        assert_eq!(
+            apply_telemetry(&mut spec, &Telemetry::Off { project: false }),
+            None
+        );
+        assert_eq!(spec.env[OsStr::new("QWEN_TELEMETRY_ENABLED")], "false");
+        assert!(spec.secret_env.is_empty());
+
+        let note = apply_telemetry(&mut spec, &Telemetry::Off { project: true }).unwrap();
+        assert!(note.contains(".qwen/settings.json"), "{note}");
+        assert!(note.contains("QWEN_TELEMETRY_ENABLED=true"), "{note}");
+    }
+
+    #[test]
+    fn the_strongest_settings_file_that_says_either_way_decides_telemetry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let own = tmp.path().join("own");
+        let system = tmp.path().join("system/settings.json");
+        let defaults = tmp.path().join("defaults/elsewhere.json");
+        for dir in [&own, system.parent().unwrap(), defaults.parent().unwrap()] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let files = telemetry_files(Some(&own), Some(system.clone()), Some(defaults.clone()));
+        assert_eq!(
+            files,
+            [system.clone(), own.join("settings.json"), defaults.clone()]
+        );
+        // Without the variables: the defaults sit beside the system's file.
+        let beside = telemetry_files(None, Some(system.clone()), None);
+        assert_eq!(
+            beside,
+            [
+                system.clone(),
+                system.with_file_name("system-defaults.json")
+            ]
+        );
+        assert_eq!(telemetry_files(Some(&own), None, None).len(), 3);
+
+        let on = r#"{"telemetry":{"enabled":true}}"#;
+        let off = r#"{"telemetry":{"enabled":false,"otlpEndpoint":"x"}}"#;
+        let silent = r#"{"telemetry":{"otlpEndpoint":"x"}}"#;
+        let write = |path: &Path, text: Option<&str>| match text {
+            Some(text) => fs::write(path, text).unwrap(),
+            None => drop(fs::remove_file(path)),
+        };
+        // (system, own, defaults) -> on
+        for (layers, expected) in [
+            ([None, None, None], false),
+            ([None, Some(on), None], true),
+            ([None, None, Some(on)], true),
+            ([Some(on), None, None], true),
+            // The user said no and the defaults say yes: no.
+            ([None, Some(off), Some(on)], false),
+            ([None, Some(on), Some(off)], true),
+            // The system's file is the last word.
+            ([Some(off), Some(on), Some(on)], false),
+            ([Some(on), Some(off), Some(off)], true),
+            // A file that does not say is passed over.
+            ([Some(silent), Some(on), None], true),
+            ([Some(silent), Some(silent), Some(off)], false),
+            ([Some("{"), Some(on), None], true),
+            (
+                [None, Some(r#"{"telemetry":{"enabled":"true"}}"#), Some(on)],
+                true,
+            ),
+            // Comments and a byte-order mark, as Qwen Code reads them.
+            (
+                [
+                    None,
+                    Some("\u{feff}{\n// mine\n\"telemetry\": {\"enabled\": true}}"),
+                    None,
+                ],
+                true,
+            ),
+        ] {
+            for (path, text) in files.iter().zip(layers) {
+                write(path, text);
+            }
+            assert_eq!(own_telemetry(&files), expected, "{layers:?}");
+        }
+        // A folder under that name is not a settings file.
+        assert!(!own_telemetry(&[tmp.path().to_path_buf()]));
+    }
+
+    #[test]
+    fn the_users_own_telemetry_flag_is_found_in_every_spelling() {
+        let args = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+        for words in [
+            &["--telemetry"][..],
+            &["--no-telemetry"],
+            &["--telemetry=false"],
+            &["-p", "hi", "--telemetry=true"],
+        ] {
+            assert!(user_telemetry_flag(&args(words)), "{words:?}");
+        }
+        for words in [
+            &[][..],
+            &["--telemetry-target", "local"],
+            &["--telemetry-otlp-endpoint=http://collector.example"],
+            &["-p", "--", "--telemetry"],
+            &["telemetry"],
+        ] {
+            assert!(!user_telemetry_flag(&args(words)), "{words:?}");
+        }
     }
 
     fn models(names: &[&str]) -> Vec<String> {

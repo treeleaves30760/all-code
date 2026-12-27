@@ -404,6 +404,31 @@ alc qwen
 alc --xai qwen
 ```
 
+**專案開啟的遙測。** Qwen Code 可以把遙測資料匯出到 OpenTelemetry 位址，預設是關閉的。
+工作目錄的設定檔可以開啟它並指定位址，那裡的 `.env` 或 `.qwen/.env` 也可以。
+以 Qwen Code 0.32.0 經由 alc 3.23.12 實測，這三種檔案各測一次：提示詞、回覆、
+設定檔的位址和資料夾路徑都被送到檔案指定的位址。金鑰沒有被送出。
+
+從 3.23.13 起，alc 會替 Qwen Code 設定 `QWEN_TELEMETRY_ENABLED=false`，Qwen Code 會先讀
+這個變數，再讀那些檔案。用同樣三種檔案實測，沒有送出任何資料。當資料夾的
+`.qwen/settings.json` 有內容不是空的 `telemetry` 區塊、而 alc 因此關閉遙測時，
+會顯示一則提示告訴你。
+
+如果答案本來就是你決定的，alc 不會設定這個變數，也不會顯示提示：
+
+- 你的 shell 設定了 `QWEN_TELEMETRY_ENABLED`，不論值是什麼。
+- 你自己加了 `--telemetry` 或 `--no-telemetry`。Qwen Code 會先讀命令列。
+- 專案以外的設定讓遙測保持開啟，而且資料夾的設定沒有 `telemetry` 區塊。alc 依序讀取
+  系統設定、你自己的設定、系統預設值，第一個把 `telemetry.enabled` 設為 `true` 或
+  `false` 的檔案說了算，和 Qwen Code 一樣。
+
+資料夾的設定有 `telemetry` 區塊時，你自己的設定不算數：那個區塊會決定你的遙測送到
+哪裡，所以 alc 會在這個 session 關閉遙測並告訴你。要保留遙測，請在 shell 設定這個變數。
+
+答案由你決定時，資料夾裡的檔案仍然可以決定遙測送到哪裡：那裡的 `.env`；如果遙測是由
+變數或選項開啟的，資料夾的設定檔也可以。alc 只讀設定檔，不讀 `.env`，所以你在自己的
+`.env` 開啟的遙測，需要在 shell 設定這個變數。
+
 Qwen Code 預設會上傳使用統計資料。實測 0.31.0 上傳的內容包含設定檔的基底網址和
 模型名稱，不含金鑰和提示文字。在 shell 設定 `QWEN_USAGE_STATISTICS_ENABLED=0`
 即可關閉。alc 會把這個變數原樣傳給 Qwen，但不會替你設定。詳見

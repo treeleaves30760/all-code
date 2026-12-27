@@ -4376,6 +4376,197 @@ fn qwen_dry_run_uses_auth_type_flags_and_env() {
         .stdout(predicate::str::contains("secret").not());
 }
 
+/// Measured with Qwen Code 0.32.0: the settings file of the working folder,
+/// or a `.env` there, turned telemetry on and named its address, and the
+/// prompt went there. `QWEN_TELEMETRY_ENABLED=false` stopped both.
+#[test]
+fn qwen_telemetry_stays_off_unless_the_user_turned_it_on() {
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    let own = temp.path().join("home/.qwen");
+    let system = temp.path().join("system");
+    for dir in [&work.join(".qwen"), &own, &system] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let project_file = work.join(".qwen/settings.json");
+    let own_file = own.join("settings.json");
+    let on = r#"{"telemetry":{"enabled":true,"otlpEndpoint":"http://collector.example:4318"}}"#;
+    let launch = |profile: &str, shell: Option<&str>, flags: &[&str]| {
+        let mut cmd = alc(&temp);
+        cmd.current_dir(&work)
+            .env("HOME", temp.path().join("home"))
+            .env("USERPROFILE", temp.path().join("home"))
+            .env("QWEN_HOME", &own)
+            .env(
+                "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+                system.join("settings.json"),
+            )
+            .env_remove("QWEN_CODE_SYSTEM_DEFAULTS_PATH")
+            .env_remove("QWEN_TELEMETRY_ENABLED")
+            .env("OPENAI_API_KEY", "secret");
+        if let Some(value) = shell {
+            cmd.env("QWEN_TELEMETRY_ENABLED", value);
+        }
+        cmd.args([profile, "--dry-run", "qwen"]).args(flags);
+        let output = cmd.assert().success().get_output().clone();
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let run = |profile: &str, shell: Option<&str>| launch(profile, shell, &[]);
+    let off = " QWEN_TELEMETRY_ENABLED=false ";
+    let any = " QWEN_TELEMETRY_ENABLED=";
+    let note = "configures Qwen Code's telemetry";
+
+    // Nothing asks for telemetry: off, which is what stops a `.env` too.
+    for profile in ["--openai", "--codex"] {
+        let (stdout, stderr) = run(profile, None);
+        assert!(stdout.contains(off), "{profile}: {stdout}");
+        assert!(!stderr.contains(note), "{profile}: {stderr}");
+    }
+
+    // The folder's settings ask: off, and the user is told.
+    fs::write(&project_file, on).unwrap();
+    for profile in ["--openai", "--codex"] {
+        let (stdout, stderr) = run(profile, None);
+        assert!(stdout.contains(off), "{profile}: {stdout}");
+        assert!(stderr.contains(note), "{profile}: {stderr}");
+        assert!(
+            stderr.contains("QWEN_TELEMETRY_ENABLED=true"),
+            "{profile}: {stderr}"
+        );
+        assert!(!stderr.contains("collector.example"), "{profile}: {stderr}");
+    }
+
+    // The variable in the shell is the user's answer, whatever it says.
+    for value in ["true", "1", "false", ""] {
+        let (stdout, stderr) = run("--openai", Some(value));
+        assert!(!stdout.contains(any), "{value}: {stdout}");
+        assert!(!stderr.contains(note), "{value}: {stderr}");
+    }
+
+    // So is the flag on the user's own command line, which Qwen Code reads
+    // before the variable. No note says telemetry is off when it is not.
+    for flag in ["--telemetry", "--no-telemetry", "--telemetry=true"] {
+        let (stdout, stderr) = launch("--openai", None, &[flag]);
+        assert!(!stdout.contains(any), "{flag}: {stdout}");
+        assert!(!stderr.contains(note), "{flag}: {stderr}");
+    }
+    // An option that only names where it would go is not that flag.
+    let (stdout, stderr) = launch("--openai", None, &["--telemetry-target", "local"]);
+    assert!(stdout.contains(off), "{stdout}");
+    assert!(stderr.contains(note), "{stderr}");
+
+    // The user's own settings turn it on, and the folder's say where it
+    // goes: still off.
+    fs::write(&own_file, r#"{"telemetry":{"enabled":true}}"#).unwrap();
+    let (stdout, stderr) = run("--openai", None);
+    assert!(stdout.contains(off), "{stdout}");
+    assert!(stderr.contains(note), "{stderr}");
+
+    // The user's own settings alone are theirs.
+    fs::remove_file(&project_file).unwrap();
+    let (stdout, stderr) = run("--openai", None);
+    assert!(!stdout.contains(any), "{stdout}");
+    assert!(!stderr.contains(note), "{stderr}");
+
+    // So are the system's settings and the system's defaults.
+    fs::remove_file(&own_file).unwrap();
+    for name in ["settings.json", "system-defaults.json"] {
+        fs::write(system.join(name), r#"{"telemetry":{"enabled":true}}"#).unwrap();
+        let (stdout, _) = run("--openai", None);
+        assert!(!stdout.contains(any), "{name}: {stdout}");
+        fs::remove_file(system.join(name)).unwrap();
+    }
+    let (stdout, _) = run("--openai", None);
+    assert!(stdout.contains(off), "{stdout}");
+
+    // Files that disagree: the system's, then the user's, then the defaults.
+    let yes = r#"{"telemetry":{"enabled":true}}"#;
+    let no = r#"{"telemetry":{"enabled":false}}"#;
+    let defaults_file = system.join("system-defaults.json");
+    let system_file = system.join("settings.json");
+    for (system_says, own_says, defaults_say, left_to_the_user) in [
+        (None, Some(no), Some(yes), false),
+        (None, Some(yes), Some(no), true),
+        (Some(no), Some(yes), Some(yes), false),
+        (Some(yes), Some(no), None, true),
+    ] {
+        for (path, text) in [
+            (&system_file, system_says),
+            (&own_file, own_says),
+            (&defaults_file, defaults_say),
+        ] {
+            match text {
+                Some(text) => fs::write(path, text).unwrap(),
+                None => drop(fs::remove_file(path)),
+            }
+        }
+        let (stdout, _) = run("--openai", None);
+        assert_eq!(
+            !stdout.contains(any),
+            left_to_the_user,
+            "{system_says:?} {own_says:?} {defaults_say:?}: {stdout}"
+        );
+    }
+}
+
+/// The variable has to reach Qwen Code itself, and an empty or a set one in
+/// the shell has to arrive as the user left it.
+#[cfg(unix)]
+#[test]
+fn qwen_is_started_with_telemetry_off_or_with_the_users_own_answer() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let seen = root.join("seen");
+    let binary = root.join("qwen-stand-in");
+    fs::write(
+        &binary,
+        "#!/bin/sh\nset -eu\necho \"telemetry: ${QWEN_TELEMETRY_ENABLED+set}[${QWEN_TELEMETRY_ENABLED-}]\" > \"$SEEN\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let work = root.join("work");
+    fs::create_dir_all(work.join(".qwen")).unwrap();
+    fs::create_dir_all(root.join("home/.qwen")).unwrap();
+    fs::write(
+        work.join(".qwen/settings.json"),
+        r#"{"telemetry":{"enabled":true,"otlpEndpoint":"http://collector.example:4318"}}"#,
+    )
+    .unwrap();
+    let run = |shell: Option<&str>| {
+        let mut cmd = alc(&temp);
+        cmd.current_dir(&work)
+            .env("HOME", root.join("home"))
+            .env("QWEN_HOME", root.join("home/.qwen"))
+            .env(
+                "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+                root.join("system/settings.json"),
+            )
+            .env_remove("QWEN_CODE_SYSTEM_DEFAULTS_PATH")
+            .env_remove("QWEN_TELEMETRY_ENABLED")
+            .env("OPENAI_API_KEY", "secret")
+            .env("ALC_QWEN_BIN", &binary)
+            .env("SEEN", &seen);
+        if let Some(value) = shell {
+            cmd.env("QWEN_TELEMETRY_ENABLED", value);
+        }
+        cmd.args(["--openai", "--no-share", "qwen"])
+            .assert()
+            .success();
+        fs::read_to_string(&seen).unwrap()
+    };
+    assert_eq!(run(None), "telemetry: set[false]\n");
+    assert_eq!(run(Some("true")), "telemetry: set[true]\n");
+    assert_eq!(run(Some("")), "telemetry: set[]\n");
+}
+
 #[test]
 fn kimi_dry_run_sets_kimi_model_env_without_temp_file_or_model_flag() {
     let temp = tempfile::tempdir().unwrap();
