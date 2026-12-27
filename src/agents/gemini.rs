@@ -1,6 +1,5 @@
 use std::ffi::OsString;
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
@@ -20,10 +19,16 @@ use crate::launch::{BridgePlan, LaunchOverrides, LaunchSpec, key_or_error};
 /// or a truthiness test). Setting them to `""` rather than removing them pins
 /// them so a project's `.env` cannot redirect the run to another sign-in or
 /// gateway.
+///
+/// `GEMINI_CLI_AUTH_OVERRIDE` is read where the settings are loaded and
+/// replaces the sign-in the user's settings select. Measured with 0.74.1:
+/// with `oauth-personal` in it, exported in the shell, Gemini started the
+/// Google login and left the profile's key. An empty value is no override.
 const PINNED_EMPTY_ENV_VARS: &[&str] = &[
     "GOOGLE_GENAI_USE_GCA",
     "GOOGLE_GENAI_USE_VERTEXAI",
     "GOOGLE_GEMINI_BASE_URL",
+    "GEMINI_CLI_AUTH_OVERRIDE",
 ];
 
 const API_KEY_AUTH_TYPE: &str = "gemini-api-key";
@@ -252,7 +257,17 @@ pub(crate) fn check_settings(layers: &SettingsLayers<'_>) -> Result<()> {
     // 0.74.1, a lone surrogate escape, a number like `1e999` or 300 nested
     // arrays made alc's parser give up while Gemini took the sign-in the
     // file selected.
-    let workspace = match workspace_file.as_deref() {
+    //
+    // In the home folder there is no folder's file: Gemini skips it when the
+    // two folders are the same one, and that file is the user's own.
+    let at_home = layers
+        .user_home
+        .zip(layers.workspace_dir)
+        .is_some_and(|(home, cwd)| {
+            home.canonicalize()
+                .is_ok_and(|home| cwd.canonicalize().is_ok_and(|cwd| cwd == home))
+        });
+    let workspace = match workspace_file.as_deref().filter(|_| !at_home) {
         None => None,
         Some(path) => match read_auth_settings(path) {
             Some(settings) => Some((path.to_path_buf(), settings)),
@@ -392,10 +407,10 @@ fn check_field(
     }
 }
 
-/// Whether nothing is at `path`, which is all Gemini asks before it reads.
+/// Whether Gemini would find nothing at `path`. It asks Node's `existsSync`,
+/// which follows links and reads every failure as "not there".
 fn is_absent(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .is_err_and(|error| matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
+    fs::metadata(path).is_err()
 }
 
 fn read_auth_settings(path: &Path) -> Option<AuthSettings> {
@@ -738,6 +753,27 @@ mod tests {
             r#"{"security":{"auth":{"selectedType":1e999}}}"#,
         );
         check_settings(&layers).unwrap();
+        // Also when Gemini runs in the home folder, where it reads that file
+        // once, as the user's.
+        let at_home = SettingsLayers {
+            user_home: Some(home.path()),
+            workspace_dir: Some(home.path()),
+            ..Default::default()
+        };
+        check_settings(&at_home).unwrap();
+
+        // A link to nothing is nothing to Gemini.
+        #[cfg(unix)]
+        {
+            fs::remove_file(path.parent().unwrap()).unwrap();
+            fs::create_dir(path.parent().unwrap()).unwrap();
+            let target = cwd.path().join("gone.json");
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            check_settings(&layers).unwrap();
+            fs::write(&target, [selects.as_slice(), b"}"].concat()).unwrap();
+            let message = check_settings(&layers).unwrap_err().to_string();
+            assert!(message.contains("oauth-personal"), "{message}");
+        }
     }
 
     #[test]
