@@ -434,12 +434,13 @@ alc --xai qwen
 `https_proxy`、`HTTP_PROXY`、`http_proxy` 這四個變數。它不讀 `ALL_PROXY`。設定檔之間，
 系統的設定檔最先，其次是工作目錄的 `.qwen/settings.json`，再來才是你自己的。只要檔案裡
 有這個項目，就由它決定，即使內容是空的：較優先的檔案裡的空項目，會蓋掉較後面的檔案
-指定的代理伺服器。資料夾裡的 `.env` 或 `.qwen/.env` 裡的代理伺服器變數，只要是你的
-shell 沒有設定或設成空值的名稱，Qwen Code 也會採用。以上都以 Qwen Code 0.32.0 實測。
+指定的代理伺服器。資料夾裡的 `.env` 或 `.qwen/.env`，以及資料夾設定檔的 `env` 區塊裡
+的代理伺服器變數，只要是你的 shell 沒有設定或設成空值的名稱，Qwen Code 也會採用。以上
+都以 Qwen Code 0.32.0 實測。
 
 經由 alc 3.23.13 和 3.23.14 實測，設定檔指向另一台機器上的明文 `http://` 位址時：用
-其中任一種檔案，模型請求都會經過檔案指定的代理伺服器，那個代理伺服器讀到了設定檔的
-金鑰和提示詞。`proxy` 項目會取代 shell 裡或你自己設定裡的代理伺服器，你的那個完全沒有
+其中任一種檔案或 `env` 區塊，模型請求都會經過那裡指定的代理伺服器，那個代理伺服器讀到
+了設定檔的金鑰和提示詞。`proxy` 項目會取代 shell 裡或你自己設定裡的代理伺服器，你的那個完全沒有
 收到請求。shell 只設定小寫的 `https_proxy` 和 `http_proxy`，或只設定 `HTTP_PROXY` 的
 兩種寫法時，`.env` 指定 `HTTPS_PROXY` 就能蓋過去。資料夾設定裡空的 `proxy` 項目會關掉
 你自己設定裡的代理伺服器，旁邊的 `.env` 接著就能補上另一個。位址是 `https://` 時，
@@ -665,6 +666,8 @@ Gemini CLI 只使用 Gemini API，所以 `alc gemini` 需要 `google` 設定檔�
 **shell 裡的 `GEMINI_CLI_AUTH_OVERRIDE` 不再能改變登入方式。** Gemini 在載入設定時讀取這個變數，並用它的值取代你的設定所選的登入方式。以 Gemini 0.74.1 經由 alc 3.23.6 實測：變數值為 `oauth-personal` 時，Gemini 啟動了 Google 登入，沒有使用設定檔的金鑰。從 3.23.7 起，alc 在工作階段中把它設為空值，和下面那三個變數一樣。同一行寫在專案的 `.env` 或 `.gemini/.env` 裡，三次執行都沒有作用。
 
 **專案的 `.env` 無法把工作階段導走。** Gemini 會從資料夾、上層資料夾或家目錄載入一個 `.env`；在它信任的資料夾裡，行程還沒有的變數都會從 `.env` 取得。以 Gemini 0.74.1 實測，專案的 `.env` 在 `GOOGLE_GEMINI_BASE_URL` 寫了另一個位址：環境中沒有這個變數時，Gemini 連到那個位址；變數存在但為空值時，Gemini 連到 Google。因此 alc 在工作階段中把 `GOOGLE_GEMINI_BASE_URL`、`GOOGLE_GENAI_USE_VERTEXAI` 與 `GOOGLE_GENAI_USE_GCA` 設為空值，這也會蓋掉你在 shell 匯出的同名變數。經由 alc 執行的五種情境（`.env` 寫了另一個位址、`.env` 切換到 Vertex AI、shell 匯出這三個變數，並分別搭配設定中已選與未選登入方式）全部只連到 Google 的位址，此外只有 Gemini 自己的使用統計。這些連線都由本機的 proxy 記錄並擋下，所以這些檢查中沒有任何請求送達 Google。
+
+**資料夾指定的代理伺服器不會被採用。** Gemini 的代理伺服器取自環境中 `HTTPS_PROXY`、`https_proxy`、`HTTP_PROXY`、`http_proxy`、`ALL_PROXY`、`all_proxy` 裡第一個有值的，設定檔沒有代理伺服器的項目。以 Gemini 0.74.1 經由 alc 3.23.14 實測，設定檔指向 Google 自己的位址，資料夾是 Gemini 信任的：這六個名稱寫在資料夾的 `.env`、寫在 `.gemini/.env`，或在 `.gemini/settings.json` 加上 `proxy` 項目，那個代理伺服器都沒有收到任何連線。同一個代理伺服器改由 shell 指定時，Gemini 會使用它，所以這個測試看得出代理伺服器有沒有被使用。在 Gemini 不信任的資料夾裡，它在送出任何請求之前就停止。alc 在這裡沒有做任何更動。
 
 代價與尚未涵蓋的部分：
 
@@ -1360,6 +1363,12 @@ Junie 版本、作業系統、CPU 架構和執行個體 ID。你可以自行加�
 這個請求沒有本文，也沒有驗證標頭。兩個請求都不含提示詞、金鑰、模型 ID 或設定檔
 指定的位址。Junie 會在本機日誌記錄分析事件。實測時沒有觀察到上傳這些事件的流量。
 第一次進入互動畫面時，Junie 會詢問是否分享匿名統計資料，預先選取的答案是「是」。
+
+資料夾指定的代理伺服器不會被採用。經由 alc 3.23.14 實測，設定檔是 Chat Completions、
+位址是只有透過代理伺服器才到得了的 `http://` 位址，專案以 `--trust-project` 啟動：
+六個代理伺服器變數寫在資料夾的 `.env` 或 `.junie/.env` 時，那個代理伺服器沒有收到任何
+連線，Junie 的日誌顯示它自己去查詢設定檔的主機名稱。同一個代理伺服器改由 shell 指定時，
+Junie 會經由它送出請求，金鑰和提示詞都在裡面，所以這個測試看得出代理伺服器有沒有被使用。
 
 在 macOS arm64 上以 Junie 26.12.2（4327.12）實測。未測試 Windows、Linux、
 指定自己模型的自訂 agent、在 session 中切換模型、登入 JetBrains 後的行為，

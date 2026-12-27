@@ -490,12 +490,13 @@ settings files, the system's file was read first, then the working folder's
 `.qwen/settings.json`, then your own. A file that has the entry decides even
 when the entry is empty: an empty entry in a stronger file took the place of
 a proxy in a weaker one. Qwen Code also takes proxy variables from a `.env`
-or a `.qwen/.env` in the folder, for each name your shell leaves out or
-leaves empty. All of this is measured with Qwen Code 0.32.0.
+or a `.qwen/.env` in the folder, and from the `env` block of the folder's
+settings, for each name your shell leaves out or leaves empty. All of this
+is measured with Qwen Code 0.32.0.
 
 Measured through alc 3.23.13 and 3.23.14, on a profile at a plain `http://`
-address on another machine: with either file, the model requests went
-through the proxy the file named, and that proxy read the profile's key and
+address on another machine: with either file, or with the `env` block, the
+model requests went through the proxy named there, and that proxy read the profile's key and
 the prompt. The `proxy` entry was used in place of a proxy in the shell or
 in your own settings, which got nothing. A shell with only the lower-case
 `https_proxy` and `http_proxy`, or with only the two `HTTP_PROXY` spellings,
@@ -527,7 +528,8 @@ gives:
   the one in your own Qwen Code settings, or else in the system's defaults
   file, or else in your shell. For this check `ALL_PROXY` in your shell
   counts as a proxy of your own, though Qwen Code does not read it. An empty
-  entry counts when it would turn off a proxy in your settings. Remove the entry or run `qwen` directly. When
+  entry counts when it would turn off a proxy in your settings. Remove the
+  entry or run `qwen` directly. When
   the entry is the same address as yours, nothing changes. When you have no
   proxy, alc starts, keeps the profile's address off the folder's proxy as
   in the first case, and says so in a note. On `--codex` the requests go to
@@ -768,6 +770,8 @@ Gemini CLI speaks only the Gemini API, so `alc gemini` needs a `google` profile,
 **`GEMINI_CLI_AUTH_OVERRIDE` in your shell no longer changes the sign-in.** Gemini reads this variable where it loads its settings and puts its value in place of the sign-in your settings select. Measured with Gemini 0.74.1 through alc 3.23.6: with `oauth-personal` in it, Gemini started the Google login and left the profile's key. From 3.23.7 alc sets it to an empty value for the session, like the three variables below. The same line in a project's `.env` or `.gemini/.env` had no effect in three runs.
 
 **A project's `.env` cannot move the session.** Gemini loads a `.env` from the folder, a parent folder or your home, and in a folder it trusts it takes any variable from it that the process does not already have. Measured with Gemini 0.74.1 and a project `.env` naming another address in `GOOGLE_GEMINI_BASE_URL`: with the variable absent from the environment, Gemini connected to that address; with it present and empty, Gemini connected to Google. So alc sets `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_GENAI_USE_GCA` to empty values for the session, which also overrides the same variables exported in your shell. Five cases run through alc (a `.env` with another address, a `.env` switching to Vertex AI, the three variables exported in the shell, each with and without a sign-in chosen in the settings) all connected to Google's address and to nothing else but Gemini's usage statistics. The connections were recorded at a local proxy and stopped there, so no request reached Google in these checks.
+
+**A proxy the folder names was not used.** Gemini takes its proxy from the first of `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`, `ALL_PROXY` and `all_proxy` in the environment, and its settings have no proxy entry. Measured with Gemini 0.74.1 through alc 3.23.14 on a profile at Google's own address, in a folder Gemini trusts: with the six names in the folder's `.env`, in `.gemini/.env`, or with a `proxy` entry in `.gemini/settings.json`, nothing reached the proxy named there. With the same proxy in the shell, Gemini used it, so the test could see a proxy in use. In a folder it does not trust, Gemini stopped before any request. alc changes nothing here.
 
 What this costs and what is left:
 
@@ -1582,6 +1586,14 @@ body or authorization header. Neither request included the prompt, key,
 model ID or profile address. Junie logged analytics events locally.
 No upload of those events was seen. On its first interactive run Junie
 asks whether to share anonymous statistics. The preselected answer is yes.
+
+A proxy the folder names was not used. Measured through alc 3.23.14 on a
+Chat Completions profile at a plain `http://` address that only a proxy
+could reach, in a project started with `--trust-project`: with the six proxy
+names in the folder's `.env` or in `.junie/.env`, nothing reached the proxy
+named there, and Junie's log showed it looking up the profile's host itself.
+With the same proxy in the shell, Junie sent the request, with the key and
+the prompt, through it, so the test could see a proxy in use.
 
 Measured with Junie 26.12.2 (4327.12) on macOS arm64. Windows and Linux
 were not tested. Neither were custom agents with their own model,
