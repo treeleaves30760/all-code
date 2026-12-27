@@ -7,8 +7,9 @@
  * one of its CLAUDE_CODE_USE_* switches is set in the environment or in the
  * `env` of a settings file. alc clears the ones it knows. Up to 3.23.7 it knew
  * three while Claude Code 2.1.352 read six, and one of the other three took a
- * profile's key to an address a project's settings named. Run this against
- * each new Claude Code release:
+ * profile's key to an address a project's settings named. The weekly
+ * workflow (.github/workflows/maintenance.yml) runs this against the newest
+ * release; by hand:
  *
  *   node scripts/check-claude-switches.mjs /path/to/claude
  *

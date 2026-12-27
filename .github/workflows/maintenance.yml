@@ -22,6 +22,27 @@ jobs:
       # Called directly: it reads Cargo.lock and needs no cargo.
       - run: cargo-audit audit --deny unsound --deny yanked
 
+  # Claude Code adds CLAUDE_CODE_USE_* switches without notice, and one that
+  # alc does not clear can take a session, and a profile's key, to another
+  # address (#216). This job fails when the newest Claude Code reads a name
+  # that is neither among the ones alc clears nor on the script's list of
+  # known ones, so that somebody measures what the new name does.
+  claude-switches:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # `npm pack` fetches the archive and runs none of the package's scripts;
+      # the executable is read, never run.
+      - name: Download the newest Claude Code executable
+        run: |
+          mkdir -p "$RUNNER_TEMP/claude-code"
+          cd "$RUNNER_TEMP/claude-code"
+          npm pack --silent @anthropic-ai/claude-code-linux-x64@latest
+          tar -xzf anthropic-ai-claude-code-linux-x64-*.tgz package/claude package/package.json
+          node -p "'Claude Code ' + require('./package/package.json').version"
+      - name: Compare its provider switches with the ones alc clears
+        run: node scripts/check-claude-switches.mjs "$RUNNER_TEMP/claude-code/package/claude"
+
   latest-codex-catalog:
     runs-on: ubuntu-latest
     steps:
