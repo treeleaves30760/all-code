@@ -7234,14 +7234,28 @@ set -eu
         "{text}"
     );
 
-    // No `HOME`: the home the system records for the account is used, as
-    // Python does. Tests point that lookup at a folder of their own.
-    let (text, stderr) = run(None, &[]);
-    let recorded = temp.path().join("no-account-home").join(".openhands");
+    // An empty `HOME` is still a value to Python: "" + "/.openhands".
+    let (text, _) = run(Some(std::path::Path::new("")), &[]);
     assert!(
-        text.contains(&line("OPENHANDS_PERSISTENCE_DIR", &recorded)),
+        text.contains("OPENHANDS_PERSISTENCE_DIR: set[/.openhands]\n"),
         "{text}"
     );
+    assert!(
+        text.contains("OPENHANDS_CONVERSATIONS_DIR: set[/.openhands/conversations]\n"),
+        "{text}"
+    );
+
+    // No `HOME`: the home the system records for the account is used, as
+    // Python does. Debug builds point that lookup at a folder of the test's.
+    let (text, stderr) = run(None, &[]);
+    if cfg!(debug_assertions) {
+        let recorded = temp.path().join("no-account-home").join(".openhands");
+        assert!(
+            text.contains(&line("OPENHANDS_PERSISTENCE_DIR", &recorded)),
+            "{text}"
+        );
+    }
+    assert!(text.contains("OPENHANDS_PERSISTENCE_DIR: set[/"), "{text}");
     assert!(!stderr.contains("could not find your home"), "{stderr}");
 }
 
@@ -7268,6 +7282,8 @@ fn openhands_dry_run_names_the_folders_it_sets() {
     // The settings folder the shell names is the user's own: not repeated.
     let stdout = String::from_utf8(
         openhands_preview(&temp)
+            .env_remove("OPENHANDS_CONVERSATIONS_DIR")
+            .env_remove("OPENHANDS_WORK_DIR")
             .assert()
             .success()
             .get_output()

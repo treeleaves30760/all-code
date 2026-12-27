@@ -722,8 +722,8 @@ alc 會把 `--override-with-envs` 放在第一個參數，並為子行程設定�
 請求就會失敗，並顯示該端點回傳的錯誤。[Codex 橋接](./codex-to-claude.md) 兩種都支援。
 使用 `anthropic/` 前綴時，即使模型名為 `gpt-5-lab`，也會走 `/v1/messages`。
 
-**已儲存的設定。** 覆寫值只在記憶體中生效。alc 不會更動 `~/.openhands` 或
-`OPENHANDS_PERSISTENCE_DIR`。OpenHands 不會把覆寫值存回 `agent_settings.json`。
+**已儲存的設定。** 覆寫值只在記憶體中生效。alc 不會寫入 `~/.openhands`，也不會寫入
+`OPENHANDS_PERSISTENCE_DIR` 指定的資料夾。OpenHands 不會把覆寫值存回 `agent_settings.json`。
 對話狀態檔 `base_state.json` 會記錄模型和網址，金鑰則會遮蔽。
 
 其他已儲存的設定仍然生效。以 OpenHands 1.16.0 和手動編輯過的 `agent_settings.json`
@@ -766,10 +766,11 @@ unexpected keyword argument 'rollout_entrypoint'`，追蹤位址沒有收到任�
 從 3.23.14 起，這三個變數中你的 shell 沒有設定的，alc 會設成 OpenHands 本來就會使用
 的資料夾：`~/.openhands`、設定資料夾裡的 `conversations`，以及你啟動時所在的資料夾。
 用同一個檔案實測，指令沒有執行，資料夾也沒有被移動。如果你是刻意把這些變數放在專案
-的 `.env`，請改在 shell 設定。
+的 `.env`，請改在 shell 設定。如果 alc 找不到你的家目錄，就不會設定設定資料夾，並顯示
+一則提示告訴你。
 
-**專案仍然做得到的事。** OpenHands 仍然會載入這個檔案。檔案裡的其他變數都會生效，
-對 OpenHands 和它啟動的程式都一樣。實測過兩種情況：
+**專案仍然做得到的事。** OpenHands 仍然會載入這個檔案。檔案裡其他你的 shell 沒有設定
+的變數都會生效，對 OpenHands 和它啟動的程式都一樣。實測過兩種情況：
 
 - 以指向廠商位址的設定檔、shell 沒有設定代理伺服器時：`.env` 寫入代理伺服器和它的
   憑證檔後，模型請求會經過那個代理伺服器，它讀到了設定檔的金鑰和提示詞。只寫代理

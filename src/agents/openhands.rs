@@ -43,14 +43,12 @@ pub(crate) fn build(
     blank_tracing(&mut spec.env, |name| {
         std::env::var_os(name).is_some_and(|value| !value.is_empty())
     });
-    let home = crate::launch::home_or_account().ok().flatten();
+    let shell = |name: &str| std::env::var_os(name);
+    let home = python_home(&shell, || crate::launch::account_home().ok().flatten());
+    // Without a folder of its own alc sets no work folder. OpenHands asks
+    // for the same folder before it reads a `.env`, and stops there.
     let cwd = std::env::current_dir().ok();
-    if !pin_folders(
-        &mut spec.env,
-        |name| std::env::var_os(name),
-        home.as_deref(),
-        cwd.as_deref(),
-    ) {
+    if !pin_folders(&mut spec.env, shell, home.as_deref(), cwd.as_deref()) {
         #[cfg(not(test))]
         eprintln!(
             "note: alc could not find your home folder, so a `.env` in this folder can still move OpenHands CLI's settings folder with {SETTINGS_DIR}"
@@ -158,6 +156,7 @@ fn blank_tracing(env: &mut BTreeMap<OsString, OsString>, is_set: impl Fn(&str) -
 ///
 /// Returns false when the settings folder could not be set: no home is known.
 /// The value is never empty: OpenHands would read that as the working folder.
+/// `home` is what [`python_home`] gives.
 fn pin_folders(
     env: &mut BTreeMap<OsString, OsString>,
     shell: impl Fn(&str) -> Option<OsString>,
@@ -192,6 +191,43 @@ fn pin_folders(
         env.insert(WORK_DIR.into(), cwd.into());
     }
     settings.is_some()
+}
+
+/// The folder Python's `os.path.expanduser("~")` names, which is where
+/// OpenHands looks for `.openhands`. `account` gives the home the system
+/// records for the account, and is asked only where Python asks.
+fn python_home(
+    shell: &impl Fn(&str) -> Option<OsString>,
+    account: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    // An empty value is still a value to Python, which then builds
+    // `"" + "/.openhands"`.
+    let or_root = |value: OsString| {
+        if value.is_empty() {
+            PathBuf::from("/")
+        } else {
+            PathBuf::from(value)
+        }
+    };
+    #[cfg(not(windows))]
+    {
+        match shell("HOME") {
+            Some(home) => Some(or_root(home)),
+            None => account(),
+        }
+    }
+    #[cfg(windows)]
+    {
+        // `ntpath.expanduser` never asks the system.
+        let _ = account;
+        if let Some(profile) = shell("USERPROFILE") {
+            return Some(or_root(profile));
+        }
+        let path = shell("HOMEPATH")?;
+        let mut home = shell("HOMEDRIVE").unwrap_or_default();
+        home.push(path);
+        Some(or_root(home))
+    }
 }
 
 fn set_connection(spec: &mut LaunchSpec, model: String, base: String, key: String) -> Result<()> {
@@ -432,6 +468,10 @@ mod tests {
         let plan = spec.bridge.clone().unwrap();
         assert_eq!(plan.api, BridgeApi::Chat);
         assert!(connection_env(&spec).is_empty());
+        // The folders are set before the bridge is, on this path too.
+        assert!(
+            spec.env.contains_key(OsStr::new(WORK_DIR)) || std::env::var_os(WORK_DIR).is_some()
+        );
         crate::agents::apply_bridge(&mut spec, "http://127.0.0.1:9", "session-secret", &plan)
             .unwrap();
         assert_connection(
@@ -546,6 +586,59 @@ mod tests {
         assert!(known);
         assert!(!env.contains_key(OsStr::new(WORK_DIR)));
         assert!(env.values().all(|value| !value.is_empty()));
+    }
+
+    fn home_from(shell: &[(&str, &str)], account: Option<&str>) -> Option<PathBuf> {
+        python_home(
+            &|name: &str| {
+                shell
+                    .iter()
+                    .find(|(set, _)| *set == name)
+                    .map(|(_, value)| OsString::from(value))
+            },
+            || account.map(PathBuf::from),
+        )
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_home_is_the_one_python_would_expand() {
+        let home = |shell: &[(&str, &str)]| home_from(shell, Some("/recorded"));
+        assert_eq!(home(&[("HOME", "/home/me")]), Some("/home/me".into()));
+        // Python builds "" + "/.openhands" from an empty `HOME`.
+        assert_eq!(home(&[("HOME", "")]), Some("/".into()));
+        assert_eq!(
+            home(&[("HOME", "")]).unwrap().join(".openhands"),
+            Path::new("/.openhands")
+        );
+        // Only without `HOME` does Python ask the system.
+        assert_eq!(home(&[]), Some("/recorded".into()));
+        assert_eq!(home_from(&[], None), None);
+        assert_eq!(
+            home(&[("USERPROFILE", "/elsewhere")]),
+            Some("/recorded".into())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_home_is_the_one_python_would_expand() {
+        let home = |shell: &[(&str, &str)]| home_from(shell, Some(r"C:\recorded"));
+        assert_eq!(
+            home(&[("USERPROFILE", r"C:\Users\me"), ("HOMEPATH", r"\x")]),
+            Some(r"C:\Users\me".into())
+        );
+        assert_eq!(
+            home(&[("HOMEDRIVE", "D:"), ("HOMEPATH", r"\Users\me")]),
+            Some(r"D:\Users\me".into())
+        );
+        assert_eq!(
+            home(&[("HOMEPATH", r"\Users\me")]),
+            Some(r"\Users\me".into())
+        );
+        // `HOME` and the account's own entry are not where Python looks.
+        assert_eq!(home(&[("HOME", r"C:\home"), ("HOMEDRIVE", "D:")]), None);
+        assert_eq!(home(&[]), None);
     }
 
     #[test]

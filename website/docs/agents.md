@@ -818,9 +818,9 @@ doesn't serve the API OpenHands picks, the request fails with that endpoint's
 error. The [Codex bridge](./codex-to-claude.md) serves both. With `anthropic/`,
 even `gpt-5-lab` used `/v1/messages`.
 
-**Saved settings.** The overrides apply in memory. alc leaves `~/.openhands`
-and `OPENHANDS_PERSISTENCE_DIR` alone. OpenHands does not save the overrides
-to `agent_settings.json`. Conversation state (`base_state.json`) records the
+**Saved settings.** The overrides apply in memory. alc writes nothing to
+`~/.openhands` or to the folder `OPENHANDS_PERSISTENCE_DIR` names. OpenHands
+does not save the overrides to `agent_settings.json`. Conversation state (`base_state.json`) records the
 model and URL with the key masked.
 
 Other saved settings still apply. Measured with OpenHands 1.16.0 and an
@@ -875,11 +875,12 @@ From 3.23.14 alc sets each of the three that your shell does not set, to the
 folder OpenHands would use anyway: `~/.openhands`, `conversations` inside the
 settings folder, and the folder you start in. With the same file, the command
 did not run and nothing moved. If you kept these in a project's `.env` on
-purpose, set them in your shell instead.
+purpose, set them in your shell instead. If alc cannot find your home folder,
+it leaves the settings folder unset and says so in a note.
 
 **What a project can still do.** OpenHands still loads the file. Every other
-variable in it applies, to OpenHands and to the programs OpenHands starts.
-Two cases measured:
+variable in it that your shell does not set applies, to OpenHands and to the
+programs OpenHands starts. Two cases measured:
 
 - On a profile at the vendor's own address, with no proxy set in the shell: a
   `.env` naming a proxy and a certificate file for it had the model requests
