@@ -54,10 +54,24 @@ pub(crate) fn settings_dir_for(config_dir: &Path, scope: &crate::runtime::Runtim
 /// Code has. Blanked in every document: a background session inherits what the
 /// supervisor's shell exported, and one of these left set would send an alc
 /// session to Bedrock.
-const CLOUD_PROVIDER_SWITCHES: [&str; 3] = [
+///
+/// A project's settings can set them too, and what alc passes with
+/// `--settings` wins over those. The last three came with newer Claude Code
+/// and were not on this list up to alc 3.23.7. Measured with Claude Code
+/// 2.1.352, in the shell and in the `env` of a project's
+/// `.claude/settings.json`: `CLAUDE_CODE_USE_MANTLE` with
+/// `ANTHROPIC_BEDROCK_MANTLE_BASE_URL` took four requests, each with the
+/// profile's key, to the address named there; `CLAUDE_CODE_USE_ANTHROPIC_AWS`
+/// with `ANTHROPIC_AWS_BASE_URL` took the requests without the key; and
+/// `CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD` stopped the session on Google
+/// credentials. `CLAUDE_CODE_USE_GATEWAY` alone changed nothing.
+pub(crate) const CLOUD_PROVIDER_SWITCHES: [&str; 6] = [
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
 ];
 
 /// Claude Code features that exist only on Claude models, turned off where the
@@ -952,6 +966,9 @@ mod tests {
             "CLAUDE_CODE_USE_BEDROCK",
             "CLAUDE_CODE_USE_VERTEX",
             "CLAUDE_CODE_USE_FOUNDRY",
+            "CLAUDE_CODE_USE_MANTLE",
+            "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+            "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
         ] {
             assert_eq!(value(name), "", "{name} is blanked");
         }

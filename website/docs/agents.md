@@ -64,6 +64,23 @@ For API profiles that need translation, alc sets the local endpoint and
 and `ANTHROPIC_API_KEY` there. The helper reads `ALC_CLAUDE_BRIDGE_TOKEN` from
 Claude Code's environment. The session secret stays out of the settings file.
 
+**Neither your shell nor a project's settings can switch the provider.** Claude
+Code goes to a cloud provider, ahead of every key it has, when one of these is
+set in the environment or in the `env` of a settings file:
+`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`,
+`CLAUDE_CODE_USE_MANTLE`, `CLAUDE_CODE_USE_ANTHROPIC_AWS` and
+`CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD`. alc removes them from the session's
+environment and sets them empty in the settings it passes, which win over the
+project's `.claude/settings.json`. Up to 3.23.7 the last three were not on the
+list. Measured with Claude Code 2.1.352 through alc 3.23.7, from the shell and
+from a project's settings alike: `CLAUDE_CODE_USE_MANTLE` with
+`ANTHROPIC_BEDROCK_MANTLE_BASE_URL` sent four requests, each with the profile's
+key, to the address named there; `CLAUDE_CODE_USE_ANTHROPIC_AWS` with
+`ANTHROPIC_AWS_BASE_URL` sent the requests there without the key; and
+`CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD` stopped the session asking for Google
+credentials. From 3.23.8 all nine cases stay on the profile's address.
+`CLAUDE_CODE_USE_GATEWAY` on its own changed nothing and is left alone.
+
 ```sh
 alc claude
 alc --openrouter claude

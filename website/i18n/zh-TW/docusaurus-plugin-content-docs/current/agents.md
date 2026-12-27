@@ -60,6 +60,21 @@ session](./background-sessions.md)。Ollama profile 拿到的還更多 ——
 `apiKeyHelper`，並把檔案裡的 `ANTHROPIC_AUTH_TOKEN` 和 `ANTHROPIC_API_KEY` 設為空字串。
 輔助程式會從 Claude Code 的環境變數讀取 `ALC_CLAUDE_BRIDGE_TOKEN`，設定檔裡不會寫入 session 金鑰。
 
+**你的 shell 和專案的設定都無法切換 provider。** 只要環境變數或設定檔的 `env`
+裡設了下列任何一個，Claude Code 就會改用雲端 provider，而且優先於它手上所有的金鑰：
+`CLAUDE_CODE_USE_BEDROCK`、`CLAUDE_CODE_USE_VERTEX`、`CLAUDE_CODE_USE_FOUNDRY`、
+`CLAUDE_CODE_USE_MANTLE`、`CLAUDE_CODE_USE_ANTHROPIC_AWS` 與
+`CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD`。alc 會把它們從 session 的環境中移除，
+並在自己傳入的設定裡設為空字串；這份設定的優先順序高於專案的
+`.claude/settings.json`。3.23.7 以前，後三個不在清單裡。以 Claude Code 2.1.352
+經由 alc 3.23.7 實測，不論設在 shell 或專案的設定裡結果都一樣：
+`CLAUDE_CODE_USE_MANTLE` 搭配 `ANTHROPIC_BEDROCK_MANTLE_BASE_URL` 時，四個請求
+連同 profile 的金鑰都送到那裡指定的位址；`CLAUDE_CODE_USE_ANTHROPIC_AWS` 搭配
+`ANTHROPIC_AWS_BASE_URL` 時，請求送到那裡，但不含金鑰；
+`CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD` 則讓 session 停在要求 Google 憑證。
+從 3.23.8 起，這九種情況都留在 profile 的位址。單獨設定
+`CLAUDE_CODE_USE_GATEWAY` 沒有任何影響，alc 不處理它。
+
 ```sh
 alc claude
 alc --openrouter claude
