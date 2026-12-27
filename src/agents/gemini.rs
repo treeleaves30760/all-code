@@ -701,7 +701,8 @@ mod tests {
             workspace_dir: Some(cwd.path()),
             ..Default::default()
         };
-        let path = cwd.path().join(".gemini/settings.json");
+        // Joined part by part, as the check does: the message names this path.
+        let path = cwd.path().join(".gemini").join("settings.json");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let selects = br#"{"security":{"auth":{"selectedType":"oauth-personal"}}"#;
         let refusal = |body: &[u8]| {
