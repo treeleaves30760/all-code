@@ -69,10 +69,31 @@ fn file_digest(path: &Path) -> String {
 static EXEC: RwLock<()> = RwLock::new(());
 
 /// Copies a file this suite will execute, or hand to alc to execute.
+///
+/// On unix the copy is made beside the target and renamed over it, the way
+/// alc replaces its own front. macOS keeps what it checked of a signed
+/// program with the file, so writing another program into a file that has
+/// already run can get the next run killed ("Code Signature Invalid"): with
+/// eight threads doing that to a cloned build, 29 of 200 runs ended that
+/// way and none after a rename. `an_update_refreshes_an_older_unix_front`
+/// failed like this now and then, once in four runs of this file while
+/// another build was running.
 fn copy_executable(from: &Path, to: &Path) {
     let _guard = EXEC
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    #[cfg(unix)]
+    {
+        static STAGED: AtomicUsize = AtomicUsize::new(0);
+        let mut name = to.file_name().unwrap().to_os_string();
+        name.push(format!(".copy-{}", STAGED.fetch_add(1, Ordering::Relaxed)));
+        let stage = to.with_file_name(name);
+        fs::copy(from, &stage).unwrap();
+        fs::rename(&stage, to).unwrap();
+    }
+    // Windows does not let a running program's file be renamed over, and
+    // has no such check of what is written into it.
+    #[cfg(not(unix))]
     fs::copy(from, to).unwrap();
 }
 
