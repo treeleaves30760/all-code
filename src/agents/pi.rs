@@ -1,6 +1,5 @@
 use std::env;
 use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,6 +12,8 @@ use crate::launch::{
     BridgeApi, BridgePlan, FileSetup, LaunchOverrides, LaunchSpec, anthropic_shaped, bridge_plan,
     has_model_override, has_option, key_or_error, openai_style_base_url,
 };
+
+use super::printed_version;
 
 const PACKAGES: [&str; 2] = [
     "@earendil-works/pi-coding-agent",
@@ -74,54 +75,8 @@ pub(crate) fn finish_for_binary(spec: &mut LaunchSpec, program: &Path, cwd: Opti
     KeyStyle::for_version(version.as_deref()).apply(spec);
 }
 
-/// Pi's version in what `pi --version` printed. Pi 1.x prints `1.11.0` on
-/// stdout. Pi before 0.77.0 prints it on stderr. Either way it stands alone
-/// on its line, while a version manager's notice (`Now using node
-/// v20.19.0`) has other words around its version. So a line that is only
-/// a version wins, on either stream. Failing that, the last word that
-/// reads as one, since notices come before the program's own output.
-fn printed_version(stdout: &str, stderr: &str) -> Option<String> {
-    fn reads(word: &str) -> bool {
-        Version::parse(word.strip_prefix('v').unwrap_or(word)).is_ok()
-    }
-    fn alone(text: &str) -> Option<&str> {
-        text.lines().rev().map(str::trim).find(|line| reads(line))
-    }
-    fn word(text: &str) -> Option<&str> {
-        text.split_whitespace().rev().find(|word| reads(word))
-    }
-    alone(stdout)
-        .or_else(|| alone(stderr))
-        .or_else(|| word(stdout))
-        .or_else(|| word(stderr))
-        .map(str::to_owned)
-}
-
-/// npm links the executable into the package on Unix. A Windows .cmd
-/// launcher typically sits beside node_modules instead.
 fn package_version(program: &Path) -> Option<String> {
-    let binary = program.canonicalize().ok()?;
-    let dir = binary.parent()?;
-    let ancestors = dir
-        .ancestors()
-        .take(5)
-        .map(|path| path.join("package.json"));
-    let modules = [
-        Some(dir.join("node_modules")),
-        dir.parent().map(|parent| parent.join("lib/node_modules")),
-    ];
-    let installed = modules.into_iter().flatten().flat_map(|root| {
-        PACKAGES
-            .into_iter()
-            .map(move |name| root.join(name).join("package.json"))
-    });
-    ancestors.chain(installed).find_map(|path| {
-        let manifest: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-        if !PACKAGES.contains(&manifest["name"].as_str()?) {
-            return None;
-        }
-        manifest["version"].as_str().map(str::to_owned)
-    })
+    super::package_version(program, &PACKAGES)
 }
 
 pub(crate) fn build(
@@ -354,6 +309,7 @@ fn config_path(variable: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+    use std::fs;
     use std::path::Path;
 
     use crate::config::{Agent, Config, Credentials};

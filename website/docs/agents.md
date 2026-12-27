@@ -458,7 +458,10 @@ folder's path were sent to the address the file named. The key was not.
 
 From 3.23.13 alc sets `QWEN_TELEMETRY_ENABLED=false` for Qwen Code, which
 Qwen Code reads before those files. With the same three files, nothing was
-sent. When alc turns telemetry off in a folder whose `.qwen/settings.json`
+sent. Qwen Code reads that variable from 0.12.0 on. Measured with 0.11.0
+through alc 3.23.15: the folder's `telemetry` block still sent the prompt to
+its address. From 3.23.16 alc says so in a note at launch when the npm
+package of your Qwen Code gives a version before 0.12.0. Update Qwen Code. When alc turns telemetry off in a folder whose `.qwen/settings.json`
 has a `telemetry` block with something in it, it says so in a note.
 
 alc does not set the variable when the answer is already yours:
@@ -510,8 +513,12 @@ to know:
   your home folder, and the `env` block of your own settings. alc tells you
   when one of them sets such a variable. Put it in your shell, or use the
   `telemetry` block of your settings, which is not affected.
-- The variable is Qwen Code's own, and present in 0.31.0 and 0.32.0. A
-  version without it ignores it, and the folder's files decide as before.
+- The variable is Qwen Code's own, and first present in 0.31.0. An older
+  version ignores it: measured with Qwen Code 0.30.9, a
+  `OTEL_EXPORTER_OTLP_ENDPOINT` line in the folder's `.env` still took all
+  of it. alc says so in a note at launch when it relies on the list and can
+  read your Qwen Code's version, from its npm package or else from
+  `qwen --version`. Update Qwen Code to 0.31.0 or later.
 
 Not covered: the `telemetry` block of the folder's settings, when the
 variable or the option is what turned telemetry on. That block can still
