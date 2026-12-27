@@ -458,22 +458,29 @@ folder's path were sent to the address the file named. The key was not.
 
 From 3.23.13 alc sets `QWEN_TELEMETRY_ENABLED=false` for Qwen Code, which
 Qwen Code reads before those files. With the same three files, nothing was
-sent. If the folder's `.qwen/settings.json` has a `telemetry` block, alc
-says so in a note.
+sent. When alc turns telemetry off in a folder whose `.qwen/settings.json`
+has a `telemetry` block with something in it, it says so in a note.
 
-Telemetry you chose yourself is left alone. alc does not set the variable in
-two cases:
+alc does not set the variable, and prints no note, when the answer is
+already yours:
 
 - Your shell sets `QWEN_TELEMETRY_ENABLED`, to any value.
-- Your own settings, the system settings or the system defaults have
-  `telemetry.enabled` set to `true`, and the folder's settings have no
-  `telemetry` block.
+- You pass `--telemetry` or `--no-telemetry` yourself. Qwen Code reads the
+  command line first.
+- Your settings outside the project leave telemetry on, and the folder's
+  settings have no `telemetry` block. alc reads the system settings, then
+  your own, then the system defaults. The first one that sets
+  `telemetry.enabled` to `true` or `false` decides, as in Qwen Code.
 
-In both cases the folder's files can still say where your telemetry goes: a
-`.env` there, and with the variable in your shell the folder's settings too.
-`--telemetry` on the command line also turns it on. alc reads settings files
-and not `.env` files, so telemetry you turned on in a `.env` of your own
-needs the variable in your shell.
+Your own settings do not count when the folder's settings have a `telemetry`
+block: that block would decide where your telemetry goes, so alc turns it
+off for the session and says so. Set the variable in your shell to keep it.
+
+Where the answer is yours, the folder's files can still say where your
+telemetry goes: a `.env` there, and the folder's settings when the variable
+or the option is what turned it on. alc reads settings files and not `.env`
+files, so telemetry you turned on in a `.env` of your own needs the variable
+in your shell.
 
 Qwen Code uploads usage statistics by default. In a measured run of 0.31.0
 they included the profile's base URL and the model name. The key and the
