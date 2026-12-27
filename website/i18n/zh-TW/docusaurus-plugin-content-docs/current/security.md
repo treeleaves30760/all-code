@@ -239,6 +239,34 @@ Junie 26.12.2 會在本機日誌記錄分析事件。實測時沒有觀察到上
 `--metrics` 將請求的測量結果記在本機。Agent、mod、通道程式、瀏覽器語音輸入與
 安裝工具各有自己的連線行為。
 
+### agent 自己也有登入時
+
+除了 alc 的設定檔，agent 自己也可能存有登入：你登入過的訂閱，或它保存的金鑰。
+可能出兩種問題：這個登入取代了設定檔的金鑰，或是被送到設定檔的位址。下表是在
+macOS 上實測的結果：把假造的登入放進各 agent 自己的儲存位置，設定檔本身有金鑰。
+每個 agent 都先單獨執行一次，確認它真的讀到了這個登入。
+
+| Agent | 實際送出的內容 |
+| --- | --- |
+| [OpenCode](./agents.md#opencode) 1.19.6、2.4.5、2.6.7 和 [Kilo CLI](./agents.md#kilo-cli) 7.11.3 | 到 3.23.10 為止，已存的登入會取代設定檔的金鑰；設定檔指到閘道時，已存的登入會被送到閘道。從 3.23.11 起，alc 會停止這樣的啟動。 |
+| [Aider](./agents.md#aider) 0.86.2 | 到 3.23.11 為止，`.env` 檔裡的金鑰會取代設定檔的金鑰。從 3.23.12 起，送出的是設定檔的金鑰。 |
+| Claude Code 2.1.352 和 2.1.358 | 設定檔的金鑰送到設定檔的位址，廠商位址和閘道都一樣。已存的訂閱登入只送到 `api.anthropic.com` 的 `/api/claude_cli/bootstrap` 和 `/api/claude_code_penguin_mode`，請求裡沒有提示詞。 |
+| Codex CLI 0.177.3 | 設定檔的金鑰送到設定檔的位址。已存的 ChatGPT 登入只送到 `chatgpt.com`：外掛清單、使用者設定和分析事件。事件裡有模型名稱，沒有提示詞、金鑰和設定檔的位址。 |
+| Kimi Code CLI 2.11.0 | 設定檔的金鑰送到設定檔的位址。已存的登入只送到 `api.kimi.com` 的 `/coding/v1/client_configs` 和 `telemetry-logs.kimi.com`。 |
+| Pi 1.12.0 | 設定檔的金鑰送到設定檔的位址。單獨執行時，Pi 會優先使用 `auth.json` 裡的金鑰，而不是環境變數裡的金鑰。alc 給 Pi 的是自己的供應商項目，那個檔案裡沒有對應的項目。 |
+| Qwen Code 0.32.0 | `.env` 檔和 Qwen 設定的 `env` 區塊裡另有金鑰時，設定檔的金鑰仍送到設定檔的位址。Qwen 自己的 OAuth 登入已停止服務：單獨執行時，Qwen 沒有用它送出任何請求。 |
+| Goose 1.64.0 | 指到閘道時，送出的是設定檔的金鑰。單獨執行時，Goose 只在環境變數沒有金鑰時才使用 `secrets.yaml` 裡的金鑰。送往廠商位址的請求無法檢查，原因同上。 |
+| Copilot CLI 1.0.129 | 指到閘道、shell 裡設有 GitHub 權杖時，只送出設定檔的金鑰。 |
+
+沒有用這種方式實測的有：Crush、Cline CLI、Mistral Vibe、Hermes Agent、Grok Build
+和 Junie CLI（alc 給這些 agent 的是自己的供應商項目），以及 Gemini CLI（設定選了
+別的登入方式時 alc 會停止啟動）。OpenHands CLI 已存的設定在撰寫轉接程式時實測過
+`--override-with-envs`。這些測試沒有使用真實帳號：登入都是假造的，回應來自本機的
+替身服務。
+
+設定檔沒有金鑰、而且用的是廠商自己的位址時，情況刻意相反：這時你要用的就是 agent
+自己的登入。
+
 ### TLS 與代理伺服器
 
 alc 的對外 HTTPS 請求一律使用 rustls 與隨附的 WebPKI 根憑證。信任額外簽發者

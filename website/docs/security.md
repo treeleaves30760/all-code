@@ -264,6 +264,37 @@ downloads a public map. **alc has no telemetry uploader** in this tree.
 `--metrics` records local request measurements. Agents, mods, tunnel programs,
 browser dictation and installation tools have their own network behaviour.
 
+### When the agent has a login of its own
+
+An agent can hold a login of its own beside the alc profile: a subscription
+you signed in to, or a key it saved. Two things can go wrong. The login can
+take the place of the profile's key, or it can be sent to the profile's
+address. The rows below were measured on macOS with made-up logins placed in
+each agent's own store, on profiles that have a key. Each agent was first run
+alone, to confirm that it read the login.
+
+| Agent | What was sent |
+| --- | --- |
+| [OpenCode](./agents.md#opencode) 1.19.6, 2.4.5, 2.6.7 and [Kilo CLI](./agents.md#kilo-cli) 7.11.3 | Up to 3.23.10 the stored login was used in place of the profile's key, and a profile at a gateway had it sent to the gateway. From 3.23.11 alc stops such a launch. |
+| [Aider](./agents.md#aider) 0.86.2 | Up to 3.23.11 a key in a `.env` file replaced the profile's key. From 3.23.12 the profile's key is the one sent. |
+| Claude Code 2.1.352 and 2.1.358 | The profile's key went to the profile's address, on the vendor's address and at a gateway. The stored subscription login went only to `api.anthropic.com`, for `/api/claude_cli/bootstrap` and `/api/claude_code_penguin_mode`, without the prompt. |
+| Codex CLI 0.177.3 | The profile's key went to the profile's address. The stored ChatGPT login went only to `chatgpt.com`: plugin lists, user settings and analytics events. The events named the model. The prompt, the key and the profile's address were not in them. |
+| Kimi Code CLI 2.11.0 | The profile's key went to the profile's address. The stored login went only to `api.kimi.com`, for `/coding/v1/client_configs`, and to `telemetry-logs.kimi.com`. |
+| Pi 1.12.0 | The profile's key went to the profile's address. Run alone, Pi preferred a key in its `auth.json` to one in the environment. alc gives Pi a provider of its own, which has no entry in that file. |
+| Qwen Code 0.32.0 | The profile's key went to the profile's address, with other keys in `.env` files and in the `env` block of Qwen's settings. Qwen's own OAuth login is discontinued: run alone, Qwen sent nothing with it. |
+| Goose 1.64.0 | At a gateway the profile's key was sent. Run alone, Goose used a key from its `secrets.yaml` only when the environment had none. Requests to a vendor's own address could not be read, as above. |
+| Copilot CLI 1.0.129 | At a gateway, with GitHub tokens in the shell, only the profile's key was sent. |
+
+Not measured this way: Crush, Cline CLI, Mistral Vibe, Hermes Agent, Grok
+Build and Junie CLI, where alc gives the agent a provider entry of its own,
+and Gemini CLI, where alc stops when the settings select another sign-in.
+OpenHands CLI's saved settings were measured against `--override-with-envs`
+when its adapter was written. Real accounts were not used: every login here
+was made up, and the answers came from a local stand-in.
+
+A profile without a key on the vendor's own address is the opposite case, on
+purpose: there the agent's login is the one you asked for.
+
 ### TLS and proxies
 
 alc uses rustls with bundled WebPKI roots for every outbound HTTPS request.
