@@ -218,7 +218,7 @@ following services when reviewing access for probes and downloads.
 | Key quota or balance | `openrouter.ai/api/v1/key`, `api.deepseek.com/user/balance`, `api.moonshot.ai/v1/users/me/balance`, `www.minimax.io/v1/token_plan/remains`, `api.z.ai/api/monitor/usage/quota/limit` |
 | Downloads | `api.github.com` for release metadata, `github.com` and release asset redirects for downloads, `raw.githubusercontent.com` for installer scripts and LiteLLM prices, `codeload.github.com` for remote page packages |
 | OpenHands CLI startup | LiteLLM requests its price table from `raw.githubusercontent.com`. OpenHands clones public skills from GitHub and asks `pypi.org` for the latest version. These requests are separate from model traffic. |
-| Mistral Vibe | With `MISTRAL_API_KEY` set, Vibe also tried to reach `api.mistral.ai`, `chat.mistral.ai`, `console.mistral.ai` and `experiments.mistral.services`, and checked `pypi.org` for updates. Telemetry is on by default. Its contents were not tested. |
+| Mistral Vibe | With a Mistral key in the environment or saved in `~/.vibe/.env`, Vibe also tried to reach `api.mistral.ai`, `chat.mistral.ai`, `console.mistral.ai` and `experiments.mistral.services`, and checked `pypi.org` for updates. Telemetry is on by default. With Vibe 3.2.9 its events named the model and gave the number of characters in the prompt, not the prompt, the profile's key or its address. |
 | Cline CLI | Every measured run contacted `data.cline.bot`. The interactive screen also contacted `api.cline.bot` and `models.dev`. Cline CLI also connects to `otel.cline.bot` directly, ignoring the proxy variables. Setting `CLINE_TELEMETRY_DISABLED=1` did not stop any of these connections. |
 | Hermes Agent | The first run contacted `api.github.com`, `github.com`, `hermes-agent.nousresearch.com` and `hermes-assets.nousresearch.com`. The interactive screen also fetched catalogues from `models.dev` and `raw.githubusercontent.com`. The first interactive run asks whether to share data. |
 | Grok Build | Grok first requested `/` at the profile's origin without a key. A one-shot run without an xAI key contacted only that host. The interactive screen also fetched release information from `x.ai` and `storage.googleapis.com` without authorization headers. `grok sessions list`, and a `-m` naming a model the private home does not have, also contacted `cli-chat-proxy.grok.com` without an authorization header. |
@@ -284,10 +284,15 @@ alone, to confirm that it read the login.
 | Qwen Code 0.32.0 | The profile's key went to the profile's address, with other keys in `.env` files and in the `env` block of Qwen's settings. Qwen's own OAuth login is discontinued: run alone, Qwen sent nothing with it. |
 | Goose 1.64.0 | At a gateway the profile's key was sent. Run alone, Goose used a key from its `secrets.yaml` only when the environment had none. Requests to a vendor's own address could not be read, as above. |
 | Copilot CLI 1.0.129 | At a gateway, with GitHub tokens in the shell, only the profile's key was sent. |
+| Crush 1.2.1 | The profile's key went to the profile's address, on the vendor's address and at a gateway. A key and a model choice saved in `~/.local/share/crush/crush.json` were not used: alc gives Crush a data folder of its own. Run alone, Crush sent the saved key. |
+| Cline CLI 3.0.77 | The profile's key went to the profile's address, on the vendor's address and at a gateway. A key saved with `cline auth` was not sent anywhere: alc gives Cline a data folder of its own. Run alone, Cline sent the saved key. |
+| Hermes Agent 1.0.8 | The profile's key went to the profile's address, on the vendor's address and at a gateway. A key in `~/.hermes/.env` was not sent anywhere: alc gives Hermes a home of its own. Run alone, Hermes sent the saved key. |
+| Mistral Vibe 3.2.9 | At a gateway only the profile's key was sent. A key saved in `~/.vibe/.env` went only to Mistral's own hosts: `api.mistral.ai` for account, model list and event requests, `chat.mistral.ai` and `console.mistral.ai`. The events named the model and gave the number of characters in the prompt. The prompt, the profile's key and its address were not in them. |
 
-Not measured this way: Crush, Cline CLI, Mistral Vibe, Hermes Agent, Grok
-Build and Junie CLI, where alc gives the agent a provider entry of its own,
-and Gemini CLI, where alc stops when the settings select another sign-in.
+The rows from Crush on were measured through alc 3.23.14. Not measured this
+way: Grok Build and Junie CLI, whose own login is an account sign-in that
+was not made, and Gemini CLI, where alc stops when the settings select
+another sign-in. alc gives Grok Build a home of its own.
 OpenHands CLI's saved settings were measured against `--override-with-envs`
 when its adapter was written. Real accounts were not used: every login here
 was made up, and the answers came from a local stand-in.
