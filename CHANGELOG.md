@@ -5,6 +5,40 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.8] - 2026-12-27
+
+Update if you run `alc claude`. Claude Code has three newer switches that
+send a session to a cloud provider, and alc did not clear them. With one
+of them set in your shell, or in the settings file of a project you
+opened, the session left the profile's address, and with one of the three
+the profile's key went along. Seen with Claude Code 2.1.352.
+
+### Fixed
+
+- Claude Code: `CLAUDE_CODE_USE_MANTLE`, `CLAUDE_CODE_USE_ANTHROPIC_AWS`
+  and `CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD` are now removed from the
+  session's environment and set empty in the settings alc passes, as
+  `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and
+  `CLAUDE_CODE_USE_FOUNDRY` already were. In testing, from the shell and
+  from a project's `.claude/settings.json` alike, the first one with
+  `ANTHROPIC_BEDROCK_MANTLE_BASE_URL` sent four requests with the profile's
+  key to the address named there, the second with `ANTHROPIC_AWS_BASE_URL`
+  sent the requests there without the key, and the third stopped the
+  session asking for Google credentials.
+
+### Changed
+
+- Docs, Claude Code: the page now says what a project's settings can still
+  do.
+  With `-p`, Claude Code 2.1.352 applied them without asking: a hook ran
+  and saw the session's environment, and an `env` with a proxy and
+  `NODE_TLS_REJECT_UNAUTHORIZED=0` let that proxy read the key and the
+  prompt. alc does not change this. Use `alc claude -p` only in folders
+  whose files you trust.
+- Docs, Gemini CLI: in a folder Gemini trusts, a folder's settings that turn on
+  telemetry and name an address made Gemini 0.74.1 send its telemetry
+  there, the typed prompt included.
+
 ## [3.23.7] - 2026-12-27
 
 Update if you run `alc gemini` in projects whose files you did not write
@@ -1097,7 +1131,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.7...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.8...HEAD
+[3.23.8]: https://github.com/treeleaves30760/all-code/compare/v3.23.7...v3.23.8
 [3.23.7]: https://github.com/treeleaves30760/all-code/compare/v3.23.6...v3.23.7
 [3.23.6]: https://github.com/treeleaves30760/all-code/compare/v3.23.5...v3.23.6
 [3.23.5]: https://github.com/treeleaves30760/all-code/compare/v3.23.4...v3.23.5
