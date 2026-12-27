@@ -1977,6 +1977,7 @@ fn run_spec(
         }
     }
     if share_now {
+        launch::notes_for_a_shared_launch(&spec);
         return remote::share(
             store,
             spec,

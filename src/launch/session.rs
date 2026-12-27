@@ -236,6 +236,9 @@ pub(crate) fn prepare(
         // captures the exact JSON that it will compare on exit.
         agents::pi::finish_for_binary(&mut spec, &program, shared_cwd);
     }
+    if spec.agent == Agent::Qwen {
+        agents::qwen::finish_for_binary(&spec, &program, shared_cwd);
+    }
     // Held until the child exits so a failed launch still cleans up.
     let cleanup = process_file_setup(&spec)?;
     if matches!(spec.agent, Agent::Opencode | Agent::Kilo) {

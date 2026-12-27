@@ -4660,6 +4660,116 @@ fn qwen_is_started_with_telemetry_off_or_with_the_users_own_answer() {
     assert!(!seen.contains(r#""QWEN_TELEMETRY_ENABLED""#), "{seen}");
 }
 
+/// Qwen Code reads the list of names no file may set from 0.31.0 on. Where
+/// alc relies on that list, an older Qwen Code is said so at launch. alc
+/// asks for the version only then, and never in a dry run.
+#[cfg(unix)]
+#[test]
+fn qwen_too_old_for_the_list_is_said_so_at_launch() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let asked = root.join("asked");
+    let script = "#!/bin/sh\nif [ \"${1-}\" = --version ]; then echo asked >> \"$ASKED\"; echo \"$STAND_IN_VERSION\"; fi\n";
+    let binary = root.join("qwen-stand-in");
+    // The same stand-in inside an npm package that gives its version.
+    let package = root.join("lib/node_modules/@qwen-code/qwen-code");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(
+        package.join("package.json"),
+        r#"{"name":"@qwen-code/qwen-code","version":"0.29.0"}"#,
+    )
+    .unwrap();
+    let packaged = package.join("cli.js");
+    for path in [&binary, &packaged] {
+        fs::write(path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(root.join("home/.qwen")).unwrap();
+    let launch = |program: &std::path::Path, version: &str, shell: Option<&str>, mode: &[&str]| {
+        let _ = fs::remove_file(&asked);
+        let mut cmd = alc(&temp);
+        cmd.current_dir(&work)
+            .env("HOME", root.join("home"))
+            .env("QWEN_HOME", root.join("home/.qwen"))
+            .env(
+                "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+                root.join("system/settings.json"),
+            )
+            .env_remove("QWEN_CODE_SYSTEM_DEFAULTS_PATH")
+            .env_remove("QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS")
+            .env("OPENAI_API_KEY", "secret")
+            .env("ALC_QWEN_BIN", program)
+            .env("ASKED", &asked)
+            .env("STAND_IN_VERSION", version);
+        for name in inherited_telemetry_variables() {
+            cmd.env_remove(name);
+        }
+        if let Some(value) = shell {
+            cmd.env("QWEN_TELEMETRY_ENABLED", value);
+        }
+        let output = cmd.arg("--openai").args(mode).arg("qwen").output().unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stderr).unwrap(),
+            asked.exists(),
+        )
+    };
+    let run = |program: &std::path::Path, version: &str, shell: Option<&str>, dry: bool| {
+        let mode: &[&str] = match dry {
+            true => &["--no-share", "--dry-run"],
+            false => &["--no-share"],
+        };
+        let (ok, stderr, asked_for_it) = launch(program, version, shell, mode);
+        assert!(ok, "{stderr}");
+        (stderr, asked_for_it)
+    };
+    let told = "this Qwen Code is ";
+
+    // Telemetry is the user's choice and this Qwen Code cannot read the list.
+    let (stderr, asked_for_it) = run(&binary, "0.30.9", Some("true"), false);
+    assert!(stderr.contains("this Qwen Code is 0.30.9."), "{stderr}");
+    assert!(stderr.contains("from 0.31.0 on"), "{stderr}");
+    assert!(stderr.contains("Update Qwen Code"), "{stderr}");
+    assert!(asked_for_it);
+
+    // One that can: nothing to say.
+    let (stderr, asked_for_it) = run(&binary, "0.32.0", Some("true"), false);
+    assert!(!stderr.contains(told), "{stderr}");
+    assert!(asked_for_it);
+
+    // A version alc cannot read: nothing to say either.
+    let (stderr, _) = run(&binary, "qwen, some build", Some("true"), false);
+    assert!(!stderr.contains(told), "{stderr}");
+
+    // alc keeps telemetry off itself: the list is not used, nobody is asked.
+    let (stderr, asked_for_it) = run(&binary, "0.30.9", None, false);
+    assert!(!stderr.contains(told), "{stderr}");
+    assert!(!asked_for_it);
+
+    // A dry run starts nothing.
+    let (stderr, asked_for_it) = run(&binary, "0.30.9", Some("true"), true);
+    assert!(!stderr.contains(told), "{stderr}");
+    assert!(!asked_for_it);
+
+    // The package says the version, so the program is not asked.
+    let (stderr, asked_for_it) = run(&packaged, "0.32.0", Some("true"), false);
+    assert!(stderr.contains("this Qwen Code is 0.29.0."), "{stderr}");
+    assert!(!asked_for_it);
+
+    // The hub performs a shared launch, and what it says goes to its log.
+    // So the client says it before it hands the launch over. Here sharing
+    // then stops, because a test has no terminal.
+    let (ok, stderr, _) = launch(&binary, "0.30.9", Some("true"), &["--share"]);
+    assert!(!ok, "{stderr}");
+    assert!(stderr.contains("this Qwen Code is 0.30.9."), "{stderr}");
+    assert!(stderr.contains("interactive terminal"), "{stderr}");
+}
+
 /// Measured with Qwen Code 0.32.0 through alc 3.23.14: a list in
 /// `QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS` that covers the telemetry variable
 /// made Qwen Code drop alc's `false`, and the folder's `telemetry` block then

@@ -42,6 +42,18 @@ pub use session::execute;
 pub(crate) use session::{SessionGuards, prepare};
 pub use spec::{BridgeApi, BridgePlan, FileSetup, LaunchOverrides, LaunchSpec};
 
+/// What a launch says once the agent's program is known, said by the client
+/// for a shared launch. The hub performs that launch, and what it prints
+/// goes to its log, where the person at the terminal does not see it.
+pub(crate) fn notes_for_a_shared_launch(spec: &LaunchSpec) {
+    if spec.agent != Agent::Qwen {
+        return;
+    }
+    if let Ok(program) = process::resolve_program(&spec.program, spec.agent) {
+        crate::agents::qwen::finish_for_binary(spec, &program, None);
+    }
+}
+
 /// Bearer auth for a profile whose kind authenticates nothing by default but
 /// has a key anyway: a vLLM or llama.cpp server started with `--api-key`.
 /// Without it `alc config key` on a vLLM, Ollama, or custom profile saves a key
