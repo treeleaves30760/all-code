@@ -518,7 +518,9 @@ to know:
   `OTEL_EXPORTER_OTLP_ENDPOINT` line in the folder's `.env` still took all
   of it. alc says so in a note at launch when it relies on the list and can
   read your Qwen Code's version, from its npm package or else from
-  `qwen --version`. Update Qwen Code to 0.31.0 or later.
+  `qwen --version`. Update Qwen Code to 0.31.0 or later. `alc doctor` shows
+  the same as a warning on the Qwen Code row, when the npm package gives
+  such a version.
 
 Not covered: the `telemetry` block of the folder's settings, when the
 variable or the option is what turned telemetry on. That block can still

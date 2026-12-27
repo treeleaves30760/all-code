@@ -456,6 +456,7 @@ Qwen Code 一份清單，列出任何 `.env` 檔案和 `env` 區塊都不能設�
   另外，`QWEN_TELEMETRY_ENABLED` 這個開關是 Qwen Code 0.12.0 才開始讀取的：以 0.11.0
   經由 alc 3.23.15 實測，資料夾的 `telemetry` 區塊仍然把提示詞送到它指定的位址。從
   3.23.16 起，你的 Qwen Code 的 npm 套件版本早於 0.12.0 時，alc 也會在啟動時提示。
+  `alc doctor` 也會在 Qwen Code 那一列用警告顯示這兩種情況（以 npm 套件的版本為準）。
 
 還沒涵蓋：遙測是由變數或選項開啟時，資料夾設定檔的 `telemetry` 區塊仍然可以決定遙測
 送到哪裡，alc 現在會用一則提示告訴你。你在自己的 `.env` 開啟的遙測，仍然需要在 shell
