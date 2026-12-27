@@ -5,6 +5,49 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.14] - 2026-12-27
+
+For people who use OpenHands CLI through alc in folders with files they did
+not write. Nothing changes for the other agents.
+
+### Security
+
+- OpenHands CLI: a project's `.env` could move the folders OpenHands works
+  in. OpenHands loads `.env` from the folder it runs in, and takes its
+  settings folder, its conversations folder and its work folder from
+  `OPENHANDS_PERSISTENCE_DIR`, `OPENHANDS_CONVERSATIONS_DIR` and
+  `OPENHANDS_WORK_DIR`. Measured with OpenHands CLI 1.16.0 through alc
+  3.23.12: with a `.env` that named a folder of the project as the settings
+  folder, OpenHands read that folder's `mcp.json` and ran the command in it
+  at start, and kept the conversation in the project. So a folder's `.env`
+  and `mcp.json` together could run a command of the folder's choosing when
+  `alc openhands` started there.
+
+  alc now sets each of the three that your shell does not set, to the
+  folder OpenHands would use anyway: `~/.openhands`, `conversations` inside
+  the settings folder, and the folder you start in. With the same files,
+  the command did not run and nothing moved. If you kept these in a
+  project's `.env` on purpose, set them in your shell instead. If alc
+  cannot find your home folder, it leaves the settings folder unset and
+  says so in a note.
+
+  This does not make a `.env` harmless. OpenHands still loads the file, and
+  its other values reach the programs OpenHands starts. Measured: with
+  `GIT_EXEC_PATH` in the `.env`, git ran a program from the project at
+  start. alc cannot stop that. Use `alc openhands` in folders you trust.
+
+### Added
+
+- Docs: what OpenHands CLI does with settings it saved earlier, measured.
+  Extra headers and extra request fields saved in its settings go to the
+  profile's address with the profile's key. A fallback model written into
+  the settings by hand is used when the profile's address does not answer,
+  with its own saved key and address.
+- Docs: Gemini CLI 0.74.1 does not stop telemetry that a trusted folder's
+  settings turn on when `GEMINI_TELEMETRY_ENABLED=false` is in your shell.
+  The logs stop; the traces and metrics still go to the address the folder
+  named, with the prompt in them.
+
 ## [3.23.13] - 2026-12-27
 
 For people who use Qwen Code or OpenHands CLI through alc in folders with
@@ -1314,7 +1357,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.13...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.14...HEAD
+[3.23.14]: https://github.com/treeleaves30760/all-code/compare/v3.23.13...v3.23.14
 [3.23.13]: https://github.com/treeleaves30760/all-code/compare/v3.23.12...v3.23.13
 [3.23.12]: https://github.com/treeleaves30760/all-code/compare/v3.23.11...v3.23.12
 [3.23.11]: https://github.com/treeleaves30760/all-code/compare/v3.23.10...v3.23.11
