@@ -209,6 +209,17 @@ settings, which win over the project's files. It prints a note that lists the
 entries and the files. In the same tests every request then went to the
 profile's address.
 
+Up to 3.23.8 this did not hold for a mode named under `mode` in a settings
+file. OpenCode 1.19.6, which is what `npm install -g opencode-ai` installs,
+and Kilo 7.11.3 turn those entries into agents after the inline settings are
+merged. A project's `"mode": {"build": {"model": …}}` therefore replaced the
+model alc had named for `build`, and the prompt went to the project's provider
+while alc's note said the session stayed on the profile. This was measured
+with a provider that needs no key. OpenCode 2.4.5 was not affected, and mode
+files were not in any of the three. From 3.23.9, alc names the launch's model
+under `mode` too, and in the same tests every request went to the profile's
+address.
+
 - An entry whose model is on the profile's own provider is left as it is.
   OpenCode ran a model it did not know on the launch's model.
 - alc does not work out which of two project files wins. An entry that any
@@ -456,6 +467,10 @@ prints a note, as for OpenCode. In the same tests every request then went to
 the profile's address. An entry on the profile's own provider is left as it
 is, and Kilo refuses a model it does not know. A project's `small_model` is
 replaced in the same way. Kilo's title request was not measured with one.
+Up to 3.23.8 a mode named under `mode` in a settings file was not kept on the
+profile, whatever the note said: see [OpenCode](#opencode) above. With Kilo
+7.11.3 the prompt went to the project's provider, and from 3.23.9 to the
+profile's address.
 
 Before launch, alc also stops if one of these files defines the profile's
 provider (`provider.<id>`), or if alc cannot parse one of them. With Kilo

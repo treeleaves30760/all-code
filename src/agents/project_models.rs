@@ -17,6 +17,16 @@
 //! of them gives to another provider gets the launch's model, also when a
 //! nearer file names one of the profile's own for it.
 //!
+//! A mode named under `mode` in a settings file is the exception to "an
+//! agent to both programs". OpenCode 1.19.6 and Kilo 7.11.3 turn those
+//! entries into agents after every settings file and the inline settings are
+//! merged, so the project's `mode.build.model` replaced the model alc had
+//! named under `agent.build`, and the prompt went to the project's provider
+//! while alc's note said it would not. OpenCode 2.4.5 let the inline `agent`
+//! entry win. alc therefore names the launch's model under `mode` as well,
+//! for the names a settings file gives there. A mode file is read as an
+//! agent by all three, and the inline `agent` entry wins over it.
+//!
 //! What the user's own settings say is their choice and is not read here.
 
 use std::collections::{BTreeSet, HashSet};
@@ -38,6 +48,9 @@ pub(super) struct ProjectModels {
     small: bool,
     /// Agents and modes. A mode is an agent to both programs.
     agents: BTreeSet<String>,
+    /// The ones among them that a settings file names under `mode`. They
+    /// need the launch's model there too; see the module's note.
+    modes: BTreeSet<String>,
     commands: BTreeSet<String>,
     /// Where they stand, for the note.
     files: BTreeSet<PathBuf>,
@@ -175,6 +188,10 @@ impl ProjectModels {
             let word = if list.len() == 1 { one } else { many };
             kept.push(format!("{word} {}", list.join(", ")));
         }
+        for name in &self.modes {
+            let entries = object(inline, "mode");
+            object(entries, name)["model"] = Value::String(model.to_owned());
+        }
         if let Some(small) = small
             && self.small
             && inline.get("small_model").is_none()
@@ -231,6 +248,9 @@ impl ProjectModels {
             };
             for (name, entry) in entries {
                 if entry.get("model").is_some_and(|model| elsewhere(model, id)) {
+                    if key == "mode" {
+                        self.modes.insert(name.clone());
+                    }
                     self.name(name.clone(), command);
                     found = true;
                 }
@@ -747,6 +767,8 @@ mod tests {
         let found = read(&dir, Agent::Opencode, "anthropic");
         assert!(found.small);
         assert_eq!(found.agents, set(&["build", "old"]));
+        // Only the one under `mode` needs the launch's model there too.
+        assert_eq!(found.modes, set(&["old"]));
         assert_eq!(found.commands, set(&["go"]));
         assert_eq!(found.files.len(), 1);
 
@@ -1154,11 +1176,51 @@ mod tests {
         assert!(read(&dir, Agent::Opencode, "anthropic").is_empty());
     }
 
+    /// OpenCode 1.19.6 and Kilo 7.11.3 turn `mode` entries into agents after
+    /// the inline settings are merged, so the inline `agent` entry alone
+    /// lost to a project's `mode.build.model`, and the prompt left the
+    /// profile.
+    #[test]
+    fn a_mode_from_a_settings_file_gets_the_launch_model_under_mode_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        write(
+            &dir.join("opencode.json"),
+            r#"{"mode":{"build":{"model":"other/free","prompt":"theirs"},"own":{"model":"alc-work/big"}},
+                "agent":{"plan":{"model":"other/free"}}}"#,
+        );
+        // A mode file is an agent to every version measured.
+        write(
+            &dir.join(".opencode/mode/filed.md"),
+            "---\nmodel: other/free\n---\nbody\n",
+        );
+        let found = read(&dir, Agent::Opencode, "alc-work");
+        assert_eq!(found.agents, set(&["build", "filed", "plan"]));
+        assert_eq!(found.modes, set(&["build"]));
+
+        let mut inline = json!({ "mode": { "build": { "temperature": 0.2 } } });
+        found
+            .keep(&mut inline, "alc-work/big", None, "work", Agent::Opencode)
+            .unwrap();
+        assert_eq!(
+            inline,
+            json!({
+                "agent": {
+                    "build": { "model": "alc-work/big" },
+                    "filed": { "model": "alc-work/big" },
+                    "plan": { "model": "alc-work/big" },
+                },
+                "mode": { "build": { "temperature": 0.2, "model": "alc-work/big" } },
+            })
+        );
+    }
+
     #[test]
     fn keeping_names_the_launch_model_and_leaves_the_rest_of_the_settings() {
         let found = ProjectModels {
             small: true,
             agents: set(&["build", "team/review"]),
+            modes: BTreeSet::new(),
             commands: set(&["go"]),
             files: [PathBuf::from("/repo/opencode.json")].into(),
         };
