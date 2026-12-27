@@ -688,6 +688,7 @@ alc 會把 `--override-with-envs` 放在第一個參數，並為子行程設定�
 | `LLM_API_KEY` | 設定檔的金鑰、免驗證伺服器用的 `alc`，或 Codex 橋接的 session 金鑰 |
 | `LLM_BASE_URL` | 相容於 OpenAI 的基底網址（通常以 `/v1` 結尾）、移除結尾 `/v1` 的 Anthropic 基底網址，或 `<bridge>/v1` |
 | `LLM_MODEL` | Chat Completions、Responses 和 Codex 使用 `openai/<model>`，Messages 使用 `anthropic/<model>` |
+| 下方的四個追蹤變數 | 空值；你的 shell 讓其中任何一個有值時則不更動 |
 
 **OpenHands 會依模型名稱選擇 OpenAI API，alc 無法指定。** 使用 `openai/` 前綴時，
 `gpt-5-codex`、`GPT-5.2` 和 `gpt-6.3-astra` 走 Responses，`o3`、`lab-model`
@@ -700,6 +701,32 @@ alc 會把 `--override-with-envs` 放在第一個參數，並為子行程設定�
 對話狀態檔 `base_state.json` 會記錄模型和網址，金鑰則會遮蔽。其他已儲存的設定仍然生效，
 包括額外的 HTTP 標頭和備援模型。依 SDK 1.21.0 的原始碼，備援模型會從它自己儲存的
 設定載入，使用該設定的金鑰和網址；這一點未經實測。
+
+**專案裡的 `.env` 檔。** OpenHands 會載入執行目錄下的 `.env`，已經設定的變數則保持
+不變。上面三個變數都已設定，所以這個檔案無法取代它們：實測在 `.env` 寫入另一把金鑰
+和另一個位址時，送出的仍只有設定檔的金鑰，目的地也是設定檔的位址。
+
+只要 `LMNR_PROJECT_API_KEY`、`OTEL_ENDPOINT`、`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
+或 `OTEL_EXPORTER_OTLP_ENDPOINT` 其中一個有值，OpenHands 就會開啟它自己的追蹤功能。
+儲存庫的 `.env` 常會寫著該服務自己的追蹤後端。從 3.23.13 起，alc 會替 OpenHands 把
+這四個變數設為空值，這個檔案就不再能開啟追蹤。在這之前，遇到這樣的檔案時，
+OpenHands 1.16.0 會在送出任何模型請求前停止，並顯示 `TypeError: observe() got an
+unexpected keyword argument 'rollout_entrypoint'`，追蹤位址沒有收到任何資料。
+沒有這個錯誤的版本會往那裡送出什麼，未經實測。
+
+有兩種情況不在這項保護內：
+
+- **OpenHands 安裝在專案裡面**，例如儲存庫底下的虛擬環境。SDK 還會讀取它自己的檔案
+  往上最近的一個 `.env`，空值的變數擋不住這條路。實測在安裝位置上層放這樣的檔案時，
+  追蹤會開啟，session 一啟動就停止，並顯示追蹤函式庫的錯誤。
+- **你自己開啟的追蹤。** 只要你的 shell 讓四個變數中的任何一個有值，alc 就不會更動
+  這四個變數。依原始碼，這時追蹤函式庫會自己讀取工作目錄的 `.env`，補上 shell 沒有
+  設定的項目，包括追蹤位址；這一點未經實測。你依賴的每個追蹤變數都請在 shell 設定。
+
+**專案仍然做得到的事。** 檔案裡的其他變數仍然生效。以指向廠商位址的設定檔實測，
+shell 沒有設定代理伺服器時：`.env` 寫入代理伺服器和它的憑證檔後，模型請求會經過
+那個代理伺服器，它讀到了設定檔的金鑰和提示詞。只寫代理伺服器時，連線被拒絕，
+沒有讀到任何內容。alc 不會阻止這件事。請只在你信任的資料夾使用 `alc openhands`。
 
 alc 會拒絕 `acp`（忽略覆寫值）、`web`（重新啟動時未帶入旗標）、`serve`（使用另一套設定的
 Docker 伺服器）和 `cloud`（連到 OpenHands Cloud）。請直接執行這些子指令。

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -9,6 +10,15 @@ use crate::launch::{
 };
 
 pub(crate) const OVERRIDE: &str = "--override-with-envs";
+
+/// The variables that switch on OpenHands' own tracing (SDK 1.21.0,
+/// `observability/laminar.py`). Any one of them is enough.
+pub(crate) const TRACING: [&str; 4] = [
+    "LMNR_PROJECT_API_KEY",
+    "OTEL_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+];
 
 pub(crate) fn build(
     spec: &mut LaunchSpec,
@@ -25,6 +35,9 @@ pub(crate) fn build(
     }
     spec.args.push(OVERRIDE.into());
     spec.args.extend_from_slice(passthrough);
+    blank_tracing(&mut spec.env, |name| {
+        std::env::var_os(name).is_some_and(|value| !value.is_empty())
+    });
 
     let plan = bridge_plan(provider, overrides, BridgeApi::Chat)?;
     let model = plan
@@ -93,6 +106,28 @@ pub(crate) fn apply_bridge(
         format!("{base_url}/v1"),
         token.to_owned(),
     )
+}
+
+/// OpenHands CLI 1.16.0 loads `.env` from the folder it runs in, without
+/// replacing a variable that exists. A repository's `.env` often names the
+/// tracing backend of its own service. With that, OpenHands would trace the
+/// session to an address the project chose. An empty value keeps the file
+/// from setting the variable and leaves tracing off.
+///
+/// Tracing set in the launching environment is the user's own: all four are
+/// left alone then. Blanking the rest would not help: once tracing is on, the
+/// tracing library (lmnr 0.9.6, `from_env`) reads the working folder's `.env`
+/// itself for whatever the environment leaves empty.
+///
+/// Not covered: an OpenHands installed under the project. The SDK also reads
+/// the nearest `.env` above its own files (`dotenv_values()` with no path).
+fn blank_tracing(env: &mut BTreeMap<OsString, OsString>, is_set: impl Fn(&str) -> bool) {
+    if TRACING.iter().any(|name| is_set(name)) {
+        return;
+    }
+    for name in TRACING {
+        env.insert(name.into(), OsString::new());
+    }
 }
 
 fn set_connection(spec: &mut LaunchSpec, model: String, base: String, key: String) -> Result<()> {
@@ -182,8 +217,18 @@ mod tests {
         launch::build(store, Agent::Openhands, Some("lab"), args, overrides)
     }
 
+    /// The variables alc sets besides the tracing blanks, which depend on
+    /// the environment the tests run in.
+    fn connection_env(spec: &LaunchSpec) -> Vec<&OsStr> {
+        spec.env
+            .keys()
+            .map(OsString::as_os_str)
+            .filter(|name| !TRACING.iter().any(|tracing| name == tracing))
+            .collect()
+    }
+
     fn assert_connection(spec: &LaunchSpec, model: &str, base: &str, key: &str) {
-        assert_eq!(spec.env.len(), 3);
+        assert_eq!(connection_env(spec).len(), 3);
         assert_eq!(spec.env[OsStr::new("LLM_MODEL")], model);
         assert_eq!(spec.env[OsStr::new("LLM_BASE_URL")], base);
         assert_eq!(spec.env[OsStr::new("LLM_API_KEY")], key);
@@ -319,7 +364,7 @@ mod tests {
         let mut spec = launch_lab(&store, &[], &overrides).unwrap();
         let plan = spec.bridge.clone().unwrap();
         assert_eq!(plan.api, BridgeApi::Chat);
-        assert!(spec.env.is_empty());
+        assert!(connection_env(&spec).is_empty());
         crate::agents::apply_bridge(&mut spec, "http://127.0.0.1:9", "session-secret", &plan)
             .unwrap();
         assert_connection(
@@ -357,6 +402,27 @@ mod tests {
         ] {
             let args = args.iter().map(OsString::from).collect::<Vec<_>>();
             assert!(options(&args).command.is_none(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_project_env_file_cannot_turn_tracing_on() {
+        let mut env = BTreeMap::new();
+        blank_tracing(&mut env, |_| false);
+        assert_eq!(env.len(), TRACING.len());
+        for name in TRACING {
+            // Present and empty: python-dotenv leaves an existing variable
+            // alone, and OpenHands reads an empty one as not set.
+            assert_eq!(env[OsStr::new(name)], OsStr::new(""), "{name}");
+        }
+    }
+
+    #[test]
+    fn tracing_from_the_launching_environment_is_left_alone() {
+        for set in TRACING {
+            let mut env = BTreeMap::new();
+            blank_tracing(&mut env, |name| name == set);
+            assert!(env.is_empty(), "{set}");
         }
     }
 }
