@@ -5,6 +5,42 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.7] - 2026-12-27
+
+Update if you run `alc gemini` in projects whose files you did not write
+yourself, or with `GEMINI_CLI_AUTH_OVERRIDE` set in your shell. In both
+cases Gemini CLI could leave the profile's API key for another sign-in,
+such as Google login. Seen with Gemini CLI 0.74.1. For other agents
+nothing changes in how sessions are started or checked.
+
+### Fixed
+
+- Gemini CLI: a folder's `.gemini/settings.json` that alc could not read
+  or parse was passed over as if it were not there. Gemini reads more than
+  alc did. With one byte that is not UTF-8 in it, a lone `\ud800` escape,
+  a number like `1e999` or 300 nested arrays, a file that selects Google
+  login made Gemini start that login in a folder it trusts, and alc had
+  checked nothing. alc now reads the file the way Gemini does, and stops
+  when the file is there and alc still cannot parse it. That includes a
+  file Gemini cannot parse either (a byte-order mark, a trailing comma),
+  which Gemini used to report itself. Your own and the system files are
+  read the same new way; one alc cannot parse is still left to Gemini.
+- Gemini CLI: `GEMINI_CLI_AUTH_OVERRIDE` set in the shell took the place
+  of the sign-in, and Gemini started the Google login. alc now sets it to
+  an empty value for the session, as it does for three other variables.
+  The same line in a project's `.env` had no effect in testing.
+
+### Changed
+
+- Codex login advice: a profile can keep its own Codex home, where a plain
+  `codex login` does not write. Eight messages still told every user to
+  run `codex login`: the bridge's errors about a token or account id it
+  cannot send and about a refusal by chatgpt.com, the model list's and the
+  quota report's messages about an expired or refused login, and the one
+  about a login file with no token. They now say `codex login` with
+  `CODEX_HOME` set to that profile's folder, as the missing-file message
+  already did. With the usual home the text is as before.
+
 ## [3.23.6] - 2026-12-27
 
 Update if you set `VIBE_HOME` to a relative path, or to a path with `..`
@@ -1061,7 +1097,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.6...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.7...HEAD
+[3.23.7]: https://github.com/treeleaves30760/all-code/compare/v3.23.6...v3.23.7
 [3.23.6]: https://github.com/treeleaves30760/all-code/compare/v3.23.5...v3.23.6
 [3.23.5]: https://github.com/treeleaves30760/all-code/compare/v3.23.4...v3.23.5
 [3.23.4]: https://github.com/treeleaves30760/all-code/compare/v3.23.3...v3.23.4
