@@ -75,6 +75,14 @@ session](./background-sessions.md)。Ollama profile 拿到的還更多 ——
 從 3.23.8 起，這九種情況都留在 profile 的位址。單獨設定
 `CLAUDE_CODE_USE_GATEWAY` 沒有任何影響，alc 不處理它。
 
+**這不代表你不信任的資料夾就安全了。** alc 能確保勝出的只有這些切換變數、位址和
+金鑰輔助程式。專案的設定還能做更多事，而且使用 `-p` 時，Claude Code 2.1.352
+不經詢問就套用它們，有沒有透過 alc 都一樣（兩種都實測過）。專案
+`.claude/settings.json` 裡的 hook 會執行，並且看得到 session 的環境變數；金鑰來自
+你的 shell 時，profile 的金鑰變數也在其中。那裡的 `env` 如果設了 proxy 加上
+`NODE_TLS_REJECT_UNAUTHORIZED=0`，那個 proxy 就能讀到金鑰與提示文字。只在你信任其
+檔案的資料夾裡使用 `alc claude -p`，就像直接使用 `claude -p` 一樣。
+
 ```sh
 alc claude
 alc --openrouter claude

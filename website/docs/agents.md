@@ -81,6 +81,16 @@ key, to the address named there; `CLAUDE_CODE_USE_ANTHROPIC_AWS` with
 credentials. From 3.23.8 all nine cases stay on the profile's address.
 `CLAUDE_CODE_USE_GATEWAY` on its own changed nothing and is left alone.
 
+**This does not make a folder you do not trust safe.** The switches, the address
+and the key helper are the settings alc can win. A project's settings can do
+more, and with `-p` Claude Code 2.1.352 applied them without asking, with alc
+and without it (both measured). A hook in the project's
+`.claude/settings.json` ran, and saw the session's environment, the profile's
+key variable included when the key comes from your shell. An `env` there with
+a proxy and `NODE_TLS_REJECT_UNAUTHORIZED=0` let that proxy read the key and
+the prompt. Use `alc claude -p` only in folders whose files you trust, as you
+would plain `claude -p`.
+
 ```sh
 alc claude
 alc --openrouter claude
