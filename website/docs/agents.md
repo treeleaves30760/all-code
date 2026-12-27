@@ -781,7 +781,9 @@ A relative `VIBE_HOME` is the folder under the one you start in, also with
 to 3.23.5 alc looked under `--workdir` instead, found no records, and
 skipped the check of a resumed session's folder; with that folder trusted,
 the profile's key went where an agent file there said. From 3.23.6 alc
-looks under the folder you start in, and under `--workdir` as a margin.
+looks under the folder you start in, and under `--workdir` as a margin. It
+also reads the value the way Vibe does, with links followed and `..` taken
+out: a home written as `unused/../home` had the same effect.
 
 alc checks at launch only. Inside Vibe, `/cd`, `/sessions` and the picker of
 a bare `--resume` take the session to another folder, and alc has not looked

@@ -2,7 +2,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
@@ -295,7 +295,7 @@ fn check_projects(options: &Options<'_>) -> Result<()> {
     let named_under = |base: &Path| {
         named
             .as_deref()
-            .map(|path| resolve_dir(base, Path::new(path), home.as_deref()))
+            .map(|path| resolve_dir(base, Path::new(path), home.as_deref()).map(resolved))
             .transpose()
     };
     let personal = named_under(&cwd)?.or_else(|| home.as_ref().map(|path| path.join(".vibe")));
@@ -537,6 +537,31 @@ fn names_key(table: &toml::Table) -> bool {
     table
         .iter()
         .any(|(key, value)| key.contains(KEY) || value_names_key(value))
+}
+
+/// A folder as Python's `Path.resolve()` names it, which is what Vibe does
+/// to `VIBE_HOME` before it looks beside it or under it: links followed
+/// where the path exists, else `.` and `..` taken out as written.
+fn resolved(path: PathBuf) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(clean.components().next_back(), Some(Component::Normal(_))) {
+                    clean.pop();
+                } else if !clean.has_root() {
+                    // Above nothing stays as written; above the root is the root.
+                    clean.push("..");
+                }
+            }
+            part => clean.push(part),
+        }
+    }
+    clean
 }
 
 fn same_directory(project: &Path, personal: &Path) -> bool {
@@ -1104,6 +1129,34 @@ mod tests {
         ] {
             let args: Vec<_> = args.iter().map(OsString::from).collect();
             assert_eq!(options(&args).unwrap().worktree, worktree, "{args:?}");
+        }
+    }
+    #[test]
+    fn a_named_home_is_read_the_way_python_resolves_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        // A path that does not exist in full: `.` and `..` go, as written.
+        assert_eq!(
+            resolved(root.join("unused/../rel/./home")),
+            root.join("rel/home")
+        );
+        for kept in ["../up", "../../up"] {
+            assert_eq!(resolved(PathBuf::from(kept)), PathBuf::from(kept));
+        }
+        assert_eq!(
+            resolved(PathBuf::from("a/../../up")),
+            PathBuf::from("../up")
+        );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                resolved(PathBuf::from("/../missing")),
+                PathBuf::from("/missing")
+            );
+            // A link is followed, so the folder beside the home is the real one.
+            fs::create_dir_all(root.join("project/.vibe")).unwrap();
+            std::os::unix::fs::symlink(root.join("project/.vibe"), root.join("link")).unwrap();
+            assert_eq!(resolved(root.join("link")), root.join("project/.vibe"));
         }
     }
 }

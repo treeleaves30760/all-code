@@ -7085,6 +7085,14 @@ fn vibe_reads_a_relative_home_from_the_folder_it_starts_in() {
     refused();
     std::fs::remove_dir_all(&started_in).unwrap();
     resume().assert().success();
+    // Python takes `..` out of a path that does not exist in full.
+    record(&started_in);
+    resume()
+        .env("VIBE_HOME", "unused/../rel-home")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("default.toml"));
+    std::fs::remove_dir_all(&started_in).unwrap();
     // The folder under `--workdir` counts as a margin.
     record(&root.join("elsewhere/rel-home"));
     refused();
