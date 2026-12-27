@@ -1586,6 +1586,14 @@ model ID or profile address. Junie logged analytics events locally.
 No upload of those events was seen. On its first interactive run Junie
 asks whether to share anonymous statistics. The preselected answer is yes.
 
+A proxy the folder names was not used. Measured through alc 3.23.14 on a
+Chat Completions profile at a plain `http://` address that only a proxy
+could reach, in a project started with `--trust-project`: with the six proxy
+names in the folder's `.env` or in `.junie/.env`, nothing reached the proxy
+named there, and Junie's log showed it looking up the profile's host itself.
+With the same proxy in the shell, Junie sent the request, with the key and
+the prompt, through it, so the test could see a proxy in use.
+
 Measured with Junie 26.12.2 (4327.12) on macOS arm64. Windows and Linux
 were not tested. Neither were custom agents with their own model,
 switching models in a session, signed-in use or what Junie sends after
