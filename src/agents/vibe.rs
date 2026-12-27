@@ -540,12 +540,10 @@ fn names_key(table: &toml::Table) -> bool {
 }
 
 /// A folder as Python's `Path.resolve()` names it, which is what Vibe does
-/// to `VIBE_HOME` before it looks beside it or under it: links followed
-/// where the path exists, else `.` and `..` taken out as written.
+/// to `VIBE_HOME` before it looks beside it or under it. Python walks the
+/// path part by part: links are followed as far as the path exists, and `..`
+/// drops the last part of what was resolved so far.
 fn resolved(path: PathBuf) -> PathBuf {
-    if let Ok(real) = path.canonicalize() {
-        return real;
-    }
     let mut clean = PathBuf::new();
     for part in path.components() {
         match part {
@@ -558,7 +556,14 @@ fn resolved(path: PathBuf) -> PathBuf {
                     clean.push("..");
                 }
             }
-            part => clean.push(part),
+            part => {
+                clean.push(part);
+                if clean.is_absolute()
+                    && let Ok(real) = clean.canonicalize()
+                {
+                    clean = real;
+                }
+            }
         }
     }
     clean
@@ -1157,6 +1162,12 @@ mod tests {
             fs::create_dir_all(root.join("project/.vibe")).unwrap();
             std::os::unix::fs::symlink(root.join("project/.vibe"), root.join("link")).unwrap();
             assert_eq!(resolved(root.join("link")), root.join("project/.vibe"));
+            // `..` after a link is the folder above the link's target, also
+            // when the rest of the path does not exist.
+            assert_eq!(
+                resolved(root.join("link/../missing/home")),
+                root.join("project/missing/home")
+            );
         }
     }
 }
