@@ -461,8 +461,7 @@ Qwen Code reads before those files. With the same three files, nothing was
 sent. When alc turns telemetry off in a folder whose `.qwen/settings.json`
 has a `telemetry` block with something in it, it says so in a note.
 
-alc does not set the variable, and prints no note, when the answer is
-already yours:
+alc does not set the variable when the answer is already yours:
 
 - Your shell sets `QWEN_TELEMETRY_ENABLED` to a value, whatever it is. An
   empty one is not an answer: Qwen Code reads it as off, and lets a `.env`
@@ -502,10 +501,11 @@ collector and nothing to the folder's, in eight measured cases. Three things
 to know:
 
 - Qwen Code also removes a listed name from its own environment, so alc
-  leaves out what your shell sets. When your shell sets a variable of one of
+  adds nothing your shell sets. When your shell sets a variable of one of
   the two families, alc lists the other names of that family one by one:
   the twenty that Qwen Code 0.32.0 reads. A name a later version adds is
-  then not covered.
+  then not covered. A list that is already in the variable is kept as it
+  is, with alc's entries added.
 - The list holds for your own files too: `.env` in Qwen's own folder or in
   your home folder, and the `env` block of your own settings. alc tells you
   when one of them sets such a variable. Put it in your shell, or use the
@@ -517,6 +517,13 @@ Not covered: the `telemetry` block of the folder's settings, when the
 variable or the option is what turned telemetry on. That block can still
 say where it goes, and alc now says so in a note. Telemetry you turned on in
 a `.env` of your own still needs the variable in your shell.
+
+One case is refused. Measured through alc 3.23.14: with a list already in
+`QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS` that covers `QWEN_TELEMETRY_ENABLED`,
+Qwen Code dropped the `false` alc had set, and the `telemetry` block of the
+folder's settings then sent the prompt to the address it named. From 3.23.16
+alc does not start Qwen Code in a folder with such a block while your shell
+has such a list, unless you pass `--telemetry` or `--no-telemetry`.
 
 **A proxy the folder names.** Qwen Code uses one proxy for every address. It
 takes the first of these that names one: the `--proxy` option, the `proxy`

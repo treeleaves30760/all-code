@@ -60,6 +60,17 @@ pub(crate) fn build(
             None => Launch::Silent,
         };
         let plan = telemetry_plan(launch, project.telemetry, own_telemetry(&files));
+        // Measured with Qwen Code 0.32.0 through alc 3.23.14: with a list in
+        // the shell that covers the variable, Qwen Code removed alc's
+        // `false`, and the folder's block turned telemetry on and sent the
+        // prompt to the address it named.
+        let listed =
+            env::var(EXCLUDED_KEYS).is_ok_and(|list| excludes(&list, TELEMETRY, cfg!(windows)));
+        if listed && plan == (Telemetry::Off { project: true }) {
+            bail!(
+                "`.qwen/settings.json` in this folder configures Qwen Code's telemetry, and `{EXCLUDED_KEYS}` in your shell makes Qwen Code drop `{TELEMETRY}`, so alc cannot keep telemetry off for this session. Pass `--no-telemetry` or `--telemetry` to say which you want, take `{TELEMETRY}` off that list, or run `qwen` directly."
+            );
+        }
         let note = apply_telemetry(spec, &plan, || {
             let held: Vec<String> = env::vars_os()
                 .filter(|(_, value)| !value.is_empty())
@@ -396,7 +407,14 @@ fn own_telemetry_sources(
         home.map(|dir| dir.join(".env")),
     ];
     for path in candidates.into_iter().flatten() {
-        if !found.contains(&path) && fs::read(&path).is_ok_and(|text| names_telemetry(&text)) {
+        // Never wait on a pipe someone left under this name, and never read
+        // a file no `.env` would be the size of.
+        let readable = fs::metadata(&path)
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_ENV_FILE_BYTES);
+        if readable
+            && !found.contains(&path)
+            && fs::read(&path).is_ok_and(|text| sets_telemetry(&String::from_utf8_lossy(&text)))
+        {
             found.push(path);
         }
     }
@@ -404,7 +422,7 @@ fn own_telemetry_sources(
         let named = read_own_settings(path).is_some_and(|value| {
             value["env"]
                 .as_object()
-                .is_some_and(|block| block.keys().any(|key| names_telemetry(key.as_bytes())))
+                .is_some_and(|block| block.keys().any(|key| is_telemetry_name(key)))
         });
         if named && !found.contains(path) {
             found.push(path.clone());
@@ -413,18 +431,52 @@ fn own_telemetry_sources(
     found
 }
 
-/// Whether a text has a name that starts like a telemetry variable. A loose
-/// reading on purpose: this only decides whether the user is told.
-fn names_telemetry(text: &[u8]) -> bool {
-    let upper = text.to_ascii_uppercase();
-    let starts_a_name =
-        |at: usize| at == 0 || !(upper[at - 1].is_ascii_alphanumeric() || upper[at - 1] == b'_');
-    TELEMETRY_PREFIXES.iter().any(|prefix| {
-        upper
-            .windows(prefix.len())
-            .enumerate()
-            .any(|(at, part)| part == prefix.as_bytes() && starts_a_name(at))
+/// A `.env` larger than this is not read for the note.
+const MAX_ENV_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Whether a `.env` file sets a telemetry variable: a line that is not a
+/// comment and starts with such a name, after an optional `export`. This
+/// only decides whether the user is told, so it does not follow quotes or
+/// values that run over several lines.
+fn sets_telemetry(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        let line = line
+            .strip_prefix("export")
+            .filter(|rest| rest.starts_with([' ', '\t']))
+            .map_or(line, str::trim_start);
+        let name = line
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
+            .next()
+            .unwrap_or_default();
+        line[name.len()..].trim_start().starts_with(['=', ':']) && is_telemetry_name(name)
     })
+}
+
+/// Whether Qwen Code would match a name against one of the two prefixes: in
+/// upper case, with dots as underscores.
+fn is_telemetry_name(name: &str) -> bool {
+    let normalized = name.replace('.', "_").to_uppercase();
+    TELEMETRY_PREFIXES
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+}
+
+/// Whether a list in [`EXCLUDED_KEYS`] covers `name`, by Qwen Code's rule:
+/// a prefix against the name in upper case with dots as underscores, a name
+/// exactly, or without regard to case on Windows.
+fn excludes(list: &str, name: &str, windows: bool) -> bool {
+    let Some((prefixes, names)) = listed_exclusions(list) else {
+        return false;
+    };
+    let normalized = name.replace('.', "_").to_uppercase();
+    prefixes
+        .iter()
+        .any(|prefix| normalized.starts_with(&prefix.to_uppercase()))
+        || names.iter().any(|listed| match windows {
+            true => listed.to_uppercase() == name.to_uppercase(),
+            false => listed == name,
+        })
 }
 
 /// The prefixes and names of a list that is already in the variable, read
@@ -1389,6 +1441,19 @@ mod tests {
         let (prefixes, names) = list(&held, None, false);
         assert_eq!(prefixes, ["OTEL_"]);
         assert_eq!(names.len(), qwen_names().count() - 2, "{names:?}");
+        // The names that say where it goes, spelled out: this list must
+        // not shrink with the constant.
+        for name in [
+            "QWEN_TELEMETRY_TARGET",
+            "QWEN_TELEMETRY_OTLP_TRACES_ENDPOINT",
+            "QWEN_TELEMETRY_OTLP_LOGS_ENDPOINT",
+            "QWEN_TELEMETRY_OTLP_METRICS_ENDPOINT",
+            "QWEN_TELEMETRY_OTLP_PROTOCOL",
+            "QWEN_TELEMETRY_OUTFILE",
+            "QWEN_TELEMETRY_LOG_PROMPTS",
+        ] {
+            assert!(names.iter().any(|listed| listed == name), "{name}");
+        }
         for name in qwen_names() {
             assert_eq!(
                 names.iter().any(|n| n == name),
@@ -1402,7 +1467,15 @@ mod tests {
         // the same: Qwen Code would remove it.
         let (prefixes, names) = list(&["OTEL_LOG_LEVEL"], None, false);
         assert_eq!(prefixes, ["QWEN_TELEMETRY_"]);
-        assert!(names.contains(&"OTEL_EXPORTER_OTLP_ENDPOINT".to_string()));
+        for name in [
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_PROTOCOL",
+        ] {
+            assert!(names.iter().any(|listed| listed == name), "{name}");
+        }
         assert!(names.iter().all(|name| name.starts_with("OTEL_")));
 
         // Qwen Code matches a prefix without regard to case and with dots
@@ -1456,7 +1529,7 @@ mod tests {
         // Files that say nothing of the kind.
         fs::write(
             own.join(".env"),
-            "OPENAI_API_KEY=x\nHOTEL_ROOM=1\nMY_OTEL_X=1\n",
+            "OPENAI_API_KEY=x\nHOTEL_ROOM=1\nMY_OTEL_X=1\n# OTEL_SERVICE_NAME=old\nNOTE=\"see OTEL_SERVICE_NAME\"\n",
         )
         .unwrap();
         fs::write(
@@ -1468,7 +1541,7 @@ mod tests {
 
         fs::write(own.join(".env"), "export otel_exporter_otlp_endpoint=x\n").unwrap();
         fs::write(home.join(".qwen/.env"), "QWEN_TELEMETRY_TARGET=local\n").unwrap();
-        fs::write(home.join(".env"), "A=1\n  OTEL_SERVICE_NAME = mine\n").unwrap();
+        fs::write(home.join(".env"), "A=1\n  Otel.Service.Name : mine\n").unwrap();
         fs::write(
             &settings[0],
             r#"{"env":{"OTEL_EXPORTER_OTLP_ENDPOINT":"x"}}"#,
@@ -1490,6 +1563,35 @@ mod tests {
             [home.join(".qwen/.env"), home.join(".env")]
         );
         assert!(own_telemetry_sources(None, None, &[]).is_empty());
+
+        // Something that is not a file under that name is left alone.
+        fs::remove_file(home.join(".env")).unwrap();
+        fs::create_dir(home.join(".env")).unwrap();
+        assert_eq!(
+            own_telemetry_sources(None, Some(&home), &[]),
+            [home.join(".qwen/.env")]
+        );
+    }
+
+    #[test]
+    fn a_list_in_the_shell_can_cover_the_telemetry_switch() {
+        for (list, unix, windows) in [
+            (r#"{"prefixes":["QWEN_TELEMETRY_"]}"#, true, true),
+            (r#"{"prefixes":["qwen_"]}"#, true, true),
+            (r#"{"names":["QWEN_TELEMETRY_ENABLED"]}"#, true, true),
+            (r#"{"names":["qwen_telemetry_enabled"]}"#, false, true),
+            (
+                r#"{"prefixes":["OTEL_"],"names":["QWEN_TELEMETRY_TARGET"]}"#,
+                false,
+                false,
+            ),
+            (r#"{"prefixes":"QWEN_TELEMETRY_"}"#, false, false),
+            ("QWEN_TELEMETRY_ENABLED", false, false),
+            ("", false, false),
+        ] {
+            assert_eq!(excludes(list, TELEMETRY, false), unix, "{list}");
+            assert_eq!(excludes(list, TELEMETRY, true), windows, "{list}");
+        }
     }
 
     #[test]

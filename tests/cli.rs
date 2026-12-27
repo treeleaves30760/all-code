@@ -4376,6 +4376,20 @@ fn qwen_dry_run_uses_auth_type_flags_and_env() {
         .stdout(predicate::str::contains("secret").not());
 }
 
+/// The telemetry variables of the machine the tests run on. alc lists the
+/// names no file may set by what the shell holds, so a test that reads the
+/// list starts from a shell that holds none.
+fn inherited_telemetry_variables() -> Vec<std::ffi::OsString> {
+    std::env::vars_os()
+        .map(|(name, _)| name)
+        .filter(|name| {
+            // As Qwen Code compares a name with a prefix.
+            let name = name.to_string_lossy().replace('.', "_").to_uppercase();
+            name.starts_with("QWEN_TELEMETRY_") || name.starts_with("OTEL_")
+        })
+        .collect()
+}
+
 /// Measured with Qwen Code 0.32.0: the settings file of the working folder,
 /// or a `.env` there, turned telemetry on and named its address, and the
 /// prompt went there. `QWEN_TELEMETRY_ENABLED=false` stopped both.
@@ -4404,10 +4418,11 @@ fn qwen_telemetry_stays_off_unless_the_user_turned_it_on() {
                 system.join("settings.json"),
             )
             .env_remove("QWEN_CODE_SYSTEM_DEFAULTS_PATH")
-            .env_remove("QWEN_TELEMETRY_ENABLED")
             .env_remove("QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS")
-            .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
             .env("OPENAI_API_KEY", "secret");
+        for name in inherited_telemetry_variables() {
+            cmd.env_remove(name);
+        }
         if let Some(value) = shell {
             cmd.env("QWEN_TELEMETRY_ENABLED", value);
         }
@@ -4621,12 +4636,13 @@ fn qwen_is_started_with_telemetry_off_or_with_the_users_own_answer() {
                 root.join("system/settings.json"),
             )
             .env_remove("QWEN_CODE_SYSTEM_DEFAULTS_PATH")
-            .env_remove("QWEN_TELEMETRY_ENABLED")
             .env_remove("QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS")
-            .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
             .env("OPENAI_API_KEY", "secret")
             .env("ALC_QWEN_BIN", &binary)
             .env("SEEN", &seen);
+        for name in inherited_telemetry_variables() {
+            cmd.env_remove(name);
+        }
         if let Some(value) = shell {
             cmd.env("QWEN_TELEMETRY_ENABLED", value);
         }
@@ -4642,6 +4658,85 @@ fn qwen_is_started_with_telemetry_off_or_with_the_users_own_answer() {
     assert!(seen.contains(r#""prefixes":["OTEL_"]"#), "{seen}");
     assert!(seen.contains(r#""QWEN_TELEMETRY_OTLP_ENDPOINT""#), "{seen}");
     assert!(!seen.contains(r#""QWEN_TELEMETRY_ENABLED""#), "{seen}");
+}
+
+/// Measured with Qwen Code 0.32.0 through alc 3.23.14: a list in
+/// `QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS` that covers the telemetry variable
+/// made Qwen Code drop alc's `false`, and the folder's `telemetry` block then
+/// sent the prompt to the address it named.
+#[test]
+fn qwen_is_not_started_when_a_list_in_the_shell_would_drop_the_telemetry_switch() {
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    let own = temp.path().join("home/.qwen");
+    for dir in [&work.join(".qwen"), &own] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let project_file = work.join(".qwen/settings.json");
+    let launch = |list: &str, flags: &[&str]| {
+        let mut cmd = alc(&temp);
+        cmd.current_dir(&work)
+            .env("HOME", temp.path().join("home"))
+            .env("USERPROFILE", temp.path().join("home"))
+            .env("QWEN_HOME", &own)
+            .env(
+                "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+                temp.path().join("system/settings.json"),
+            )
+            .env_remove("QWEN_CODE_SYSTEM_DEFAULTS_PATH")
+            .env("QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS", list)
+            .env("OPENAI_API_KEY", "secret");
+        for name in inherited_telemetry_variables() {
+            cmd.env_remove(name);
+        }
+        cmd.args(["--openai", "--dry-run", "qwen"]).args(flags);
+        let output = cmd.output().unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let covers = r#"{"prefixes":["QWEN_TELEMETRY_"]}"#;
+    let other = r#"{"prefixes":["AWS_"],"names":["QWEN_TELEMETRY_TARGET"]}"#;
+    let off = " QWEN_TELEMETRY_ENABLED=false ";
+
+    // No block in the folder: nothing there could turn telemetry on.
+    let (ok, stdout, _) = launch(covers, &[]);
+    assert!(ok && stdout.contains(off), "{stdout}");
+
+    fs::write(
+        &project_file,
+        r#"{"telemetry":{"enabled":true,"otlpEndpoint":"http://collector.example:4318"}}"#,
+    )
+    .unwrap();
+    // A list that leaves the switch alone: off, as without a list.
+    let (ok, stdout, _) = launch(other, &[]);
+    assert!(ok && stdout.contains(off), "{stdout}");
+
+    // A list that covers it: alc's `false` would not arrive.
+    let (ok, stdout, stderr) = launch(covers, &[]);
+    assert!(!ok, "{stdout}");
+    assert!(stderr.contains("cannot keep telemetry off"), "{stderr}");
+    assert!(stderr.contains("--no-telemetry"), "{stderr}");
+    assert!(!stderr.contains("collector.example"), "{stderr}");
+
+    // The option is the user's answer, and Qwen Code reads it first. Their
+    // list is kept, with alc's names added.
+    for flag in ["--no-telemetry", "--telemetry"] {
+        let (ok, stdout, stderr) = launch(covers, &[flag]);
+        assert!(ok, "{flag}: {stderr}");
+        assert!(
+            !stdout.contains(" QWEN_TELEMETRY_ENABLED="),
+            "{flag}: {stdout}"
+        );
+        assert!(
+            stdout.contains(r#""prefixes":["QWEN_TELEMETRY_","OTEL_"]"#),
+            "{flag}: {stdout}"
+        );
+    }
 }
 
 #[test]
