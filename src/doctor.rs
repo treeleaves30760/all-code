@@ -393,6 +393,13 @@ fn binaries(
                     rows.push(codex_row(theme, &path, version.as_deref()));
                     continue;
                 }
+                // Read from its npm package, without a spawn. Only a version
+                // too old for what alc relies on changes the row.
+                if agent == Agent::Qwen {
+                    let version = crate::agents::qwen::installed_version(&path);
+                    rows.push(qwen_row(theme, &path, version.as_deref()));
+                    continue;
+                }
                 rows.push(Row::new(Status::Good, agent, path.display().to_string()));
             }
             None => {
@@ -1098,6 +1105,30 @@ fn codex_row(theme: &Theme, path: &Path, version: Option<&str>) -> Row {
             "{}{}",
             path.display(),
             theme.paint(Tone::Dim, &format!("{GUTTER}({version})"))
+        ),
+    )
+}
+
+/// The Qwen Code row of the binaries section. A warning when its version is
+/// too old for the telemetry protections alc relies on, as the note at
+/// launch says: a row, not an issue, because the session itself works. Any
+/// other version, or none alc could read, leaves the row as it always was.
+fn qwen_row(theme: &Theme, path: &Path, version: Option<&str>) -> Row {
+    let old = version
+        .and_then(|version| Some((version, crate::agents::qwen::old_version_advice(version)?)));
+    let Some((version, advice)) = old else {
+        return Row::new(Status::Good, Agent::Qwen, path.display().to_string());
+    };
+    Row::new(
+        Status::Warn,
+        Agent::Qwen,
+        format!(
+            "{}{}",
+            path.display(),
+            theme.paint(
+                Tone::Warn,
+                &format!("{GUTTER}({version}) · {advice} · update Qwen Code")
+            )
         ),
     )
 }
@@ -2222,6 +2253,29 @@ mod tests {
             repaired_default_model_rows(&plain(), &[]).is_empty(),
             "nothing repaired, nothing said"
         );
+    }
+
+    #[test]
+    fn a_qwen_code_too_old_for_the_telemetry_protections_is_a_warning() {
+        let path = Path::new("/bin/qwen");
+        let row = qwen_row(&plain(), path, Some("0.30.9"));
+        assert!(row.status == Some(Status::Warn));
+        assert_eq!(
+            row.detail,
+            "/bin/qwen  (0.30.9) · a folder's `.env` can still say where telemetry you turned on goes, 0.31.0 or newer closes that · update Qwen Code"
+        );
+        let row = qwen_row(&plain(), path, Some("0.11.0"));
+        assert!(row.status == Some(Status::Warn));
+        assert_eq!(
+            row.detail,
+            "/bin/qwen  (0.11.0) · too old to read the telemetry switch alc sets, 0.12.0 or newer does · update Qwen Code"
+        );
+        // New enough, unreadable or not a version: the row as it always was.
+        for fine in [Some("0.31.0"), Some("0.32.0"), Some("dev"), None] {
+            let row = qwen_row(&plain(), path, fine);
+            assert!(row.status == Some(Status::Good), "{fine:?}");
+            assert_eq!(row.detail, "/bin/qwen", "{fine:?}");
+        }
     }
 
     #[test]

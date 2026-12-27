@@ -300,6 +300,31 @@ pub(crate) fn finish_for_binary(spec: &LaunchSpec, program: &Path, cwd: Option<&
     }
 }
 
+/// For `alc doctor`: the version an installed Qwen Code's npm package gives.
+/// The program is not started.
+pub(crate) fn installed_version(program: &Path) -> Option<String> {
+    super::package_version(program, &PACKAGES)
+}
+
+/// For `alc doctor`: what a Qwen Code of this version cannot do for the
+/// telemetry protections above, if anything. The same two limits as the
+/// notes at launch.
+pub(crate) fn old_version_advice(version: &str) -> Option<String> {
+    let parsed = Version::parse(version.strip_prefix('v').unwrap_or(version)).ok()?;
+    let older_than = |first: &Version| parsed.cmp_precedence(first).is_lt();
+    if older_than(&FIRST_WITH_THE_SWITCH) {
+        Some(format!(
+            "too old to read the telemetry switch alc sets, {FIRST_WITH_THE_SWITCH} or newer does"
+        ))
+    } else if older_than(&FIRST_WITH_THE_LIST) {
+        Some(format!(
+            "a folder's `.env` can still say where telemetry you turned on goes, {FIRST_WITH_THE_LIST} or newer closes that"
+        ))
+    } else {
+        None
+    }
+}
+
 /// The note for a Qwen Code that does not read the switch alc set to off,
 /// or the list alc set. A version alc cannot make out says nothing: it may
 /// be newer than any alc knows.
@@ -1675,6 +1700,22 @@ mod tests {
             assert_eq!(old_version_note(unknown, true, true), None, "{unknown:?}");
         }
         assert_eq!(old_version_note(Some("0.1.0"), false, false), None);
+    }
+
+    #[test]
+    fn doctor_is_told_what_an_old_qwen_code_cannot_do() {
+        for old in ["0.11.1", "v0.2.0"] {
+            let advice = old_version_advice(old).unwrap_or_else(|| panic!("{old}"));
+            assert!(advice.contains("telemetry switch"), "{advice}");
+            assert!(advice.contains("0.12.0 or newer"), "{advice}");
+        }
+        for old in ["0.12.0", "0.30.9", "0.31.0-nightly.1"] {
+            let advice = old_version_advice(old).unwrap_or_else(|| panic!("{old}"));
+            assert!(advice.contains("0.31.0 or newer"), "{advice}");
+        }
+        for fine in ["0.31.0", "v0.32.0", "1.0.0", "0.30", "dev", ""] {
+            assert_eq!(old_version_advice(fine), None, "{fine}");
+        }
     }
 
     #[test]
