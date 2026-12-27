@@ -821,7 +821,12 @@ Two cases this does not cover:
   lacks, the address among them. This was not measured. Set each tracing
   variable you rely on in the shell.
 
-Other variables in the file still apply. A proxy named there was not measured.
+**What a project can still do.** Other variables in the file still apply.
+Measured on a profile at the vendor's own address, with no proxy set in the
+shell: a `.env` naming a proxy and a certificate file for it had the model
+requests go through that proxy, which read the profile's key and the prompt.
+With the proxy alone, the connection was refused and nothing was read. alc
+does not stop this. Use `alc openhands` in folders you trust.
 
 alc refuses `acp` (ignores the overrides), `web` (restarts without the flag),
 `serve` (a Docker server with separate settings) and `cloud` (OpenHands Cloud).
