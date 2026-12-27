@@ -604,13 +604,68 @@ pub(crate) fn set_inline_key_in(
 /// private server started with this environment, which is what every
 /// OpenCode 1 session was. OpenCode 1 rejects the flag, so the installed
 /// binary is asked its version first.
-pub(crate) fn finish_for_binary(spec: &mut LaunchSpec, program: &Path) {
-    if !wants_private_server(&spec.args) {
-        return;
+///
+/// The version also decides whether a command that alc gave a model can be
+/// launched at all; see [`finish_for_major`].
+pub(crate) fn finish_for_binary(spec: &mut LaunchSpec, program: &Path) -> Result<()> {
+    let private = wants_private_server(&spec.args);
+    let bare = commands_without_text(&spec.env);
+    if !private && bare.is_empty() {
+        return Ok(());
     }
-    if major_version(program).is_some_and(|major| major >= 2) {
+    finish_for_major(spec, major_version(program), private, &bare)
+}
+
+/// Measured with OpenCode 1.19.6, the version npm installs: it checks alc's
+/// settings on their own, and a command there must have its `template`. A
+/// command that alc had only given the launch's model, because a project
+/// file gives it another provider's, stopped every launch in that project
+/// with "Missing key command.<name>.template". alc has the model to give and
+/// not the text, so it says what is wrong itself. OpenCode 2.4.5 and Kilo
+/// 7.11.3 took the entry as it is and kept the command on the profile.
+fn finish_for_major(
+    spec: &mut LaunchSpec,
+    major: Option<u64>,
+    private: bool,
+    bare: &[String],
+) -> Result<()> {
+    if major == Some(1) && !bare.is_empty() {
+        let names: Vec<String> = bare
+            .iter()
+            .map(|name| format!("`{}`", super::project_models::plain(name)))
+            .collect();
+        let (word, it) = if names.len() == 1 {
+            ("command", "it")
+        } else {
+            ("commands", "them")
+        };
+        bail!(
+            "OpenCode 1.x cannot keep the {word} {} on this profile. The project gives {it} a model of another provider, and OpenCode 1.x takes a command's model from alc only with the command's whole text, which alc does not copy. Remove the `model` from the {word}, update OpenCode, or run `opencode` directly.",
+            names.join(", ")
+        );
+    }
+    if private && major.is_some_and(|major| major >= 2) {
         spec.args.insert(0, OsString::from("--standalone"));
     }
+    Ok(())
+}
+
+/// The commands in alc's settings that have a model and no text: the ones
+/// alc named the launch's model for.
+fn commands_without_text(env: &BTreeMap<OsString, OsString>) -> Vec<String> {
+    inline_document(env, INLINE_CONFIG)
+        .get("command")
+        .and_then(Value::as_object)
+        .map(|commands| {
+            commands
+                .iter()
+                .filter(|(_, entry)| {
+                    entry.get("model").is_some() && entry.get("template").is_none()
+                })
+                .map(|(name, _)| name.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Commands that never open a session (or manage the service itself) are
@@ -949,6 +1004,58 @@ mod tests {
         assert_eq!(parse_major("1.14.3"), Some(1));
         assert_eq!(parse_major("not a version"), None);
         assert_eq!(parse_major(""), None);
+    }
+
+    /// OpenCode 1.19.6 stopped at "Missing key command.go.template" when
+    /// alc's settings held a command with a model and no text.
+    #[test]
+    fn opencode_1_is_not_launched_with_a_command_it_would_reject() {
+        let list = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        let launch = |inline: Value, args: &[&str]| {
+            let mut spec = LaunchSpec::for_test();
+            spec.env.insert(
+                OsString::from(INLINE_CONFIG),
+                OsString::from(inline.to_string()),
+            );
+            spec.args = list(args);
+            spec
+        };
+        let named = json!({
+            "command": {
+                "go": { "model": "alc-work/big" },
+                "bad\u{1b}[2Jname": { "model": "alc-work/big" },
+                // The user's own, whole: OpenCode 1 takes it.
+                "mine": { "model": "alc-work/big", "template": "text" },
+                "untouched": { "template": "text" },
+            }
+        });
+        let mut spec = launch(named.clone(), &["run", "hello"]);
+        let bare = commands_without_text(&spec.env);
+        assert_eq!(bare, ["bad\u{1b}[2Jname", "go"]);
+
+        let error = finish_for_major(&mut spec, Some(1), true, &bare)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("OpenCode 1.x cannot keep the commands `bad?[2Jname`, `go`"),
+            "{error}"
+        );
+        assert!(error.contains("update OpenCode"), "{error}");
+        assert!(spec.args.iter().all(|arg| arg != "--standalone"));
+
+        // OpenCode 2 takes the entry, and so does a version alc cannot read.
+        let mut spec = launch(named.clone(), &["run", "hello"]);
+        finish_for_major(&mut spec, Some(2), true, &bare).unwrap();
+        assert_eq!(spec.args[0], "--standalone");
+        let mut spec = launch(named, &["run", "hello"]);
+        finish_for_major(&mut spec, None, true, &bare).unwrap();
+        assert_eq!(spec.args, list(&["run", "hello"]));
+
+        // Nothing of alc's to reject: OpenCode 1 starts as before.
+        let mut spec = launch(json!({ "model": "alc-work/big" }), &["run", "hello"]);
+        assert!(commands_without_text(&spec.env).is_empty());
+        finish_for_major(&mut spec, Some(1), true, &[]).unwrap();
+        assert_eq!(spec.args, list(&["run", "hello"]));
     }
 
     /// The Anthropic package appends `/messages`; everything else in alc

@@ -387,7 +387,7 @@ fn join(items: &[String]) -> String {
 }
 
 /// A name from a project, safe to print: a file name can hold anything.
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     text.chars()
         .map(|ch| if ch.is_control() { '?' } else { ch })
         .collect()

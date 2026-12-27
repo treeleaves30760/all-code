@@ -220,6 +220,11 @@ alc 3.22.1 與更早的版本中，專案指定別的供應商的模型時，請
   或指令的檔案指定了模型，而 alc 讀不出檔頭裡的 `name`：請把名稱寫成同一行的
   純文字。另外兩種情況是檔頭沒有在檔案的前 256 KiB 內結束，以及這些資料夾裡
   的連結指回它所在的資料夾。
+- OpenCode 1.x 不接受 alc 替指令指定的模型。實測 OpenCode 1.19.6 時，專案只要把
+  某個指令指定給別的供應商，在那個專案裡每次啟動都會失敗：OpenCode 以
+  `Missing key command.<name>.template` 結束。從 3.23.10 起，alc 會先停下來並指出
+  是哪個指令。請移除該指令的 `model`、更新 OpenCode，或直接執行 `opencode`。
+  OpenCode 2.4.5 和 Kilo 7.11.3 照常啟動。
 - 想使用專案指定的模型，請直接執行 `opencode`。
 
 指令只用 Kilo 實測過。`opencode run` 沒有執行指令的選項，OpenCode 自己的畫面

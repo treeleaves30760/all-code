@@ -245,6 +245,12 @@ address.
   line. It is also the case when a header does not end in the first 256 KiB
   of its file, and when a link in those folders leads back to a folder it
   is in.
+- OpenCode 1.x does not take a command's model from alc. With OpenCode
+  1.19.6, a command that a project gives to another provider stopped every
+  launch in that project: OpenCode ended with `Missing key
+  command.<name>.template`. From 3.23.10 alc stops first and names the
+  command. Remove the `model` from the command, update OpenCode, or run
+  `opencode` directly. OpenCode 2.4.5 and Kilo 7.11.3 start as before.
 - To use the project's models, run `opencode` directly.
 
 Commands were measured with Kilo only. `opencode run` has no option that

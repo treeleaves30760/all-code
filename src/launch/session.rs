@@ -239,7 +239,7 @@ pub(crate) fn prepare(
     // Held until the child exits so a failed launch still cleans up.
     let cleanup = process_file_setup(&spec)?;
     if spec.agent == Agent::Opencode {
-        crate::agents::opencode::finish_for_binary(&mut spec, &program);
+        crate::agents::opencode::finish_for_binary(&mut spec, &program)?;
     }
 
     // Last, after everything that can still refuse: a missing `codex login`
