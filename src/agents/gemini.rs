@@ -19,10 +19,16 @@ use crate::launch::{BridgePlan, LaunchOverrides, LaunchSpec, key_or_error};
 /// or a truthiness test). Setting them to `""` rather than removing them pins
 /// them so a project's `.env` cannot redirect the run to another sign-in or
 /// gateway.
+///
+/// `GEMINI_CLI_AUTH_OVERRIDE` is read where the settings are loaded and
+/// replaces the sign-in the user's settings select. Measured with 0.74.1:
+/// with `oauth-personal` in it, exported in the shell, Gemini started the
+/// Google login and left the profile's key. An empty value is no override.
 const PINNED_EMPTY_ENV_VARS: &[&str] = &[
     "GOOGLE_GENAI_USE_GCA",
     "GOOGLE_GENAI_USE_VERTEXAI",
     "GOOGLE_GEMINI_BASE_URL",
+    "GEMINI_CLI_AUTH_OVERRIDE",
 ];
 
 const API_KEY_AUTH_TYPE: &str = "gemini-api-key";
@@ -246,9 +252,32 @@ pub(crate) fn check_settings(layers: &SettingsLayers<'_>) -> Result<()> {
     let user = user_file
         .as_deref()
         .and_then(|path| read_auth_settings(path).map(|settings| (path.to_path_buf(), settings)));
-    let workspace = workspace_file
-        .as_deref()
-        .and_then(|path| read_auth_settings(path).map(|settings| (path.to_path_buf(), settings)));
+    // The project writes this one. A file that is there and that alc cannot
+    // read the way Gemini does is not "no opinion": measured with Gemini CLI
+    // 0.74.1, a lone surrogate escape, a number like `1e999` or 300 nested
+    // arrays made alc's parser give up while Gemini took the sign-in the
+    // file selected.
+    //
+    // In the home folder there is no folder's file: Gemini skips it when the
+    // two folders are the same one, and that file is the user's own.
+    let at_home = layers
+        .user_home
+        .zip(layers.workspace_dir)
+        .is_some_and(|(home, cwd)| {
+            home.canonicalize()
+                .is_ok_and(|home| cwd.canonicalize().is_ok_and(|cwd| cwd == home))
+        });
+    let workspace = match workspace_file.as_deref().filter(|_| !at_home) {
+        None => None,
+        Some(path) => match read_auth_settings(path) {
+            Some(settings) => Some((path.to_path_buf(), settings)),
+            None if is_absent(path) => None,
+            None => bail!(
+                "cannot check {} because alc cannot read it as Gemini CLI does. If Gemini reads it and trusts this folder, it could take another sign-in from it than the profile's API key. Fix the file or run `gemini` directly.",
+                path.display()
+            ),
+        },
+    };
     let system = layers
         .system_settings
         .and_then(|path| read_auth_settings(path).map(|settings| (path.to_path_buf(), settings)));
@@ -378,8 +407,18 @@ fn check_field(
     }
 }
 
+/// Whether Gemini would find nothing at `path`. It asks Node's `existsSync`,
+/// which follows links and reads every failure as "not there".
+fn is_absent(path: &Path) -> bool {
+    fs::metadata(path).is_err()
+}
+
 fn read_auth_settings(path: &Path) -> Option<AuthSettings> {
-    let raw = fs::read_to_string(path).ok()?;
+    // Gemini reads the file as Node does, where a byte that is not UTF-8
+    // becomes U+FFFD and the rest still counts. Measured with 0.74.1: one such
+    // byte in a comment or a string kept alc from reading the file, and
+    // Gemini took the sign-in it selected.
+    let raw = String::from_utf8_lossy(&fs::read(path).ok()?).into_owned();
     let stripped = strip_json_comments(&raw, false);
     let value: Value = serde_json::from_str(&stripped).ok()?;
     let obj = value.as_object()?;
@@ -651,6 +690,91 @@ mod tests {
         assert!(msg.contains("oauth-personal"), "msg: {msg}");
         assert!(msg.contains("security.auth.selectedType"), "msg: {msg}");
         assert!(msg.contains("gemini-api-key"), "msg: {msg}");
+    }
+
+    #[test]
+    fn a_workspace_file_gemini_can_read_and_alc_could_not_is_not_passed_over() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let layers = SettingsLayers {
+            user_home: Some(home.path()),
+            workspace_dir: Some(cwd.path()),
+            ..Default::default()
+        };
+        // Joined part by part, as the check does: the message names this path.
+        let path = cwd.path().join(".gemini").join("settings.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let selects = br#"{"security":{"auth":{"selectedType":"oauth-personal"}}"#;
+        let refusal = |body: &[u8]| {
+            fs::write(&path, body).unwrap();
+            check_settings(&layers).unwrap_err().to_string()
+        };
+
+        // Node reads past a byte that is not UTF-8, in a string or a comment.
+        for body in [
+            [selects.as_slice(), b",\"note\":\"caf\xe9\"}"].concat(),
+            [b"// caf\xe9\n".as_slice(), selects, b"}"].concat(),
+        ] {
+            let message = refusal(&body);
+            assert!(message.contains("oauth-personal"), "{message}");
+        }
+
+        // What `JSON.parse` takes and alc's parser does not, and what neither
+        // takes: alc cannot tell which, so it stops on all of them.
+        let deep = [b"[".repeat(300), b"]".repeat(300)].concat();
+        for rest in [
+            br#","note":"\ud800"}"#.as_slice(),
+            b",\"n\":1e999}",
+            &[b",\"d\":".as_slice(), &deep, b"}"].concat(),
+            b",}",
+        ] {
+            let message = refusal(&[selects.as_slice(), rest].concat());
+            assert!(message.contains("cannot check"), "{message}");
+            assert!(message.contains(&path.display().to_string()), "{message}");
+        }
+        for body in [b"".as_slice(), b"[]", b"\xef\xbb\xbf{}"] {
+            let message = refusal(body);
+            assert!(message.contains("cannot check"), "{message}");
+        }
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let message = check_settings(&layers).unwrap_err().to_string();
+        assert!(message.contains("cannot check"), "{message}");
+
+        // Nothing there is nothing to check.
+        fs::remove_dir(&path).unwrap();
+        check_settings(&layers).unwrap();
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+        fs::write(path.parent().unwrap(), "a file where the folder would be").unwrap();
+        check_settings(&layers).unwrap();
+
+        // The user's own file is theirs: Gemini reports one it cannot read.
+        write_settings(
+            home.path(),
+            r#"{"security":{"auth":{"selectedType":1e999}}}"#,
+        );
+        check_settings(&layers).unwrap();
+        // Also when Gemini runs in the home folder, where it reads that file
+        // once, as the user's.
+        let at_home = SettingsLayers {
+            user_home: Some(home.path()),
+            workspace_dir: Some(home.path()),
+            ..Default::default()
+        };
+        check_settings(&at_home).unwrap();
+
+        // A link to nothing is nothing to Gemini.
+        #[cfg(unix)]
+        {
+            fs::remove_file(path.parent().unwrap()).unwrap();
+            fs::create_dir(path.parent().unwrap()).unwrap();
+            let target = cwd.path().join("gone.json");
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            check_settings(&layers).unwrap();
+            fs::write(&target, [selects.as_slice(), b"}"].concat()).unwrap();
+            let message = check_settings(&layers).unwrap_err().to_string();
+            assert!(message.contains("oauth-personal"), "{message}");
+        }
     }
 
     #[test]

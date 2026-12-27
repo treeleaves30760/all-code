@@ -6124,6 +6124,9 @@ fn gemini_dry_run_sets_model_redacts_key_and_pins_preceding_auth_vars_empty() {
         .stdout(predicate::str::contains(format!(
             "GOOGLE_GENAI_USE_VERTEXAI={empty}"
         )))
+        .stdout(predicate::str::contains(format!(
+            "GEMINI_CLI_AUTH_OVERRIDE={empty}"
+        )))
         .stdout(predicate::str::contains("gemini -m "))
         .stdout(predicate::str::contains("-p hi"))
         .stdout(predicate::str::contains("AIza-secret-gemini").not());
