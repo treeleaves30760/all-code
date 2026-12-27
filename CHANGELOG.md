@@ -5,6 +5,22 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.7] - 2026-12-27
+
+A small release: clearer advice when a Codex login has to be renewed.
+Nothing changes in how sessions are started or checked.
+
+### Changed
+
+- Codex login advice: a profile can keep its own Codex home, where a plain
+  `codex login` does not write. Eight messages still told every user to
+  run `codex login`: the bridge's errors about a token or account id it
+  cannot send and about a refusal by chatgpt.com, the model list's and the
+  quota report's messages about an expired or refused login, and the one
+  about a login file with no token. They now say `codex login` with
+  `CODEX_HOME` set to that profile's folder, as the missing-file message
+  already did. With the usual home the text is as before.
+
 ## [3.23.6] - 2026-12-27
 
 Update if you set `VIBE_HOME` to a relative path, or to a path with `..`
@@ -1061,7 +1077,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.6...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.7...HEAD
+[3.23.7]: https://github.com/treeleaves30760/all-code/compare/v3.23.6...v3.23.7
 [3.23.6]: https://github.com/treeleaves30760/all-code/compare/v3.23.5...v3.23.6
 [3.23.5]: https://github.com/treeleaves30760/all-code/compare/v3.23.4...v3.23.5
 [3.23.4]: https://github.com/treeleaves30760/all-code/compare/v3.23.3...v3.23.4
