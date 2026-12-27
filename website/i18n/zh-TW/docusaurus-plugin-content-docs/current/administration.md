@@ -212,7 +212,7 @@ Agent 也可能直接連到供應商、登入服務和工具。alc 會保留 `SS
 | [OpenCode](https://opencode.ai/docs/network/) | 支援 HTTP(S) 代理伺服器變數和 `NODE_EXTRA_CA_CERTS`。CLI 會自動排除 loopback。若另有背景服務，也要設定並重新啟動。 |
 | [Kilo CLI](https://github.com/Kilo-Org/kilocode) | OpenCode 分支；支援 HTTP(S) 代理伺服器變數與 `NODE_EXTRA_CA_CERTS`。alc 一律設定 `KILO_NO_DAEMON=1`，避免附掛到另外啟動的背景 daemon。 |
 | [Aider](https://aider.chat/docs/config/options.html) | Python／LiteLLM 用戶端；支援 HTTP(S) 代理伺服器變數與 `SSL_CERT_FILE`／`REQUESTS_CA_BUNDLE`。 |
-| [Gemini CLI](https://github.com/google-gemini/gemini-cli) | Node 用戶端；支援 HTTP(S) 代理伺服器變數與 `NODE_EXTRA_CA_CERTS`。`alc gemini` 只支援指向 Google 自身位址的 `google` 設定檔，並將子程序環境中的 `GOOGLE_GENAI_USE_GCA`、`GOOGLE_GENAI_USE_VERTEXAI` 與 `GOOGLE_GEMINI_BASE_URL` 設為空字串，避免專案的 `.env` 把它們帶回來。除非在 Gemini 裡關閉，否則 Gemini 本身會將使用統計傳送到 Google（`play.googleapis.com`）。 |
+| [Gemini CLI](https://github.com/google-gemini/gemini-cli) | Node 用戶端；支援 HTTP(S) 代理伺服器變數與 `NODE_EXTRA_CA_CERTS`。`alc gemini` 只支援指向 Google 自身位址的 `google` 設定檔，並將子程序環境中的 `GOOGLE_GENAI_USE_GCA`、`GOOGLE_GENAI_USE_VERTEXAI`、`GOOGLE_GEMINI_BASE_URL` 與 `GEMINI_CLI_AUTH_OVERRIDE` 設為空字串，避免專案的 `.env` 把它們帶回來。除非在 Gemini 裡關閉，否則 Gemini 本身會將使用統計傳送到 Google（`play.googleapis.com`）。 |
 | [Crush](./agents.md#crush) | alc 設定 `CRUSH_CLIENT_SERVER=false`，讓本機行程使用啟動時的環境。請確認這個行程的代理伺服器與 CA 設定。 |
 | [OpenHands CLI](./agents.md#openhands-cli) | 啟動時也會連到 GitHub。LiteLLM 從 `raw.githubusercontent.com` 下載價格表，OpenHands 用 `git clone` 取得公開的技能。實測阻擋這些連線後，程式會記錄錯誤並繼續啟動，LiteLLM 改用內附的價格表。 |
 | [Mistral Vibe](./agents.md#mistral-vibe) | 設有 `MISTRAL_API_KEY` 時，即使使用其他供應商，Vibe 仍會嘗試連到 Mistral 的服務與 `pypi.org`。限制存取前，請先查看[對外連線](./security.md)。設定 `VIBE_ENABLE_TELEMETRY=false` 即可關閉遙測。 |
