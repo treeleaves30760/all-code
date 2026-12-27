@@ -297,10 +297,10 @@ CA 的人能替供應商與更新主機簽發憑證。檢查 HTTPS 的代理伺�
 
 | 採用了 `.env` 指定的代理伺服器 | 沒有採用 |
 | --- | --- |
-| Qwen Code 0.32.0（資料夾 `.qwen/settings.json` 的 `proxy` 項目也會）、Crush 1.2.1、OpenHands CLI 1.16.0、Aider 0.86.2 | Claude Code 2.1.358、Codex CLI 0.180.0、OpenCode 2.6.7、Kilo CLI 7.11.3、Pi 1.12.0、Copilot CLI 1.0.129、Goose 1.64.0、Kimi Code CLI 2.11.0、Cline CLI 3.0.77、Grok Build 1.0.116、Mistral Vibe 3.2.9、Hermes Agent 1.0.8 |
+| Qwen Code 0.32.0（資料夾 `.qwen/settings.json` 的 `proxy` 項目也會）、Crush 1.2.1、OpenHands CLI 1.16.0、Aider 0.86.2 | Claude Code 2.1.358、Codex CLI 0.180.0、OpenCode 2.6.7、Kilo CLI 7.11.3、Pi 1.12.0、Copilot CLI 1.0.129、Goose 1.64.0、Kimi Code CLI 2.11.0、Cline CLI 3.0.77、Grok Build 1.0.116、Mistral Vibe 3.2.9、Hermes Agent 1.0.8、Gemini CLI 0.74.1（受信任的資料夾；`.gemini/.env` 也不會） |
 
 第二欄的每個 agent，在 shell 指定同一個代理伺服器時都採用了它，所以這個測試確實看得到
-代理伺服器有沒有被使用。Gemini CLI、Junie CLI 和 Antigravity CLI 沒有實測。Qwen Code、
+代理伺服器有沒有被使用。Junie CLI 和 Antigravity CLI 沒有實測。Qwen Code、
 Crush 和 OpenHands CLI 不會讓送往本機位址（`127.0.0.1`）的請求經過那個代理伺服器，所以
 本機橋接不受影響。Aider 的這一點沒有實測。
 

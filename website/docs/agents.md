@@ -527,7 +527,8 @@ gives:
   the one in your own Qwen Code settings, or else in the system's defaults
   file, or else in your shell. For this check `ALL_PROXY` in your shell
   counts as a proxy of your own, though Qwen Code does not read it. An empty
-  entry counts when it would turn off a proxy in your settings. Remove the entry or run `qwen` directly. When
+  entry counts when it would turn off a proxy in your settings. Remove the
+  entry or run `qwen` directly. When
   the entry is the same address as yours, nothing changes. When you have no
   proxy, alc starts, keeps the profile's address off the folder's proxy as
   in the first case, and says so in a note. On `--codex` the requests go to
@@ -768,6 +769,8 @@ Gemini CLI speaks only the Gemini API, so `alc gemini` needs a `google` profile,
 **`GEMINI_CLI_AUTH_OVERRIDE` in your shell no longer changes the sign-in.** Gemini reads this variable where it loads its settings and puts its value in place of the sign-in your settings select. Measured with Gemini 0.74.1 through alc 3.23.6: with `oauth-personal` in it, Gemini started the Google login and left the profile's key. From 3.23.7 alc sets it to an empty value for the session, like the three variables below. The same line in a project's `.env` or `.gemini/.env` had no effect in three runs.
 
 **A project's `.env` cannot move the session.** Gemini loads a `.env` from the folder, a parent folder or your home, and in a folder it trusts it takes any variable from it that the process does not already have. Measured with Gemini 0.74.1 and a project `.env` naming another address in `GOOGLE_GEMINI_BASE_URL`: with the variable absent from the environment, Gemini connected to that address; with it present and empty, Gemini connected to Google. So alc sets `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_GENAI_USE_GCA` to empty values for the session, which also overrides the same variables exported in your shell. Five cases run through alc (a `.env` with another address, a `.env` switching to Vertex AI, the three variables exported in the shell, each with and without a sign-in chosen in the settings) all connected to Google's address and to nothing else but Gemini's usage statistics. The connections were recorded at a local proxy and stopped there, so no request reached Google in these checks.
+
+**A proxy the folder names was not used.** Gemini takes its proxy from the first of `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`, `ALL_PROXY` and `all_proxy` in the environment, and its settings have no proxy entry. Measured with Gemini 0.74.1 through alc 3.23.14 on a profile at Google's own address, in a folder Gemini trusts: with the six names in the folder's `.env`, in `.gemini/.env`, or with a `proxy` entry in `.gemini/settings.json`, nothing reached the proxy named there. With the same proxy in the shell, Gemini used it, so the test could see a proxy in use. In a folder it does not trust, Gemini stopped before any request. alc changes nothing here.
 
 What this costs and what is left:
 

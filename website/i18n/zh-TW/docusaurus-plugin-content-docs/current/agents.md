@@ -666,6 +666,8 @@ Gemini CLI 只使用 Gemini API，所以 `alc gemini` 需要 `google` 設定檔�
 
 **專案的 `.env` 無法把工作階段導走。** Gemini 會從資料夾、上層資料夾或家目錄載入一個 `.env`；在它信任的資料夾裡，行程還沒有的變數都會從 `.env` 取得。以 Gemini 0.74.1 實測，專案的 `.env` 在 `GOOGLE_GEMINI_BASE_URL` 寫了另一個位址：環境中沒有這個變數時，Gemini 連到那個位址；變數存在但為空值時，Gemini 連到 Google。因此 alc 在工作階段中把 `GOOGLE_GEMINI_BASE_URL`、`GOOGLE_GENAI_USE_VERTEXAI` 與 `GOOGLE_GENAI_USE_GCA` 設為空值，這也會蓋掉你在 shell 匯出的同名變數。經由 alc 執行的五種情境（`.env` 寫了另一個位址、`.env` 切換到 Vertex AI、shell 匯出這三個變數，並分別搭配設定中已選與未選登入方式）全部只連到 Google 的位址，此外只有 Gemini 自己的使用統計。這些連線都由本機的 proxy 記錄並擋下，所以這些檢查中沒有任何請求送達 Google。
 
+**資料夾指定的代理伺服器不會被採用。** Gemini 的代理伺服器取自環境中 `HTTPS_PROXY`、`https_proxy`、`HTTP_PROXY`、`http_proxy`、`ALL_PROXY`、`all_proxy` 裡第一個有值的，設定檔沒有代理伺服器的項目。以 Gemini 0.74.1 經由 alc 3.23.14 實測，設定檔指向 Google 自己的位址，資料夾是 Gemini 信任的：這六個名稱寫在資料夾的 `.env`、寫在 `.gemini/.env`，或在 `.gemini/settings.json` 加上 `proxy` 項目，那個代理伺服器都沒有收到任何連線。同一個代理伺服器改由 shell 指定時，Gemini 會使用它，所以這個測試看得出代理伺服器有沒有被使用。在 Gemini 不信任的資料夾裡，它在送出任何請求之前就停止。alc 在這裡沒有做任何更動。
+
 代價與尚未涵蓋的部分：
 
 - Gemini 在工作階段中執行的指令，會看到這三個變數是空值。
