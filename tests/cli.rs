@@ -10170,11 +10170,23 @@ fn a_dry_run_names_the_proxy_variables_alc_sets_without_their_values() {
         for name in PROXY_VARIABLES {
             cmd.env_remove(name);
         }
+        // The agent's own argument repeats the password. alc hands the
+        // address to the agent under a second name, so it masks the
+        // password wherever it shows. Windows has one name for both
+        // spellings, and alc hands over nothing there.
+        let prompt: &[&str] = match cfg!(windows) {
+            true => &[],
+            false => &["--", "-p", "print hunter2-and-more"],
+        };
         let output = cmd
             .env_remove("REQUEST_METHOD")
-            .env("https_proxy", "http://user:hunter2@proxy.corp.example:3128")
+            .env(
+                "https_proxy",
+                "http://user:hunter2-and-more@proxy.corp.example:3128",
+            )
             .env("no_proxy", "intranet.corp.example")
             .args(["--openai", "--dry-run", agent])
+            .args(prompt)
             .assert()
             .success()
             .get_output()
@@ -10184,6 +10196,11 @@ fn a_dry_run_names_the_proxy_variables_alc_sets_without_their_values() {
         for hidden in ["hunter2", "proxy.corp.example", "intranet"] {
             assert!(!text.contains(hidden), "{agent}: {text}");
         }
+        assert_eq!(
+            text.contains("print "),
+            cfg!(not(windows)),
+            "{agent}: {text}"
+        );
         for shown in ["NO_PROXY=<redacted>", "no_proxy=<redacted>"] {
             assert!(text.contains(shown), "{agent}: {text}");
         }

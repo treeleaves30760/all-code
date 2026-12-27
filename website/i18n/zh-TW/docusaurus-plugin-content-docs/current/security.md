@@ -318,8 +318,13 @@ Crush 和 OpenHands CLI 不會讓送往本機位址（`127.0.0.1`）的請求經
 
 Qwen Code 和 OpenHands CLI 支援 `--metrics`。使用時，agent 連到本機的 alc，由 alc 自己把
 請求送到設定檔的位址。alc 會讓代理伺服器變數維持 shell 原本的樣子，只在排除清單裡加上
-本機的名稱。dry run 會把 alc 設定的值顯示成 `<redacted>`，空值
-顯示成 `''`。細節和還沒涵蓋的情況寫在各 agent 的頁面。Aider 的 `.env` 會取代已經設定的
+本機的名稱。
+
+dry run 會把 alc 設定的值顯示成 `<redacted>`，空值顯示成 `''`。alc 用第二個名稱把代理
+伺服器位址交給 agent 時，共用的 session 會像遮蔽金鑰一樣，遮蔽 agent 印出內容裡那個位址
+的密碼（密碼要有八個字元以上）。
+
+細節和還沒涵蓋的情況寫在各 agent 的頁面。Aider 的 `.env` 會取代已經設定的
 變數，所以 alc 無法比照辦理：見 [Aider](./agents.md#aider)。這裡只談 `.env` 檔案。專案用
 其他方式交給 agent 的設定，寫在各 agent 的頁面，例如專案的 Claude Code 設定裡的 `env`
 區塊。

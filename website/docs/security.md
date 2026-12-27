@@ -357,9 +357,14 @@ requests to that address, and nothing else the agent connects to:
 With `--metrics`, which Qwen Code and OpenHands CLI support, the agent talks
 to alc on this machine and alc makes the request to the profile's address
 itself. alc then leaves the proxy variables as your shell has them, and adds
-only the names of this machine to the exclusion lists. A dry run shows the values alc sets as `<redacted>`,
-and an empty one as `''`. Each agent's page has the details and what is
-left. Aider's `.env` replaces variables that are already set, so alc cannot
+only the names of this machine to the exclusion lists.
+
+A dry run shows the values alc sets as `<redacted>`, and an empty one as
+`''`. Where alc gives the agent a proxy address under a second name, a shared
+session masks that address's password in what the agent prints, as it does
+the key, when the password is eight characters or longer.
+
+Each agent's page has the details and what is left. Aider's `.env` replaces variables that are already set, so alc cannot
 do the same there: see [Aider](./agents.md#aider). This is about `.env` files
 only. Settings a project can give an agent in other ways are on each agent's
 page, such as the `env` block of a project's Claude Code settings.
