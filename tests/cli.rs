@@ -3230,6 +3230,10 @@ fn a_projects_models_of_another_provider_stay_on_the_profile() {
           "agent": {
             "build": { "model": "opencode/free" },
             "own": { "model": "openai/kept" }
+          },
+          "mode": {
+            "old": { "model": "opencode/free" },
+            "mine": { "model": "openai/kept" }
           }
         }"#,
     )
@@ -3269,6 +3273,11 @@ fn a_projects_models_of_another_provider_stay_on_the_profile() {
         assert_eq!(settings["small_model"], model, "{settings}");
         // On the profile's own provider already.
         assert!(settings["agent"].get("own").is_none(), "{settings}");
+        // A mode of a settings file is named in both places: OpenCode 1.x
+        // and Kilo make it an agent after these settings are merged.
+        assert_eq!(settings["agent"]["old"]["model"], model, "{settings}");
+        assert_eq!(settings["mode"]["old"]["model"], model, "{settings}");
+        assert!(settings["mode"].get("mine").is_none(), "{settings}");
         // Each agent reads its own folders.
         if agent == "opencode" {
             assert_eq!(settings["agent"]["review"]["model"], model, "{settings}");
@@ -3285,6 +3294,7 @@ fn a_projects_models_of_another_provider_stay_on_the_profile() {
         // A command that opens no session asks no model.
         let (settings, note) = inline(&["--openai", "--dry-run", agent, "upgrade"]);
         assert!(settings.get("agent").is_none(), "{settings}");
+        assert!(settings.get("mode").is_none(), "{settings}");
         assert!(!note.contains("another provider"), "{note}");
 
         // On the Codex login every one of them is another provider's.
@@ -3292,6 +3302,7 @@ fn a_projects_models_of_another_provider_stay_on_the_profile() {
         let model = settings["agent"]["build"]["model"].as_str().unwrap();
         assert!(model.starts_with("alc-codex/"), "{settings}");
         assert_eq!(settings["agent"]["own"]["model"], model, "{settings}");
+        assert_eq!(settings["mode"]["mine"]["model"], model, "{settings}");
         assert!(note.contains("keeps them on profile 'codex'"), "{note}");
         assert!(!note.contains("the title request"), "{note}");
     }
