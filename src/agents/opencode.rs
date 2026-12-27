@@ -637,7 +637,11 @@ pub(crate) fn finish_for_binary(
     if !private && bare.is_empty() && guarded.is_empty() {
         return Ok(());
     }
-    let major = if kilo { None } else { major_version(program) };
+    let major = if kilo {
+        None
+    } else {
+        major_version(program, cwd)
+    };
     super::opencode_logins::check(spec, program, major, cwd, &guarded)?;
     finish_for_major(spec, major, private, &bare)
 }
@@ -730,8 +734,11 @@ fn wants_private_server(args: &[OsString]) -> bool {
 
 /// `opencode v2.2.7` -> 2. None when the binary does not answer promptly
 /// with something that reads as a version.
-fn major_version(program: &Path) -> Option<u64> {
-    let (_, output, _) = super::version_output(program, Duration::from_secs(5), None, false)?;
+/// `cwd` as for [`super::version_output`]: a version manager's shim picks
+/// the version by directory, and what is asked of that version afterwards
+/// must be asked of the one that will run.
+fn major_version(program: &Path, cwd: Option<&Path>) -> Option<u64> {
+    let (_, output, _) = super::version_output(program, Duration::from_secs(5), cwd, false)?;
     parse_major(&output)
 }
 

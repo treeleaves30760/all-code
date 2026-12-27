@@ -61,11 +61,14 @@ fn vendor_key(id: &str) -> Option<&'static str> {
 
 /// Whether these arguments can send a prompt. The commands that manage the
 /// agent cannot, and `auth` among them is how a login is removed.
+///
+/// Only names that are commands in all four measured versions are here. A
+/// word that one of them does not know is the project folder to open, and
+/// that is a session.
 pub(super) fn can_send(args: &[OsString]) -> bool {
     const MANAGES: &[&str] = &[
         "auth",
         "upgrade",
-        "update",
         "uninstall",
         "completion",
         "-h",
@@ -73,8 +76,14 @@ pub(super) fn can_send(args: &[OsString]) -> bool {
         "-v",
         "--version",
     ];
-    args.first()
-        .is_none_or(|first| !MANAGES.contains(&first.to_string_lossy().as_ref()))
+    // The options that take no value and may stand before the command. Any
+    // other option may take the next word as its value, so that word says
+    // nothing about the command.
+    const BARE: &[&str] = &["--standalone", "--print-logs"];
+    args.iter()
+        .map(|arg| arg.to_string_lossy())
+        .find(|arg| !BARE.contains(&arg.as_ref()))
+        .is_none_or(|first| !MANAGES.contains(&first.as_ref()))
 }
 
 /// The providers in alc's settings that carry the profile's key or an
@@ -116,23 +125,29 @@ pub(super) fn check(
         return Ok(());
     }
     let kilo = spec.agent == Agent::Kilo;
-    let mut stored = BTreeSet::new();
-    if kilo || major.is_none_or(|major| major < 2) {
-        stored.extend(in_file(spec, kilo, cwd)?);
-    }
-    if !kilo {
-        match major {
-            Some(1) => {}
-            Some(_) => stored.extend(in_list(spec, program, cwd)?),
-            // A version alc could not read: ask anyway, and use an answer
-            // it understands.
-            None => stored.extend(in_list(spec, program, cwd).unwrap_or_default()),
-        }
-    }
-    match guarded.iter().find(|guard| stored.contains(&guard.id)) {
-        Some(guard) => bail!("{}", refusal(spec, guard)),
+    let stored = match major {
+        _ if kilo => in_file(spec, kilo, cwd)?,
+        Some(1) => in_file(spec, kilo, cwd)?,
+        Some(_) => in_list(spec, program, cwd)?,
+        // A version alc could not read. One that answers the question is
+        // one that keeps no file; one that does not is asked no more.
+        None => match in_list(spec, program, cwd) {
+            Ok(stored) => stored,
+            Err(_) => in_file(spec, kilo, cwd)?,
+        },
+    };
+    match guarded.iter().find(|guard| stored.ids.contains(&guard.id)) {
+        Some(guard) => bail!("{}", refusal(spec, guard, stored.variable)),
         None => Ok(()),
     }
+}
+
+/// The provider ids an agent holds a login for, and the variable they came
+/// from when it was not the agent's own store.
+#[derive(Debug, Default, PartialEq)]
+struct Stored {
+    ids: BTreeSet<String>,
+    variable: Option<&'static str>,
 }
 
 fn names(spec: &LaunchSpec) -> (&'static str, &'static str) {
@@ -143,17 +158,23 @@ fn names(spec: &LaunchSpec) -> (&'static str, &'static str) {
     }
 }
 
-fn refusal(spec: &LaunchSpec, guard: &Guarded) -> String {
+/// `variable` is where the login is when `auth logout` cannot remove it.
+fn refusal(spec: &LaunchSpec, guard: &Guarded, variable: Option<&str>) -> String {
     let (name, command) = names(spec);
     let id = plain(&guard.id);
     let profile = &spec.provider_name;
+    let (held, remove) = match variable {
+        Some(variable) => (format!(" in `{variable}`"), format!("Unset `{variable}`")),
+        None => (
+            String::new(),
+            format!("Remove it with `{command} auth logout`"),
+        ),
+    };
     let start = format!(
-        "{name} has a login of its own for `{id}` and prefers it to the key of profile '{profile}'"
+        "{name} has a login of its own for `{id}`{held} and prefers it to the key of profile '{profile}'"
     );
     if !guard.address {
-        return format!(
-            "{start}. Remove it with `{command} auth logout`, or run `{command}` directly to use it."
-        );
+        return format!("{start}. {remove}, or run `{command}` directly to use it.");
     }
     let custom = if vendor_key(&guard.id).is_some() {
         format!(
@@ -162,9 +183,7 @@ fn refusal(spec: &LaunchSpec, guard: &Guarded) -> String {
     } else {
         String::new()
     };
-    format!(
-        "{start}, so it could send that login to the profile's address. Remove it with `{command} auth logout`{custom}."
-    )
+    format!("{start}, so it could send that login to the profile's address. {remove}{custom}.")
 }
 
 /// Why alc stops when it cannot look: the same for every way of looking.
@@ -176,13 +195,21 @@ fn unchecked(spec: &LaunchSpec, what: &str) -> anyhow::Error {
     )
 }
 
-/// A variable as the agent will see it.
+/// A variable as the agent will see it. Windows does not tell the case of
+/// a name apart, and a shared launch carries the names as its shell wrote
+/// them.
 fn launch_var(spec: &LaunchSpec, name: &str) -> Option<OsString> {
-    let key = OsStr::new(name);
-    if let Some(value) = spec.env.get(key) {
+    let named = |other: &OsString| {
+        if cfg!(windows) {
+            other.to_string_lossy().eq_ignore_ascii_case(name)
+        } else {
+            other == OsStr::new(name)
+        }
+    };
+    if let Some((_, value)) = spec.env.iter().find(|(other, _)| named(other)) {
         return Some(value.clone());
     }
-    if spec.env_remove.iter().any(|removed| removed == key) {
+    if spec.env_remove.iter().any(named) {
         return None;
     }
     env::var_os(name)
@@ -210,7 +237,7 @@ fn data_dir(spec: &LaunchSpec, cwd: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// The ids OpenCode 1 or Kilo has a login for.
-fn in_file(spec: &LaunchSpec, kilo: bool, cwd: Option<&Path>) -> Result<BTreeSet<String>> {
+fn in_file(spec: &LaunchSpec, kilo: bool, cwd: Option<&Path>) -> Result<Stored> {
     let (name, _) = names(spec);
     let (folder, variable) = if kilo {
         ("kilo", "KILO_AUTH_CONTENT")
@@ -219,11 +246,15 @@ fn in_file(spec: &LaunchSpec, kilo: bool, cwd: Option<&Path>) -> Result<BTreeSet
     };
     // Measured: the agent takes this variable's text in place of the file.
     if let Some(text) = launch_var(spec, variable).filter(|text| !text.is_empty()) {
-        return ids_in_file(&text.to_string_lossy()).ok_or_else(|| {
+        let ids = ids_in_file(&text.to_string_lossy()).ok_or_else(|| {
             unchecked(
                 spec,
                 &format!("alc cannot read {name}'s stored logins in `{variable}`"),
             )
+        })?;
+        return Ok(Stored {
+            ids,
+            variable: Some(variable),
         });
     }
     let Some(dir) = data_dir(spec, cwd) else {
@@ -233,7 +264,7 @@ fn in_file(spec: &LaunchSpec, kilo: bool, cwd: Option<&Path>) -> Result<BTreeSet
         ));
     };
     let path = dir.join(folder).join("auth.json");
-    match std::fs::read_to_string(&path) {
+    let ids = match std::fs::read_to_string(&path) {
         Ok(text) => ids_in_file(&text).ok_or_else(|| {
             unchecked(
                 spec,
@@ -251,7 +282,11 @@ fn in_file(spec: &LaunchSpec, kilo: bool, cwd: Option<&Path>) -> Result<BTreeSet
                 plain(&path.display().to_string())
             ),
         )),
-    }
+    }?;
+    Ok(Stored {
+        ids,
+        variable: None,
+    })
 }
 
 /// The ids in the text of a login file: its top-level names. A file with
@@ -266,7 +301,7 @@ fn ids_in_file(text: &str) -> Option<BTreeSet<String>> {
 }
 
 /// The ids OpenCode 2 has a login for, by its own account.
-fn in_list(spec: &LaunchSpec, program: &Path, cwd: Option<&Path>) -> Result<BTreeSet<String>> {
+fn in_list(spec: &LaunchSpec, program: &Path, cwd: Option<&Path>) -> Result<Stored> {
     let mut command = Command::new(program);
     command.args(LIST).envs(&spec.env);
     for name in &spec.env_remove {
@@ -289,13 +324,17 @@ fn in_list(spec: &LaunchSpec, program: &Path, cwd: Option<&Path>) -> Result<BTre
             &format!("alc asked OpenCode for its stored logins with {asked}, which failed"),
         ));
     }
-    ids_in_list(&output).ok_or_else(|| {
+    let ids = ids_in_list(&output).ok_or_else(|| {
         unchecked(
             spec,
             &format!(
                 "alc asked OpenCode for its stored logins with {asked} and cannot read the answer"
             ),
         )
+    })?;
+    Ok(Stored {
+        ids,
+        variable: None,
     })
 }
 
@@ -345,6 +384,10 @@ mod tests {
             .insert(OsString::from(variable), OsString::from(inline.to_string()));
         spec.env
             .insert(OsString::from("XDG_DATA_HOME"), data.as_os_str().to_owned());
+        // Whatever the shell running the tests holds.
+        for name in ["OPENCODE_AUTH_CONTENT", "KILO_AUTH_CONTENT"] {
+            spec.env_remove.push(OsString::from(name));
+        }
         for name in secrets {
             spec.set_secret_env(*name, "a-secret-value");
         }
@@ -407,12 +450,23 @@ mod tests {
             &["acp"],
             &["web"],
             &["--model", "a/b"],
+            &["--standalone"],
+            // Not a command in OpenCode 1.19.6 or Kilo 7.11.3, where an
+            // unknown word is the folder to open.
+            &["update"],
+            &["providers"],
+            // The value of an option, whatever it says.
+            &["--agent", "auth"],
+            &["--prompt", "upgrade"],
+            &["--log-level", "DEBUG", "auth", "logout"],
         ] {
             assert!(can_send(&args(sends)), "{sends:?}");
         }
         for manages in [
             &["auth", "logout"][..],
             &["auth", "list"],
+            &["--standalone", "auth", "logout"],
+            &["--print-logs", "--standalone", "auth", "list"],
             &["upgrade"],
             &["--version"],
             &["--help"],
@@ -549,11 +603,12 @@ mod tests {
                 OsString::from(variable),
                 OsString::from(r#"{"anthropic":{"type":"api","key":"stored"}}"#),
             );
-            assert!(
-                run(&carried, config)
-                    .unwrap_err()
-                    .to_string()
-                    .starts_with(&format!("{name} has a login of its own for `anthropic`"))
+            // `auth logout` does not reach a login the shell hands over.
+            assert_eq!(
+                run(&carried, config).unwrap_err().to_string(),
+                format!(
+                    "{name} has a login of its own for `anthropic` in `{variable}` and prefers it to the key of profile 'work'. Unset `{variable}`, or run `{command}` directly to use it."
+                )
             );
 
             // A file alc cannot read is not an empty one.
@@ -566,6 +621,70 @@ mod tests {
             );
             std::fs::remove_file(&file).unwrap();
         }
+    }
+
+    /// A version alc could not read: the program is asked, and the file is
+    /// read when it gives no answer.
+    #[test]
+    fn an_unread_version_falls_back_to_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("opencode").join("auth.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"anthropic":{"type":"api","key":"stored"}}"#).unwrap();
+        let spec = launch(
+            Agent::Opencode,
+            vendor(),
+            &["ANTHROPIC_API_KEY"],
+            tmp.path(),
+        );
+        let nothing = tmp.path().join("no-such-program");
+        let error = check(
+            &spec,
+            &nothing,
+            None,
+            None,
+            &guarded(&spec, opencode::INLINE_CONFIG),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.starts_with("OpenCode has a login of its own for `anthropic` and prefers"),
+            "{error}"
+        );
+        // A version that keeps no file is not asked about one: OpenCode 2
+        // must answer.
+        let error = check(
+            &spec,
+            &nothing,
+            Some(2),
+            None,
+            &guarded(&spec, opencode::INLINE_CONFIG),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.starts_with("alc asked OpenCode for its stored logins with `opencode --standalone auth list --format json` and got no answer."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_variable_is_read_as_the_agent_will_see_it() {
+        let mut spec = LaunchSpec::for_test();
+        spec.env
+            .insert(OsString::from("Alc_Test_Login_Name"), OsString::from("a"));
+        assert_eq!(
+            launch_var(&spec, "Alc_Test_Login_Name"),
+            Some(OsString::from("a"))
+        );
+        // Windows does not tell the case of a name apart.
+        assert_eq!(
+            launch_var(&spec, "ALC_TEST_LOGIN_NAME"),
+            cfg!(windows).then(|| OsString::from("a"))
+        );
+        // Removed for the launch: whatever this process holds does not count.
+        spec.env_remove.push(OsString::from("PATH"));
+        assert_eq!(launch_var(&spec, "PATH"), None);
     }
 
     #[test]
@@ -607,6 +726,7 @@ mod tests {
                 id: "alc-x\u{1b}[2J".to_owned(),
                 address: true,
             },
+            None,
         );
         assert_eq!(
             text,

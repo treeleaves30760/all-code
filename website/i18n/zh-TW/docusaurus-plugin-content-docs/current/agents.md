@@ -171,8 +171,10 @@ alc 會設定一個行內的 `OPENCODE_CONFIG_CONTENT` JSON 變數，不寫任�
 
 對 OpenCode 2，alc 用 `opencode --standalone auth list --format json` 詢問，
 實測每次花半秒到一秒。對 OpenCode 1，alc 讀取 OpenCode 資料夾裡的
-`auth.json`，有設定 `OPENCODE_AUTH_CONTENT` 時則讀它。讀不到可用的答案時，alc
-同樣會停下來。其他供應商的登入不受影響。Anthropic、OpenAI、OpenRouter 類型的
+`auth.json`，有設定 `OPENCODE_AUTH_CONTENT` 時則讀它。讀不出 OpenCode 的版本時，
+alc 會先詢問，沒有答案才讀檔案。讀不到可用的答案時，alc 同樣會停下來。放在
+`OPENCODE_AUTH_CONTENT` 裡的登入無法用 `auth logout` 移除，請取消設定這個變數。
+其他供應商的登入不受影響。Anthropic、OpenAI、OpenRouter 類型的
 profile 如果本身沒有金鑰，而且用的是廠商自己的位址，就不做這項檢查：這時你要
 用的就是 OpenCode 的登入。
 
@@ -479,7 +481,7 @@ Kilo 自己保存的登入同樣會優先於 profile 的金鑰，詳見[上面](
 會取代 profile 的金鑰；OpenAI 類型的 profile 指到閘道時，已存的 ChatGPT 登入會
 被送到那個位址。從 3.23.11 起，alc 會停止這樣的啟動。alc 讀取 Kilo 資料夾裡的
 `auth.json`，有設定 `KILO_AUTH_CONTENT` 時則讀它。請用 `kilo auth logout` 移除
-那個登入，或直接執行 `kilo` 來使用它。
+那個登入（登入放在變數裡時，請取消設定該變數），或直接執行 `kilo` 來使用它。
 
 Kilo 和 OpenCode 一樣，會先換掉這些檔案裡的 `{env:…}` 和 `{file:…}`，alc
 對它們套用[上面 OpenCode 一節](#opencode)的同一套規則。實測 Kilo 7.11.3：

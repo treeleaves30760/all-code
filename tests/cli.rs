@@ -42,6 +42,9 @@ fn alc_in(config: &std::path::Path) -> Command {
         "OPENROUTER_HOST",
         "GOOGLE_GEMINI_BASE_URL",
         "GEMINI_API_BASE",
+        // Logins a developer hands OpenCode or Kilo in the shell.
+        "OPENCODE_AUTH_CONTENT",
+        "KILO_AUTH_CONTENT",
     ] {
         command.env_remove(name);
     }
@@ -3119,11 +3122,50 @@ echo "launched: $*" >> "$MARKER"
         assert_eq!(launched(), "", "{agent} {version}");
 
         // The agent's own commands still run: that is how a login goes.
-        launch(&["--openai", "--no-share", agent, "auth", "logout"], "0").success();
-        assert!(
-            launched().contains("launched: auth logout"),
-            "{agent} {version}"
-        );
+        for own in [&["auth", "logout"][..], &["--print-logs", "auth", "logout"]] {
+            launch(&[&["--openai", "--no-share", agent], own].concat(), "0").success();
+            // alc may put `--standalone` first for OpenCode 2.
+            let ran = launched();
+            assert!(
+                ran.starts_with("launched: ") && ran.trim_end().ends_with(&own.join(" ")),
+                "{agent} {version}: {ran}"
+            );
+        }
+        // An option that takes a value may hold any word, so what follows
+        // it is not read as a command.
+        launch(&["--openai", "--no-share", agent, "--agent", "auth"], "0").failure();
+        assert_eq!(launched(), "", "{agent} {version}");
+
+        // A login the shell hands over cannot be logged out of.
+        let variable = if agent == "kilo" {
+            "KILO_AUTH_CONTENT"
+        } else {
+            "OPENCODE_AUTH_CONTENT"
+        };
+        if !lists {
+            store("[]", "{}");
+            project_settings_cli(&temp)
+                .env(binary_env, &binary)
+                .env("MARKER", &marker)
+                .env("VERSION", version)
+                .env("XDG_DATA_HOME", &data)
+                .env(variable, r#"{"openai":{"type":"api","key":"stored-login-secret"}}"#)
+                .args(session)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(format!(
+                    "{name} has a login of its own for `openai` in `{variable}` and prefers it to the key of profile '"
+                )))
+                .stderr(predicate::str::contains(format!(
+                    "Unset `{variable}`, or run `{agent}` directly to use it."
+                )))
+                .stderr(predicate::str::contains("stored-login-secret").not());
+            assert_eq!(launched(), "", "{agent} {version}");
+            store(
+                STORED,
+                r#"{"openai":{"type":"oauth","access":"stored-login-secret"}}"#,
+            );
+        }
 
         // The same provider at another address.
         alc(&temp)

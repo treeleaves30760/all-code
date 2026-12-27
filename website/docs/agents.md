@@ -189,8 +189,10 @@ alc asks OpenCode 2 with `opencode --standalone auth list --format json`,
 which took between half a second and a second when measured. For OpenCode 1
 it reads
 `auth.json` in OpenCode's data folder, or `OPENCODE_AUTH_CONTENT` when that
-is set. It also stops when it gets no answer it can read. Logins for other
-providers are left alone. An Anthropic, OpenAI or OpenRouter profile that has
+is set. When it cannot read OpenCode's version it asks, and reads the file
+if there is no answer. It also stops when it gets no answer it can read. A
+login in `OPENCODE_AUTH_CONTENT` is not removed by `auth logout`: unset the
+variable. Logins for other providers are left alone. An Anthropic, OpenAI or OpenRouter profile that has
 no key of its own is not checked on the vendor's address: there OpenCode's
 login is the one you mean.
 
@@ -536,7 +538,8 @@ stored key for `anthropic` or `openai` was used in place of the profile's
 key, and a stored ChatGPT login was sent to the address of an OpenAI profile
 at a gateway. From 3.23.11 alc stops such a launch. It reads `auth.json` in
 Kilo's data folder, or `KILO_AUTH_CONTENT` when that is set. Remove the login
-with `kilo auth logout`, or run `kilo` directly to use it.
+with `kilo auth logout`, or unset the variable if it is there, or run `kilo`
+directly to use it.
 
 Kilo replaces `{env:…}` and `{file:…}` in these files as OpenCode does, and
 alc holds them to the rules given [above for OpenCode](#opencode). Measured
