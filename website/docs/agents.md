@@ -464,7 +464,12 @@ has a `telemetry` block with something in it, it says so in a note.
 alc does not set the variable, and prints no note, when the answer is
 already yours:
 
-- Your shell sets `QWEN_TELEMETRY_ENABLED`, to any value.
+- Your shell sets `QWEN_TELEMETRY_ENABLED` to a value, whatever it is. An
+  empty one is not an answer: Qwen Code reads it as off, and lets a `.env`
+  in the folder fill it in. Measured through alc 3.23.14, with the variable
+  empty in the shell and `QWEN_TELEMETRY_ENABLED=true` in the folder's
+  `.env`: the prompt went to the address that file named. From 3.23.16 alc
+  sets `false` in place of an empty one.
 - You pass `--telemetry` or `--no-telemetry` yourself. Qwen Code reads the
   command line first.
 - Your settings outside the project leave telemetry on, and the folder's
@@ -476,11 +481,42 @@ Your own settings do not count when the folder's settings have a `telemetry`
 block: that block would decide where your telemetry goes, so alc turns it
 off for the session and says so. Set the variable in your shell to keep it.
 
-Where the answer is yours, the folder's files can still say where your
-telemetry goes: a `.env` there, and the folder's settings when the variable
-or the option is what turned it on. alc reads settings files and not `.env`
-files, so telemetry you turned on in a `.env` of your own needs the variable
-in your shell.
+**Where your own telemetry goes.** Up to 3.23.15, where the answer was
+yours, a file in the folder could still say where the telemetry went. Qwen
+Code reads the address from `QWEN_TELEMETRY_OTLP_ENDPOINT` or
+`OTEL_EXPORTER_OTLP_ENDPOINT` before your settings, and takes both from a
+`.env` or an `env` block when your shell leaves them out. Measured with Qwen
+Code 0.32.0 through alc 3.23.14, with telemetry turned on in your own
+settings and your collector named there: `OTEL_EXPORTER_OTLP_ENDPOINT` in
+the folder's `.env`, in `.qwen/.env` or in the `env` block of the folder's
+settings sent all of it, the prompt included, to the address the folder
+named, and nothing to yours. So did the three variables that name an
+address for traces, logs and metrics one by one, also when your shell had
+turned telemetry on and named the main address.
+
+From 3.23.16, where the answer is yours, alc gives Qwen Code a list of names
+that no `.env` file and no `env` block may set, in
+`QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS`: every name that starts with
+`QWEN_TELEMETRY_` or `OTEL_`. With the same files, all of it went to your
+collector and nothing to the folder's, in eight measured cases. Three things
+to know:
+
+- Qwen Code also removes a listed name from its own environment, so alc
+  leaves out what your shell sets. When your shell sets a variable of one of
+  the two families, alc lists the other names of that family one by one:
+  the twenty that Qwen Code 0.32.0 reads. A name a later version adds is
+  then not covered.
+- The list holds for your own files too: `.env` in Qwen's own folder or in
+  your home folder, and the `env` block of your own settings. alc tells you
+  when one of them sets such a variable. Put it in your shell, or use the
+  `telemetry` block of your settings, which is not affected.
+- The variable is Qwen Code's own, and present in 0.31.0 and 0.32.0. A
+  version without it ignores it, and the folder's files decide as before.
+
+Not covered: the `telemetry` block of the folder's settings, when the
+variable or the option is what turned telemetry on. That block can still
+say where it goes, and alc now says so in a note. Telemetry you turned on in
+a `.env` of your own still needs the variable in your shell.
 
 **A proxy the folder names.** Qwen Code uses one proxy for every address. It
 takes the first of these that names one: the `--proxy` option, the `proxy`

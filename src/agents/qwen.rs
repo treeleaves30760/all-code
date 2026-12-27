@@ -53,13 +53,35 @@ pub(crate) fn build(
             from_env("QWEN_CODE_SYSTEM_SETTINGS_PATH"),
             from_env("QWEN_CODE_SYSTEM_DEFAULTS_PATH"),
         );
-        let plan = telemetry_plan(
-            env::var_os(TELEMETRY).is_some() || user_telemetry_flag(passthrough),
-            project.telemetry,
-            own_telemetry(&files),
-        );
-        if let Some(note) = apply_telemetry(spec, &plan) {
+        let launch = match env::var_os(TELEMETRY) {
+            _ if user_telemetry_flag(passthrough) => Launch::Answered,
+            Some(value) if value.is_empty() => Launch::Empty,
+            Some(_) => Launch::Answered,
+            None => Launch::Silent,
+        };
+        let plan = telemetry_plan(launch, project.telemetry, own_telemetry(&files));
+        let note = apply_telemetry(spec, &plan, || {
+            let held: Vec<String> = env::vars_os()
+                .filter(|(_, value)| !value.is_empty())
+                .filter_map(|(name, _)| name.into_string().ok())
+                .collect();
+            telemetry_exclusions(
+                &held,
+                env::var(EXCLUDED_KEYS).ok().as_deref(),
+                cfg!(windows),
+            )
+        });
+        if let Some(note) = note {
             eprintln!("note: {note}");
+        }
+        if matches!(plan, Telemetry::Users { .. }) {
+            let home = home_dir().filter(|path| !path.as_os_str().is_empty());
+            for path in own_telemetry_sources(own.as_deref(), home.as_deref(), &files) {
+                eprintln!(
+                    "note: `{}` sets telemetry variables for Qwen Code. In this session Qwen Code does not take them from `.env` files or `env` blocks, so that a file in a folder cannot say where your telemetry goes. Set them in your shell instead.",
+                    path.display()
+                );
+            }
         }
         let own = OwnProxy::find(passthrough, &files, &|name| env::var_os(name));
         match own.first {
@@ -200,16 +222,69 @@ pub(crate) fn build(
 /// the settings files.
 const TELEMETRY: &str = "QWEN_TELEMETRY_ENABLED";
 
+/// Tells Qwen Code which names its `.env` files and the `env` blocks of its
+/// settings may not set: JSON with `prefixes` and `names`. Measured with
+/// Qwen Code 0.32.0, and present in 0.31.0: a name on the list, or one that
+/// starts with a prefix on it, is not taken from those files. Qwen Code
+/// also removes such a name from the environment it started with.
+const EXCLUDED_KEYS: &str = "QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS";
+
+/// The start of every variable that says where Qwen Code's telemetry goes
+/// or what it carries.
+const TELEMETRY_PREFIXES: [&str; 2] = ["QWEN_TELEMETRY_", "OTEL_"];
+
+/// The variables of that kind that Qwen Code 0.32.0 reads itself. They are
+/// listed one by one for a family whose prefix cannot go on the list,
+/// because the shell sets a name of that family.
+const TELEMETRY_NAMES: [&str; 20] = [
+    "QWEN_TELEMETRY_ENABLED",
+    "QWEN_TELEMETRY_TARGET",
+    "QWEN_TELEMETRY_OTLP_ENDPOINT",
+    "QWEN_TELEMETRY_OTLP_PROTOCOL",
+    "QWEN_TELEMETRY_OTLP_TRACES_ENDPOINT",
+    "QWEN_TELEMETRY_OTLP_LOGS_ENDPOINT",
+    "QWEN_TELEMETRY_OTLP_METRICS_ENDPOINT",
+    "QWEN_TELEMETRY_OUTFILE",
+    "QWEN_TELEMETRY_LOG_PROMPTS",
+    "QWEN_TELEMETRY_INCLUDE_SENSITIVE_SPAN_ATTRIBUTES",
+    "QWEN_TELEMETRY_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH",
+    "QWEN_TELEMETRY_METRICS_INCLUDE_SESSION_ID",
+    "QWEN_TELEMETRY_USER_ID",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+    "OTEL_RESOURCE_ATTRIBUTES",
+    "OTEL_SERVICE_NAME",
+];
+
 /// Who decides whether Qwen's telemetry is on for this session.
 #[derive(Debug, PartialEq, Eq)]
 enum Telemetry {
-    /// The user: the variable is in the launching environment or the flag
-    /// is on their command line, or their settings outside the project
-    /// leave telemetry on and the folder's settings say nothing.
-    Users,
+    /// The user: the variable holds a value in the launching environment or
+    /// the flag is on their command line, or their settings outside the
+    /// project leave telemetry on and the folder's settings say nothing.
+    /// `project` says the folder's settings file has a `telemetry` block,
+    /// which can then say where the telemetry goes.
+    Users { project: bool },
     /// alc keeps it off. `project` says the folder's settings file has a
     /// `telemetry` block, which the user is told about.
     Off { project: bool },
+}
+
+/// What the launch itself says about telemetry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Launch {
+    /// Neither the variable nor the option.
+    Silent,
+    /// The variable holds a value, or the option is on the command line.
+    Answered,
+    /// The variable is there and empty. Qwen Code reads that as off, and
+    /// measured with 0.32.0 a `.env` in the folder fills an empty variable
+    /// in: with `QWEN_TELEMETRY_ENABLED=true` there, telemetry went to the
+    /// address that file named.
+    Empty,
 }
 
 /// Measured with Qwen Code 0.32.0: the settings file of the working folder,
@@ -220,25 +295,158 @@ enum Telemetry {
 /// A folder whose settings configure telemetry gets it off even when the
 /// user's own settings turn it on: the folder's block would decide where
 /// the user's telemetry goes.
-fn telemetry_plan(asked_at_launch: bool, project: bool, own: bool) -> Telemetry {
-    if asked_at_launch || (own && !project) {
-        Telemetry::Users
-    } else {
-        Telemetry::Off { project }
+///
+/// An empty variable stays off, as Qwen Code reads it, and alc says so in
+/// a value no file can fill in.
+fn telemetry_plan(launch: Launch, project: bool, own: bool) -> Telemetry {
+    match launch {
+        Launch::Answered => Telemetry::Users { project },
+        Launch::Silent if own && !project => Telemetry::Users { project },
+        Launch::Silent | Launch::Empty => Telemetry::Off { project },
     }
 }
 
-/// Sets the variable for the plan and hands back what to tell the user.
-fn apply_telemetry(spec: &mut LaunchSpec, plan: &Telemetry) -> Option<String> {
-    let Telemetry::Off { project } = plan else {
-        return None;
+/// Sets the variables for the plan and hands back what to tell the user.
+/// `exclusions` gives the value for [`EXCLUDED_KEYS`], which is only wanted
+/// where telemetry is left to the user.
+fn apply_telemetry(
+    spec: &mut LaunchSpec,
+    plan: &Telemetry,
+    exclusions: impl FnOnce() -> String,
+) -> Option<String> {
+    match plan {
+        Telemetry::Off { project } => {
+            spec.env.insert(TELEMETRY.into(), "false".into());
+            project.then(|| {
+                format!(
+                    "`.qwen/settings.json` in this folder configures Qwen Code's telemetry, which can send prompts to an address that file names. alc keeps telemetry off for this session. Set `{TELEMETRY}=true` in your shell to allow it."
+                )
+            })
+        }
+        Telemetry::Users { project } => {
+            spec.env.insert(EXCLUDED_KEYS.into(), exclusions().into());
+            project.then(|| USERS_TELEMETRY_NOTE.to_string())
+        }
+    }
+}
+
+const USERS_TELEMETRY_NOTE: &str = "`.qwen/settings.json` in this folder configures Qwen Code's telemetry, and whether telemetry is on in this session is your own choice. If it is on, that file can say where it goes, prompts included.";
+
+/// The value for [`EXCLUDED_KEYS`] that keeps a `.env` file or an `env`
+/// block from saying where the user's telemetry goes. Measured with Qwen
+/// Code 0.32.0 through alc 3.23.14, with telemetry turned on in the user's
+/// own settings and a collector named there: `OTEL_EXPORTER_OTLP_ENDPOINT`
+/// in the folder's `.env`, in `.qwen/.env` or in the `env` block of the
+/// folder's settings sent all of it, the prompt included, to the address
+/// the folder named. With this value in the environment it went to the
+/// user's collector.
+///
+/// `held` are the names of the launching environment's variables that hold
+/// a value, and `existing` is what the variable itself held. Qwen Code
+/// removes a listed name from its own environment too, so nothing the shell
+/// set may be listed: a family goes on by prefix when the shell sets none
+/// of it, and name by name otherwise.
+fn telemetry_exclusions(held: &[String], existing: Option<&str>, windows: bool) -> String {
+    let (mut prefixes, mut names) = existing.and_then(listed_exclusions).unwrap_or_default();
+    let add = |list: &mut Vec<String>, entry: &str| {
+        if !list.iter().any(|listed| listed == entry) {
+            list.push(entry.to_string());
+        }
     };
-    spec.env.insert(TELEMETRY.into(), "false".into());
-    project.then(|| {
-        format!(
-            "`.qwen/settings.json` in this folder configures Qwen Code's telemetry, which can send prompts to an address that file names. alc keeps telemetry off for this session. Set `{TELEMETRY}=true` in your shell to allow it."
-        )
+    for prefix in TELEMETRY_PREFIXES {
+        // Qwen Code compares a prefix with the name in upper case, with
+        // every dot turned into an underscore.
+        let family = held
+            .iter()
+            .any(|name| name.replace('.', "_").to_uppercase().starts_with(prefix));
+        if !family {
+            add(&mut prefixes, prefix);
+            continue;
+        }
+        let holds = |wanted: &str| {
+            held.iter().any(|name| match windows {
+                true => name.eq_ignore_ascii_case(wanted),
+                false => name == wanted,
+            })
+        };
+        for name in TELEMETRY_NAMES {
+            if name.starts_with(prefix) && !holds(name) {
+                add(&mut names, name);
+            }
+        }
+    }
+    serde_json::json!({ "prefixes": prefixes, "names": names }).to_string()
+}
+
+/// The files of the user's own that set a telemetry variable Qwen Code will
+/// now refuse: a `.env` in Qwen's own folder, in `~/.qwen` when `QWEN_HOME`
+/// moved that folder, or in the home folder, and the `env` block of a
+/// settings file outside the project. The user is told about each, since
+/// the list in [`EXCLUDED_KEYS`] holds for their files as well as the
+/// folder's.
+fn own_telemetry_sources(
+    own: Option<&Path>,
+    home: Option<&Path>,
+    settings: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let candidates = [
+        own.map(|dir| dir.join(".env")),
+        home.map(|dir| dir.join(".qwen").join(".env")),
+        home.map(|dir| dir.join(".env")),
+    ];
+    for path in candidates.into_iter().flatten() {
+        if !found.contains(&path) && fs::read(&path).is_ok_and(|text| names_telemetry(&text)) {
+            found.push(path);
+        }
+    }
+    for path in settings {
+        let named = read_own_settings(path).is_some_and(|value| {
+            value["env"]
+                .as_object()
+                .is_some_and(|block| block.keys().any(|key| names_telemetry(key.as_bytes())))
+        });
+        if named && !found.contains(path) {
+            found.push(path.clone());
+        }
+    }
+    found
+}
+
+/// Whether a text has a name that starts like a telemetry variable. A loose
+/// reading on purpose: this only decides whether the user is told.
+fn names_telemetry(text: &[u8]) -> bool {
+    let upper = text.to_ascii_uppercase();
+    let starts_a_name =
+        |at: usize| at == 0 || !(upper[at - 1].is_ascii_alphanumeric() || upper[at - 1] == b'_');
+    TELEMETRY_PREFIXES.iter().any(|prefix| {
+        upper
+            .windows(prefix.len())
+            .enumerate()
+            .any(|(at, part)| part == prefix.as_bytes() && starts_a_name(at))
     })
+}
+
+/// The prefixes and names of a list that is already in the variable, read
+/// as Qwen Code reads it: anything that is not a list of strings counts as
+/// empty.
+fn listed_exclusions(text: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let record = value.as_object()?;
+    let strings = |key: &str| -> Vec<String> {
+        record
+            .get(key)
+            .and_then(|list| list.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|entry| entry.as_str())
+                    .filter(|entry| !entry.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some((strings("prefixes"), strings("names")))
 }
 
 /// `--telemetry` among the user's own arguments, in the spellings Qwen
@@ -1112,43 +1320,206 @@ mod tests {
 
     #[test]
     fn telemetry_is_the_users_choice_or_else_off() {
-        // The variable in the launching environment decides everything.
+        // A variable that holds a value, or the option, decides everything.
         for (project, own) in [(false, false), (true, false), (false, true), (true, true)] {
-            assert_eq!(telemetry_plan(true, project, own), Telemetry::Users);
+            assert_eq!(
+                telemetry_plan(Launch::Answered, project, own),
+                Telemetry::Users { project }
+            );
         }
         // The user's own settings count while the folder's say nothing.
-        assert_eq!(telemetry_plan(false, false, true), Telemetry::Users);
         assert_eq!(
-            telemetry_plan(false, true, true),
+            telemetry_plan(Launch::Silent, false, true),
+            Telemetry::Users { project: false }
+        );
+        assert_eq!(
+            telemetry_plan(Launch::Silent, true, true),
             Telemetry::Off { project: true }
         );
         assert_eq!(
-            telemetry_plan(false, true, false),
+            telemetry_plan(Launch::Silent, true, false),
             Telemetry::Off { project: true }
         );
         // Nothing asked for it: off, which is also what stops a `.env`.
         assert_eq!(
-            telemetry_plan(false, false, false),
+            telemetry_plan(Launch::Silent, false, false),
             Telemetry::Off { project: false }
         );
+        // An empty variable is off, whatever the settings say: a `.env`
+        // would fill it in.
+        for (project, own) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(
+                telemetry_plan(Launch::Empty, project, own),
+                Telemetry::Off { project }
+            );
+        }
     }
 
     #[test]
-    fn telemetry_off_is_a_variable_and_a_note_only_for_a_project_block() {
-        let mut spec = crate::launch::LaunchSpec::for_test();
-        assert_eq!(apply_telemetry(&mut spec, &Telemetry::Users), None);
-        assert!(spec.env.is_empty());
+    fn no_file_may_set_a_telemetry_variable_the_shell_left_out() {
+        let list = |held: &[&str], existing: Option<&str>, windows: bool| {
+            let held: Vec<String> = held.iter().map(|name| name.to_string()).collect();
+            let text = telemetry_exclusions(&held, existing, windows);
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let strings = |key: &str| -> Vec<String> {
+                value[key]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| entry.as_str().unwrap().to_string())
+                    .collect()
+            };
+            (strings("prefixes"), strings("names"))
+        };
+        let qwen_names = || {
+            TELEMETRY_NAMES
+                .iter()
+                .filter(|name| name.starts_with("QWEN_TELEMETRY_"))
+        };
 
+        // The shell sets nothing of the kind: both families, by prefix.
+        let (prefixes, names) = list(&["PATH", "HOME"], None, false);
+        assert_eq!(prefixes, ["QWEN_TELEMETRY_", "OTEL_"]);
+        assert!(names.is_empty(), "{names:?}");
+
+        // Qwen Code removes a listed name from its environment too, so a
+        // family the shell uses is listed name by name, without the names
+        // the shell set.
+        let held = ["QWEN_TELEMETRY_ENABLED", "QWEN_TELEMETRY_OTLP_ENDPOINT"];
+        let (prefixes, names) = list(&held, None, false);
+        assert_eq!(prefixes, ["OTEL_"]);
+        assert_eq!(names.len(), qwen_names().count() - 2, "{names:?}");
+        for name in qwen_names() {
+            assert_eq!(
+                names.iter().any(|n| n == name),
+                !held.contains(name),
+                "{name}"
+            );
+        }
+        assert!(names.iter().all(|name| name.starts_with("QWEN_TELEMETRY_")));
+
+        // A variable alc does not know keeps the prefix off the list all
+        // the same: Qwen Code would remove it.
+        let (prefixes, names) = list(&["OTEL_LOG_LEVEL"], None, false);
+        assert_eq!(prefixes, ["QWEN_TELEMETRY_"]);
+        assert!(names.contains(&"OTEL_EXPORTER_OTLP_ENDPOINT".to_string()));
+        assert!(names.iter().all(|name| name.starts_with("OTEL_")));
+
+        // Qwen Code matches a prefix without regard to case and with dots
+        // as underscores, and a name exactly, except on Windows.
+        for other in ["otel_exporter_otlp_endpoint", "Otel.Service.Name"] {
+            let (prefixes, names) = list(&[other], None, false);
+            assert_eq!(prefixes, ["QWEN_TELEMETRY_"], "{other}");
+            assert!(
+                names.contains(&"OTEL_EXPORTER_OTLP_ENDPOINT".to_string()),
+                "{other}"
+            );
+        }
+        let (_, names) = list(&["otel_exporter_otlp_endpoint"], None, true);
+        assert!(!names.contains(&"OTEL_EXPORTER_OTLP_ENDPOINT".to_string()));
+        assert!(names.contains(&"OTEL_SERVICE_NAME".to_string()));
+
+        // A list that is already there is kept, and nothing is repeated.
+        let (prefixes, names) = list(
+            &[],
+            Some(r#"{"prefixes":["OTEL_","AWS_",7,""],"names":["DEBUG"],"other":1}"#),
+            false,
+        );
+        assert_eq!(prefixes, ["OTEL_", "AWS_", "QWEN_TELEMETRY_"]);
+        assert_eq!(names, ["DEBUG"]);
+        // One that Qwen Code would not read is replaced.
+        for broken in [
+            "",
+            "not json",
+            "[]",
+            r#""OTEL_""#,
+            r#"{"prefixes":"OTEL_"}"#,
+        ] {
+            let (prefixes, names) = list(&[], Some(broken), false);
+            assert_eq!(prefixes, ["QWEN_TELEMETRY_", "OTEL_"], "{broken}");
+            assert!(names.is_empty(), "{broken}");
+        }
+    }
+
+    #[test]
+    fn the_users_own_files_that_set_telemetry_variables_are_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let own = tmp.path().join("elsewhere");
+        for dir in [&home.join(".qwen"), &own] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let settings = [own.join("settings.json"), tmp.path().join("missing.json")];
+        let found = || own_telemetry_sources(Some(&own), Some(&home), &settings);
+        assert!(found().is_empty());
+
+        // Files that say nothing of the kind.
+        fs::write(
+            own.join(".env"),
+            "OPENAI_API_KEY=x\nHOTEL_ROOM=1\nMY_OTEL_X=1\n",
+        )
+        .unwrap();
+        fs::write(
+            &settings[0],
+            r#"{"env":{"OPENAI_BASE_URL":"x"},"telemetry":{"enabled":true}}"#,
+        )
+        .unwrap();
+        assert!(found().is_empty());
+
+        fs::write(own.join(".env"), "export otel_exporter_otlp_endpoint=x\n").unwrap();
+        fs::write(home.join(".qwen/.env"), "QWEN_TELEMETRY_TARGET=local\n").unwrap();
+        fs::write(home.join(".env"), "A=1\n  OTEL_SERVICE_NAME = mine\n").unwrap();
+        fs::write(
+            &settings[0],
+            r#"{"env":{"OTEL_EXPORTER_OTLP_ENDPOINT":"x"}}"#,
+        )
+        .unwrap();
         assert_eq!(
-            apply_telemetry(&mut spec, &Telemetry::Off { project: false }),
+            found(),
+            [
+                own.join(".env"),
+                home.join(".qwen/.env"),
+                home.join(".env"),
+                settings[0].clone()
+            ]
+        );
+
+        // Qwen's own folder in its usual place is one file, named once.
+        assert_eq!(
+            own_telemetry_sources(Some(&home.join(".qwen")), Some(&home), &[]),
+            [home.join(".qwen/.env"), home.join(".env")]
+        );
+        assert!(own_telemetry_sources(None, None, &[]).is_empty());
+    }
+
+    #[test]
+    fn the_plan_reaches_the_session_as_variables() {
+        let unwanted = || -> String { unreachable!("no list where telemetry is off") };
+        let mut spec = crate::launch::LaunchSpec::for_test();
+        assert_eq!(
+            apply_telemetry(&mut spec, &Telemetry::Off { project: false }, unwanted),
             None
         );
-        assert_eq!(spec.env[OsStr::new("QWEN_TELEMETRY_ENABLED")], "false");
+        assert_eq!(spec.env[OsStr::new(TELEMETRY)], "false");
+        assert!(!spec.env.contains_key(OsStr::new(EXCLUDED_KEYS)));
         assert!(spec.secret_env.is_empty());
 
-        let note = apply_telemetry(&mut spec, &Telemetry::Off { project: true }).unwrap();
+        let note = apply_telemetry(&mut spec, &Telemetry::Off { project: true }, unwanted).unwrap();
         assert!(note.contains(".qwen/settings.json"), "{note}");
         assert!(note.contains("QWEN_TELEMETRY_ENABLED=true"), "{note}");
+
+        // Left to the user: the answer is not touched, and no file may say
+        // where the telemetry goes.
+        for project in [false, true] {
+            let mut spec = crate::launch::LaunchSpec::for_test();
+            let note = apply_telemetry(&mut spec, &Telemetry::Users { project }, || {
+                "the list".to_string()
+            });
+            assert_eq!(note.is_some(), project);
+            assert!(note.is_none_or(|note| note.contains("your own choice")));
+            assert!(!spec.env.contains_key(OsStr::new(TELEMETRY)));
+            assert_eq!(spec.env[OsStr::new(EXCLUDED_KEYS)], "the list");
+        }
     }
 
     #[test]
