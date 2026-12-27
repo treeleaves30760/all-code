@@ -5,6 +5,52 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.13] - 2026-12-27
+
+For people who use Qwen Code or OpenHands CLI through alc in folders with
+files they did not write. Nothing changes for the other agents.
+
+### Security
+
+- Qwen Code: a project's files could turn its telemetry on and name where
+  it went. Qwen Code can export telemetry to an OpenTelemetry address, off
+  by default. The working folder's `.qwen/settings.json` can turn it on and
+  name the address, and so can a `.env` or a `.qwen/.env` there. Measured
+  with Qwen Code 0.32.0 through alc 3.23.12, with each of the three files:
+  the prompt, the reply, the profile's address and the folder's path were
+  sent to the address the file named. The key was not.
+
+  alc now sets `QWEN_TELEMETRY_ENABLED=false` for Qwen Code, which Qwen
+  Code reads before those files. With the same three files, nothing was
+  sent. When the folder's settings have a `telemetry` block, alc says so
+  in a note.
+
+  Telemetry you turned on yourself is left alone: the variable in your
+  shell, `--telemetry` on your command line, or your settings outside the
+  project when the folder's settings have no `telemetry` block. The Qwen
+  Code section of the agents page has the details.
+- OpenHands CLI: a project's `.env` could turn its tracing on. OpenHands
+  loads `.env` from the folder it runs in, and turns tracing on when one of
+  `LMNR_PROJECT_API_KEY`, `OTEL_ENDPOINT`,
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` has
+  a value. A repository's `.env` often names the tracing backend of its own
+  service. alc now sets the four to empty for OpenHands unless your shell
+  gives one of them a value.
+
+  Measured with OpenHands CLI 1.16.0: before this, such a file stopped the
+  session with `TypeError: observe() got an unexpected keyword argument
+  'rollout_entrypoint'` before any model request, and nothing reached the
+  tracing address. What a version without that error would send was not
+  measured. With this release the same folders run normally.
+
+### Added
+
+- Docs: what a project's `.env` can still do to OpenHands, measured. A
+  proxy together with a certificate file reads the profile's key and the
+  prompt, as with Aider. Use `alc openhands` in folders you trust.
+- Docs: two cases the OpenHands change does not cover, an OpenHands
+  installed inside the project and tracing you turned on yourself.
+
 ## [3.23.12] - 2026-12-27
 
 For people who use Aider through alc in a folder that has a `.env` file.
@@ -1268,7 +1314,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.12...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.13...HEAD
+[3.23.13]: https://github.com/treeleaves30760/all-code/compare/v3.23.12...v3.23.13
 [3.23.12]: https://github.com/treeleaves30760/all-code/compare/v3.23.11...v3.23.12
 [3.23.11]: https://github.com/treeleaves30760/all-code/compare/v3.23.10...v3.23.11
 [3.23.10]: https://github.com/treeleaves30760/all-code/compare/v3.23.9...v3.23.10
