@@ -4675,7 +4675,7 @@ fn qwen_is_not_started_when_a_list_in_the_shell_would_drop_the_telemetry_switch(
         fs::create_dir_all(dir).unwrap();
     }
     let project_file = work.join(".qwen/settings.json");
-    let launch = |list: &str, flags: &[&str]| {
+    let launch_with = |list: &str, variable: Option<&str>, flags: &[&str]| {
         let mut cmd = alc(&temp);
         cmd.current_dir(&work)
             .env("HOME", temp.path().join("home"))
@@ -4691,6 +4691,9 @@ fn qwen_is_not_started_when_a_list_in_the_shell_would_drop_the_telemetry_switch(
         for name in inherited_telemetry_variables() {
             cmd.env_remove(name);
         }
+        if let Some(value) = variable {
+            cmd.env("QWEN_TELEMETRY_ENABLED", value);
+        }
         cmd.args(["--openai", "--dry-run", "qwen"]).args(flags);
         let output = cmd.output().unwrap();
         (
@@ -4699,6 +4702,7 @@ fn qwen_is_not_started_when_a_list_in_the_shell_would_drop_the_telemetry_switch(
             String::from_utf8(output.stderr).unwrap(),
         )
     };
+    let launch = |list: &str, flags: &[&str]| launch_with(list, None, flags);
     let covers = r#"{"prefixes":["QWEN_TELEMETRY_"]}"#;
     let other = r#"{"prefixes":["AWS_"],"names":["QWEN_TELEMETRY_TARGET"]}"#;
     let off = " QWEN_TELEMETRY_ENABLED=false ";
@@ -4722,6 +4726,20 @@ fn qwen_is_not_started_when_a_list_in_the_shell_would_drop_the_telemetry_switch(
     assert!(stderr.contains("cannot keep telemetry off"), "{stderr}");
     assert!(stderr.contains("--no-telemetry"), "{stderr}");
     assert!(!stderr.contains("collector.example"), "{stderr}");
+
+    // The variable in the shell is no answer here: Qwen Code drops it as
+    // well, whatever it says.
+    for value in ["false", "true", ""] {
+        let (ok, stdout, stderr) = launch_with(covers, Some(value), &[]);
+        assert!(!ok, "{value:?}: {stdout}");
+        assert!(
+            stderr.contains("cannot keep telemetry off"),
+            "{value:?}: {stderr}"
+        );
+    }
+    // With a list that leaves it alone, it is the answer it always was.
+    let (ok, stdout, _) = launch_with(other, Some("false"), &[]);
+    assert!(ok && !stdout.contains(off), "{stdout}");
 
     // The option is the user's answer, and Qwen Code reads it first. Their
     // list is kept, with alc's names added.

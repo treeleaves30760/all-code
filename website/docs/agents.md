@@ -520,10 +520,11 @@ a `.env` of your own still needs the variable in your shell.
 
 One case is refused. Measured through alc 3.23.14: with a list already in
 `QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS` that covers `QWEN_TELEMETRY_ENABLED`,
-Qwen Code dropped the `false` alc had set, and the `telemetry` block of the
-folder's settings then sent the prompt to the address it named. From 3.23.16
-alc does not start Qwen Code in a folder with such a block while your shell
-has such a list, unless you pass `--telemetry` or `--no-telemetry`.
+Qwen Code dropped the `false` alc had set, and a `false` the shell had set,
+and the `telemetry` block of the folder's settings then sent the prompt to
+the address it named. From 3.23.16 alc does not start Qwen Code in a folder
+with such a block while your shell has such a list, whatever the variable
+says, unless you pass `--telemetry` or `--no-telemetry`.
 
 **A proxy the folder names.** Qwen Code uses one proxy for every address. It
 takes the first of these that names one: the `--proxy` option, the `proxy`

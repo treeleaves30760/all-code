@@ -53,19 +53,21 @@ pub(crate) fn build(
             from_env("QWEN_CODE_SYSTEM_SETTINGS_PATH"),
             from_env("QWEN_CODE_SYSTEM_DEFAULTS_PATH"),
         );
+        // Measured with Qwen Code 0.32.0 through alc 3.23.14: with a list in
+        // the shell that covers the variable, Qwen Code removed the `false`
+        // alc had set, and one the shell had set, and the folder's block
+        // turned telemetry on and sent the prompt to the address it named.
+        let listed =
+            env::var(EXCLUDED_KEYS).is_ok_and(|list| excludes(&list, TELEMETRY, cfg!(windows)));
         let launch = match env::var_os(TELEMETRY) {
             _ if user_telemetry_flag(passthrough) => Launch::Answered,
+            // Qwen Code will not see the variable, whatever it says.
+            _ if listed => Launch::Silent,
             Some(value) if value.is_empty() => Launch::Empty,
             Some(_) => Launch::Answered,
             None => Launch::Silent,
         };
         let plan = telemetry_plan(launch, project.telemetry, own_telemetry(&files));
-        // Measured with Qwen Code 0.32.0 through alc 3.23.14: with a list in
-        // the shell that covers the variable, Qwen Code removed alc's
-        // `false`, and the folder's block turned telemetry on and sent the
-        // prompt to the address it named.
-        let listed =
-            env::var(EXCLUDED_KEYS).is_ok_and(|list| excludes(&list, TELEMETRY, cfg!(windows)));
         if listed && plan == (Telemetry::Off { project: true }) {
             bail!(
                 "`.qwen/settings.json` in this folder configures Qwen Code's telemetry, and `{EXCLUDED_KEYS}` in your shell makes Qwen Code drop `{TELEMETRY}`, so alc cannot keep telemetry off for this session. Pass `--no-telemetry` or `--telemetry` to say which you want, take `{TELEMETRY}` off that list, or run `qwen` directly."

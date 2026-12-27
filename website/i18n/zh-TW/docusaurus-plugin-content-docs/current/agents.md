@@ -458,9 +458,10 @@ Qwen Code 一份清單，列出任何 `.env` 檔案和 `env` 區塊都不能設�
 
 有一種情況 alc 會拒絕啟動。經由 alc 3.23.14 實測：`QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS`
 裡原本就有一份涵蓋 `QWEN_TELEMETRY_ENABLED` 的清單時，Qwen Code 把 alc 設定的 `false`
-移除了，資料夾設定檔的 `telemetry` 區塊於是把提示詞送到它指定的位址。從 3.23.16 起，
-你的 shell 有這樣的清單、資料夾又有這樣的區塊時，alc 不會啟動 Qwen Code，除非你加上
-`--telemetry` 或 `--no-telemetry`。
+移除了，shell 自己設定的 `false` 也一樣，資料夾設定檔的 `telemetry` 區塊於是把提示詞
+送到它指定的位址。從 3.23.16 起，你的 shell 有這樣的清單、資料夾又有這樣的區塊時，不論
+這個變數的值是什麼，alc 都不會啟動 Qwen Code，除非你加上 `--telemetry` 或
+`--no-telemetry`。
 
 **資料夾指定的代理伺服器。** Qwen Code 對所有位址都用同一個代理伺服器。它依序採用
 第一個有指定的來源：`--proxy` 選項、設定檔裡的 `proxy` 項目，然後是 `HTTPS_PROXY`、
