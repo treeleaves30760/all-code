@@ -46,11 +46,16 @@ pub use spec::{BridgeApi, BridgePlan, FileSetup, LaunchOverrides, LaunchSpec};
 /// for a shared launch. The hub performs that launch, and what it prints
 /// goes to its log, where the person at the terminal does not see it.
 pub(crate) fn notes_for_a_shared_launch(spec: &LaunchSpec) {
-    if spec.agent != Agent::Qwen {
+    if !matches!(spec.agent, Agent::Qwen | Agent::Copilot) {
         return;
     }
-    if let Ok(program) = process::resolve_program(&spec.program, spec.agent) {
-        crate::agents::qwen::finish_for_binary(spec, &program, None);
+    let Ok(program) = process::resolve_program(&spec.program, spec.agent) else {
+        return;
+    };
+    match spec.agent {
+        Agent::Qwen => crate::agents::qwen::finish_for_binary(spec, &program, None),
+        Agent::Copilot => crate::agents::copilot::finish_for_binary(&program, None),
+        _ => {}
     }
 }
 

@@ -4792,6 +4792,131 @@ fn qwen_too_old_for_what_alc_set_is_said_so_at_launch() {
     assert!(stderr.contains("interactive terminal"), "{stderr}");
 }
 
+/// Copilot CLI uses the provider alc sets without a GitHub login from 1.0.8
+/// on. An older one is said so at launch and in `alc doctor`. Its npm
+/// package is read first, and the program is asked what it runs as only
+/// when that package is too old, because Copilot CLI updates itself.
+#[cfg(unix)]
+#[test]
+fn copilot_too_old_to_use_the_profile_is_said_so() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let asked = root.join("asked");
+    let script = "#!/bin/sh\nif [ \"${1-}\" = --version ]; then echo asked >> \"$ASKED\"; echo \"$STAND_IN_VERSION\"; fi\n";
+    let install = |folder: &str, version: Option<&str>| {
+        let package = root.join(folder).join("lib/node_modules/@github/copilot");
+        fs::create_dir_all(&package).unwrap();
+        if let Some(version) = version {
+            fs::write(
+                package.join("package.json"),
+                format!(r#"{{"name":"@github/copilot","version":"{version}"}}"#),
+            )
+            .unwrap();
+        }
+        let program = package.join("npm-loader.js");
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        program
+    };
+    let old = install("old", Some("1.0.7"));
+    let current = install("current", Some("1.0.129"));
+    let unpackaged = install("unpackaged", None);
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let command = |program: &std::path::Path, prints: &str| {
+        let _ = fs::remove_file(&asked);
+        let mut cmd = alc(&temp);
+        cmd.current_dir(&work)
+            .env("HOME", root.join("home"))
+            .env("OPENAI_API_KEY", "secret")
+            .env("ALC_COPILOT_BIN", program)
+            .env("ASKED", &asked)
+            .env("STAND_IN_VERSION", prints);
+        cmd
+    };
+    let launch = |program: &std::path::Path, prints: &str, mode: &[&str]| {
+        let output = command(program, prints)
+            .arg("--openai")
+            .args(mode)
+            .arg("copilot")
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stderr).unwrap(),
+            asked.exists(),
+        )
+    };
+    let told = "this Copilot CLI is ";
+
+    // The package is old and the program runs as that version.
+    let (ok, stderr, asked_for_it) = launch(&old, "GitHub Copilot CLI 1.0.7.", &["--no-share"]);
+    assert!(ok, "{stderr}");
+    assert!(stderr.contains("this Copilot CLI is 1.0.7."), "{stderr}");
+    assert!(stderr.contains("alc needs 1.0.8 or newer"), "{stderr}");
+    assert!(asked_for_it);
+
+    // The package is old, but Copilot CLI has updated itself since.
+    let (ok, stderr, asked_for_it) = launch(&old, "GitHub Copilot CLI 1.0.129.", &["--no-share"]);
+    assert!(ok, "{stderr}");
+    assert!(!stderr.contains(told), "{stderr}");
+    assert!(asked_for_it);
+
+    // An old package whose program gives no version: nothing is said.
+    let (_, stderr, _) = launch(&old, "copilot, some build", &["--no-share"]);
+    assert!(!stderr.contains(told), "{stderr}");
+
+    // A package that is new enough, or none: the program is not started.
+    for program in [&current, &unpackaged] {
+        let (ok, stderr, asked_for_it) = launch(program, "0.0.354", &["--no-share"]);
+        assert!(ok, "{stderr}");
+        assert!(!stderr.contains(told), "{stderr}");
+        assert!(!asked_for_it);
+    }
+
+    // A dry run starts nothing.
+    let (ok, stderr, asked_for_it) = launch(&old, "0.0.354", &["--no-share", "--dry-run"]);
+    assert!(ok, "{stderr}");
+    assert!(!stderr.contains(told), "{stderr}");
+    assert!(!asked_for_it);
+
+    // A shared launch says it on the client, then stops without a terminal.
+    let (ok, stderr, _) = launch(&old, "0.0.354\nCommit: 076bd172b", &["--share"]);
+    assert!(!ok, "{stderr}");
+    assert!(stderr.contains("this Copilot CLI is 0.0.354."), "{stderr}");
+    assert!(stderr.contains("interactive terminal"), "{stderr}");
+
+    // `alc doctor` shows the same on the Copilot CLI row.
+    let doctor = |program: &std::path::Path, prints: &str| {
+        let output = command(program, prints)
+            .args(["doctor", "--plain"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        stdout
+            .lines()
+            .find(|line| line.contains("npm-loader.js"))
+            .unwrap_or_else(|| panic!("no Copilot CLI row in {stdout}"))
+            .to_owned()
+    };
+    let row = doctor(&old, "GitHub Copilot CLI 1.0.7.");
+    assert!(row.contains("(1.0.7)"), "{row}");
+    assert!(
+        row.contains("alc needs Copilot CLI 1.0.8 or newer"),
+        "{row}"
+    );
+    for (program, prints) in [
+        (&old, "GitHub Copilot CLI 1.0.129."),
+        (&current, "GitHub Copilot CLI 1.0.7."),
+    ] {
+        let row = doctor(program, prints);
+        assert!(row.trim_end().ends_with("npm-loader.js"), "{row}");
+    }
+}
+
 /// Measured with Qwen Code 0.32.0 through alc 3.23.14: a list in
 /// `QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS` that covers the telemetry variable
 /// made Qwen Code drop alc's `false`, and the folder's `telemetry` block then

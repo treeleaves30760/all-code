@@ -400,6 +400,13 @@ fn binaries(
                     rows.push(qwen_row(theme, &path, version.as_deref()));
                     continue;
                 }
+                // Asked what it runs as only when its npm package is older
+                // than alc needs, so a current install costs one file read.
+                if agent == Agent::Copilot {
+                    let old = crate::agents::copilot::too_old(&path, None);
+                    rows.push(copilot_row(theme, &path, old.as_deref()));
+                    continue;
+                }
                 rows.push(Row::new(Status::Good, agent, path.display().to_string()));
             }
             None => {
@@ -1128,6 +1135,30 @@ fn qwen_row(theme: &Theme, path: &Path, version: Option<&str>) -> Row {
             theme.paint(
                 Tone::Warn,
                 &format!("{GUTTER}({version}) · {advice} · update Qwen Code")
+            )
+        ),
+    )
+}
+
+/// The Copilot CLI row of the binaries section. A warning with the version
+/// when it is older than the first that uses the provider alc sets: such a
+/// Copilot CLI asks for a GitHub login and does not use the profile.
+fn copilot_row(theme: &Theme, path: &Path, old: Option<&str>) -> Row {
+    let Some(version) = old else {
+        return Row::new(Status::Good, Agent::Copilot, path.display().to_string());
+    };
+    let first = crate::agents::copilot::FIRST_WITH_THE_PROVIDER;
+    Row::new(
+        Status::Warn,
+        Agent::Copilot,
+        format!(
+            "{}{}",
+            path.display(),
+            theme.paint(
+                Tone::Warn,
+                &format!(
+                    "{GUTTER}({version}) · alc needs Copilot CLI {first} or newer, an older one does not use the profile · run `copilot update`"
+                )
             )
         ),
     )
@@ -2253,6 +2284,20 @@ mod tests {
             repaired_default_model_rows(&plain(), &[]).is_empty(),
             "nothing repaired, nothing said"
         );
+    }
+
+    #[test]
+    fn a_copilot_cli_too_old_to_use_the_profile_is_a_warning() {
+        let path = Path::new("/bin/copilot");
+        let row = copilot_row(&plain(), path, Some("1.0.7"));
+        assert!(row.status == Some(Status::Warn));
+        assert_eq!(
+            row.detail,
+            "/bin/copilot  (1.0.7) · alc needs Copilot CLI 1.0.8 or newer, an older one does not use the profile · run `copilot update`"
+        );
+        let row = copilot_row(&plain(), path, None);
+        assert!(row.status == Some(Status::Good));
+        assert_eq!(row.detail, "/bin/copilot");
     }
 
     #[test]
