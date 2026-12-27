@@ -43,6 +43,27 @@ jobs:
       - name: Compare its provider switches with the ones alc clears
         run: node scripts/check-claude-switches.mjs "$RUNNER_TEMP/claude-code/package/claude"
 
+  # Where Qwen Code's telemetry is the user's own choice, alc lists the
+  # telemetry variables that no `.env` file may set, by name when the shell
+  # uses that family of names, and hands the list over in a variable of Qwen
+  # Code's own. This job fails when the newest Qwen Code reads a name alc
+  # does not list, or no longer knows that variable.
+  qwen-telemetry-names:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # `npm pack` fetches the archive and runs none of the package's scripts;
+      # the files are read, never run.
+      - name: Download the newest Qwen Code package
+        run: |
+          mkdir -p "$RUNNER_TEMP/qwen-code"
+          cd "$RUNNER_TEMP/qwen-code"
+          npm pack --silent @qwen-code/qwen-code@latest
+          tar -xzf qwen-code-qwen-code-*.tgz
+          node -p "'Qwen Code ' + require('./package/package.json').version"
+      - name: Compare its telemetry variables with the ones alc lists
+        run: node scripts/check-qwen-telemetry-names.mjs "$RUNNER_TEMP/qwen-code/package"
+
   latest-codex-catalog:
     runs-on: ubuntu-latest
     steps:

@@ -414,9 +414,12 @@ alc --xai qwen
 `.qwen/settings.json` 有內容不是空的 `telemetry` 區塊、而 alc 因此關閉遙測時，
 會顯示一則提示告訴你。
 
-如果答案本來就是你決定的，alc 不會設定這個變數，也不會顯示提示：
+如果答案本來就是你決定的，alc 不會設定這個變數：
 
-- 你的 shell 設定了 `QWEN_TELEMETRY_ENABLED`，不論值是什麼。
+- 你的 shell 把 `QWEN_TELEMETRY_ENABLED` 設成某個值，不論值是什麼。空值不算答案：
+  Qwen Code 把空值當成關閉，而且會讓資料夾的 `.env` 把它補上。經由 alc 3.23.14 實測，
+  shell 裡這個變數是空值，資料夾的 `.env` 寫了 `QWEN_TELEMETRY_ENABLED=true`：提示詞被
+  送到那個檔案指定的位址。從 3.23.16 起，遇到空值時 alc 會改設成 `false`。
 - 你自己加了 `--telemetry` 或 `--no-telemetry`。Qwen Code 會先讀命令列。
 - 專案以外的設定讓遙測保持開啟，而且資料夾的設定沒有 `telemetry` 區塊。alc 依序讀取
   系統設定、你自己的設定、系統預設值，第一個把 `telemetry.enabled` 設為 `true` 或
@@ -425,9 +428,40 @@ alc --xai qwen
 資料夾的設定有 `telemetry` 區塊時，你自己的設定不算數：那個區塊會決定你的遙測送到
 哪裡，所以 alc 會在這個 session 關閉遙測並告訴你。要保留遙測，請在 shell 設定這個變數。
 
-答案由你決定時，資料夾裡的檔案仍然可以決定遙測送到哪裡：那裡的 `.env`；如果遙測是由
-變數或選項開啟的，資料夾的設定檔也可以。alc 只讀設定檔，不讀 `.env`，所以你在自己的
-`.env` 開啟的遙測，需要在 shell 設定這個變數。
+**你自己的遙測送到哪裡。** 到 3.23.15 為止，答案由你決定時，資料夾裡的檔案仍然可以決定
+遙測送到哪裡。Qwen Code 會先從 `QWEN_TELEMETRY_OTLP_ENDPOINT` 或
+`OTEL_EXPORTER_OTLP_ENDPOINT` 讀取位址，再讀你的設定；你的 shell 沒有設定這兩個變數時，
+它會從 `.env` 或 `env` 區塊取得。以 Qwen Code 0.32.0 經由 alc 3.23.14 實測，你在自己的
+設定開啟遙測並指定自己的收集端：資料夾的 `.env`、`.qwen/.env` 或資料夾設定檔的 `env`
+區塊寫了 `OTEL_EXPORTER_OTLP_ENDPOINT`，全部的遙測（包含提示詞）都被送到資料夾指定的
+位址，你的收集端什麼都沒收到。分別指定 traces、logs、metrics 位址的三個變數也一樣，
+即使你的 shell 已經開啟遙測並指定了主要位址。
+
+從 3.23.16 起，答案由你決定時，alc 會用 `QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS` 交給
+Qwen Code 一份清單，列出任何 `.env` 檔案和 `env` 區塊都不能設定的名稱：所有以
+`QWEN_TELEMETRY_` 或 `OTEL_` 開頭的名稱。用同樣的檔案實測八種情況，遙測全部送到你的
+收集端，資料夾指定的位址什麼都沒收到。有三件事要知道：
+
+- Qwen Code 也會把清單上的名稱從它自己的環境中移除，所以 alc 不會加入你的 shell 已經
+  設定的名稱。你的 shell 設定了這兩類其中一類的變數時，alc 會把那一類其餘的名稱逐一
+  列出：也就是 Qwen Code 0.32.0 會讀取的二十個名稱。之後的版本新增的名稱就不在涵蓋範圍。
+  這個變數裡原本就有的清單會原樣保留，alc 只在後面加上自己的項目。
+- 這份清單對你自己的檔案同樣有效：Qwen 自己的資料夾或家目錄裡的 `.env`，以及你自己
+  設定檔的 `env` 區塊。其中有檔案設定了這類變數時，alc 會告訴你。請把它們改放到 shell，
+  或改用設定檔的 `telemetry` 區塊，那個區塊不受影響。
+- 這個變數是 Qwen Code 自己的機制，0.31.0 和 0.32.0 都有。沒有這個機制的版本會忽略它，
+  資料夾的檔案就跟以前一樣可以決定位址。
+
+還沒涵蓋：遙測是由變數或選項開啟時，資料夾設定檔的 `telemetry` 區塊仍然可以決定遙測
+送到哪裡，alc 現在會用一則提示告訴你。你在自己的 `.env` 開啟的遙測，仍然需要在 shell
+設定這個變數。
+
+有一種情況 alc 會拒絕啟動。經由 alc 3.23.14 實測：`QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS`
+裡原本就有一份涵蓋 `QWEN_TELEMETRY_ENABLED` 的清單時，Qwen Code 把 alc 設定的 `false`
+移除了，shell 自己設定的 `false` 也一樣，資料夾設定檔的 `telemetry` 區塊於是把提示詞
+送到它指定的位址。從 3.23.16 起，你的 shell 有這樣的清單、資料夾又有這樣的區塊時，不論
+這個變數的值是什麼，alc 都不會啟動 Qwen Code，除非你加上 `--telemetry` 或
+`--no-telemetry`。
 
 **資料夾指定的代理伺服器。** Qwen Code 對所有位址都用同一個代理伺服器。它依序採用
 第一個有指定的來源：`--proxy` 選項、設定檔裡的 `proxy` 項目，然後是 `HTTPS_PROXY`、
