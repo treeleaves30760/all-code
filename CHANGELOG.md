@@ -5,6 +5,22 @@ release commits.
 
 ## [Unreleased]
 
+## [3.23.10] - 2026-12-27
+
+A small release for people whose OpenCode came from npm (1.x). Nothing
+changes for OpenCode 2 or for the other agents.
+
+### Fixed
+
+- OpenCode 1.x: in a project that gives a command a model of another
+  provider, every `alc opencode` launch ended in OpenCode with
+  `Missing key command.<name>.template`. alc names the launch's model for
+  such a command, and OpenCode 1.19.6 does not take a command from alc
+  without the command's text. alc now stops first, names the command and
+  says what to do: remove the `model` from the command, update OpenCode, or
+  run `opencode` directly. No request was sent either way. OpenCode 2.4.5
+  and Kilo 7.11.3 start as before.
+
 ## [3.23.9] - 2026-12-27
 
 Update if you run `alc kilo`, or `alc opencode` with the OpenCode that npm
@@ -1161,7 +1177,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.9...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.23.10...HEAD
+[3.23.10]: https://github.com/treeleaves30760/all-code/compare/v3.23.9...v3.23.10
 [3.23.9]: https://github.com/treeleaves30760/all-code/compare/v3.23.8...v3.23.9
 [3.23.8]: https://github.com/treeleaves30760/all-code/compare/v3.23.7...v3.23.8
 [3.23.7]: https://github.com/treeleaves30760/all-code/compare/v3.23.6...v3.23.7
