@@ -307,13 +307,14 @@ mod tests {
             }
             let affinity = RequestAffinity::from_headers(&headers).unwrap();
             let built = to_upstream(&request, Some(&affinity)).unwrap();
-            let outgoing = upstream::request_headers_with_affinity(
+            let outgoing = upstream::request_headers(
                 &super::super::auth::Credentials {
                     access_token: "token".to_owned(),
                     refresh_token: "refresh".to_owned(),
                     account_id: Some("acct".to_owned()),
                     expires_at_ms: u64::MAX,
                 },
+                std::path::Path::new("test/auth.json"),
                 true,
                 upstream::Lane::Lite,
                 Some(&affinity),

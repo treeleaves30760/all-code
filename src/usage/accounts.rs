@@ -326,6 +326,8 @@ fn claude_credential(provider: &Provider, env: &Env) -> (Credential, CredentialS
 /// able to reach a log line, a report or a `{:?}`, and the compiler is a
 /// better guarantee of that than a review.
 pub(crate) struct CodexLogin {
+    /// The command that renews this login, even when the profile has its own home.
+    pub login_command: String,
     pub access_token: String,
     pub account_id: Option<String>,
     /// The `email` claim of the id token, or the tail of the account id.
@@ -334,6 +336,19 @@ pub(crate) struct CodexLogin {
     /// live fetch fails.
     pub plan_hint: Option<String>,
     pub expires_at_ms: u64,
+}
+
+impl CodexLogin {
+    /// The model catalog and the quota report give the same advice on expiry.
+    pub(crate) fn check_expiry(&self, now_ms: u64) -> Result<(), String> {
+        if self.expires_at_ms <= now_ms {
+            return Err(format!(
+                "the Codex token has expired; run {}, or start a bridged session once so the adapter refreshes it",
+                self.login_command
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Reads `auth.json` through the bridge's own parser, so alc has exactly one
@@ -353,10 +368,11 @@ pub(crate) fn read_codex_login(
                 .to_string()
                 .replace(&auth_file.display().to_string(), &shown)
         })?;
+    let login_command = crate::launch::codex_login_command(auth_file);
     let tokens = file
         .tokens
         .filter(|tokens| !tokens.access_token.trim().is_empty())
-        .ok_or_else(|| format!("{shown} holds no Codex access token; run `codex login`"))?;
+        .ok_or_else(|| format!("{shown} holds no Codex access token; run {login_command}"))?;
 
     let account_id = tokens
         .account_id
@@ -391,6 +407,7 @@ pub(crate) fn read_codex_login(
         .or_else(|| claim("email"));
 
     Ok(CodexLogin {
+        login_command,
         expires_at_ms: auth::token_expiry_ms(&tokens.access_token).unwrap_or(0),
         label: email.or_else(|| account_id.as_deref().map(elide_id)),
         plan_hint: claim("chatgpt_plan_type"),
@@ -878,6 +895,24 @@ mod tests {
             panic!("a missing auth file cannot be a login");
         };
         assert!(error.contains("codex login"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_token_names_the_codex_login_for_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        std::fs::write(&path, "{}").unwrap();
+        let Err(error) = read_codex_login(&path, None) else {
+            panic!("a file without a token cannot be a login");
+        };
+        assert_eq!(
+            error,
+            format!(
+                "{} holds no Codex access token; run `codex login` with CODEX_HOME set to {}",
+                path.display(),
+                dir.path().display()
+            )
+        );
     }
 
     #[test]

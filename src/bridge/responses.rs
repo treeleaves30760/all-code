@@ -132,9 +132,9 @@ async fn relay(state: &BridgeState, body: Bytes) -> Result<Response, BridgeError
         .get("stream")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if !matches!(state.upstream, super::Upstream::Codex(_)) {
+    let super::Upstream::Codex(auth) = &state.upstream else {
         return relay_antigravity(state, &request, streaming).await;
-    }
+    };
     // The client's body as it came, for a fallback to translate: the repairs
     // below are chatgpt.com's, not the fallback's.
     let original = state.failover.as_ref().map(|_| request.clone());
@@ -187,14 +187,13 @@ async fn relay(state: &BridgeState, body: Bytes) -> Result<Response, BridgeError
                     observation.finish(Outcome::Failed);
                 }
                 failover.primary_refused(
-                    &upstream::status_error(status, &refusal).with_retry_after(
-                        super::failover::retry_hint(
+                    &upstream::status_error(status, &refusal, auth.display_path())
+                        .with_retry_after(super::failover::retry_hint(
                             status,
                             &wait_headers,
                             &refusal,
                             crate::usage::ledger::now_unix(),
-                        ),
-                    ),
+                        )),
                 );
                 if let Some(response) =
                     relay_fallback(state, failover, original, streaming, observed.as_ref()).await
@@ -953,6 +952,8 @@ fn guard_idle(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::bridge::BridgeConfig;
     use crate::bridge::auth::Credentials;
@@ -1213,9 +1214,10 @@ mod tests {
 
     #[test]
     fn the_stream_flag_picks_the_accept_header() {
-        let streaming = request_headers(&credentials(), true, Lane::Plain).unwrap();
+        let file = Path::new("test/auth.json");
+        let streaming = request_headers(&credentials(), file, true, Lane::Plain, None).unwrap();
         assert_eq!(streaming[header::ACCEPT], "text/event-stream");
-        let buffered = request_headers(&credentials(), false, Lane::Plain).unwrap();
+        let buffered = request_headers(&credentials(), file, false, Lane::Plain, None).unwrap();
         assert_eq!(buffered[header::ACCEPT], "application/json");
     }
 
@@ -1227,7 +1229,8 @@ mod tests {
     /// promise.
     #[test]
     fn the_upstream_headers_match_the_captured_set_less_the_lite_one() {
-        let headers = request_headers(&credentials(), false, Lane::Plain).unwrap();
+        let file = Path::new("test/auth.json");
+        let headers = request_headers(&credentials(), file, false, Lane::Plain, None).unwrap();
         let captured = Case::load("responses-passthrough-input-list").upstream_metadata();
         let captured = captured["headers"].as_object().unwrap();
         let mut sent: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
@@ -1257,7 +1260,8 @@ mod tests {
     fn credentials_without_an_account_id_fail_as_an_auth_error() {
         let mut credentials = credentials();
         credentials.account_id = None;
-        let error = request_headers(&credentials, false, Lane::Plain).unwrap_err();
+        let file = Path::new("test/auth.json");
+        let error = request_headers(&credentials, file, false, Lane::Plain, None).unwrap_err();
         assert_eq!(error.status, StatusCode::UNAUTHORIZED);
         assert!(error.message.contains("codex login"), "{}", error.message);
     }
