@@ -1001,8 +1001,21 @@ fn claude_on_its_own_login_keeps_its_model_in_a_settings_document() {
     assert_eq!(env["ANTHROPIC_SMALL_FAST_MODEL"], "claude-haiku-4-5");
     assert_eq!(env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "200000");
     assert!(env.contains_key("ANTHROPIC_BASE_URL"));
-    for name in ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"] {
+    for name in [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "CLAUDE_CODE_USE_MANTLE",
+        "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+        "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    ] {
+        // Empty in the document, which wins over a project's settings, and
+        // gone from the environment the shell handed down.
         assert_eq!(env[name], "", "{name}");
+        assert!(
+            spec.env_remove.iter().any(|removed| removed == name),
+            "{name}"
+        );
     }
 
     // Claude Code's own login answers, so there is no helper, and the key

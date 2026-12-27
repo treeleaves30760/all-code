@@ -1089,11 +1089,7 @@ fn write_default_model(settings: &Path, model: Option<&str>) -> Result<()> {
 }
 
 fn clear_cloud_provider_env(spec: &mut LaunchSpec) {
-    for name in [
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-    ] {
+    for name in super::claude_settings::CLOUD_PROVIDER_SWITCHES {
         spec.env_remove.push(OsString::from(name));
     }
 }

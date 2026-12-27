@@ -366,13 +366,10 @@ fn claude_plan(spec: &LaunchSpec, store: &Store, provider: &Provider) -> Result<
             );
         }
     }
-    for name in [
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-    ] {
+    for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+        .into_iter()
+        .chain(super::claude_settings::CLOUD_PROVIDER_SWITCHES)
+    {
         if settings
             .document
             .get("env")
@@ -1326,6 +1323,9 @@ mod tests {
             r#"{"apiKeyHelper":"my-helper"}"#,
             r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"user-token"}}"#,
             r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}"#,
+            r#"{"env":{"CLAUDE_CODE_USE_MANTLE":"1"}}"#,
+            r#"{"env":{"CLAUDE_CODE_USE_ANTHROPIC_AWS":"1"}}"#,
+            r#"{"env":{"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD":"1"}}"#,
         ] {
             let spec = fixture.build(Agent::Claude, &["--settings", settings]);
             let before = spec.clone();
