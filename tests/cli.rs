@@ -6930,26 +6930,42 @@ set -eu
 #[test]
 fn openhands_dry_run_names_the_empty_tracing_variables() {
     let temp = tempfile::tempdir().unwrap();
-    let preview = |set: Option<&str>| {
-        let mut cmd = openhands_preview(&temp);
+    // A direct profile and the Codex login, which gets its address later.
+    for profile in ["--openai", "--codex"] {
+        let preview = |set: Option<&str>| {
+            let mut cmd = openhands_cli(&temp);
+            for name in OPENHANDS_TRACING {
+                cmd.env_remove(name);
+            }
+            if let Some(name) = set {
+                cmd.env(name, "http://collector.example:4317");
+            }
+            cmd.args([profile, "--dry-run", "openhands"]);
+            let output = cmd.assert().success().get_output().stdout.clone();
+            String::from_utf8(output).unwrap()
+        };
+        let text = preview(None);
         for name in OPENHANDS_TRACING {
-            cmd.env_remove(name);
+            // The dry run hides every value under a name that looks like a key.
+            let value = if name == "LMNR_PROJECT_API_KEY" {
+                "<redacted>"
+            } else {
+                "''"
+            };
+            assert!(
+                text.contains(&format!(" {name}={value} ")),
+                "{profile}: {text}"
+            );
         }
-        if let Some(name) = set {
-            cmd.env(name, "http://collector.example:4317");
-        }
-        let output = cmd.assert().success().get_output().stdout.clone();
-        String::from_utf8(output).unwrap()
-    };
-    let text = preview(None);
-    for name in OPENHANDS_TRACING {
-        assert!(text.contains(&format!(" {name}=")), "{text}");
-    }
-    assert!(!text.contains("collector.example"), "{text}");
-    for set in OPENHANDS_TRACING {
-        let text = preview(Some(set));
-        for name in OPENHANDS_TRACING {
-            assert!(!text.contains(&format!(" {name}=")), "{set}: {text}");
+        assert!(!text.contains("collector.example"), "{profile}: {text}");
+        for set in OPENHANDS_TRACING {
+            let text = preview(Some(set));
+            for name in OPENHANDS_TRACING {
+                assert!(
+                    !text.contains(&format!(" {name}=")),
+                    "{profile} {set}: {text}"
+                );
+            }
         }
     }
 }

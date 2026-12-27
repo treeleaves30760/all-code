@@ -775,7 +775,7 @@ An empty key or model would leave the saved one in use.
 | `LLM_API_KEY` | The profile key, `alc` for a server without authentication, or the Codex bridge session secret |
 | `LLM_BASE_URL` | The OpenAI-compatible base (usually ending in `/v1`), the Anthropic base without a trailing `/v1`, or `<bridge>/v1` |
 | `LLM_MODEL` | `openai/<model>` for Chat Completions, Responses and Codex, or `anthropic/<model>` for Messages |
-| The four tracing variables below | Empty, unless your shell sets one of them |
+| The four tracing variables below | Empty, unless your shell gives one of them a value |
 
 **OpenHands chooses the OpenAI API from the model name.** alc cannot force it.
 With `openai/`, `gpt-5-codex`, `GPT-5.2` and `gpt-6.3-astra` used Responses.
@@ -800,17 +800,28 @@ address.
 
 OpenHands also turns its own tracing on when one of `LMNR_PROJECT_API_KEY`,
 `OTEL_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or
-`OTEL_EXPORTER_OTLP_ENDPOINT` is set. A repository's `.env` often names the
-tracing backend of its own service. From 3.23.13 alc sets these four to empty
-for OpenHands, so the file cannot turn tracing on. Before that, with such a
-file, OpenHands 1.16.0 stopped with `TypeError: observe() got an unexpected
-keyword argument 'rollout_entrypoint'` before any model request, and nothing
-reached the tracing address. What a version without that error would send
-there was not measured.
+`OTEL_EXPORTER_OTLP_ENDPOINT` has a value. A repository's `.env` often names
+the tracing backend of its own service. From 3.23.13 alc sets these four to
+empty for OpenHands, so that file no longer turns tracing on. Before that,
+with such a file, OpenHands 1.16.0 stopped with `TypeError: observe() got an
+unexpected keyword argument 'rollout_entrypoint'` before any model request,
+and nothing reached the tracing address. What a version without that error
+would send there was not measured.
 
-To trace on purpose, set the variables in your shell. If the shell sets any
-of the four, alc leaves all four as they are. Other variables in the file
-still apply. A proxy named there was not measured.
+Two cases this does not cover:
+
+- **OpenHands installed inside the project**, such as a virtual environment
+  under the repository. The SDK also reads the nearest `.env` above its own
+  files, and an empty variable does not stop that. Measured with such a file
+  above the install: tracing turned on and the session stopped at start with
+  an error from the tracing library.
+- **Tracing you turned on yourself.** If your shell gives any of the four a
+  value, alc leaves all four as they are. By its source, the tracing library
+  then reads the `.env` in the working folder for every setting your shell
+  lacks, the address among them. This was not measured. Set each tracing
+  variable you rely on in the shell.
+
+Other variables in the file still apply. A proxy named there was not measured.
 
 alc refuses `acp` (ignores the overrides), `web` (restarts without the flag),
 `serve` (a Docker server with separate settings) and `cloud` (OpenHands Cloud).

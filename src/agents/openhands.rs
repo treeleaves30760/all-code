@@ -115,7 +115,12 @@ pub(crate) fn apply_bridge(
 /// from setting the variable and leaves tracing off.
 ///
 /// Tracing set in the launching environment is the user's own: all four are
-/// left alone then, since a blank beside a set one could break their exporter.
+/// left alone then. Blanking the rest would not help: once tracing is on, the
+/// tracing library (lmnr 0.9.6, `from_env`) reads the working folder's `.env`
+/// itself for whatever the environment leaves empty.
+///
+/// Not covered: an OpenHands installed under the project. The SDK also reads
+/// the nearest `.env` above its own files (`dotenv_values()` with no path).
 fn blank_tracing(env: &mut BTreeMap<OsString, OsString>, is_set: impl Fn(&str) -> bool) {
     if TRACING.iter().any(|name| is_set(name)) {
         return;
