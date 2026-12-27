@@ -449,6 +449,32 @@ alc qwen
 alc --xai qwen
 ```
 
+**Telemetry a project turns on.** Qwen Code can export telemetry to an
+OpenTelemetry address. It is off by default. The settings file of the working
+folder can turn it on and name the address, and so can a `.env` or a
+`.qwen/.env` there. Measured with Qwen Code 0.32.0 through alc 3.23.12, with
+each of the three files: the prompt, the reply, the profile's address and the
+folder's path were sent to the address the file named. The key was not.
+
+From 3.23.13 alc sets `QWEN_TELEMETRY_ENABLED=false` for Qwen Code, which
+Qwen Code reads before those files. With the same three files, nothing was
+sent. If the folder's `.qwen/settings.json` has a `telemetry` block, alc
+says so in a note.
+
+Telemetry you chose yourself is left alone. alc does not set the variable in
+two cases:
+
+- Your shell sets `QWEN_TELEMETRY_ENABLED`, to any value.
+- Your own settings, the system settings or the system defaults have
+  `telemetry.enabled` set to `true`, and the folder's settings have no
+  `telemetry` block.
+
+In both cases the folder's files can still say where your telemetry goes: a
+`.env` there, and with the variable in your shell the folder's settings too.
+`--telemetry` on the command line also turns it on. alc reads settings files
+and not `.env` files, so telemetry you turned on in a `.env` of your own
+needs the variable in your shell.
+
 Qwen Code uploads usage statistics by default. In a measured run of 0.31.0
 they included the profile's base URL and the model name. The key and the
 prompt were not in them. Set `QWEN_USAGE_STATISTICS_ENABLED=0` in your

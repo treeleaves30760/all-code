@@ -4376,6 +4376,102 @@ fn qwen_dry_run_uses_auth_type_flags_and_env() {
         .stdout(predicate::str::contains("secret").not());
 }
 
+/// Measured with Qwen Code 0.32.0: the settings file of the working folder,
+/// or a `.env` there, turned telemetry on and named its address, and the
+/// prompt went there. `QWEN_TELEMETRY_ENABLED=false` stopped both.
+#[test]
+fn qwen_telemetry_stays_off_unless_the_user_turned_it_on() {
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    let own = temp.path().join("home/.qwen");
+    let system = temp.path().join("system");
+    for dir in [&work.join(".qwen"), &own, &system] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let project_file = work.join(".qwen/settings.json");
+    let own_file = own.join("settings.json");
+    let on = r#"{"telemetry":{"enabled":true,"otlpEndpoint":"http://collector.example:4318"}}"#;
+    let run = |profile: &str, shell: Option<&str>| {
+        let mut cmd = alc(&temp);
+        cmd.current_dir(&work)
+            .env("HOME", temp.path().join("home"))
+            .env("USERPROFILE", temp.path().join("home"))
+            .env("QWEN_HOME", &own)
+            .env(
+                "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+                system.join("settings.json"),
+            )
+            .env_remove("QWEN_CODE_SYSTEM_DEFAULTS_PATH")
+            .env_remove("QWEN_TELEMETRY_ENABLED")
+            .env("OPENAI_API_KEY", "secret");
+        if let Some(value) = shell {
+            cmd.env("QWEN_TELEMETRY_ENABLED", value);
+        }
+        cmd.args([profile, "--dry-run", "qwen"]);
+        let output = cmd.assert().success().get_output().clone();
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let off = " QWEN_TELEMETRY_ENABLED=false ";
+    let any = " QWEN_TELEMETRY_ENABLED=";
+    let note = "configures Qwen Code's telemetry";
+
+    // Nothing asks for telemetry: off, which is what stops a `.env` too.
+    for profile in ["--openai", "--codex"] {
+        let (stdout, stderr) = run(profile, None);
+        assert!(stdout.contains(off), "{profile}: {stdout}");
+        assert!(!stderr.contains(note), "{profile}: {stderr}");
+    }
+
+    // The folder's settings ask: off, and the user is told.
+    fs::write(&project_file, on).unwrap();
+    for profile in ["--openai", "--codex"] {
+        let (stdout, stderr) = run(profile, None);
+        assert!(stdout.contains(off), "{profile}: {stdout}");
+        assert!(stderr.contains(note), "{profile}: {stderr}");
+        assert!(
+            stderr.contains("QWEN_TELEMETRY_ENABLED=true"),
+            "{profile}: {stderr}"
+        );
+        assert!(!stderr.contains("collector.example"), "{profile}: {stderr}");
+    }
+
+    // The variable in the shell is the user's answer, whatever it says.
+    for value in ["true", "1", "false", ""] {
+        let (stdout, stderr) = run("--openai", Some(value));
+        assert!(!stdout.contains(any), "{value}: {stdout}");
+        assert!(!stderr.contains(note), "{value}: {stderr}");
+    }
+
+    // The user's own settings turn it on, and the folder's say where it
+    // goes: still off.
+    fs::write(&own_file, r#"{"telemetry":{"enabled":true}}"#).unwrap();
+    let (stdout, stderr) = run("--openai", None);
+    assert!(stdout.contains(off), "{stdout}");
+    assert!(stderr.contains(note), "{stderr}");
+
+    // The user's own settings alone are theirs.
+    fs::remove_file(&project_file).unwrap();
+    let (stdout, stderr) = run("--openai", None);
+    assert!(!stdout.contains(any), "{stdout}");
+    assert!(!stderr.contains(note), "{stderr}");
+
+    // So are the system's settings and the system's defaults.
+    fs::remove_file(&own_file).unwrap();
+    for name in ["settings.json", "system-defaults.json"] {
+        fs::write(system.join(name), r#"{"telemetry":{"enabled":true}}"#).unwrap();
+        let (stdout, _) = run("--openai", None);
+        assert!(!stdout.contains(any), "{name}: {stdout}");
+        fs::remove_file(system.join(name)).unwrap();
+    }
+    let (stdout, _) = run("--openai", None);
+    assert!(stdout.contains(off), "{stdout}");
+}
+
 #[test]
 fn kimi_dry_run_sets_kimi_model_env_without_temp_file_or_model_flag() {
     let temp = tempfile::tempdir().unwrap();
