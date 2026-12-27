@@ -65,6 +65,10 @@ pub(crate) fn settings_dir_for(config_dir: &Path, scope: &crate::runtime::Runtim
 /// with `ANTHROPIC_AWS_BASE_URL` took the requests without the key; and
 /// `CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD` stopped the session on Google
 /// credentials. `CLAUDE_CODE_USE_GATEWAY` alone changed nothing.
+///
+/// Claude Code adds such names without notice. After each of its releases,
+/// `node scripts/check-claude-switches.mjs <claude executable>` lists the
+/// ones it reads beside this list.
 pub(crate) const CLOUD_PROVIDER_SWITCHES: [&str; 6] = [
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
