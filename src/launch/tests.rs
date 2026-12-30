@@ -1356,6 +1356,60 @@ fn build_records_the_resolved_model_for_every_agent_that_takes_one() {
 }
 
 #[test]
+fn a_hosted_presets_model_reaches_every_agent_whole() {
+    // Their ids carry an owner or a whole path (`moonshotai/Kimi-K3.1-Pro`,
+    // `accounts/fireworks/models/...`), and an adapter that cut one at a
+    // slash, or changed its case, would ask the platform for another model.
+    let mut checked = 0;
+    for kind in [
+        ProviderKind::Mistral,
+        ProviderKind::Alibaba,
+        ProviderKind::Cerebras,
+        ProviderKind::Together,
+        ProviderKind::Fireworks,
+        ProviderKind::Deepinfra,
+        ProviderKind::Nvidia,
+        ProviderKind::Huggingface,
+        ProviderKind::Sambanova,
+    ] {
+        let provider = Provider {
+            // Nothing in the test's environment may stand in for the saved key.
+            api_key_env: None,
+            ..Provider::for_kind(kind)
+        };
+        let mut config = Config::default();
+        config.providers.insert("hosted".into(), provider.clone());
+        let mut credentials = Credentials::default();
+        credentials
+            .api_keys
+            .insert("hosted".into(), "secret".into());
+        let store = store(config, credentials);
+        for agent in Agent::ALL {
+            if !provider.supports(agent) {
+                continue;
+            }
+            let spec = build(
+                &store,
+                agent,
+                Some("hosted"),
+                &[],
+                &LaunchOverrides::default(),
+            )
+            .unwrap_or_else(|error| panic!("{kind} on {agent}: {error:#}"));
+            assert_eq!(
+                spec.model.as_deref(),
+                Some(provider.model.as_str()),
+                "{kind} on {agent}"
+            );
+            let all = all_of(&spec);
+            assert!(all.contains(&provider.model), "{kind} on {agent}: {all}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 60, "{checked}");
+}
+
+#[test]
 fn build_records_the_bridge_model_for_a_codex_backed_session() {
     // A bridged launch runs on the plan's model, not the profile's.
     let spec = build(
