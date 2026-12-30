@@ -45,6 +45,10 @@ pub use spec::{BridgeApi, BridgePlan, FileSetup, LaunchOverrides, LaunchSpec};
 /// What a launch says once the agent's program is known, said by the client
 /// for a shared launch. The hub performs that launch, and what it prints
 /// goes to its log, where the person at the terminal does not see it.
+///
+/// It is about the program this client finds. A hub started with another
+/// `PATH` can find another copy of the agent, and then this is not about
+/// the one it starts.
 pub(crate) fn notes_for_a_shared_launch(spec: &LaunchSpec) {
     if !matches!(spec.agent, Agent::Qwen | Agent::Copilot) {
         return;
@@ -53,8 +57,8 @@ pub(crate) fn notes_for_a_shared_launch(spec: &LaunchSpec) {
         return;
     };
     match spec.agent {
-        Agent::Qwen => crate::agents::qwen::finish_for_binary(spec, &program, None),
-        Agent::Copilot => crate::agents::copilot::finish_for_binary(&program, None),
+        Agent::Qwen => crate::agents::qwen::finish_for_binary(spec, &program),
+        Agent::Copilot => crate::agents::copilot::finish_for_binary(&program),
         _ => {}
     }
 }

@@ -95,25 +95,24 @@ pub(crate) const FIRST_WITH_THE_PROVIDER: Version = Version::new(1, 0, 8);
 /// Copilot CLI updates itself, and its loader looks for a newer copy in its
 /// cache folder. So only then is the program asked what it runs as. A
 /// Copilot CLI that is not an npm package is not looked at.
-pub(crate) fn too_old(program: &Path, cwd: Option<&Path>) -> Option<String> {
+pub(crate) fn too_old(program: &Path) -> Option<String> {
     let packaged = super::package_version(program, &PACKAGES)?;
     if !older_than_first(&packaged) {
         return None;
     }
-    let (status, stdout, _) = super::version_output(program, Duration::from_secs(3), cwd, false)?;
+    let (status, stdout, _) = super::version_output(program, Duration::from_secs(3), None, false)?;
     let running = status.success().then(|| printed_version(&stdout))??;
     older_than_first(&running).then_some(running)
 }
 
 /// Said at launch for a Copilot CLI that [`too_old`] found. Never in a dry
-/// run. `cwd` is the session's directory when a hub launches it. The hub's
-/// copy of the note goes to its log, so the client says it too before it
-/// hands the launch over.
-pub(crate) fn finish_for_binary(program: &Path, cwd: Option<&Path>) {
+/// run. A shared launch is started by a hub, whose output goes to its log.
+/// The client says this for it, before it hands the launch over.
+pub(crate) fn finish_for_binary(program: &Path) {
     if cfg!(test) {
         return;
     }
-    if let Some(version) = too_old(program, cwd) {
+    if let Some(version) = too_old(program) {
         eprintln!("note: {}", old_version_note(&version));
     }
 }
@@ -132,22 +131,23 @@ fn older_than_first(version: &str) -> bool {
 }
 
 /// The version in what `copilot --version` printed: `0.0.354` on a line of
-/// its own up to 0.0.x, `GitHub Copilot CLI 1.0.7.` from 1.0 on. The line
-/// that names Copilot wins, so a version manager's notice before it is not
-/// taken for the answer.
+/// its own up to 0.0.x, `GitHub Copilot CLI 1.0.7.` from 1.0 on. Only those
+/// two forms are read. Any other line with a version in it, such as a
+/// notice that a newer one exists or a version manager's, is not the
+/// answer.
 fn printed_version(stdout: &str) -> Option<String> {
+    const BANNER: &str = "GitHub Copilot CLI ";
     fn reads(word: &str) -> Option<&str> {
-        let word = word.trim_end_matches('.');
+        let word = word.trim().trim_end_matches('.');
         Version::parse(word.strip_prefix('v').unwrap_or(word))
             .is_ok()
             .then_some(word)
     }
-    let named = stdout
+    let banner = stdout
         .lines()
-        .filter(|line| line.contains("Copilot"))
-        .find_map(|line| line.split_whitespace().find_map(reads));
-    let alone = || stdout.lines().find_map(|line| reads(line.trim()));
-    named.or_else(alone).map(str::to_owned)
+        .find_map(|line| reads(line.trim().strip_prefix(BANNER)?));
+    let alone = || stdout.lines().find_map(reads);
+    banner.or_else(alone).map(str::to_owned)
 }
 
 /// Wires the bundled Codex bridge (listening on `base_url`) into Copilot's
@@ -425,6 +425,12 @@ mod tests {
                 Some("1.0.7"),
             ),
             ("Now using node v24.1.0\n0.0.421\n", Some("0.0.421")),
+            // Nor is another line that names Copilot and a version.
+            (
+                "A newer Copilot 1.0.129 is available\nGitHub Copilot CLI 1.0.7.\n",
+                Some("1.0.7"),
+            ),
+            ("A newer Copilot 1.0.129 is available\n", None),
             ("", None),
             ("copilot: command failed\n", None),
         ] {

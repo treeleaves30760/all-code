@@ -4255,11 +4255,14 @@ fn pi_stand_in_gets_the_key_only_in_its_environment_and_the_matching_reference()
         let temp = tempfile::tempdir().unwrap();
         let binary = temp.path().join("pi");
         let agent = temp.path().join("agent");
+        // What npm installs on Unix: the program on PATH is a link into the
+        // package folder, and that folder's manifest is the one alc reads.
+        let mut script = binary.clone();
         if let Some(version) = package {
             let dir = temp
                 .path()
-                .join("node_modules/@earendil-works/pi-coding-agent");
-            fs::create_dir_all(&dir).unwrap();
+                .join("lib/node_modules/@earendil-works/pi-coding-agent");
+            fs::create_dir_all(dir.join("dist")).unwrap();
             fs::write(
                 dir.join("package.json"),
                 serde_json::json!({
@@ -4268,9 +4271,11 @@ fn pi_stand_in_gets_the_key_only_in_its_environment_and_the_matching_reference()
                 .to_string(),
             )
             .unwrap();
+            script = dir.join("dist/cli.js");
+            std::os::unix::fs::symlink(&script, &binary).unwrap();
         }
         fs::write(
-            &binary,
+            &script,
             format!(
                 r#"#!/bin/sh
 set -eu
@@ -4288,7 +4293,7 @@ grep -Fq '"{expected}"' "$file"
             ),
         )
         .unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
         alc(&temp)
             .timeout(std::time::Duration::from_secs(12))
             .env("ALC_PI_BIN", &binary)
@@ -4436,7 +4441,7 @@ fn qwen_telemetry_stays_off_unless_the_user_turned_it_on() {
     let run = |profile: &str, shell: Option<&str>| launch(profile, shell, &[]);
     let off = " QWEN_TELEMETRY_ENABLED=false ";
     let any = " QWEN_TELEMETRY_ENABLED=";
-    let note = "alc keeps telemetry off";
+    let note = "alc sets `QWEN_TELEMETRY_ENABLED=false` for this session";
     // Where telemetry is left to the user, no `.env` file and no `env`
     // block may say where it goes: Qwen Code is given the names to refuse.
     let list = " QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS=";
@@ -4890,8 +4895,13 @@ fn copilot_too_old_to_use_the_profile_is_said_so() {
     assert!(stderr.contains("interactive terminal"), "{stderr}");
 
     // `alc doctor` shows the same on the Copilot CLI row.
+    // With no other agent on PATH: this is not the place to ask the
+    // machine's own Codex for its version.
+    let empty = root.join("empty");
+    fs::create_dir_all(&empty).unwrap();
     let doctor = |program: &std::path::Path, prints: &str| {
         let output = command(program, prints)
+            .env("PATH", &empty)
             .args(["doctor", "--plain"])
             .output()
             .unwrap();

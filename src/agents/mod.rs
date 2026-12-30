@@ -442,10 +442,22 @@ pub(super) fn printed_version(stdout: &str, stderr: &str) -> Option<String> {
 }
 
 /// The version in the `package.json` of the npm package an executable
-/// belongs to, when the package has one of `names`. npm links the executable
-/// into the package on Unix. A Windows .cmd launcher typically sits beside
-/// node_modules instead.
+/// belongs to, when the package has one of `names`.
 pub(super) fn package_version(program: &Path, names: &[&str]) -> Option<String> {
+    package_version_as(program, names, cfg!(windows))
+}
+
+/// On Unix npm links the executable into the package, so the package is
+/// one of the folders above what the link points at. A file of its own in
+/// a `bin` folder is someone's wrapper there, and the package beside it
+/// need not be what the wrapper starts, so it is not read.
+///
+/// On Windows there are no links: the launcher is a `.cmd` file beside
+/// `node_modules`, or in `node_modules/.bin` beside the package.
+pub(super) fn package_version_as(program: &Path, names: &[&str], windows: bool) -> Option<String> {
+    /// A manifest is small. Anything else under that name is not read: a
+    /// pipe there would hold the launch for as long as nobody writes to it.
+    const MANIFEST_LIMIT: u64 = 1024 * 1024;
     let binary = program.canonicalize().ok()?;
     let dir = binary.parent()?;
     let ancestors = dir
@@ -455,13 +467,24 @@ pub(super) fn package_version(program: &Path, names: &[&str]) -> Option<String> 
     let modules = [
         Some(dir.join("node_modules")),
         dir.parent().map(|parent| parent.join("lib/node_modules")),
+        dir.parent()
+            .filter(|_| dir.file_name().is_some_and(|name| name == ".bin"))
+            .map(Path::to_path_buf),
     ];
-    let installed = modules.into_iter().flatten().flat_map(|root| {
-        names
-            .iter()
-            .map(move |name| root.join(name).join("package.json"))
-    });
+    let installed = modules
+        .into_iter()
+        .flatten()
+        .filter(|_| windows)
+        .flat_map(|root| {
+            names
+                .iter()
+                .map(move |name| root.join(name).join("package.json"))
+        });
     ancestors.chain(installed).find_map(|path| {
+        let meta = fs::metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() > MANIFEST_LIMIT {
+            return None;
+        }
         let manifest: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
         if !names.contains(&manifest["name"].as_str()?) {
             return None;
