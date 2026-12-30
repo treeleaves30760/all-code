@@ -124,6 +124,11 @@ alc config remove work
 `--protocol`, `--auth`, `--api-key-env`, `--codex-profile`, `--codex-home`,
 `--claude-config-dir`, `--disable`, and `--enable`.
 
+`--kind` on an existing profile starts it again from that kind's preset. When
+that takes the profile to another server, the key saved for it is removed, so
+one server's key is never sent to the next; `alc config upsert` says so, and
+`alc config key` saves the new one.
+
 `--context standard|max` belongs to a `codex` profile. An `antigravity` profile
 still accepts it, so older configs keep loading, but agy does not use it; any
 other kind refuses it. `max` is saved as `context = "max"`; `standard` is the default and

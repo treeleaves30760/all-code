@@ -152,13 +152,26 @@ pub(crate) fn build_with_env(
             ProviderKind::Openrouter => "OPENROUTER_API_KEY",
             _ => "ALC_PROVIDER_API_KEY",
         };
-        let names = [
-            "ALC_PROVIDER_API_KEY",
-            vendor_name,
-            provider.api_key_env.as_deref().unwrap_or(vendor_name),
-        ];
+        let own_name = provider.api_key_env.as_deref().unwrap_or(vendor_name);
+        let names = ["ALC_PROVIDER_API_KEY", vendor_name, own_name];
         check_project(&provider_id, &names)?;
+        // A preset moved to another server keeps the vendor's variable name,
+        // and a saved key is that server's. Under the vendor's name, a tool in
+        // the session that reads it (`HF_TOKEN` has many) would send the key
+        // to the vendor. A key the shell already holds under that name is the
+        // user's own arrangement and stays as it is.
+        let foreign = provider.api_key_env.is_some()
+            && provider.api_key_env.as_deref() == provider.kind.default_key_env()
+            && own_name != "ALC_PROVIDER_API_KEY"
+            && own_name != vendor_name
+            && provider.shell_key().is_none()
+            && provider
+                .effective_base_url()
+                .is_some_and(|url| !provider.is_on_vendor_server(url));
         for name in names {
+            if foreign && name == own_name {
+                continue;
+            }
             spec.set_secret_env(name, key.clone());
         }
     } else {

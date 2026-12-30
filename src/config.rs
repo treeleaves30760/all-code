@@ -578,6 +578,20 @@ impl ProviderKind {
         }
     }
 
+    /// The vendor's addresses beside the two defaults: another region of the
+    /// same service. A profile on one of them is still on the vendor's server,
+    /// and its key is that vendor's.
+    fn regional_addresses(self) -> &'static [&'static str] {
+        match self {
+            // Model Studio's Beijing region. A key from there works only there.
+            Self::Alibaba => &[
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "https://dashscope.aliyuncs.com/apps/anthropic",
+            ],
+            _ => &[],
+        }
+    }
+
     /// Variables that name another address for the key in
     /// [`Self::default_key_env`]: the vendor's own, LiteLLM's and Goose's.
     fn address_envs(self) -> &'static [&'static str] {
@@ -1230,26 +1244,30 @@ impl Provider {
         ]
         .into_iter()
         .flatten()
+        .chain(self.kind.regional_addresses().iter().copied())
         .any(|vendor| same_server(vendor, url))
     }
 
     /// The separate Anthropic address, when it belongs with the main one.
     ///
-    /// Four presets come with both. Moving such a profile to a gateway with
+    /// Ten presets come with both. Moving such a profile to a gateway with
     /// `base_url` leaves the preset's other address behind, and the gateway's
-    /// key would go to the vendor with every Claude Code request.
-    fn own_anthropic_base_url(&self) -> Option<&str> {
+    /// key would go to the vendor with every Claude Code request. The same
+    /// holds for the vendor's other region, set as its documentation says.
+    pub(crate) fn own_anthropic_base_url(&self) -> Option<&str> {
         let url = self
             .anthropic_base_url
             .as_deref()
             .filter(|url| !url.is_empty())?;
-        let preset = self
-            .kind
-            .default_anthropic_base_url()
-            .is_some_and(|preset| same_server(preset, url));
+        // One of the vendor's own Anthropic addresses, in any region. It takes
+        // the key of the main address on the same server and no other: a key
+        // from one region is refused in the next, and a gateway's key is not
+        // the vendor's at all.
+        let preset =
+            self.kind.default_anthropic_base_url().is_some() && self.is_on_vendor_server(url);
         let moved = self
             .effective_base_url()
-            .is_some_and(|main| !self.is_on_vendor_server(main));
+            .is_some_and(|main| !same_server(main, url));
         (!(preset && moved)).then_some(url)
     }
 
@@ -1703,7 +1721,7 @@ impl Config {
     pub fn is_idle_starter(&self, name: &str, installed: &[Agent]) -> bool {
         self.providers
             .get(name)
-            .is_some_and(|provider| Self::default().providers.get(name) == Some(provider))
+            .is_some_and(|provider| Self::came_with_alc(name, provider))
             && !self
                 .providers
                 .values()
@@ -1712,6 +1730,27 @@ impl Config {
                 self.defaults.get(agent) == name
                     && (self.defaults.is_explicit(agent) || installed.contains(&agent))
             })
+    }
+
+    /// Whether `provider` is the starter profile `name`, as this release or
+    /// an earlier one wrote it. The starting models of `openai` and
+    /// `openrouter` have changed, and a `config.toml` saved earlier still
+    /// names the old ones: nobody chose them.
+    fn came_with_alc(name: &str, provider: &Provider) -> bool {
+        let Some(starter) = Self::default().providers.remove(name) else {
+            return false;
+        };
+        let earlier: &[&str] = match starter.kind {
+            ProviderKind::Openai => &["gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-terra"],
+            ProviderKind::Openrouter => &["anthropic/claude-sonnet-4.6"],
+            _ => &[],
+        };
+        *provider == starter
+            || earlier.contains(&provider.model.as_str())
+                && Provider {
+                    model: starter.model.clone(),
+                    ..provider.clone()
+                } == starter
     }
 
     /// What to do about a provider this config has no profile for: the commands
@@ -3587,6 +3626,86 @@ enabled = true
             Provider::for_kind(ProviderKind::Openrouter),
         );
         assert!(!error(&config, Agent::Claude, "DeepSeek").contains("upsert"));
+    }
+
+    #[test]
+    fn a_starter_profile_an_earlier_release_saved_is_still_a_starter() {
+        let earlier = |name: &str, model: &str| {
+            let mut config = Config::default();
+            config.providers.get_mut(name).unwrap().model = model.to_owned();
+            config
+        };
+        // Nobody chose these: they are what `alc config init` wrote then.
+        for model in ["anthropic/claude-sonnet-4.6", "anthropic/claude-sonnet-5.6"] {
+            assert!(
+                earlier("openrouter", model).is_idle_starter("openrouter", &[Agent::Claude]),
+                "{model}"
+            );
+        }
+        // A model the user chose makes the profile theirs.
+        assert!(
+            !earlier("openrouter", "openai/gpt-6.2-sol")
+                .is_idle_starter("openrouter", &[Agent::Claude])
+        );
+        for model in ["gpt-5.6-terra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol"] {
+            let config = earlier("openai", model);
+            assert!(
+                Config::came_with_alc("openai", &config.providers["openai"]),
+                "{model}"
+            );
+        }
+        // So does any other change beside an earlier model.
+        let mut config = earlier("openai", "gpt-6.1-sol");
+        config.providers.get_mut("openai").unwrap().base_url =
+            Some("https://gateway.example/v1".into());
+        assert!(!Config::came_with_alc(
+            "openai",
+            &config.providers["openai"]
+        ));
+        assert!(!Config::came_with_alc(
+            "work",
+            &Provider::for_kind(ProviderKind::Openai)
+        ));
+    }
+
+    #[test]
+    fn an_anthropic_address_of_the_vendor_goes_only_with_its_own_main_address() {
+        const MAIN: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+        const SECOND: &str = "https://dashscope.aliyuncs.com/apps/anthropic";
+        let preset = Provider::for_kind(ProviderKind::Alibaba);
+        // Both addresses in the Beijing region, as the documentation gives them.
+        let beijing = Provider {
+            base_url: Some(MAIN.into()),
+            anthropic_base_url: Some(SECOND.into()),
+            ..preset.clone()
+        };
+        assert!(beijing.at_vendor_address());
+        assert_eq!(beijing.effective_anthropic_base_url(), Some(SECOND));
+        // Then `--base-url` alone takes it to a gateway: the gateway's key
+        // must not follow Claude Code to Beijing.
+        let moved = Provider {
+            base_url: Some("https://gateway.example/v1".into()),
+            ..beijing.clone()
+        };
+        assert_eq!(moved.own_anthropic_base_url(), None);
+        assert_eq!(moved.effective_anthropic_base_url(), None);
+        assert!(!moved.at_vendor_address());
+        // Only the main address in Beijing: Singapore would refuse that key.
+        let half = Provider {
+            base_url: Some(MAIN.into()),
+            ..preset.clone()
+        };
+        assert_eq!(half.own_anthropic_base_url(), None);
+        // A workspace's own address is the user's and stays as given.
+        let workspace = Provider {
+            base_url: Some("https://ws-1.example/v1".into()),
+            anthropic_base_url: Some("https://ws-1.example/anthropic".into()),
+            ..preset
+        };
+        assert_eq!(
+            workspace.own_anthropic_base_url(),
+            Some("https://ws-1.example/anthropic")
+        );
     }
 
     #[test]

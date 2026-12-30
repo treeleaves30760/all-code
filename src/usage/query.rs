@@ -751,6 +751,9 @@ pub(crate) fn provider_label(provider: Option<&str>, model: Option<&str>) -> Str
     let Some(model) = model.map(str::to_ascii_lowercase) else {
         return "unknown".to_owned();
     };
+    // A hosting platform puts an owner before the name, or a whole path:
+    // `openai/gpt-oss-120b`, `accounts/fireworks/models/kimi-k3p1-pro`.
+    let model = model.rsplit('/').next().unwrap_or(&model);
     let maker = [
         (
             &["claude", "opus", "sonnet", "haiku", "fable"][..],
@@ -766,6 +769,7 @@ pub(crate) fn provider_label(provider: Option<&str>, model: Option<&str>) -> Str
         (&["mistral", "codestral", "devstral"], "mistral"),
         (&["minimax"], "minimax"),
         (&["llama"], "meta"),
+        (&["nemotron"], "nvidia"),
     ]
     .into_iter()
     .find(|(prefixes, _)| prefixes.iter().any(|prefix| model.starts_with(prefix)))
@@ -2046,6 +2050,32 @@ fn render_tps(report: &TpsReport, theme: &Theme) -> String {
 mod tests {
     use super::super::records::{CorrelationId, Outcome, OutputBasis, Timing};
     use super::*;
+
+    #[test]
+    fn a_hosted_model_id_is_labelled_by_the_maker_of_the_model() {
+        for (model, maker) in [
+            ("openai/gpt-oss-120b", "openai"),
+            ("gpt-oss-120b", "openai"),
+            ("moonshotai/Kimi-K3.1-Pro", "moonshot"),
+            ("accounts/fireworks/models/kimi-k3p1-pro", "moonshot"),
+            ("zai-org/GLM-5.3", "zai"),
+            ("anthropic/claude-sonnet-5.6", "anthropic"),
+            ("nvidia/nemotron-3-ultra-550b-a55b", "nvidia"),
+            ("MiniMax-M3.1-Flash", "minimax"),
+            ("mistral-large-4-0", "mistral"),
+            ("qwen4-max", "qwen"),
+            ("llama-3.3-70b-versatile", "meta"),
+            ("somebody/else", "other"),
+        ] {
+            assert_eq!(provider_label(None, Some(model)), maker, "{model}");
+        }
+        // A recorded provider is the answer, whatever the model.
+        assert_eq!(
+            provider_label(Some("work"), Some("openai/gpt-oss-120b")),
+            "work"
+        );
+        assert_eq!(provider_label(Some(""), None), "unknown");
+    }
 
     #[test]
     fn known_inclusive_input_survives_an_unknown_cache_counter() {

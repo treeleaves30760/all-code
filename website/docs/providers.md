@@ -235,7 +235,7 @@ alc --together claude
   key from the Beijing region belongs on `dashscope.aliyuncs.com`:
 
   ```sh
-  alc config upsert alibaba \
+  alc config upsert alibaba --kind alibaba \
     --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
     --anthropic-base-url https://dashscope.aliyuncs.com/apps/anthropic
   ```
@@ -277,8 +277,13 @@ runs on them directly:
 
 Moving one of these to a gateway with `--base-url` moves Claude Code too: alc
 then translates its requests for the gateway's Chat Completions API and leaves
-the address above alone. If the gateway has an Anthropic address, give it with
-`--anthropic-base-url`.
+the address above alone, and Alibaba's Beijing address with it. If the gateway
+has an Anthropic address, give it with `--anthropic-base-url`.
+
+An Anthropic address you gave yourself, such as a workspace's, is not moved:
+alc cannot tell whose it is. When `--base-url` alone takes such a profile to
+another server, `alc config upsert` says where Claude Code still goes; pass
+`--anthropic-base-url ''` to send it through the new address too.
 
 ## Claude Code on a local server
 

@@ -222,7 +222,7 @@ alc --together claude
   `dashscope.aliyuncs.com`：
 
   ```sh
-  alc config upsert alibaba \
+  alc config upsert alibaba --kind alibaba \
     --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
     --anthropic-base-url https://dashscope.aliyuncs.com/apps/anthropic
   ```
@@ -261,8 +261,12 @@ DeepInfra、Hugging Face 與 SambaNova 在 OpenAI 格式的端點之外，各自
 | `sambanova` | `https://api.sambanova.ai` |
 
 用 `--base-url` 把這幾種 profile 改到閘道時，Claude Code 也會跟著過去：alc 會把它的
-請求轉譯成閘道的 Chat Completions，不再使用上表的位址。閘道若有 Anthropic 位址，
-請用 `--anthropic-base-url` 指定。
+請求轉譯成閘道的 Chat Completions，不再使用上表的位址，阿里雲北京區的位址也一樣。
+閘道若有 Anthropic 位址，請用 `--anthropic-base-url` 指定。
+
+您自己填的 Anthropic 位址（例如工作區專屬的位址）不會跟著移動：alc 無法判斷它屬於誰。
+只用 `--base-url` 把這種 profile 改到另一台伺服器時，`alc config upsert` 會說明
+Claude Code 仍然連到哪裡；加上 `--anthropic-base-url ''`，就會一起改走新位址。
 
 ## 在本機伺服器上跑 Claude Code
 

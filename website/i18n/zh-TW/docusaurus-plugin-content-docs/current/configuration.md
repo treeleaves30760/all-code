@@ -116,6 +116,10 @@ alc config remove work
 `--protocol`、`--auth`、`--api-key-env`、`--codex-profile`、`--codex-home`、
 `--claude-config-dir`、`--disable` 與 `--enable`。
 
+對既有的 profile 使用 `--kind`，會從該種類的預設值重新開始。如果 profile 因此改連另一台
+伺服器，原本儲存的金鑰會被移除，避免把一台伺服器的金鑰送到另一台；`alc config upsert`
+會說明這件事，新的金鑰用 `alc config key` 儲存。
+
 `--context standard|max` 屬於 `codex` profile。`antigravity` profile 仍然接受這個設定，讓舊的設定檔照常載入，但 agy 不會用到；其他 kind 則會拒絕。
 `max` 會存成 `context = "max"`；`standard` 是預設值，永遠不會寫進設定。超過
 標準 window 之後，每一輪消耗方案額度的速度會變快 ——

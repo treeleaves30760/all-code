@@ -5060,6 +5060,167 @@ fn preset_kind_upsert_prefills_urls_and_supports_claude() {
 /// the vendor documents one and on alc's bridge where it does not, and the
 /// key is not printed.
 #[test]
+fn a_profile_turned_into_another_kind_leaves_its_old_key_behind() {
+    let temp = tempfile::tempdir().unwrap();
+    let save_key = |name: &str| {
+        alc(&temp)
+            .args(["config", "key", name, "--stdin"])
+            .write_stdin("stand-in-secret")
+            .assert()
+            .success();
+    };
+    // A gateway's profile, with the gateway's key.
+    alc(&temp)
+        .args(["config", "upsert", "team", "--model", "m"])
+        .args(["--base-url", "https://gateway.example/v1"])
+        .assert()
+        .success();
+    save_key("team");
+    // Turned into a vendor's preset, it goes to the vendor: not with that key.
+    alc(&temp)
+        .args(["config", "upsert", "team", "--kind", "together"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "the key saved for 'team' was for gateway.example, so it was removed and will not \
+             be sent to api.together.ai",
+        ))
+        .stderr(predicate::str::contains("stand-in-secret").not());
+    alc(&temp)
+        .env_remove("TOGETHER_API_KEY")
+        .args(["--provider", "team", "--dry-run", "claude"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("has no API key"));
+
+    // A profile that was at the vendor's address all along keeps its key.
+    alc(&temp)
+        .args(["config", "upsert", "mine", "--model", "m"])
+        .args(["--base-url", "https://api.together.ai/v1"])
+        .assert()
+        .success();
+    save_key("mine");
+    alc(&temp)
+        .args(["config", "upsert", "mine", "--kind", "together"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("was removed").not());
+    alc(&temp)
+        .env_remove("TOGETHER_API_KEY")
+        .args(["--provider", "mine", "--dry-run", "claude"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "\"ANTHROPIC_BASE_URL\":\"https://api.together.ai\"",
+        ))
+        .stdout(predicate::str::contains("stand-in-secret").not());
+}
+
+#[test]
+fn moving_only_the_main_address_says_where_claude_code_still_goes() {
+    let temp = tempfile::tempdir().unwrap();
+    // Two addresses the user gave: alc cannot tell whose the second is.
+    alc(&temp)
+        .args(["config", "upsert", "team", "--model", "m"])
+        .args(["--base-url", "https://one.example/v1"])
+        .args(["--anthropic-base-url", "https://two.example"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("still goes to").not());
+    let note = "Claude Code on 'team' still goes to two.example, with this profile's key";
+    alc(&temp)
+        .args(["config", "upsert", "team"])
+        .args(["--base-url", "https://three.example/v1"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(note))
+        .stderr(predicate::str::contains("--anthropic-base-url ''"));
+    // The same address again is not a move.
+    alc(&temp)
+        .args(["config", "upsert", "team"])
+        .args(["--base-url", "https://three.example/v1"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("still goes to").not());
+    // A preset's second address needs no note: it is left behind.
+    alc(&temp)
+        .args(["config", "upsert", "alibaba", "--kind", "alibaba"])
+        .args([
+            "--base-url",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        ])
+        .args([
+            "--anthropic-base-url",
+            "https://dashscope.aliyuncs.com/apps/anthropic",
+        ])
+        .assert()
+        .success();
+    alc(&temp)
+        .env("DASHSCOPE_API_KEY", "stand-in-secret")
+        .args(["--alibaba", "--dry-run", "claude"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "\"ANTHROPIC_BASE_URL\":\"https://dashscope.aliyuncs.com/apps/anthropic\"",
+        ));
+    alc(&temp)
+        .args(["config", "upsert", "alibaba"])
+        .args(["--base-url", "https://gateway.example/v1"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("still goes to").not());
+    alc(&temp)
+        .env("DASHSCOPE_API_KEY", "stand-in-secret")
+        .args(["--alibaba", "--dry-run", "claude"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "\"ANTHROPIC_BASE_URL\":\"{alc-bridge-origin}\"",
+        ))
+        .stdout(predicate::str::contains("aliyuncs.com").not());
+}
+
+#[test]
+fn a_moved_presets_saved_key_is_not_exported_under_the_vendors_name() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .args(["config", "upsert", "huggingface", "--kind", "huggingface"])
+        .assert()
+        .success();
+    alc(&temp)
+        .args(["config", "key", "huggingface", "--stdin"])
+        .write_stdin("stand-in-secret")
+        .assert()
+        .success();
+    let dry_run = || {
+        let mut command = alc(&temp);
+        command
+            .env_remove("HF_TOKEN")
+            .args(["--huggingface", "--dry-run", "opencode"]);
+        command
+    };
+    // At the vendor's address the key is the vendor's, under its name too.
+    dry_run()
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ALC_PROVIDER_API_KEY=<redacted>"))
+        .stdout(predicate::str::contains("HF_TOKEN=<redacted>"));
+    // At a gateway it is the gateway's, and `HF_TOKEN` is read by more than
+    // this agent.
+    alc(&temp)
+        .args(["config", "upsert", "huggingface"])
+        .args(["--base-url", "https://gateway.example/v1"])
+        .assert()
+        .success();
+    dry_run()
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ALC_PROVIDER_API_KEY=<redacted>"))
+        .stdout(predicate::str::contains("HF_TOKEN").not())
+        .stdout(predicate::str::contains("stand-in-secret").not());
+}
+
+#[test]
 fn the_newer_presets_start_claude_code_on_their_own_address_or_the_bridge() {
     for (kind, key_env, anthropic) in [
         ("mistral", "MISTRAL_API_KEY", None),
