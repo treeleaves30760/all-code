@@ -2043,7 +2043,7 @@ mod tests {
                 OsString::from("--auth-type"),
                 OsString::from("openai"),
                 OsString::from("--model"),
-                OsString::from("gpt-6.1-sol"),
+                OsString::from("gpt-6.2-sol"),
             ]
         );
         assert_eq!(
@@ -2151,7 +2151,7 @@ mod tests {
                 OsString::from("--auth-type"),
                 OsString::from("gemini"),
                 OsString::from("--model"),
-                OsString::from("gemini-3.7-flash"),
+                OsString::from("gemini-3.8-flash"),
             ]
         );
         assert_eq!(

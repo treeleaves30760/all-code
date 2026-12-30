@@ -79,7 +79,8 @@ one at launch.
 [Any provider](./providers.md)
 
 Anthropic, OpenAI, OpenRouter, Ollama, llama.cpp, vLLM, DeepSeek, Moonshot, Z.ai,
-MiniMax, Groq, xAI, Google, or your own endpoint. Change it for one run with
+MiniMax, Groq, xAI, Google, Mistral, Alibaba Model Studio, Cerebras, Together,
+Fireworks, DeepInfra, NVIDIA, Hugging Face, SambaNova, or your own endpoint. Change it for one run with
 a flag.
 
 </div>

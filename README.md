@@ -75,7 +75,8 @@ your credentials.
 
 Point any agent at Anthropic, the OpenAI API, OpenRouter, a local Ollama,
 llama.cpp or vLLM server, DeepSeek, Moonshot, Z.ai, MiniMax, Groq, xAI, Google,
-or a custom endpoint — and change it for a single run with a flag.
+Mistral, Alibaba Model Studio, Cerebras, Together, Fireworks, DeepInfra, NVIDIA,
+Hugging Face, SambaNova, or a custom endpoint — and change it for a single run with a flag.
 
 ```sh
 alc config                 # keys and per-agent defaults live here

@@ -294,7 +294,7 @@ mod tests {
         assert_eq!(spec.env_remove, ["OPENROUTER_HOST"]);
         assert_eq!(
             env_value(&spec, "GOOSE_MODEL").as_deref(),
-            Some("anthropic/claude-sonnet-4.6")
+            Some("anthropic/claude-sonnet-5.6")
         );
     }
 
@@ -554,7 +554,7 @@ mod tests {
 
         assert_eq!(
             env_value(&spec, "GOOSE_FAST_MODEL").as_deref(),
-            Some("deepseek-v4-flash")
+            Some("deepseek-flash")
         );
         assert_eq!(
             env_value(&spec, "GOOSE_MODEL").as_deref(),

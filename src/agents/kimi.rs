@@ -237,7 +237,7 @@ mod tests {
         );
         assert_eq!(
             env_value(&spec, "KIMI_MODEL_NAME").as_deref(),
-            Some("gpt-6.1-sol")
+            Some("gpt-6.2-sol")
         );
         assert_eq!(
             env_value(&spec, "KIMI_MODEL_API_KEY").as_deref(),

@@ -1172,7 +1172,7 @@ fn openai_reaches_claude_through_the_bridges_responses_translation() {
     assert!(spec.codex_auth_file.is_none(), "no Codex login is read");
     assert!(!format!("{plan:?}").contains("secret-openai-key"));
     let document = &spec.settings_plan.as_ref().unwrap().document;
-    assert_eq!(document["env"]["ANTHROPIC_MODEL"], "gpt-6.1-sol");
+    assert_eq!(document["env"]["ANTHROPIC_MODEL"], "gpt-6.2-sol");
     assert_eq!(document["theme"], "dark");
     let helper = document["apiKeyHelper"].as_str().unwrap();
     assert!(helper.contains("claude-credential") && helper.contains("session"));

@@ -206,6 +206,15 @@ different key variable or endpoint, including a plain HTTP server.
 | `GROQ_API_KEY` | `api.groq.com` |
 | `XAI_API_KEY` | `api.x.ai` |
 | `GEMINI_API_KEY` | `generativelanguage.googleapis.com` |
+| `MISTRAL_API_KEY` | `api.mistral.ai` |
+| `DASHSCOPE_API_KEY` | `dashscope-intl.aliyuncs.com` |
+| `CEREBRAS_API_KEY` | `api.cerebras.ai` |
+| `TOGETHER_API_KEY` | `api.together.ai` |
+| `FIREWORKS_API_KEY` | `api.fireworks.ai` |
+| `DEEPINFRA_API_KEY` | `api.deepinfra.com` |
+| `NVIDIA_API_KEY` | `integrate.api.nvidia.com` |
+| `HF_TOKEN` | `router.huggingface.co` |
+| `SAMBANOVA_API_KEY` | `api.sambanova.ai` |
 | `LLAMA_API_KEY` | `localhost:8080` |
 
 Ollama, vLLM and custom profiles have no default key variable. Include the

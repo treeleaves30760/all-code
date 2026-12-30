@@ -533,7 +533,7 @@ mod tests {
         );
         assert_eq!(
             option_value(&spec.args, "--model").as_deref(),
-            Some("anthropic/claude-sonnet-4.6")
+            Some("anthropic/claude-sonnet-5.6")
         );
         assert!(
             option_value(&spec.args, "--thinking").is_none(),
@@ -558,8 +558,8 @@ mod tests {
                 "api": "openai-completions",
                 "apiKey": "$ALC_PROVIDER_API_KEY",
                 "models": [{
-                    "id": "anthropic/claude-sonnet-4.6",
-                    "name": "anthropic/claude-sonnet-4.6",
+                    "id": "anthropic/claude-sonnet-5.6",
+                    "name": "anthropic/claude-sonnet-5.6",
                     "reasoning": false,
                 }],
             })

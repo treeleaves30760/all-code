@@ -71,7 +71,8 @@ alc 支援 Codex CLI **0.177.3 以上**的版本，並隨 Codex 為新模型更�
 
 把任何一個 agent 指向 Anthropic、OpenAI API、OpenRouter、本機的 Ollama、
 llama.cpp 或 vLLM 伺服器、DeepSeek、Moonshot、Z.ai、MiniMax、Groq、xAI、
-Google，或自訂端點 —— 單次執行用一個旗標就能換。
+Google、Mistral、阿里雲 Model Studio、Cerebras、Together、Fireworks、DeepInfra、
+NVIDIA、Hugging Face、SambaNova，或自訂端點 —— 單次執行用一個旗標就能換。
 
 ```sh
 alc config                 # 金鑰與各 agent 的預設值都在這裡

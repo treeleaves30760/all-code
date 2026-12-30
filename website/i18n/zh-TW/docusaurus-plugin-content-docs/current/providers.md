@@ -128,20 +128,29 @@ Claude Code 還會同時用 `Authorization` 送出，Foundry 是否接受兩者�
 | Kind | 預設端點 | 金鑰環境變數 | 起始模型 |
 | --- | --- | --- | --- |
 | `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | `sonnet` |
-| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `gpt-6.1-sol` |
-| `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `anthropic/claude-sonnet-4.6` |
+| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `gpt-6.2-sol` |
+| `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `anthropic/claude-sonnet-5.6` |
 | `codex` | —（原生 `codex login`） | — | — |
 | `antigravity` | —（原生 `agy` 登入） | — | `claude-opus-5-5-high` |
 | `ollama` | `http://localhost:11434` | — | `qwen3-coder` |
 | `vllm` | `http://localhost:8000/v1` | — | —（預設為停用狀態） |
 | `llamacpp` | `http://localhost:8080/v1` | `LLAMA_API_KEY` | —（填伺服器列出的名稱） |
 | `deepseek` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` | `deepseek-v4-pro` |
-| `moonshot` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` | `kimi-k3` |
-| `zai` | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY` | `glm-5.3` |
-| `minimax` | `https://api.minimax.io/v1` | `MINIMAX_API_KEY` | `MiniMax-M3` |
-| `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
-| `xai` | `https://api.x.ai/v1` | `XAI_API_KEY` | `grok-build-0.1` |
-| `google` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` | `gemini-3.7-flash` |
+| `moonshot` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` | `kimi-k3.1-pro` |
+| `zai` | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY` | `glm-5.4` |
+| `minimax` | `https://api.minimax.io/v1` | `MINIMAX_API_KEY` | `MiniMax-M4` |
+| `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
+| `xai` | `https://api.x.ai/v1` | `XAI_API_KEY` | `grok-4.7` |
+| `google` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` | `gemini-3.8-flash` |
+| `mistral` | `https://api.mistral.ai/v1` | `MISTRAL_API_KEY` | `mistral-large-4-0` |
+| `alibaba` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | `qwen4-max` |
+| `cerebras` | `https://api.cerebras.ai/v1` | `CEREBRAS_API_KEY` | `gpt-oss-120b` |
+| `together` | `https://api.together.ai/v1` | `TOGETHER_API_KEY` | `moonshotai/Kimi-K3.1-Pro` |
+| `fireworks` | `https://api.fireworks.ai/inference/v1` | `FIREWORKS_API_KEY` | `accounts/fireworks/models/kimi-k3p1-pro` |
+| `deepinfra` | `https://api.deepinfra.com/v1/openai` | `DEEPINFRA_API_KEY` | `moonshotai/Kimi-K3.1-Pro` |
+| `nvidia` | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` | `nvidia/nemotron-3-ultra-550b-a55b` |
+| `huggingface` | `https://router.huggingface.co/v1` | `HF_TOKEN` | `zai-org/GLM-5.3` |
+| `sambanova` | `https://api.sambanova.ai/v1` | `SAMBANOVA_API_KEY` | `MiniMax-M3.1-Flash` |
 | `custom` | —（自行提供） | —（用 `--api-key-env` 指定名稱） | — |
 
 預設的位址可以用 `--base-url` 改成閘道或代理伺服器。之後每個 agent 都會把請求
@@ -199,12 +208,43 @@ alc 的設定，alc 不會檢查。
 出現之前寫出的 `config.toml` 沒有這個 profile；
 `alc config upsert antigravity --kind antigravity` 會把它加上。
 
+**代管平台。** `mistral`、`alibaba`、`cerebras`、`together`、`fireworks`、
+`deepinfra`、`nvidia`、`huggingface` 與 `sambanova` 都是各家自己的 API。加入其中
+一個並存好金鑰：
+
+```sh
+alc config upsert together --kind together
+alc config key together
+alc --together claude
+```
+
+- `alibaba` 是阿里雲 Model Studio（DashScope）的新加坡區。北京區的金鑰要用在
+  `dashscope.aliyuncs.com`：
+
+  ```sh
+  alc config upsert alibaba \
+    --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+    --anthropic-base-url https://dashscope.aliyuncs.com/apps/anthropic
+  ```
+
+  工作區有自己的位址時，也用同樣的方式設定。
+- `huggingface` 是 Hugging Face Inference Providers。model ID 後面可以加
+  `:fastest`、`:cheapest` 或 `:<provider>`，指定由誰提供。
+- `cerebras` 的 context window 比多數平台小：起始模型在免費方案是 65K，長時間的
+  session 很快就會用滿。
+- `nvidia` 是 build.nvidia.com 的代管 API。
+
+這九個的位址與起始模型，在 2026-12-30 對照過各家的文件，以及有公開模型清單的
+平台的清單。alc 的測試涵蓋每個 agent 拿到的設定。還沒有用真實金鑰在每一家跑過
+session。
+
 model ID 換得比 alc 發版還快，所以上面每一個起始模型都只是拿來改的值，不是
 provider 今天真的提供什麼的保證。
 
 ## 不用額外設定就能跑 Claude
 
-DeepSeek、Moonshot、Z.ai 與 MiniMax 在 OpenAI 格式的端點之外，各自還公開了
+DeepSeek、Moonshot、Z.ai、MiniMax、阿里雲 Model Studio、Together、Fireworks、
+DeepInfra、Hugging Face 與 SambaNova 在 OpenAI 格式的端點之外，各自還公開了
 第二個 Anthropic 相容的 base URL，所以 Claude Code 可以直接跑在它們上面：
 
 | Kind | Anthropic 相容 URL |
@@ -213,6 +253,12 @@ DeepSeek、Moonshot、Z.ai 與 MiniMax 在 OpenAI 格式的端點之外，各自
 | `moonshot` | `https://api.moonshot.ai/anthropic` |
 | `zai` | `https://api.z.ai/api/anthropic` |
 | `minimax` | `https://api.minimax.io/anthropic` |
+| `alibaba` | `https://dashscope-intl.aliyuncs.com/apps/anthropic` |
+| `together` | `https://api.together.ai` |
+| `fireworks` | `https://api.fireworks.ai/inference` |
+| `deepinfra` | `https://api.deepinfra.com/anthropic` |
+| `huggingface` | `https://router.huggingface.co` |
+| `sambanova` | `https://api.sambanova.ai` |
 
 用 `--base-url` 把這幾種 profile 改到閘道時，Claude Code 也會跟著過去：alc 會把它的
 請求轉譯成閘道的 Chat Completions，不再使用上表的位址。閘道若有 Anthropic 位址，
@@ -360,9 +406,18 @@ OpenRouter、DeepSeek、自訂端點，或任何 Claude Code 連得到的地方�
 | `groq` | chat | 可（橋接） |
 | `xai` | chat | 可（橋接） |
 | `google` | chat | 可（橋接） |
+| `mistral` | chat | 可（橋接） |
+| `alibaba` | chat (+ anthropic) | 可 |
+| `cerebras` | chat | 可（橋接） |
+| `together` | chat (+ anthropic) | 可 |
+| `fireworks` | chat (+ anthropic) | 可 |
+| `deepinfra` | chat (+ anthropic) | 可 |
+| `nvidia` | chat | 可（橋接） |
+| `huggingface` | chat (+ anthropic) | 可 |
+| `sambanova` | chat (+ anthropic) | 可 |
 | `custom` | 可設定 | 可（直接或透過橋接） |
 
-對 `deepseek`、`moonshot`、`zai`、`minimax` 來說，「(+ anthropic)」指的是
+對標示「(+ anthropic)」的代管 kind 來說，它指的是
 [不用額外設定就能跑 Claude](#不用額外設定就能跑-claude) 列出的那個另外的
 Anthropic 相容 base URL，`alc config show` 也看得到。本機伺服器則在根路徑上提供
 Anthropic Messages（見[在本機伺服器上跑 Claude Code](#在本機伺服器上跑-claude-code)）。

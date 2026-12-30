@@ -133,7 +133,9 @@ alc -p local-vllm opencode
 `--provider`（`-p`）接受 profile 名稱；當某個 kind 只有一個 profile
 時，也可以直接寫 kind。`--anthropic`、`--openai`、`--openrouter`、`--codex`、
 `--ollama`、`--vllm`、`--llamacpp`、`--deepseek`、`--moonshot`、`--zai`、
-`--minimax`、`--groq`、`--xai`、`--google`、`--agy`（只用於 `alc agy`）則是捷徑。金鑰可以存在本機，也可以從環境變數
+`--minimax`、`--groq`、`--xai`、`--google`、`--mistral`、`--alibaba`、`--cerebras`、
+`--together`、`--fireworks`、`--deepinfra`、`--nvidia`、`--huggingface`、
+`--sambanova`、`--agy`（只用於 `alc agy`）則是捷徑。金鑰可以存在本機，也可以從環境變數
 讀取；環境變數優先。各個 kind 講的是什麼協定見 [Provider
 相容性](./providers.md)，檔案放在哪裡見[設定](./configuration.md)。
 

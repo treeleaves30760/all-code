@@ -2688,17 +2688,17 @@ fn codex_to_claude_starts_on_gpt_6_3_astra_when_nothing_names_a_model() {
         .stdout(predicate::str::contains("--effort medium"));
 }
 
-/// A new `openai` profile starts on GPT-6.1 Sol at low effort; existing
+/// A new `openai` profile starts on GPT-6.2 Sol at low effort; existing
 /// profiles keep the model and effort they already named.
 #[test]
-fn a_new_openai_profile_starts_on_gpt_6_1_sol_at_low_effort() {
+fn a_new_openai_profile_starts_on_gpt_6_2_sol_at_low_effort() {
     let temp = tempfile::tempdir().unwrap();
     alc(&temp)
         .env("OPENAI_API_KEY", "secret")
         .args(["--openai", "--dry-run", "codex"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("codex --model gpt-6.1-sol"))
+        .stdout(predicate::str::contains("codex --model gpt-6.2-sol"))
         .stdout(predicate::str::contains("model_reasoning_effort=\"low\""));
 }
 
