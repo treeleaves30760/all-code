@@ -1435,6 +1435,15 @@ fn the_matrix_and_the_builders_agree() {
         ProviderKind::Groq,
         ProviderKind::Xai,
         ProviderKind::Google,
+        ProviderKind::Mistral,
+        ProviderKind::Alibaba,
+        ProviderKind::Cerebras,
+        ProviderKind::Together,
+        ProviderKind::Fireworks,
+        ProviderKind::Deepinfra,
+        ProviderKind::Nvidia,
+        ProviderKind::Huggingface,
+        ProviderKind::Sambanova,
     ] {
         config
             .providers

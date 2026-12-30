@@ -112,8 +112,9 @@ pub(crate) fn build_with_env(
         // Always inject it so a fresh OpenCode install does not depend on local
         // provider discovery having run first.
         ProviderKind::Ollama => ("ollama".to_owned(), true),
-        // The seven OpenAI-chat presets have no bespoke OpenCode provider id
-        // of their own, so they are injected the same way as vLLM/Custom.
+        // The OpenAI-chat presets are injected the same way as vLLM/Custom
+        // rather than under an OpenCode provider id of their own: OpenCode
+        // would add what it knows about that vendor to a provider it names.
         ProviderKind::Vllm
         | ProviderKind::Llamacpp
         | ProviderKind::Deepseek
@@ -123,6 +124,15 @@ pub(crate) fn build_with_env(
         | ProviderKind::Groq
         | ProviderKind::Xai
         | ProviderKind::Google
+        | ProviderKind::Mistral
+        | ProviderKind::Alibaba
+        | ProviderKind::Cerebras
+        | ProviderKind::Together
+        | ProviderKind::Fireworks
+        | ProviderKind::Deepinfra
+        | ProviderKind::Nvidia
+        | ProviderKind::Huggingface
+        | ProviderKind::Sambanova
         | ProviderKind::Custom => (format!("alc-{profile_name}"), true),
         ProviderKind::Codex => unreachable!(),
         // agy's login is agy's alone; `Config::resolve` refuses it first.

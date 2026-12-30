@@ -5055,6 +5055,75 @@ fn preset_kind_upsert_prefills_urls_and_supports_claude() {
         ));
 }
 
+/// The nine presets added after the first fourteen: the shortcut flag finds
+/// the profile, Claude Code starts on the vendor's Anthropic address where
+/// the vendor documents one and on alc's bridge where it does not, and the
+/// key is not printed.
+#[test]
+fn the_newer_presets_start_claude_code_on_their_own_address_or_the_bridge() {
+    for (kind, key_env, anthropic) in [
+        ("mistral", "MISTRAL_API_KEY", None),
+        (
+            "alibaba",
+            "DASHSCOPE_API_KEY",
+            Some("https://dashscope-intl.aliyuncs.com/apps/anthropic"),
+        ),
+        ("cerebras", "CEREBRAS_API_KEY", None),
+        (
+            "together",
+            "TOGETHER_API_KEY",
+            Some("https://api.together.ai"),
+        ),
+        (
+            "fireworks",
+            "FIREWORKS_API_KEY",
+            Some("https://api.fireworks.ai/inference"),
+        ),
+        (
+            "deepinfra",
+            "DEEPINFRA_API_KEY",
+            Some("https://api.deepinfra.com/anthropic"),
+        ),
+        ("nvidia", "NVIDIA_API_KEY", None),
+        (
+            "huggingface",
+            "HF_TOKEN",
+            Some("https://router.huggingface.co"),
+        ),
+        (
+            "sambanova",
+            "SAMBANOVA_API_KEY",
+            Some("https://api.sambanova.ai"),
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        // Before the profile exists, the answer says how to add it.
+        alc(&temp)
+            .env(key_env, "stand-in-secret")
+            .args([&format!("--{kind}"), "--dry-run", "claude"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "alc config upsert {kind} --kind {kind}"
+            )));
+        alc(&temp)
+            .args(["config", "upsert", kind, "--kind", kind])
+            .assert()
+            .success();
+        let address = match anthropic {
+            Some(url) => format!("\"ANTHROPIC_BASE_URL\":\"{url}\""),
+            None => "\"ANTHROPIC_BASE_URL\":\"{alc-bridge-origin}\"".to_owned(),
+        };
+        alc(&temp)
+            .env(key_env, "stand-in-secret")
+            .args([&format!("--{kind}"), "--dry-run", "claude"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(address))
+            .stdout(predicate::str::contains("stand-in-secret").not());
+    }
+}
+
 #[test]
 fn update_check_reports_an_invalid_ca_bundle_before_connecting() {
     let temp = tempfile::tempdir().unwrap();

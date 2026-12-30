@@ -83,6 +83,42 @@ struct Cli {
     #[arg(long, global = true)]
     google: bool,
 
+    /// Shortcut for --provider mistral.
+    #[arg(long, global = true)]
+    mistral: bool,
+
+    /// Shortcut for --provider alibaba.
+    #[arg(long, global = true)]
+    alibaba: bool,
+
+    /// Shortcut for --provider cerebras.
+    #[arg(long, global = true)]
+    cerebras: bool,
+
+    /// Shortcut for --provider together.
+    #[arg(long, global = true)]
+    together: bool,
+
+    /// Shortcut for --provider fireworks.
+    #[arg(long, global = true)]
+    fireworks: bool,
+
+    /// Shortcut for --provider deepinfra.
+    #[arg(long, global = true)]
+    deepinfra: bool,
+
+    /// Shortcut for --provider nvidia.
+    #[arg(long, global = true)]
+    nvidia: bool,
+
+    /// Shortcut for --provider huggingface.
+    #[arg(long, global = true)]
+    huggingface: bool,
+
+    /// Shortcut for --provider sambanova.
+    #[arg(long, global = true)]
+    sambanova: bool,
+
     /// Shortcut for --provider antigravity.
     #[arg(long, global = true, visible_alias = "antigravity")]
     agy: bool,
@@ -1314,6 +1350,15 @@ fn provider_selector(cli: &Cli) -> Result<Option<String>> {
         (cli.groq, "groq"),
         (cli.xai, "xai"),
         (cli.google, "google"),
+        (cli.mistral, "mistral"),
+        (cli.alibaba, "alibaba"),
+        (cli.cerebras, "cerebras"),
+        (cli.together, "together"),
+        (cli.fireworks, "fireworks"),
+        (cli.deepinfra, "deepinfra"),
+        (cli.nvidia, "nvidia"),
+        (cli.huggingface, "huggingface"),
+        (cli.sambanova, "sambanova"),
         (cli.agy, "antigravity"),
     ];
     let selected: Vec<_> = shortcuts
