@@ -403,7 +403,7 @@ fn binaries(
                 // Asked what it runs as only when its npm package is older
                 // than alc needs, so a current install costs one file read.
                 if agent == Agent::Copilot {
-                    let old = crate::agents::copilot::too_old(&path, None);
+                    let old = crate::agents::copilot::too_old(&path);
                     rows.push(copilot_row(theme, &path, old.as_deref()));
                     continue;
                 }

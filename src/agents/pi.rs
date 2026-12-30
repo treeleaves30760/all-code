@@ -457,23 +457,62 @@ mod tests {
         assert_eq!(package_version(&binary).as_deref(), Some("1.11.0"));
     }
 
+    /// A Windows launcher is a file beside `node_modules`, or in
+    /// `node_modules/.bin` beside the package. On Unix such a file is
+    /// someone's wrapper, and the package beside it is not read.
     #[test]
-    fn pi_package_lookup_checks_both_npm_layouts_and_package_names() {
-        for (layout, name) in [
-            ("bin/node_modules", "@earendil-works/pi-coding-agent"),
-            ("lib/node_modules", "@mariozechner/pi-coding-agent"),
+    fn pi_package_lookup_checks_the_windows_layouts_and_package_names() {
+        let lookup = |binary: &Path, windows: bool| {
+            crate::agents::package_version_as(binary, &PACKAGES, windows)
+        };
+        for (launcher, layout, name) in [
+            (
+                "bin/pi.cmd",
+                "bin/node_modules",
+                "@earendil-works/pi-coding-agent",
+            ),
+            (
+                "bin/pi.cmd",
+                "lib/node_modules",
+                "@mariozechner/pi-coding-agent",
+            ),
+            (
+                "node_modules/.bin/pi.cmd",
+                "node_modules",
+                "@earendil-works/pi-coding-agent",
+            ),
         ] {
             let temp = tempfile::tempdir().unwrap();
-            fs::create_dir(temp.path().join("bin")).unwrap();
-            let binary = temp.path().join("bin/pi.cmd");
+            let binary = temp.path().join(launcher);
+            fs::create_dir_all(binary.parent().unwrap()).unwrap();
             fs::write(&binary, "").unwrap();
-            assert_eq!(package_version(&binary), None);
+            assert_eq!(lookup(&binary, true), None);
             let package = temp.path().join(layout).join(name);
             write_package(&package, "unrelated", "1.11.0");
-            assert_eq!(package_version(&binary), None);
+            assert_eq!(lookup(&binary, true), None);
             write_package(&package, name, "0.74.2");
-            assert_eq!(package_version(&binary).as_deref(), Some("0.74.2"));
+            assert_eq!(lookup(&binary, true).as_deref(), Some("0.74.2"));
+            assert_eq!(lookup(&binary, false), None, "{launcher} in {layout}");
         }
+    }
+
+    /// Only a small regular file is read as a manifest.
+    #[test]
+    fn pi_package_lookup_reads_only_a_small_regular_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("pi");
+        fs::create_dir_all(package.join("package.json")).unwrap();
+        let binary = package.join("cli.js");
+        fs::write(&binary, "").unwrap();
+        assert_eq!(package_version(&binary), None);
+        fs::remove_dir(package.join("package.json")).unwrap();
+        let name = "@earendil-works/pi-coding-agent";
+        let manifest = json!({"name": name, "version": "1.11.0"}).to_string();
+        let padded = format!("{manifest}{}", " ".repeat(1024 * 1024));
+        fs::write(package.join("package.json"), padded).unwrap();
+        assert_eq!(package_version(&binary), None);
+        fs::write(package.join("package.json"), manifest).unwrap();
+        assert_eq!(package_version(&binary).as_deref(), Some("1.11.0"));
     }
 
     #[test]

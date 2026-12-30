@@ -236,11 +236,14 @@ pub(crate) fn prepare(
         // captures the exact JSON that it will compare on exit.
         agents::pi::finish_for_binary(&mut spec, &program, shared_cwd);
     }
-    if spec.agent == Agent::Qwen {
-        agents::qwen::finish_for_binary(&spec, &program, shared_cwd);
-    }
-    if spec.agent == Agent::Copilot {
-        agents::copilot::finish_for_binary(&program, shared_cwd);
+    // What a hub prints goes to its log, and it starts sessions one at a
+    // time. The client has said these before it handed the launch over.
+    if shared_cwd.is_none() {
+        match spec.agent {
+            Agent::Qwen => agents::qwen::finish_for_binary(&spec, &program),
+            Agent::Copilot => agents::copilot::finish_for_binary(&program),
+            _ => {}
+        }
     }
     // Held until the child exits so a failed launch still cleans up.
     let cleanup = process_file_setup(&spec)?;

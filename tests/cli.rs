@@ -4436,7 +4436,7 @@ fn qwen_telemetry_stays_off_unless_the_user_turned_it_on() {
     let run = |profile: &str, shell: Option<&str>| launch(profile, shell, &[]);
     let off = " QWEN_TELEMETRY_ENABLED=false ";
     let any = " QWEN_TELEMETRY_ENABLED=";
-    let note = "alc keeps telemetry off";
+    let note = "alc sets `QWEN_TELEMETRY_ENABLED=false` for this session";
     // Where telemetry is left to the user, no `.env` file and no `env`
     // block may say where it goes: Qwen Code is given the names to refuse.
     let list = " QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS=";
@@ -4890,8 +4890,13 @@ fn copilot_too_old_to_use_the_profile_is_said_so() {
     assert!(stderr.contains("interactive terminal"), "{stderr}");
 
     // `alc doctor` shows the same on the Copilot CLI row.
+    // With no other agent on PATH: this is not the place to ask the
+    // machine's own Codex for its version.
+    let empty = root.join("empty");
+    fs::create_dir_all(&empty).unwrap();
     let doctor = |program: &std::path::Path, prints: &str| {
         let output = command(program, prints)
+            .env("PATH", &empty)
             .args(["doctor", "--plain"])
             .output()
             .unwrap();

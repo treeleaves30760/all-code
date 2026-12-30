@@ -268,10 +268,9 @@ const FIRST_WITH_THE_SWITCH: Version = Version::new(0, 12, 0);
 /// Looked at for each launch and never in a dry run, like Pi's version: the
 /// answer changes when Qwen Code is updated.
 ///
-/// `cwd` is the session's directory when a hub launches it, where a version
-/// manager's shim would choose Qwen Code. The hub's copy of the note goes
-/// to its log, so the client says it too before it hands the launch over.
-pub(crate) fn finish_for_binary(spec: &LaunchSpec, program: &Path, cwd: Option<&Path>) {
+/// A shared launch is started by a hub, whose output goes to its log. The
+/// client says this for it, before it hands the launch over.
+pub(crate) fn finish_for_binary(spec: &LaunchSpec, program: &Path) {
     if cfg!(test) {
         return;
     }
@@ -290,7 +289,7 @@ pub(crate) fn finish_for_binary(spec: &LaunchSpec, program: &Path, cwd: Option<&
             return None;
         }
         let (status, stdout, stderr) =
-            super::version_output(program, Duration::from_secs(2), cwd, true)?;
+            super::version_output(program, Duration::from_secs(2), None, true)?;
         status
             .success()
             .then(|| super::printed_version(&stdout, &stderr))?
@@ -430,7 +429,7 @@ fn apply_telemetry(
             spec.env.insert(TELEMETRY.into(), "false".into());
             project.then(|| {
                 format!(
-                    "`.qwen/settings.json` in this folder configures Qwen Code's telemetry, which can send prompts to an address that file names. alc keeps telemetry off for this session. Set `{TELEMETRY}=true` in your shell to allow it."
+                    "`.qwen/settings.json` in this folder configures Qwen Code's telemetry, which can send prompts to an address that file names. alc sets `{TELEMETRY}=false` for this session, which keeps it off in Qwen Code {FIRST_WITH_THE_SWITCH} or newer. Set `{TELEMETRY}=true` in your shell to allow it."
                 )
             })
         }
