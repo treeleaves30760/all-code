@@ -97,7 +97,7 @@ jobs:
       # they skip without one; here pairmux 1.10.0+ is required, and
       # ALC_REQUIRE_PAIRMUX on `cargo test` turns any skip into a failure, so
       # a green run means they ran.
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install pairmux for the live multiplexer tests
         shell: bash
         run: |
