@@ -346,7 +346,7 @@ alc 需要 Copilot CLI **1.0.8 以上**。以閘道設定檔、沒有 GitHub 登
 GitHub token 時，0.0.354 與 0.0.374 改連 `api.github.com` 與
 `api.githubcopilot.com`。這些舊版登入後會把提示詞送到哪裡，沒有實測。
 
-從 3.23.16 起，你的 Copilot CLI 是 npm 套件且版本早於 1.0.8、`copilot --version`
+從 3.24.0 起，你的 Copilot CLI 是 npm 套件且版本早於 1.0.8、`copilot --version`
 回報的版本也一樣舊時，alc 會在啟動時提示，`alc doctor` 也會顯示警告。用其他方式安裝的
 Copilot CLI 不會檢查。Copilot CLI 平常會自行更新；自動更新被關閉或被網路擋住時，請執行
 `copilot update`。
@@ -430,7 +430,7 @@ alc --xai qwen
 - 你的 shell 把 `QWEN_TELEMETRY_ENABLED` 設成某個值，不論值是什麼。空值不算答案：
   Qwen Code 把空值當成關閉，而且會讓資料夾的 `.env` 把它補上。經由 alc 3.23.14 實測，
   shell 裡這個變數是空值，資料夾的 `.env` 寫了 `QWEN_TELEMETRY_ENABLED=true`：提示詞被
-  送到那個檔案指定的位址。從 3.23.16 起，遇到空值時 alc 會改設成 `false`。
+  送到那個檔案指定的位址。從 3.24.0 起，遇到空值時 alc 會改設成 `false`。
 - 你自己加了 `--telemetry` 或 `--no-telemetry`。Qwen Code 會先讀命令列。
 - 專案以外的設定讓遙測保持開啟，而且資料夾的設定沒有 `telemetry` 區塊。alc 依序讀取
   系統設定、你自己的設定、系統預設值，第一個把 `telemetry.enabled` 設為 `true` 或
@@ -448,7 +448,7 @@ alc --xai qwen
 位址，你的收集端什麼都沒收到。分別指定 traces、logs、metrics 位址的三個變數也一樣，
 即使你的 shell 已經開啟遙測並指定了主要位址。
 
-從 3.23.16 起，答案由你決定時，alc 會用 `QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS` 交給
+從 3.24.0 起，答案由你決定時，alc 會用 `QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS` 交給
 Qwen Code 一份清單，列出任何 `.env` 檔案和 `env` 區塊都不能設定的名稱：所有以
 `QWEN_TELEMETRY_` 或 `OTEL_` 開頭的名稱。用同樣的檔案實測八種情況，遙測全部送到你的
 收集端，資料夾指定的位址什麼都沒收到。有三件事要知道：
@@ -466,7 +466,7 @@ Qwen Code 一份清單，列出任何 `.env` 檔案和 `env` 區塊都不能設�
   `qwen --version`），會在啟動時用一則提示告訴你。請把 Qwen Code 更新到 0.31.0 以上。
   另外，`QWEN_TELEMETRY_ENABLED` 這個開關是 Qwen Code 0.12.0 才開始讀取的：以 0.11.0
   經由 alc 3.23.15 實測，資料夾的 `telemetry` 區塊仍然把提示詞送到它指定的位址。從
-  3.23.16 起，你的 Qwen Code 的 npm 套件版本早於 0.12.0 時，alc 也會在啟動時提示。
+  3.24.0 起，你的 Qwen Code 的 npm 套件版本早於 0.12.0 時，alc 也會在啟動時提示。
   `alc doctor` 也會在 Qwen Code 那一列用警告顯示這兩種情況（以 npm 套件的版本為準）。
 
 還沒涵蓋：遙測是由變數或選項開啟時，資料夾設定檔的 `telemetry` 區塊仍然可以決定遙測
@@ -476,7 +476,7 @@ Qwen Code 一份清單，列出任何 `.env` 檔案和 `env` 區塊都不能設�
 有一種情況 alc 會拒絕啟動。經由 alc 3.23.14 實測：`QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS`
 裡原本就有一份涵蓋 `QWEN_TELEMETRY_ENABLED` 的清單時，Qwen Code 把 alc 設定的 `false`
 移除了，shell 自己設定的 `false` 也一樣，資料夾設定檔的 `telemetry` 區塊於是把提示詞
-送到它指定的位址。從 3.23.16 起，你的 shell 有這樣的清單、資料夾又有這樣的區塊時，不論
+送到它指定的位址。從 3.24.0 起，你的 shell 有這樣的清單、資料夾又有這樣的區塊時，不論
 這個變數的值是什麼，alc 都不會啟動 Qwen Code，除非你加上 `--telemetry` 或
 `--no-telemetry`。
 

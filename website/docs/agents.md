@@ -387,7 +387,7 @@ GitHub token in the shell, 0.0.354 and 0.0.374 went to `api.github.com` and
 `api.githubcopilot.com` instead. Where such a version sends the prompt once
 it is signed in was not measured.
 
-From 3.23.16 alc prints a note at launch, and `alc doctor` shows a warning,
+From 3.24.0 alc prints a note at launch, and `alc doctor` shows a warning,
 when your Copilot CLI is an npm package older than 1.0.8 and
 `copilot --version` gives an older version too. A Copilot CLI installed
 another way is not checked. Copilot CLI normally updates itself. Where that
@@ -474,7 +474,7 @@ From 3.23.13 alc sets `QWEN_TELEMETRY_ENABLED=false` for Qwen Code, which
 Qwen Code reads before those files. With the same three files, nothing was
 sent. Qwen Code reads that variable from 0.12.0 on. Measured with 0.11.0
 through alc 3.23.15: the folder's `telemetry` block still sent the prompt to
-its address. From 3.23.16 alc says so in a note at launch when the npm
+its address. From 3.24.0 alc says so in a note at launch when the npm
 package of your Qwen Code gives a version before 0.12.0. Update Qwen Code. When alc turns telemetry off in a folder whose `.qwen/settings.json`
 has a `telemetry` block with something in it, it says so in a note.
 
@@ -484,7 +484,7 @@ alc does not set the variable when the answer is already yours:
   empty one is not an answer: Qwen Code reads it as off, and lets a `.env`
   in the folder fill it in. Measured through alc 3.23.14, with the variable
   empty in the shell and `QWEN_TELEMETRY_ENABLED=true` in the folder's
-  `.env`: the prompt went to the address that file named. From 3.23.16 alc
+  `.env`: the prompt went to the address that file named. From 3.24.0 alc
   sets `false` in place of an empty one.
 - You pass `--telemetry` or `--no-telemetry` yourself. Qwen Code reads the
   command line first.
@@ -510,7 +510,7 @@ named, and nothing to yours. So did the three variables that name an
 address for traces, logs and metrics one by one, also when your shell had
 turned telemetry on and named the main address.
 
-From 3.23.16, where the answer is yours, alc gives Qwen Code a list of names
+From 3.24.0, where the answer is yours, alc gives Qwen Code a list of names
 that no `.env` file and no `env` block may set, in
 `QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS`: every name that starts with
 `QWEN_TELEMETRY_` or `OTEL_`. With the same files, all of it went to your
@@ -545,7 +545,7 @@ One case is refused. Measured through alc 3.23.14: with a list already in
 `QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS` that covers `QWEN_TELEMETRY_ENABLED`,
 Qwen Code dropped the `false` alc had set, and a `false` the shell had set,
 and the `telemetry` block of the folder's settings then sent the prompt to
-the address it named. From 3.23.16 alc does not start Qwen Code in a folder
+the address it named. From 3.24.0 alc does not start Qwen Code in a folder
 with such a block while your shell has such a list, whatever the variable
 says, unless you pass `--telemetry` or `--no-telemetry`.
 
