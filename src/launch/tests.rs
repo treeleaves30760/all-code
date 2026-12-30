@@ -1172,7 +1172,7 @@ fn openai_reaches_claude_through_the_bridges_responses_translation() {
     assert!(spec.codex_auth_file.is_none(), "no Codex login is read");
     assert!(!format!("{plan:?}").contains("secret-openai-key"));
     let document = &spec.settings_plan.as_ref().unwrap().document;
-    assert_eq!(document["env"]["ANTHROPIC_MODEL"], "gpt-6.1-sol");
+    assert_eq!(document["env"]["ANTHROPIC_MODEL"], "gpt-6.2-sol");
     assert_eq!(document["theme"], "dark");
     let helper = document["apiKeyHelper"].as_str().unwrap();
     assert!(helper.contains("claude-credential") && helper.contains("session"));
@@ -1356,6 +1356,60 @@ fn build_records_the_resolved_model_for_every_agent_that_takes_one() {
 }
 
 #[test]
+fn a_hosted_presets_model_reaches_every_agent_whole() {
+    // Their ids carry an owner or a whole path (`moonshotai/Kimi-K3.1-Pro`,
+    // `accounts/fireworks/models/...`), and an adapter that cut one at a
+    // slash, or changed its case, would ask the platform for another model.
+    let mut checked = 0;
+    for kind in [
+        ProviderKind::Mistral,
+        ProviderKind::Alibaba,
+        ProviderKind::Cerebras,
+        ProviderKind::Together,
+        ProviderKind::Fireworks,
+        ProviderKind::Deepinfra,
+        ProviderKind::Nvidia,
+        ProviderKind::Huggingface,
+        ProviderKind::Sambanova,
+    ] {
+        let provider = Provider {
+            // Nothing in the test's environment may stand in for the saved key.
+            api_key_env: None,
+            ..Provider::for_kind(kind)
+        };
+        let mut config = Config::default();
+        config.providers.insert("hosted".into(), provider.clone());
+        let mut credentials = Credentials::default();
+        credentials
+            .api_keys
+            .insert("hosted".into(), "secret".into());
+        let store = store(config, credentials);
+        for agent in Agent::ALL {
+            if !provider.supports(agent) {
+                continue;
+            }
+            let spec = build(
+                &store,
+                agent,
+                Some("hosted"),
+                &[],
+                &LaunchOverrides::default(),
+            )
+            .unwrap_or_else(|error| panic!("{kind} on {agent}: {error:#}"));
+            assert_eq!(
+                spec.model.as_deref(),
+                Some(provider.model.as_str()),
+                "{kind} on {agent}"
+            );
+            let all = all_of(&spec);
+            assert!(all.contains(&provider.model), "{kind} on {agent}: {all}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 60, "{checked}");
+}
+
+#[test]
 fn build_records_the_bridge_model_for_a_codex_backed_session() {
     // A bridged launch runs on the plan's model, not the profile's.
     let spec = build(
@@ -1435,6 +1489,15 @@ fn the_matrix_and_the_builders_agree() {
         ProviderKind::Groq,
         ProviderKind::Xai,
         ProviderKind::Google,
+        ProviderKind::Mistral,
+        ProviderKind::Alibaba,
+        ProviderKind::Cerebras,
+        ProviderKind::Together,
+        ProviderKind::Fireworks,
+        ProviderKind::Deepinfra,
+        ProviderKind::Nvidia,
+        ProviderKind::Huggingface,
+        ProviderKind::Sambanova,
     ] {
         config
             .providers
@@ -1606,6 +1669,45 @@ fn a_missing_codex_login_names_the_home_to_sign_in_to() {
 /// The same for every vendor alc knows. An agent with an entry of its own for
 /// a vendor, or a preset's second address, must not take the gateway's key to
 /// that vendor.
+#[test]
+fn a_profile_moved_from_another_region_leaves_that_region_too() {
+    // Model Studio's Beijing region, set as the documentation says, then
+    // `--base-url` alone to a gateway.
+    let provider = Provider {
+        base_url: Some("https://gateway.example/v1".into()),
+        anthropic_base_url: Some("https://dashscope.aliyuncs.com/apps/anthropic".into()),
+        // Nothing in the test's environment may stand in for the saved key.
+        api_key_env: None,
+        ..Provider::for_kind(ProviderKind::Alibaba)
+    };
+    let mut config = Config::default();
+    config.providers.insert("moved".into(), provider.clone());
+    let mut credentials = Credentials::default();
+    credentials
+        .api_keys
+        .insert("moved".into(), "gateway-key".into());
+    let store = store(config, credentials);
+    let mut built = 0;
+    for agent in Agent::ALL {
+        if !provider.supports(agent) || agent == Agent::Gemini {
+            continue;
+        }
+        let spec = build(
+            &store,
+            agent,
+            Some("moved"),
+            &[],
+            &LaunchOverrides::default(),
+        )
+        .unwrap_or_else(|error| panic!("{agent}: {error:#}"));
+        let all = all_of(&spec).to_lowercase();
+        assert!(all.contains("gateway.example"), "{agent}: {all}");
+        assert!(!all.contains("aliyuncs.com"), "{agent}: {all}");
+        built += 1;
+    }
+    assert!(built > 5, "{built}");
+}
+
 #[test]
 fn a_moved_profile_goes_nowhere_but_its_new_address() {
     const GATEWAY: &str = "https://gateway.example/v1";

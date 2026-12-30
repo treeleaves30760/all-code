@@ -394,13 +394,25 @@ pub enum ProviderKind {
     Groq,
     Xai,
     Google,
+    Mistral,
+    /// Alibaba Cloud Model Studio (DashScope), where the Qwen models are served.
+    Alibaba,
+    Cerebras,
+    Together,
+    Fireworks,
+    Deepinfra,
+    /// NVIDIA's hosted NIM endpoints (build.nvidia.com).
+    Nvidia,
+    /// Hugging Face Inference Providers, one router in front of many hosts.
+    Huggingface,
+    Sambanova,
     Custom,
     /// Google's Antigravity login, which the Antigravity CLI holds itself.
     Antigravity,
 }
 
 impl ProviderKind {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 25] = [
         Self::Anthropic,
         Self::Openai,
         Self::Openrouter,
@@ -415,6 +427,15 @@ impl ProviderKind {
         Self::Groq,
         Self::Xai,
         Self::Google,
+        Self::Mistral,
+        Self::Alibaba,
+        Self::Cerebras,
+        Self::Together,
+        Self::Fireworks,
+        Self::Deepinfra,
+        Self::Nvidia,
+        Self::Huggingface,
+        Self::Sambanova,
         Self::Custom,
         Self::Antigravity,
     ];
@@ -435,6 +456,15 @@ impl ProviderKind {
             Self::Groq => "groq",
             Self::Xai => "xai",
             Self::Google => "google",
+            Self::Mistral => "mistral",
+            Self::Alibaba => "alibaba",
+            Self::Cerebras => "cerebras",
+            Self::Together => "together",
+            Self::Fireworks => "fireworks",
+            Self::Deepinfra => "deepinfra",
+            Self::Nvidia => "nvidia",
+            Self::Huggingface => "huggingface",
+            Self::Sambanova => "sambanova",
             Self::Custom => "custom",
             Self::Antigravity => "antigravity",
         }
@@ -455,7 +485,16 @@ impl ProviderKind {
             | Self::Minimax
             | Self::Groq
             | Self::Xai
-            | Self::Google => Protocol::OpenaiChat,
+            | Self::Google
+            | Self::Mistral
+            | Self::Alibaba
+            | Self::Cerebras
+            | Self::Together
+            | Self::Fireworks
+            | Self::Deepinfra
+            | Self::Nvidia
+            | Self::Huggingface
+            | Self::Sambanova => Protocol::OpenaiChat,
             Self::Custom => Protocol::OpenaiResponses,
             Self::Antigravity => Protocol::AntigravityNative,
         }
@@ -476,6 +515,18 @@ impl ProviderKind {
             Self::Groq => Some("https://api.groq.com/openai/v1"),
             Self::Xai => Some("https://api.x.ai/v1"),
             Self::Google => Some("https://generativelanguage.googleapis.com/v1beta/openai"),
+            Self::Mistral => Some("https://api.mistral.ai/v1"),
+            // The Singapore (international) region. A key from the Beijing
+            // region works only on `dashscope.aliyuncs.com`, and a workspace
+            // can have an address of its own: both are a `base_url` away.
+            Self::Alibaba => Some("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+            Self::Cerebras => Some("https://api.cerebras.ai/v1"),
+            Self::Together => Some("https://api.together.ai/v1"),
+            Self::Fireworks => Some("https://api.fireworks.ai/inference/v1"),
+            Self::Deepinfra => Some("https://api.deepinfra.com/v1/openai"),
+            Self::Nvidia => Some("https://integrate.api.nvidia.com/v1"),
+            Self::Huggingface => Some("https://router.huggingface.co/v1"),
+            Self::Sambanova => Some("https://api.sambanova.ai/v1"),
             Self::Codex | Self::Custom | Self::Antigravity => None,
         }
     }
@@ -488,6 +539,13 @@ impl ProviderKind {
             Self::Moonshot => Some("https://api.moonshot.ai/anthropic"),
             Self::Zai => Some("https://api.z.ai/api/anthropic"),
             Self::Minimax => Some("https://api.minimax.io/anthropic"),
+            Self::Alibaba => Some("https://dashscope-intl.aliyuncs.com/apps/anthropic"),
+            Self::Together => Some("https://api.together.ai"),
+            Self::Fireworks => Some("https://api.fireworks.ai/inference"),
+            Self::Deepinfra => Some("https://api.deepinfra.com/anthropic"),
+            Self::Huggingface => Some("https://router.huggingface.co"),
+            Self::Sambanova => Some("https://api.sambanova.ai"),
+            // Mistral, Cerebras and NVIDIA document no Anthropic address.
             _ => None,
         }
     }
@@ -504,10 +562,33 @@ impl ProviderKind {
             Self::Groq => Some("GROQ_API_KEY"),
             Self::Xai => Some("XAI_API_KEY"),
             Self::Google => Some("GEMINI_API_KEY"),
+            Self::Mistral => Some("MISTRAL_API_KEY"),
+            Self::Alibaba => Some("DASHSCOPE_API_KEY"),
+            Self::Cerebras => Some("CEREBRAS_API_KEY"),
+            Self::Together => Some("TOGETHER_API_KEY"),
+            Self::Fireworks => Some("FIREWORKS_API_KEY"),
+            Self::Deepinfra => Some("DEEPINFRA_API_KEY"),
+            Self::Nvidia => Some("NVIDIA_API_KEY"),
+            Self::Huggingface => Some("HF_TOKEN"),
+            Self::Sambanova => Some("SAMBANOVA_API_KEY"),
             // The variable llama-server itself reads `--api-key` from, so a
             // key exported for the server reaches the agents too.
             Self::Llamacpp => Some("LLAMA_API_KEY"),
             Self::Codex | Self::Ollama | Self::Vllm | Self::Custom | Self::Antigravity => None,
+        }
+    }
+
+    /// The vendor's addresses beside the two defaults: another region of the
+    /// same service. A profile on one of them is still on the vendor's server,
+    /// and its key is that vendor's.
+    fn regional_addresses(self) -> &'static [&'static str] {
+        match self {
+            // Model Studio's Beijing region. A key from there works only there.
+            Self::Alibaba => &[
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "https://dashscope.aliyuncs.com/apps/anthropic",
+            ],
+            _ => &[],
         }
     }
 
@@ -564,10 +645,19 @@ impl std::str::FromStr for ProviderKind {
             "groq" => Ok(Self::Groq),
             "xai" | "x-ai" | "grok" => Ok(Self::Xai),
             "google" | "gemini" => Ok(Self::Google),
+            "mistral" | "mistralai" => Ok(Self::Mistral),
+            "alibaba" | "dashscope" | "model-studio" | "bailian" => Ok(Self::Alibaba),
+            "cerebras" => Ok(Self::Cerebras),
+            "together" | "togetherai" | "together-ai" => Ok(Self::Together),
+            "fireworks" | "fireworksai" | "fireworks-ai" => Ok(Self::Fireworks),
+            "deepinfra" | "deep-infra" => Ok(Self::Deepinfra),
+            "nvidia" | "nim" | "nvidia-nim" => Ok(Self::Nvidia),
+            "huggingface" | "hugging-face" | "hf" => Ok(Self::Huggingface),
+            "sambanova" | "samba-nova" => Ok(Self::Sambanova),
             "custom" => Ok(Self::Custom),
             "antigravity" | "agy" => Ok(Self::Antigravity),
             _ => bail!(
-                "unknown provider kind '{value}'; expected anthropic, openai, openrouter, codex, ollama, vllm, llamacpp, deepseek, moonshot, zai, minimax, groq, xai, google, custom, or antigravity"
+                "unknown provider kind '{value}'; expected anthropic, openai, openrouter, codex, ollama, vllm, llamacpp, deepseek, moonshot, zai, minimax, groq, xai, google, mistral, alibaba, cerebras, together, fireworks, deepinfra, nvidia, huggingface, sambanova, custom, or antigravity"
             ),
         }
     }
@@ -783,17 +873,26 @@ impl Provider {
     pub fn for_kind(kind: ProviderKind) -> Self {
         let model = match kind {
             ProviderKind::Anthropic => "sonnet",
-            ProviderKind::Openai => "gpt-6.1-sol",
-            ProviderKind::Openrouter => "anthropic/claude-sonnet-4.6",
+            ProviderKind::Openai => "gpt-6.2-sol",
+            ProviderKind::Openrouter => "anthropic/claude-sonnet-5.6",
             ProviderKind::Codex => "",
             ProviderKind::Ollama => "qwen3-coder",
             ProviderKind::Deepseek => "deepseek-v4-pro",
-            ProviderKind::Moonshot => "kimi-k3",
-            ProviderKind::Zai => "glm-5.3",
-            ProviderKind::Minimax => "MiniMax-M3",
-            ProviderKind::Groq => "llama-3.3-70b-versatile",
-            ProviderKind::Xai => "grok-build-0.1",
-            ProviderKind::Google => "gemini-3.7-flash",
+            ProviderKind::Moonshot => "kimi-k3.1-pro",
+            ProviderKind::Zai => "glm-5.4",
+            ProviderKind::Minimax => "MiniMax-M4",
+            ProviderKind::Groq => "openai/gpt-oss-120b",
+            ProviderKind::Xai => "grok-4.7",
+            ProviderKind::Google => "gemini-3.8-flash",
+            ProviderKind::Mistral => "mistral-large-4-0",
+            ProviderKind::Alibaba => "qwen4-max",
+            ProviderKind::Cerebras => "gpt-oss-120b",
+            ProviderKind::Together => "moonshotai/Kimi-K3.1-Pro",
+            ProviderKind::Fireworks => "accounts/fireworks/models/kimi-k3p1-pro",
+            ProviderKind::Deepinfra => "moonshotai/Kimi-K3.1-Pro",
+            ProviderKind::Nvidia => "nvidia/nemotron-3-ultra-550b-a55b",
+            ProviderKind::Huggingface => "zai-org/GLM-5.3",
+            ProviderKind::Sambanova => "MiniMax-M3.1-Flash",
             ProviderKind::Antigravity => "claude-opus-5-5-high",
             ProviderKind::Vllm | ProviderKind::Llamacpp | ProviderKind::Custom => "",
         };
@@ -807,7 +906,16 @@ impl Provider {
             | ProviderKind::Minimax
             | ProviderKind::Groq
             | ProviderKind::Xai
-            | ProviderKind::Google => AuthStyle::Bearer,
+            | ProviderKind::Google
+            | ProviderKind::Mistral
+            | ProviderKind::Alibaba
+            | ProviderKind::Cerebras
+            | ProviderKind::Together
+            | ProviderKind::Fireworks
+            | ProviderKind::Deepinfra
+            | ProviderKind::Nvidia
+            | ProviderKind::Huggingface
+            | ProviderKind::Sambanova => AuthStyle::Bearer,
             ProviderKind::Codex | ProviderKind::Antigravity => AuthStyle::Native,
             ProviderKind::Ollama
             | ProviderKind::Vllm
@@ -819,7 +927,7 @@ impl Provider {
             model: model.to_owned(),
             reasoning_effort: (kind == ProviderKind::Openai).then_some(ReasoningEffort::Low),
             context: ContextChoice::Standard,
-            small_model: (kind == ProviderKind::Deepseek).then(|| "deepseek-v4-flash".to_owned()),
+            small_model: (kind == ProviderKind::Deepseek).then(|| "deepseek-flash".to_owned()),
             base_url: kind.default_base_url().map(str::to_owned),
             anthropic_base_url: kind.default_anthropic_base_url().map(str::to_owned),
             protocol: kind.default_protocol(),
@@ -1136,26 +1244,30 @@ impl Provider {
         ]
         .into_iter()
         .flatten()
+        .chain(self.kind.regional_addresses().iter().copied())
         .any(|vendor| same_server(vendor, url))
     }
 
     /// The separate Anthropic address, when it belongs with the main one.
     ///
-    /// Four presets come with both. Moving such a profile to a gateway with
+    /// Ten presets come with both. Moving such a profile to a gateway with
     /// `base_url` leaves the preset's other address behind, and the gateway's
-    /// key would go to the vendor with every Claude Code request.
-    fn own_anthropic_base_url(&self) -> Option<&str> {
+    /// key would go to the vendor with every Claude Code request. The same
+    /// holds for the vendor's other region, set as its documentation says.
+    pub(crate) fn own_anthropic_base_url(&self) -> Option<&str> {
         let url = self
             .anthropic_base_url
             .as_deref()
             .filter(|url| !url.is_empty())?;
-        let preset = self
-            .kind
-            .default_anthropic_base_url()
-            .is_some_and(|preset| same_server(preset, url));
+        // One of the vendor's own Anthropic addresses, in any region. It takes
+        // the key of the main address on the same server and no other: a key
+        // from one region is refused in the next, and a gateway's key is not
+        // the vendor's at all.
+        let preset =
+            self.kind.default_anthropic_base_url().is_some() && self.is_on_vendor_server(url);
         let moved = self
             .effective_base_url()
-            .is_some_and(|main| !self.is_on_vendor_server(main));
+            .is_some_and(|main| !same_server(main, url));
         (!(preset && moved)).then_some(url)
     }
 
@@ -1609,7 +1721,7 @@ impl Config {
     pub fn is_idle_starter(&self, name: &str, installed: &[Agent]) -> bool {
         self.providers
             .get(name)
-            .is_some_and(|provider| Self::default().providers.get(name) == Some(provider))
+            .is_some_and(|provider| Self::came_with_alc(name, provider))
             && !self
                 .providers
                 .values()
@@ -1618,6 +1730,27 @@ impl Config {
                 self.defaults.get(agent) == name
                     && (self.defaults.is_explicit(agent) || installed.contains(&agent))
             })
+    }
+
+    /// Whether `provider` is the starter profile `name`, as this release or
+    /// an earlier one wrote it. The starting models of `openai` and
+    /// `openrouter` have changed, and a `config.toml` saved earlier still
+    /// names the old ones: nobody chose them.
+    fn came_with_alc(name: &str, provider: &Provider) -> bool {
+        let Some(starter) = Self::default().providers.remove(name) else {
+            return false;
+        };
+        let earlier: &[&str] = match starter.kind {
+            ProviderKind::Openai => &["gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-terra"],
+            ProviderKind::Openrouter => &["anthropic/claude-sonnet-4.6"],
+            _ => &[],
+        };
+        *provider == starter
+            || earlier.contains(&provider.model.as_str())
+                && Provider {
+                    model: starter.model.clone(),
+                    ..provider.clone()
+                } == starter
     }
 
     /// What to do about a provider this config has no profile for: the commands
@@ -2976,42 +3109,105 @@ enabled = true
                 "https://api.moonshot.ai/v1",
                 Some("https://api.moonshot.ai/anthropic"),
                 "MOONSHOT_API_KEY",
-                "kimi-k3",
+                "kimi-k3.1-pro",
             ),
             (
                 ProviderKind::Zai,
                 "https://api.z.ai/api/paas/v4",
                 Some("https://api.z.ai/api/anthropic"),
                 "ZAI_API_KEY",
-                "glm-5.3",
+                "glm-5.4",
             ),
             (
                 ProviderKind::Minimax,
                 "https://api.minimax.io/v1",
                 Some("https://api.minimax.io/anthropic"),
                 "MINIMAX_API_KEY",
-                "MiniMax-M3",
+                "MiniMax-M4",
             ),
             (
                 ProviderKind::Groq,
                 "https://api.groq.com/openai/v1",
                 None,
                 "GROQ_API_KEY",
-                "llama-3.3-70b-versatile",
+                "openai/gpt-oss-120b",
             ),
             (
                 ProviderKind::Xai,
                 "https://api.x.ai/v1",
                 None,
                 "XAI_API_KEY",
-                "grok-build-0.1",
+                "grok-4.7",
             ),
             (
                 ProviderKind::Google,
                 "https://generativelanguage.googleapis.com/v1beta/openai",
                 None,
                 "GEMINI_API_KEY",
-                "gemini-3.7-flash",
+                "gemini-3.8-flash",
+            ),
+            (
+                ProviderKind::Mistral,
+                "https://api.mistral.ai/v1",
+                None,
+                "MISTRAL_API_KEY",
+                "mistral-large-4-0",
+            ),
+            (
+                ProviderKind::Alibaba,
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                Some("https://dashscope-intl.aliyuncs.com/apps/anthropic"),
+                "DASHSCOPE_API_KEY",
+                "qwen4-max",
+            ),
+            (
+                ProviderKind::Cerebras,
+                "https://api.cerebras.ai/v1",
+                None,
+                "CEREBRAS_API_KEY",
+                "gpt-oss-120b",
+            ),
+            (
+                ProviderKind::Together,
+                "https://api.together.ai/v1",
+                Some("https://api.together.ai"),
+                "TOGETHER_API_KEY",
+                "moonshotai/Kimi-K3.1-Pro",
+            ),
+            (
+                ProviderKind::Fireworks,
+                "https://api.fireworks.ai/inference/v1",
+                Some("https://api.fireworks.ai/inference"),
+                "FIREWORKS_API_KEY",
+                "accounts/fireworks/models/kimi-k3p1-pro",
+            ),
+            (
+                ProviderKind::Deepinfra,
+                "https://api.deepinfra.com/v1/openai",
+                Some("https://api.deepinfra.com/anthropic"),
+                "DEEPINFRA_API_KEY",
+                "moonshotai/Kimi-K3.1-Pro",
+            ),
+            (
+                ProviderKind::Nvidia,
+                "https://integrate.api.nvidia.com/v1",
+                None,
+                "NVIDIA_API_KEY",
+                "nvidia/nemotron-3-ultra-550b-a55b",
+            ),
+            (
+                ProviderKind::Huggingface,
+                "https://router.huggingface.co/v1",
+                Some("https://router.huggingface.co"),
+                "HF_TOKEN",
+                "zai-org/GLM-5.3",
+            ),
+            (
+                ProviderKind::Sambanova,
+                "https://api.sambanova.ai/v1",
+                Some("https://api.sambanova.ai"),
+                "SAMBANOVA_API_KEY",
+                "MiniMax-M3.1-Flash",
             ),
         ];
         for (kind, base, anthropic, key_env, model) in cases {
@@ -3030,8 +3226,8 @@ enabled = true
                 "{kind}"
             );
             assert!(provider.supports(Agent::Claude), "{kind}");
-            // None of the seven speak the Responses API, so Codex CLI runs
-            // on the bridge's Chat Completions translation.
+            // alc uses none of them over the Responses API, so Codex CLI
+            // runs on the bridge's Chat Completions translation.
             assert!(!provider.supports_natively(Agent::Codex), "{kind}");
             assert_eq!(
                 provider.bridge_wire(Agent::Codex),
@@ -3042,6 +3238,58 @@ enabled = true
                 provider.supports(Agent::Pi) && provider.supports(Agent::Opencode),
                 "{kind}"
             );
+        }
+    }
+
+    #[test]
+    fn every_kind_is_spelled_the_same_in_the_file_and_on_the_command_line() {
+        for kind in ProviderKind::ALL {
+            assert_eq!(
+                kind.as_str().parse::<ProviderKind>().unwrap(),
+                kind,
+                "{kind}"
+            );
+            assert_eq!(
+                serde_json::to_value(kind).unwrap(),
+                serde_json::Value::String(kind.as_str().to_owned()),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_newer_presets_answer_to_the_names_people_use() {
+        for (spelling, kind) in [
+            ("mistralai", ProviderKind::Mistral),
+            ("dashscope", ProviderKind::Alibaba),
+            ("Model-Studio", ProviderKind::Alibaba),
+            ("bailian", ProviderKind::Alibaba),
+            ("togetherai", ProviderKind::Together),
+            ("together-ai", ProviderKind::Together),
+            ("fireworks-ai", ProviderKind::Fireworks),
+            ("deep-infra", ProviderKind::Deepinfra),
+            ("nim", ProviderKind::Nvidia),
+            ("nvidia-nim", ProviderKind::Nvidia),
+            ("hf", ProviderKind::Huggingface),
+            ("Hugging-Face", ProviderKind::Huggingface),
+            ("samba-nova", ProviderKind::Sambanova),
+        ] {
+            assert_eq!(
+                spelling.parse::<ProviderKind>().unwrap(),
+                kind,
+                "{spelling}"
+            );
+        }
+        // A preset's two addresses are one vendor's: a profile left on them
+        // is on the vendor's server whichever one a request goes to.
+        for kind in ProviderKind::ALL {
+            let provider = Provider::for_kind(kind);
+            for url in [kind.default_base_url(), kind.default_anthropic_base_url()]
+                .into_iter()
+                .flatten()
+            {
+                assert!(provider.is_on_vendor_server(url), "{kind}: {url}");
+            }
         }
     }
 
@@ -3378,6 +3626,86 @@ enabled = true
             Provider::for_kind(ProviderKind::Openrouter),
         );
         assert!(!error(&config, Agent::Claude, "DeepSeek").contains("upsert"));
+    }
+
+    #[test]
+    fn a_starter_profile_an_earlier_release_saved_is_still_a_starter() {
+        let earlier = |name: &str, model: &str| {
+            let mut config = Config::default();
+            config.providers.get_mut(name).unwrap().model = model.to_owned();
+            config
+        };
+        // Nobody chose these: they are what `alc config init` wrote then.
+        for model in ["anthropic/claude-sonnet-4.6", "anthropic/claude-sonnet-5.6"] {
+            assert!(
+                earlier("openrouter", model).is_idle_starter("openrouter", &[Agent::Claude]),
+                "{model}"
+            );
+        }
+        // A model the user chose makes the profile theirs.
+        assert!(
+            !earlier("openrouter", "openai/gpt-6.2-sol")
+                .is_idle_starter("openrouter", &[Agent::Claude])
+        );
+        for model in ["gpt-5.6-terra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol"] {
+            let config = earlier("openai", model);
+            assert!(
+                Config::came_with_alc("openai", &config.providers["openai"]),
+                "{model}"
+            );
+        }
+        // So does any other change beside an earlier model.
+        let mut config = earlier("openai", "gpt-6.1-sol");
+        config.providers.get_mut("openai").unwrap().base_url =
+            Some("https://gateway.example/v1".into());
+        assert!(!Config::came_with_alc(
+            "openai",
+            &config.providers["openai"]
+        ));
+        assert!(!Config::came_with_alc(
+            "work",
+            &Provider::for_kind(ProviderKind::Openai)
+        ));
+    }
+
+    #[test]
+    fn an_anthropic_address_of_the_vendor_goes_only_with_its_own_main_address() {
+        const MAIN: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+        const SECOND: &str = "https://dashscope.aliyuncs.com/apps/anthropic";
+        let preset = Provider::for_kind(ProviderKind::Alibaba);
+        // Both addresses in the Beijing region, as the documentation gives them.
+        let beijing = Provider {
+            base_url: Some(MAIN.into()),
+            anthropic_base_url: Some(SECOND.into()),
+            ..preset.clone()
+        };
+        assert!(beijing.at_vendor_address());
+        assert_eq!(beijing.effective_anthropic_base_url(), Some(SECOND));
+        // Then `--base-url` alone takes it to a gateway: the gateway's key
+        // must not follow Claude Code to Beijing.
+        let moved = Provider {
+            base_url: Some("https://gateway.example/v1".into()),
+            ..beijing.clone()
+        };
+        assert_eq!(moved.own_anthropic_base_url(), None);
+        assert_eq!(moved.effective_anthropic_base_url(), None);
+        assert!(!moved.at_vendor_address());
+        // Only the main address in Beijing: Singapore would refuse that key.
+        let half = Provider {
+            base_url: Some(MAIN.into()),
+            ..preset.clone()
+        };
+        assert_eq!(half.own_anthropic_base_url(), None);
+        // A workspace's own address is the user's and stays as given.
+        let workspace = Provider {
+            base_url: Some("https://ws-1.example/v1".into()),
+            anthropic_base_url: Some("https://ws-1.example/anthropic".into()),
+            ..preset
+        };
+        assert_eq!(
+            workspace.own_anthropic_base_url(),
+            Some("https://ws-1.example/anthropic")
+        );
     }
 
     #[test]

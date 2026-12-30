@@ -112,7 +112,7 @@ alc config init
 alc config show
 alc config path
 alc config upsert codex --kind codex --model gpt-6.2-sol --effort low
-alc config upsert work --kind openrouter --model anthropic/claude-sonnet-4.6
+alc config upsert work --kind openrouter --model anthropic/claude-sonnet-5.6
 printf '%s' "$OPENROUTER_API_KEY" | alc config key work --stdin
 alc config test work
 alc config set-default claude work
@@ -123,6 +123,11 @@ alc config remove work
 `--context`, `--small-model`, `--base-url`, `--anthropic-base-url`,
 `--protocol`, `--auth`, `--api-key-env`, `--codex-profile`, `--codex-home`,
 `--claude-config-dir`, `--disable`, and `--enable`.
+
+`--kind` on an existing profile starts it again from that kind's preset. When
+that takes the profile to another server, the key saved for it is removed, so
+one server's key is never sent to the next; `alc config upsert` says so, and
+`alc config key` saves the new one.
 
 `--context standard|max` belongs to a `codex` profile. An `antigravity` profile
 still accepts it, so older configs keep loading, but agy does not use it; any

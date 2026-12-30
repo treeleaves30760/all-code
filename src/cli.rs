@@ -83,6 +83,42 @@ struct Cli {
     #[arg(long, global = true)]
     google: bool,
 
+    /// Shortcut for --provider mistral.
+    #[arg(long, global = true)]
+    mistral: bool,
+
+    /// Shortcut for --provider alibaba.
+    #[arg(long, global = true)]
+    alibaba: bool,
+
+    /// Shortcut for --provider cerebras.
+    #[arg(long, global = true)]
+    cerebras: bool,
+
+    /// Shortcut for --provider together.
+    #[arg(long, global = true)]
+    together: bool,
+
+    /// Shortcut for --provider fireworks.
+    #[arg(long, global = true)]
+    fireworks: bool,
+
+    /// Shortcut for --provider deepinfra.
+    #[arg(long, global = true)]
+    deepinfra: bool,
+
+    /// Shortcut for --provider nvidia.
+    #[arg(long, global = true)]
+    nvidia: bool,
+
+    /// Shortcut for --provider huggingface.
+    #[arg(long, global = true)]
+    huggingface: bool,
+
+    /// Shortcut for --provider sambanova.
+    #[arg(long, global = true)]
+    sambanova: bool,
+
     /// Shortcut for --provider antigravity.
     #[arg(long, global = true, visible_alias = "antigravity")]
     agy: bool,
@@ -1314,6 +1350,15 @@ fn provider_selector(cli: &Cli) -> Result<Option<String>> {
         (cli.groq, "groq"),
         (cli.xai, "xai"),
         (cli.google, "google"),
+        (cli.mistral, "mistral"),
+        (cli.alibaba, "alibaba"),
+        (cli.cerebras, "cerebras"),
+        (cli.together, "together"),
+        (cli.fireworks, "fireworks"),
+        (cli.deepinfra, "deepinfra"),
+        (cli.nvidia, "nvidia"),
+        (cli.huggingface, "huggingface"),
+        (cli.sambanova, "sambanova"),
         (cli.agy, "antigravity"),
     ];
     let selected: Vec<_> = shortcuts
@@ -2248,6 +2293,13 @@ fn upsert(store: &mut Store, args: UpsertArgs) -> Result<()> {
         .entry(args.name.clone())
         .or_insert_with(|| Provider::for_kind(kind));
 
+    // Where the profile's requests went before this command, when the kind
+    // changes: the saved key was for that server.
+    let server_before = (provider.kind != kind)
+        .then(|| provider.effective_base_url().map(str::to_owned))
+        .flatten();
+    let main_before = (args.base_url.is_some() && args.anthropic_base_url.is_none())
+        .then(|| provider.effective_base_url().map(str::to_owned));
     if provider.kind != kind {
         *provider = Provider::for_kind(kind);
     }
@@ -2303,6 +2355,42 @@ fn upsert(store: &mut Store, args: UpsertArgs) -> Result<()> {
         provider.enabled = true;
     }
 
+    // `--base-url` alone leaves a second address the user gave earlier where
+    // it was, and Claude Code would take the new server's key there.
+    if let Some(before) = main_before
+        && let (Some(main), Some(second)) = (
+            provider.effective_base_url(),
+            provider.own_anthropic_base_url(),
+        )
+        && before.is_none_or(|before| !crate::config::same_server(&before, main))
+        && !crate::config::same_server(main, second)
+    {
+        eprintln!(
+            "note: Claude Code on '{}' still goes to {}, with this profile's key. Give the new \
+             server's Anthropic address with `--anthropic-base-url`, or pass \
+             `--anthropic-base-url ''` to send Claude Code through {} too.",
+            args.name,
+            server_name(second),
+            server_name(main)
+        );
+    }
+    // A key belongs to a server. A profile turned into another kind goes to
+    // that kind's server, which must not get the key saved for the old one.
+    let key_for_another_server = server_before.as_deref().and_then(|before| {
+        let after = provider.effective_base_url()?;
+        (!crate::config::same_server(before, after))
+            .then(|| (server_name(before), server_name(after)))
+    });
+    if let Some((before, after)) = key_for_another_server
+        && store.credentials.api_keys.remove(&args.name).is_some()
+    {
+        eprintln!(
+            "note: the key saved for '{}' was for {before}, so it was removed and will not be \
+             sent to {after}. Save the new key with `alc config key {}`.",
+            args.name, args.name
+        );
+    }
+
     if !exists {
         for agent in Agent::ALL {
             if store.config.defaults.get(agent).is_empty() && provider.supports(agent) {
@@ -2311,6 +2399,15 @@ fn upsert(store: &mut Store, args: UpsertArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A server's host for a message, without a path, a query or anything else an
+/// address can carry.
+fn server_name(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "another server".to_owned())
 }
 
 fn remove(store: &mut Store, name: &str) -> Result<()> {

@@ -234,7 +234,7 @@ mod tests {
         );
         assert_eq!(
             env_value(&spec, "COPILOT_MODEL").as_deref(),
-            Some("anthropic/claude-sonnet-4.6")
+            Some("anthropic/claude-sonnet-5.6")
         );
     }
 

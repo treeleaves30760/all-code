@@ -135,20 +135,29 @@ overrides.
 | Kind | Default endpoint | Key env | Starting model |
 | --- | --- | --- | --- |
 | `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | `sonnet` |
-| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `gpt-6.1-sol` |
-| `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `anthropic/claude-sonnet-4.6` |
+| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `gpt-6.2-sol` |
+| `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `anthropic/claude-sonnet-5.6` |
 | `codex` | — (native `codex login`) | — | — |
 | `antigravity` | — (native `agy` login) | — | `claude-opus-5-5-high` |
 | `ollama` | `http://localhost:11434` | — | `qwen3-coder` |
 | `vllm` | `http://localhost:8000/v1` | — | — (ships disabled) |
 | `llamacpp` | `http://localhost:8080/v1` | `LLAMA_API_KEY` | — (the name the server lists) |
 | `deepseek` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` | `deepseek-v4-pro` |
-| `moonshot` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` | `kimi-k3` |
-| `zai` | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY` | `glm-5.3` |
-| `minimax` | `https://api.minimax.io/v1` | `MINIMAX_API_KEY` | `MiniMax-M3` |
-| `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
-| `xai` | `https://api.x.ai/v1` | `XAI_API_KEY` | `grok-build-0.1` |
-| `google` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` | `gemini-3.7-flash` |
+| `moonshot` | `https://api.moonshot.ai/v1` | `MOONSHOT_API_KEY` | `kimi-k3.1-pro` |
+| `zai` | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY` | `glm-5.4` |
+| `minimax` | `https://api.minimax.io/v1` | `MINIMAX_API_KEY` | `MiniMax-M4` |
+| `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
+| `xai` | `https://api.x.ai/v1` | `XAI_API_KEY` | `grok-4.7` |
+| `google` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` | `gemini-3.8-flash` |
+| `mistral` | `https://api.mistral.ai/v1` | `MISTRAL_API_KEY` | `mistral-large-4-0` |
+| `alibaba` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | `qwen4-max` |
+| `cerebras` | `https://api.cerebras.ai/v1` | `CEREBRAS_API_KEY` | `gpt-oss-120b` |
+| `together` | `https://api.together.ai/v1` | `TOGETHER_API_KEY` | `moonshotai/Kimi-K3.1-Pro` |
+| `fireworks` | `https://api.fireworks.ai/inference/v1` | `FIREWORKS_API_KEY` | `accounts/fireworks/models/kimi-k3p1-pro` |
+| `deepinfra` | `https://api.deepinfra.com/v1/openai` | `DEEPINFRA_API_KEY` | `moonshotai/Kimi-K3.1-Pro` |
+| `nvidia` | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` | `nvidia/nemotron-3-ultra-550b-a55b` |
+| `huggingface` | `https://router.huggingface.co/v1` | `HF_TOKEN` | `zai-org/GLM-5.3` |
+| `sambanova` | `https://api.sambanova.ai/v1` | `SAMBANOVA_API_KEY` | `MiniMax-M3.1-Flash` |
 | `custom` | — (you provide it) | — (name it with `--api-key-env`) | — |
 
 A preset's address can be changed to a gateway or proxy with `--base-url`. Every
@@ -212,12 +221,44 @@ Antigravity CLI: every other agent is refused on it
 ([Antigravity](#antigravity)). A `config.toml` written before it existed lacks
 the profile; `alc config upsert antigravity --kind antigravity` adds it.
 
+**The hosted platforms.** `mistral`, `alibaba`, `cerebras`, `together`,
+`fireworks`, `deepinfra`, `nvidia`, `huggingface` and `sambanova` are each the
+vendor's own API. Add one and save its key:
+
+```sh
+alc config upsert together --kind together
+alc config key together
+alc --together claude
+```
+
+- `alibaba` is Alibaba Cloud Model Studio (DashScope) in the Singapore region. A
+  key from the Beijing region belongs on `dashscope.aliyuncs.com`:
+
+  ```sh
+  alc config upsert alibaba --kind alibaba \
+    --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+    --anthropic-base-url https://dashscope.aliyuncs.com/apps/anthropic
+  ```
+
+  A workspace with an address of its own is set the same way.
+- `huggingface` is Hugging Face Inference Providers. A model id can end in
+  `:fastest`, `:cheapest` or `:<provider>` to choose who serves it.
+- `cerebras` has a smaller context window than most: 65K on the free tier for
+  the starting model. A long session fills it quickly.
+- `nvidia` is the hosted API of build.nvidia.com.
+
+The addresses and starting models of these nine were checked on 2026-12-30
+against each vendor's documentation and, where there is one, its public model
+list. alc's tests cover what each agent is given. A session with a real key on
+each of them has not been run.
+
 Model IDs drift faster than alc releases, so treat every starting model as a
 value to edit rather than a promise about what the provider serves today.
 
 ## Claude-ready without extra configuration
 
-DeepSeek, Moonshot, Z.ai and MiniMax each publish a second,
+DeepSeek, Moonshot, Z.ai, MiniMax, Alibaba Model Studio, Together, Fireworks,
+DeepInfra, Hugging Face and SambaNova each publish a second,
 Anthropic-compatible base URL beside their OpenAI-shaped one, so Claude Code
 runs on them directly:
 
@@ -227,11 +268,22 @@ runs on them directly:
 | `moonshot` | `https://api.moonshot.ai/anthropic` |
 | `zai` | `https://api.z.ai/api/anthropic` |
 | `minimax` | `https://api.minimax.io/anthropic` |
+| `alibaba` | `https://dashscope-intl.aliyuncs.com/apps/anthropic` |
+| `together` | `https://api.together.ai` |
+| `fireworks` | `https://api.fireworks.ai/inference` |
+| `deepinfra` | `https://api.deepinfra.com/anthropic` |
+| `huggingface` | `https://router.huggingface.co` |
+| `sambanova` | `https://api.sambanova.ai` |
 
 Moving one of these to a gateway with `--base-url` moves Claude Code too: alc
 then translates its requests for the gateway's Chat Completions API and leaves
-the address above alone. If the gateway has an Anthropic address, give it with
-`--anthropic-base-url`.
+the address above alone, and Alibaba's Beijing address with it. If the gateway
+has an Anthropic address, give it with `--anthropic-base-url`.
+
+An Anthropic address you gave yourself, such as a workspace's, is not moved:
+alc cannot tell whose it is. When `--base-url` alone takes such a profile to
+another server, `alc config upsert` says where Claude Code still goes; pass
+`--anthropic-base-url ''` to send it through the new address too.
 
 ## Claude Code on a local server
 
@@ -387,9 +439,18 @@ What each provider kind speaks, and whether Claude Code runs on it:
 | `groq` | chat | Yes (bridge) |
 | `xai` | chat | Yes (bridge) |
 | `google` | chat | Yes (bridge) |
+| `mistral` | chat | Yes (bridge) |
+| `alibaba` | chat (+ anthropic) | Yes |
+| `cerebras` | chat | Yes (bridge) |
+| `together` | chat (+ anthropic) | Yes |
+| `fireworks` | chat (+ anthropic) | Yes |
+| `deepinfra` | chat (+ anthropic) | Yes |
+| `nvidia` | chat | Yes (bridge) |
+| `huggingface` | chat (+ anthropic) | Yes |
+| `sambanova` | chat (+ anthropic) | Yes |
 | `custom` | configurable | Yes (directly or through the bridge) |
 
-For `deepseek`, `moonshot`, `zai` and `minimax`, "(+ anthropic)" is the
+For the hosted kinds marked "(+ anthropic)", it is the
 separate Anthropic-compatible base URL listed under [Claude-ready without extra
 configuration](#claude-ready-without-extra-configuration), also shown by
 `alc config show`. The local servers answer Anthropic Messages at their root

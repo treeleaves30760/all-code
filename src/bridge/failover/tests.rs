@@ -967,7 +967,7 @@ fn a_fallback_is_resolved_as_its_profile_would_be_launched() {
     store.set_key("openrouter", "sk-or-test-key".to_owned());
     let (_, plan) = resolve(&store, "openai", None).remove(0);
     let plan = plan.unwrap();
-    assert_eq!(plan.model, "anthropic/claude-sonnet-4.6");
+    assert_eq!(plan.model, "anthropic/claude-sonnet-5.6");
     assert_eq!(plan.key(), Some("sk-or-test-key"));
     match &plan.upstream {
         UpstreamKind::Api(endpoint) => {

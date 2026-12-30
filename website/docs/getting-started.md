@@ -138,7 +138,9 @@ alc -p local-vllm opencode
 `--provider` (`-p`) takes a profile name, or a kind when only one profile of
 that kind exists; `--anthropic`, `--openai`, `--openrouter`, `--codex`,
 `--ollama`, `--vllm`, `--llamacpp`, `--deepseek`, `--moonshot`, `--zai`,
-`--minimax`, `--groq`, `--xai`, `--google`, and `--agy` (for `alc agy` only)
+`--minimax`, `--groq`, `--xai`, `--google`, `--mistral`, `--alibaba`,
+`--cerebras`, `--together`, `--fireworks`, `--deepinfra`, `--nvidia`,
+`--huggingface`, `--sambanova`, and `--agy` (for `alc agy` only)
 are shortcuts. Keys are saved locally or read
 from environment variables; the environment wins. See
 [Providers](./providers.md) for what each kind speaks and
