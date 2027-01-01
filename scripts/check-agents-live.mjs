@@ -142,7 +142,8 @@ export const AGENTS = {
   // servers do not do, so it is stopped early.
   cline: { args: ['-t', '15', PROMPT], limit: 40_000, env: { CLINE_TRUST_WORKSPACE: '1' } },
   hermes: { args: ['-z', PROMPT] },
-  junie: { args: ['--skip-update-check', '--task', PROMPT], installed: '.local/share/junie' },
+  // alc hands Junie the `--` as well, after which it reads words, not options.
+  junie: { args: ['--skip-update-check', PROMPT], direct: true, installed: '.local/share/junie' },
   grok: { args: ['-p', PROMPT] },
 }
 
@@ -393,7 +394,7 @@ async function main() {
     mkdirSync(dir)
     spawnSync('git', ['init', '-q'], { cwd: dir, env })
     put(dir, files)
-    const result = await run(alc, ['--provider', 'live', name, '--', ...agent.args], dir, env, agent.limit)
+    const result = await run(alc, ['--provider', 'live', name, ...(agent.direct ? [] : ['--']), ...agent.args], dir, env, agent.limit)
     const [toProfile, toOther] = [profile.take(), other.take()]
     const { ok, text } = verdict(folder, result, toProfile, toOther, `/${folder}/`)
     failed ||= !ok
