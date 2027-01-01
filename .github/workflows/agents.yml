@@ -67,7 +67,7 @@ jobs:
           - { agent: vibe, install: 'uv tool install mistral-vibe' }
           - { agent: goose, install: 'curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash' }
           - { agent: kimi, install: 'npm install --global @moonshot-ai/kimi-code@latest' }
-          - { agent: openhands, install: 'uv tool install --python 3.12 openhands' }
+          - { agent: openhands, install: 'uv tool install --python 3.12 --with authlib openhands' }
           - { agent: cline, install: 'npm install --global cline@latest' }
           - { agent: hermes, install: 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --non-interactive --skip-browser --skip-computer-use' }
           - { agent: junie, install: 'curl -fsSL https://junie.jetbrains.com/install.sh | bash' }

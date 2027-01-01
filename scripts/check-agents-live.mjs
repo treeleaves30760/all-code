@@ -43,8 +43,8 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { appendFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
 
@@ -140,9 +140,9 @@ export const AGENTS = {
   },
   // It asks again until the model calls its completion tool, which these
   // servers do not do, so it is stopped early.
-  cline: { args: ['-t', '15', PROMPT], limit: 40_000 },
+  cline: { args: ['-t', '15', PROMPT], limit: 40_000, env: { CLINE_TRUST_WORKSPACE: '1' } },
   hermes: { args: ['-z', PROMPT] },
-  junie: { args: ['--skip-update-check', PROMPT] },
+  junie: { args: ['--skip-update-check', PROMPT], installed: '.local/share/junie' },
   grok: { args: ['-p', PROMPT] },
 }
 
@@ -360,9 +360,14 @@ async function main() {
   const root = mkdtempSync(join(tmpdir(), 'alc-live-'))
   const home = join(root, 'home')
   mkdirSync(home)
+  if (agent.installed) {
+    // The program itself is in the home directory it was installed from.
+    mkdirSync(dirname(join(home, agent.installed)), { recursive: true })
+    symlinkSync(join(homedir(), agent.installed), join(home, agent.installed))
+  }
   const profile = await recorder(HOST)
   const other = await recorder()
-  const env = { PATH: process.env.PATH, HOME: home, ALC_CONFIG_DIR: join(root, 'alc'), LANG: 'C.UTF-8', TERM: 'dumb' }
+  const env = { PATH: process.env.PATH, HOME: home, ALC_CONFIG_DIR: join(root, 'alc'), LANG: 'C.UTF-8', TERM: 'dumb', ...agent.env }
 
   const protocol = agent.protocol ?? 'openai-chat'
   const address = protocol === 'anthropic-messages' ? ['--anthropic-base-url', profile.url] : ['--base-url', `${profile.url}/v1`]
