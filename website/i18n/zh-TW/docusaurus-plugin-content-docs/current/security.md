@@ -320,7 +320,7 @@ Crush 和 OpenHands CLI 不會讓送往本機位址（`127.0.0.1`）的請求經
 
 Aider 的 `.env` 連已經設定的變數也會取代。從 3.24.1 起，alc 會用 `--set-env` 選項
 把你 shell 裡的代理伺服器變數交給 Aider，Aider 套用它們的時間在該檔案之後。位址含有
-密碼的代理伺服器不會放進選項：見 [Aider](./agents.md#aider)。
+使用者名稱或密碼的代理伺服器不會放進選項：見 [Aider](./agents.md#aider)。
 
 從 3.23.15 起，對 Qwen Code、Crush 和 OpenHands CLI，alc 會讓通往設定檔位址的路徑維持
 你的 shell 所指定的樣子。這只涵蓋送往那個位址的模型請求，不包含 agent 的其他連線：

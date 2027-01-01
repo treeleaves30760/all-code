@@ -117,14 +117,12 @@ fn pin_endpoint(
 /// `.env` had that proxy read the profile's key and the prompt.
 ///
 /// Options can be read by every user of the machine, so a proxy address with
-/// a password in it is left out, and a `.env` can still replace that one.
+/// a user name or a password in it is left out (some proxies take a token as
+/// the user name), and a `.env` can still replace that one.
 fn route_args(route: Vec<(&'static str, OsString)>) -> Vec<OsString> {
     let mut args = Vec::new();
     for (name, value) in route {
-        if value
-            .to_str()
-            .is_none_or(|value| super::proxy_password(value).is_some())
-        {
+        if value.to_str().is_none_or(|value| value.contains('@')) {
             continue;
         }
         let mut pair = OsString::from(format!("{name}="));
@@ -635,12 +633,13 @@ mod tests {
     }
 
     #[test]
-    fn the_shells_proxies_are_pinned_without_a_password_in_the_options() {
+    fn the_shells_proxies_are_pinned_without_a_login_in_the_options() {
         let args = route_args(vec![
             ("NO_PROXY", "localhost".into()),
             ("HTTP_PROXY", OsString::new()),
             ("HTTPS_PROXY", "http://proxy.example:3128".into()),
             ("ALL_PROXY", "http://user:hunter2@proxy.example:3128".into()),
+            ("all_proxy", "http://token@proxy.example:3128".into()),
         ]);
         assert_eq!(
             args,
