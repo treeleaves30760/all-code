@@ -142,7 +142,7 @@ export const AGENTS = {
   // servers do not do, so it is stopped early.
   cline: { args: ['-t', '15', PROMPT], limit: 40_000, env: { CLINE_TRUST_WORKSPACE: '1' } },
   hermes: { args: ['-z', PROMPT] },
-  junie: { args: ['--skip-update-check', PROMPT], installed: '.local/share/junie' },
+  junie: { args: ['--skip-update-check', '--task', PROMPT], installed: '.local/share/junie' },
   grok: { args: ['-p', PROMPT] },
 }
 
