@@ -354,8 +354,8 @@ bridge was not affected. Aider was not measured for that.
 
 From 3.24.1, for Aider, whose `.env` also replaces variables that are already
 set, alc gives your shell's proxy variables as `--set-env` options, which
-Aider applies after the file. A proxy address with a password in it is left
-out: see [Aider](./agents.md#aider).
+Aider applies after the file. A proxy address with a user name or password in it
+is left out: see [Aider](./agents.md#aider).
 
 From 3.23.15, for Qwen Code, Crush and OpenHands CLI, alc keeps the route to
 the profile's address the one your shell gives. This is about the model

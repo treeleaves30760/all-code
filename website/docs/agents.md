@@ -804,7 +804,7 @@ address the proxy alone read nothing, but together with `SSL_CERT_FILE` and
 From 3.24.1 alc gives Aider the proxy variables of your shell as `--set-env`
 options, which Aider applies after the `.env` files: a name your shell leaves
 out is set to empty, and both exclusion lists are your shell's with this
-machine added. A proxy address with a password in it is left out, because
+machine added. A proxy address with a user name or password in it is left out, because
 every user of the machine can read a program's options. A `.env` can then
 still replace that variable. A `--set-env` of your own after `alc aider` comes
 later and wins.
