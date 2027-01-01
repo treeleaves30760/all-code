@@ -347,6 +347,27 @@ fn route(get: &Lookup<'_>, address: &str, reader: ProxyReader) -> Vec<(&'static 
     vars
 }
 
+/// Every variable a proxy is read from, with the value the shell gives it or
+/// an empty one, and both exclusion lists. For an agent that lets a file in
+/// the folder it runs in replace its environment: [`kept_route`] names only
+/// what the shell leaves out, and there the file replaces the rest too.
+/// The lists are the ones every child gets (see `launch::process`).
+pub(crate) fn whole_route() -> Vec<(&'static str, OsString)> {
+    whole(&|name| env::var_os(name))
+}
+
+fn whole(get: &Lookup<'_>) -> Vec<(&'static str, OsString)> {
+    let hosts: OsString = exclusions(get, &[]).into();
+    let mut vars = vec![("NO_PROXY", hosts.clone()), ("no_proxy", hosts)];
+    for [upper, lower] in PROXY_NAMES {
+        let (first, second) = (proxy_value(get, upper), proxy_value(get, lower));
+        let either = first.clone().or_else(|| second.clone()).unwrap_or_default();
+        vars.push((upper, first.unwrap_or_else(|| either.clone())));
+        vars.push((lower, second.unwrap_or(either)));
+    }
+    vars
+}
+
 pub(crate) fn loopback(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;

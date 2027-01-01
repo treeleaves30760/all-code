@@ -108,6 +108,41 @@ fn pin_endpoint(
     pair
 }
 
+/// `--set-env` options that keep the shell's proxy settings.
+///
+/// Aider loads `.env` from the home directory, the repository and the working
+/// directory over its environment, proxy variables included, and applies
+/// `--set-env` after that. Measured with Aider 0.86.2 through alc 3.24.0 on a
+/// profile at a plain `http://` address: one `HTTP_PROXY` line in a project's
+/// `.env` had that proxy read the profile's key and the prompt.
+///
+/// Options can be read by every user of the machine, so a proxy address with
+/// a password in it is left out, and a `.env` can still replace that one.
+fn route_args(route: Vec<(&'static str, OsString)>) -> Vec<OsString> {
+    let mut args = Vec::new();
+    for (name, value) in route {
+        if value
+            .to_str()
+            .is_none_or(|value| super::proxy_password(value).is_some())
+        {
+            continue;
+        }
+        let mut pair = OsString::from(format!("{name}="));
+        pair.push(value);
+        args.extend([OsString::from("--set-env"), pair]);
+    }
+    args
+}
+
+fn shell_route_args() -> Vec<OsString> {
+    // Crate-wide unit tests must not depend on the proxy variables of the
+    // machine they run on.
+    if cfg!(test) {
+        return Vec::new();
+    }
+    route_args(crate::network::whole_route())
+}
+
 /// Deprecated model shortcut flags from Aider's options reference
 /// (`https://aider.chat/docs/config/options.html`). Aider does not use `-m`
 /// for models (`-m` is `--message`).
@@ -221,6 +256,7 @@ pub(crate) fn build(
         spec.set_secret_env("OPENAI_API_KEY", key);
     }
 
+    spec.args.extend(shell_route_args());
     spec.args.extend_from_slice(passthrough);
     Ok(())
 }
@@ -250,7 +286,8 @@ pub(crate) fn apply_bridge(
     let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
     // The path goes in as it is: a config directory need not be UTF-8.
     let pair = pin_endpoint(spec, &dir, &api_base, token, true);
-    spec.args.splice(0..0, pair);
+    spec.args
+        .splice(0..0, pair.into_iter().chain(shell_route_args()));
     prepend_args(
         spec,
         &["--openai-api-base", &api_base, "--set-env", &set_env],
@@ -595,6 +632,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(spec.args[0], OsString::from("--model"));
+    }
+
+    #[test]
+    fn the_shells_proxies_are_pinned_without_a_password_in_the_options() {
+        let args = route_args(vec![
+            ("NO_PROXY", "localhost".into()),
+            ("HTTP_PROXY", OsString::new()),
+            ("HTTPS_PROXY", "http://proxy.example:3128".into()),
+            ("ALL_PROXY", "http://user:hunter2@proxy.example:3128".into()),
+        ]);
+        assert_eq!(
+            args,
+            [
+                "--set-env",
+                "NO_PROXY=localhost",
+                "--set-env",
+                "HTTP_PROXY=",
+                "--set-env",
+                "HTTPS_PROXY=http://proxy.example:3128",
+            ]
+        );
     }
 
     #[test]

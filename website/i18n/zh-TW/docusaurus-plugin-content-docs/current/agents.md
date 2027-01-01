@@ -677,12 +677,21 @@ profile 的金鑰。
 
 使用 Codex 登入時，這個檔案只屬於該次工作階段，工作階段結束時 alc 會刪除它。
 
+**資料夾指定的代理伺服器。** 同樣這些 `.env` 檔案也可以指定代理伺服器。以 Aider
+0.86.2 搭配 alc 3.24.0 實測，profile 使用不在本機的 `http://` 位址時，專案的
+`.env` 只要有一行 `HTTP_PROXY`，該代理伺服器就會讀到 profile 的金鑰和提示。位址是
+`https://` 時，只有代理伺服器讀不到內容；檔案同時設定 `SSL_CERT_FILE` 和
+`REQUESTS_CA_BUNDLE` 時，兩者都會被讀到。
+
+從 3.24.1 起，alc 會用 `--set-env` 選項把你 shell 裡的代理伺服器變數交給 Aider，
+Aider 套用這些選項的時間在 `.env` 檔案之後：shell 沒有設定的變數會設為空值，兩份
+排除清單則是 shell 原有的內容加上本機。代理伺服器位址含有密碼時不會放進選項，因為
+這台電腦的所有使用者都看得到程式的選項；這時 `.env` 仍然可以取代那個變數。你自己
+在 `alc aider` 後面加的 `--set-env` 排在後面，會以它為準。
+
 **專案仍然做得到的事。** Aider 信任它執行時所在的目錄，這點和不透過 alc 直接執行時
-相同。以 Aider 0.86.2 實測：專案的 `.env` 同時設定 `HTTPS_PROXY`、`SSL_CERT_FILE`
-和 `REQUESTS_CA_BUNDLE` 時，會在 profile 的 HTTPS 位址前面插入它自己的代理，
-這個代理讀到了 profile 的金鑰和提示。只設定代理時連線失敗，沒有東西被讀到。alc
-不會阻止這種情況。依 Aider 的文件（這裡沒有實測），專案設定也可以指定 Aider 會
-執行的 lint 和測試指令。請只在你信任的資料夾裡使用 `alc aider`。
+相同。依 Aider 的文件（這裡沒有實測），專案設定可以指定 Aider 會執行的 lint 和
+測試指令。請只在你信任的資料夾裡使用 `alc aider`。
 
 沒有實測：專案設定把 weak model 或 editor model 指到別的供應商的情況。依 Aider
 的文件，`aider/extra_params` 項目會套用到每個模型，所以這類模型也會使用 profile

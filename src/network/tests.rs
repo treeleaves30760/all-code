@@ -214,6 +214,35 @@ fn exclusions_keep_both_lists_in_order_and_add_loopback_once() {
 }
 
 #[test]
+fn the_whole_route_names_every_proxy_variable() {
+    let of = |shell: &[(&'static str, &'static str)]| {
+        whole(&vars(shell))
+            .into_iter()
+            .map(|(name, value)| format!("{name}={}", value.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // Nothing in the shell: each is empty, so that a file cannot fill it in.
+    assert_eq!(
+        of(&[]),
+        "NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1 \
+         HTTPS_PROXY= https_proxy= HTTP_PROXY= http_proxy= ALL_PROXY= all_proxy="
+    );
+    // One spelling fills in the other, and two that differ stay as they are.
+    assert_eq!(
+        of(&[
+            ("https_proxy", "http://a"),
+            ("HTTP_PROXY", "http://b"),
+            ("http_proxy", "http://c"),
+            ("NO_PROXY", ".corp"),
+        ]),
+        "NO_PROXY=.corp,127.0.0.1,localhost,::1 no_proxy=.corp,127.0.0.1,localhost,::1 \
+         HTTPS_PROXY=http://a https_proxy=http://a HTTP_PROXY=http://b http_proxy=http://c \
+         ALL_PROXY= all_proxy="
+    );
+}
+
+#[test]
 fn the_route_to_an_address_stays_the_one_the_shell_gives() {
     use ProxyReader::{EachKind, FirstOfFour};
 

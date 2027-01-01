@@ -3688,6 +3688,46 @@ name=$(sed -n 's|^    api_key: "os.environ/\(.*\)"$|\1|p' "$file")
 }
 
 #[test]
+fn aider_is_given_the_shells_proxies_in_options_a_project_file_cannot_replace() {
+    let temp = tempfile::tempdir().unwrap();
+    alc(&temp)
+        .args(["config", "upsert", "gateway", "--model", "m"])
+        .args(["--base-url", "http://gateway.example/v1"])
+        .args(["--api-key-env", "GATEWAY_API_KEY"])
+        .assert()
+        .success();
+    let dry_run = || {
+        let mut command = alc(&temp);
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            command.env_remove(name).env_remove(name.to_lowercase());
+        }
+        command.env("GATEWAY_API_KEY", "stand-in-secret").args([
+            "--provider",
+            "gateway",
+            "--dry-run",
+            "aider",
+        ]);
+        command
+    };
+    dry_run()
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--set-env HTTP_PROXY= "))
+        .stdout(predicate::str::contains("--set-env https_proxy= "));
+    // Every user of the machine can read options, so a password stays out.
+    dry_run()
+        .env("HTTPS_PROXY", "http://proxy.example:3128")
+        .env("HTTP_PROXY", "http://user:hunter2@proxy.example:3128")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "--set-env HTTPS_PROXY=http://proxy.example:3128",
+        ))
+        .stdout(predicate::str::contains("--set-env HTTP_PROXY=").not())
+        .stdout(predicate::str::contains("hunter2").not());
+}
+
+#[test]
 fn aider_dry_run_puts_endpoint_in_argv_and_key_in_env() {
     let temp = tempfile::tempdir().unwrap();
     alc(&temp)
