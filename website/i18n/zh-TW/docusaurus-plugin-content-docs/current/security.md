@@ -318,6 +318,10 @@ CA 的人能替供應商與更新主機簽發憑證。檢查 HTTPS 的代理伺�
 Crush 和 OpenHands CLI 不會讓送往本機位址（`127.0.0.1`）的請求經過那個代理伺服器，所以
 本機橋接不受影響。Aider 的這一點沒有實測。
 
+Aider 的 `.env` 連已經設定的變數也會取代。從 3.24.1 起，alc 會用 `--set-env` 選項
+把你 shell 裡的代理伺服器變數交給 Aider，Aider 套用它們的時間在該檔案之後。位址含有
+使用者名稱或密碼的代理伺服器不會放進選項：見 [Aider](./agents.md#aider)。
+
 從 3.23.15 起，對 Qwen Code、Crush 和 OpenHands CLI，alc 會讓通往設定檔位址的路徑維持
 你的 shell 所指定的樣子。這只涵蓋送往那個位址的模型請求，不包含 agent 的其他連線：
 
@@ -338,8 +342,7 @@ dry run 會把 alc 設定的值顯示成 `<redacted>`，空值顯示成 `''`。a
 伺服器位址交給 agent 時，共用的 session 會像遮蔽金鑰一樣，遮蔽 agent 印出內容裡那個位址
 的密碼（密碼要有八個字元以上）。
 
-細節和還沒涵蓋的情況寫在各 agent 的頁面。Aider 的 `.env` 會取代已經設定的
-變數，所以 alc 無法比照辦理：見 [Aider](./agents.md#aider)。這裡只談 `.env` 檔案。專案用
+細節和還沒涵蓋的情況寫在各 agent 的頁面。這裡只談 `.env` 檔案。專案用
 其他方式交給 agent 的設定，寫在各 agent 的頁面，例如專案的 Claude Code 設定裡的 `env`
 區塊。
 

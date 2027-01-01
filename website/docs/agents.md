@@ -794,14 +794,25 @@ sent.
 On the Codex login the file is the session's own, and alc removes it when
 the session ends.
 
+**A proxy the folder names.** The same `.env` files can name a proxy. Measured
+with Aider 0.86.2 through alc 3.24.0, on a profile at a plain `http://`
+address that is not this machine: one `HTTP_PROXY` line in the project's
+`.env` had that proxy read the profile's key and the prompt. On an `https://`
+address the proxy alone read nothing, but together with `SSL_CERT_FILE` and
+`REQUESTS_CA_BUNDLE` in the file it read both.
+
+From 3.24.1 alc gives Aider the proxy variables of your shell as `--set-env`
+options, which Aider applies after the `.env` files: a name your shell leaves
+out is set to empty, and both exclusion lists are your shell's with this
+machine added. A proxy address with a user name or password in it is left out, because
+every user of the machine can read a program's options. A `.env` can then
+still replace that variable. A `--set-env` of your own after `alc aider` comes
+later and wins.
+
 **What a project can still do.** Aider trusts the directory it runs in, as it
-does without alc. Measured with Aider 0.86.2: a project `.env` that sets
-`HTTPS_PROXY` together with `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` put a
-proxy of its own in front of the profile's HTTPS address, and that proxy read
-the profile's key and the prompt. With the proxy alone the connection failed
-and nothing was read. alc does not stop this. By Aider's documentation (not
-measured here), a project's configuration can also name lint and test commands
-that Aider runs. Use `alc aider` in folders you trust.
+does without alc. By Aider's documentation (not measured here), a project's
+configuration can name lint and test commands that Aider runs. Use `alc aider`
+in folders you trust.
 
 Not measured: a weak or editor model that a project's configuration puts on
 another provider. By Aider's documentation, the `aider/extra_params` entry
