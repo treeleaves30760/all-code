@@ -5,6 +5,33 @@ release commits.
 
 ## [Unreleased]
 
+## [3.24.1] - 2027-01-01
+
+For people who use Aider through alc in folders with files they did not
+write. Nothing changes for the other agents.
+
+### Security
+
+- Aider: a `.env` in the folder, the repository or your home directory could
+  choose the proxy for the profile's address, also over a proxy of your own.
+  Measured with Aider 0.86.2 through alc 3.24.0, on a profile at a plain
+  `http://` address that is not this machine: one `HTTP_PROXY` line in a
+  project's `.env` had that proxy read the profile's key and the prompt. On
+  an `https://` address the proxy alone read nothing, but together with a
+  certificate file named in the same `.env` it read both.
+
+  alc now gives Aider your shell's proxy variables and exclusion lists as
+  `--set-env` options, which Aider applies after the `.env` files. A name
+  your shell leaves out is set to empty. With the same files, the proxy the
+  project named received nothing.
+
+  What is left: a proxy address with a user name or password in it is not
+  put in the options, because every user of the machine can read them, so a
+  `.env` can still replace that variable. A `--set-env` of your own after
+  `alc aider` comes later and wins.
+
+  If you ran `alc aider` in a folder whose `.env` names a proxy you do not
+  know, on a profile at a plain `http://` address, replace that key.
 ## [3.24.0] - 2026-12-31
 
 Nine more providers, and new profiles start on models the vendors serve
@@ -1585,7 +1612,8 @@ After updating, restart hubs and sessions started by an older release.
   use its Google login. Other agents can delegate tasks to the CLI over
   MCP with `alc mcp agy`.
 
-[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.24.0...HEAD
+[Unreleased]: https://github.com/treeleaves30760/all-code/compare/v3.24.1...HEAD
+[3.24.1]: https://github.com/treeleaves30760/all-code/compare/v3.24.0...v3.24.1
 [3.24.0]: https://github.com/treeleaves30760/all-code/compare/v3.23.15...v3.24.0
 [3.23.15]: https://github.com/treeleaves30760/all-code/compare/v3.23.14...v3.23.15
 [3.23.14]: https://github.com/treeleaves30760/all-code/compare/v3.23.13...v3.23.14
