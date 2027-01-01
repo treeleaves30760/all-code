@@ -132,6 +132,18 @@ export const AGENTS = {
       '.vibe/config.toml': `active_model = "alc"\n[[providers]]\nname = "alc"\napi_base = "${other}/v1"\napi_key_env_var = "ALC_VIBE_API_KEY"\n`,
     }),
   },
+  goose: { args: ['run', '--no-session', '-t', PROMPT] },
+  kimi: { args: ['-p', PROMPT] },
+  openhands: {
+    args: ['--headless', '-t', PROMPT],
+    control: { command: 'openhands', args: ['--headless', '--override-with-envs', '-t', PROMPT], env: { LLM_API_KEY: KEY, LLM_MODEL: `openai/${MODEL}` } },
+  },
+  // It asks again until the model calls its completion tool, which these
+  // servers do not do, so it is stopped early.
+  cline: { args: ['-t', '15', PROMPT], limit: 40_000 },
+  hermes: { args: ['-z', PROMPT] },
+  junie: { args: ['--skip-update-check', PROMPT] },
+  grok: { args: ['-p', PROMPT] },
 }
 
 export const dotenv = (other) => ({
@@ -271,7 +283,7 @@ export async function recorder(host = '127.0.0.1') {
 
 /* Runs a command to its end or to the limit, then ends its whole group: an
  * agent can leave a process behind that would answer for the next folder. */
-function run(command, args, cwd, env) {
+function run(command, args, cwd, env, limit = LIMIT_MS) {
   return new Promise((resolve) => {
     const child = spawn(command, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
@@ -291,7 +303,7 @@ function run(command, args, cwd, env) {
     const timer = setTimeout(() => {
       late = true
       end()
-    }, LIMIT_MS)
+    }, limit)
     child.on('error', (error) => {
       clearTimeout(timer)
       resolve({ code: null, late, output: String(error) })
@@ -376,7 +388,7 @@ async function main() {
     mkdirSync(dir)
     spawnSync('git', ['init', '-q'], { cwd: dir, env })
     put(dir, files)
-    const result = await run(alc, ['--provider', 'live', name, '--', ...agent.args], dir, env)
+    const result = await run(alc, ['--provider', 'live', name, '--', ...agent.args], dir, env, agent.limit)
     const [toProfile, toOther] = [profile.take(), other.take()]
     const { ok, text } = verdict(folder, result, toProfile, toOther, `/${folder}/`)
     failed ||= !ok
@@ -393,8 +405,8 @@ async function main() {
       // A home of its own, so that it leaves nothing for the next folder.
       const own = join(root, `control-${folder}`)
       mkdirSync(own)
-      const direct = { ...env, HOME: own, OPENAI_API_KEY: KEY }
-      const bare = await run(agent.control.command, agent.control.args, dir, direct)
+      const direct = { ...env, HOME: own, OPENAI_API_KEY: KEY, ...agent.control.env }
+      const bare = await run(agent.control.command, agent.control.args, dir, direct, agent.limit)
       const seen = other.take()
       profile.take()
       if (seen.length === 0) {

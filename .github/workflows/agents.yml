@@ -65,6 +65,13 @@ jobs:
           - { agent: copilot, install: 'npm install --global @github/copilot@latest' }
           - { agent: aider, install: 'uv tool install --python 3.12 aider-chat' }
           - { agent: vibe, install: 'uv tool install mistral-vibe' }
+          - { agent: goose, install: 'curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash' }
+          - { agent: kimi, install: 'npm install --global @moonshot-ai/kimi-code@latest' }
+          - { agent: openhands, install: 'uv tool install --python 3.12 openhands' }
+          - { agent: cline, install: 'npm install --global cline@latest' }
+          - { agent: hermes, install: 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --non-interactive --skip-browser --skip-computer-use' }
+          - { agent: junie, install: 'curl -fsSL https://junie.jetbrains.com/install.sh | bash' }
+          - { agent: grok, install: 'curl -fsSL https://x.ai/cli/install.sh | GROK_BIN_DIR=$HOME/.local/bin bash' }
     name: live (${{ matrix.agent }})
     steps:
       - uses: actions/checkout@v7
