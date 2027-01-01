@@ -352,6 +352,11 @@ the test could see a proxy in use. Antigravity CLI was not measured. Qwen Code, 
 for an address on this machine (`127.0.0.1`) through the proxy, so a local
 bridge was not affected. Aider was not measured for that.
 
+From 3.24.1, for Aider, whose `.env` also replaces variables that are already
+set, alc gives your shell's proxy variables as `--set-env` options, which
+Aider applies after the file. A proxy address with a password in it is left
+out: see [Aider](./agents.md#aider).
+
 From 3.23.15, for Qwen Code, Crush and OpenHands CLI, alc keeps the route to
 the profile's address the one your shell gives. This is about the model
 requests to that address, and nothing else the agent connects to:
@@ -377,8 +382,7 @@ A dry run shows the values alc sets as `<redacted>`, and an empty one as
 session masks that address's password in what the agent prints, as it does
 the key, when the password is eight characters or longer.
 
-Each agent's page has the details and what is left. Aider's `.env` replaces variables that are already set, so alc cannot
-do the same there: see [Aider](./agents.md#aider). This is about `.env` files
+Each agent's page has the details and what is left. This is about `.env` files
 only. Settings a project can give an agent in other ways are on each agent's
 page, such as the `env` block of a project's Claude Code settings.
 
