@@ -60,8 +60,8 @@ jobs:
           - { agent: crush, install: 'npm install --global @charmland/crush@latest' }
           - { agent: pi, install: 'npm install --global @earendil-works/pi-coding-agent@latest' }
           - { agent: copilot, install: 'npm install --global @github/copilot@latest' }
-          - { agent: aider, install: 'pipx install aider-chat' }
-          - { agent: vibe, install: 'pipx install mistral-vibe' }
+          - { agent: aider, install: 'uv tool install --python 3.12 aider-chat' }
+          - { agent: vibe, install: 'uv tool install mistral-vibe' }
     name: live (${{ matrix.agent }})
     steps:
       - uses: actions/checkout@v7
@@ -70,6 +70,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: startsWith(matrix.install, 'uv ')
+        with:
+          enable-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: alc
@@ -78,7 +82,11 @@ jobs:
         run: ${{ matrix.install }}
       - name: Version
         run: ${{ matrix.agent }} --version
+      # A name for this machine: programs do not use a proxy for 127.0.0.1.
       - name: Check where its requests go
+        env:
+          ALC_LIVE_HOST: profile.alc-live.test
         run: |
+          echo "127.0.0.1 $ALC_LIVE_HOST" | sudo tee -a /etc/hosts
           chmod +x "$RUNNER_TEMP/alc/alc"
           node scripts/check-agents-live.mjs ${{ matrix.agent }} --alc "$RUNNER_TEMP/alc/alc"

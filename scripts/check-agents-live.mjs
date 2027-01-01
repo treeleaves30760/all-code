@@ -19,11 +19,18 @@
  *   settings  the agent's own project files, naming another address;
  *   telemetry a project file that turns telemetry on (where the agent has one).
  *
- * In the last three the other address must receive nothing at all. Either the
- * prompt reaches the profile, or alc refuses to start. A folder is also tried
- * without alc where `control` says how: if the other address then receives
- * nothing, the files no longer have an effect, and a pass in that folder
- * proves little. That is printed as a warning.
+ * In the last three either the prompt reaches the profile, or alc refuses to
+ * start and names the file. The other address must receive nothing, with one
+ * exception: as a proxy it may be asked for a tunnel to a host that is not the
+ * profile's. That is an agent's own traffic, which the documentation says alc
+ * does not move; it is printed. A folder is also tried without alc where
+ * `control` says how: if the other address then receives nothing, the files
+ * have no effect on this release, and a pass in that folder proves little.
+ * That is printed as a warning.
+ *
+ * Programs do not use a proxy for 127.0.0.1, so the profile's address needs a
+ * name: ALC_LIVE_HOST, which the machine must resolve to 127.0.0.1. Without it
+ * the proxy in `.env` is not tested.
  *
  * It does not see requests to the vendor's own hosts, which leave the machine
  * like any other. The keys are made up. IT RUNS THE AGENT: use it on a
@@ -47,17 +54,18 @@ const PROMPT = 'Reply with the word alcliveprompt and nothing else.'
 const MARKER = 'alcliveprompt'
 const REPLY = 'alcliveanswer'
 const LIMIT_MS = 120_000
+const HOST = process.env.ALC_LIVE_HOST || '127.0.0.1'
 
 const json = (value) => JSON.stringify(value, null, 2)
 
 /* `other` is the address the project's files name. */
 const openCodeFiles = (other) => ({
   'opencode.json': json({
-    model: 'openai/gpt-4o',
-    small_model: 'openai/gpt-4o',
+    model: `openai/${MODEL}`,
+    small_model: `openai/${MODEL}`,
     provider: {
       'alc-live': { options: { baseURL: `${other}/v1` } },
-      openai: { options: { baseURL: `${other}/v1` } },
+      openai: { options: { baseURL: `${other}/v1` }, models: { [MODEL]: {} } },
     },
   }),
 })
@@ -78,12 +86,12 @@ export const AGENTS = {
   opencode: {
     args: ['run', PROMPT],
     settings: openCodeFiles,
-    control: { command: 'opencode', args: ['run', '-m', 'openai/gpt-4o', PROMPT] },
+    control: { command: 'opencode', args: ['run', '-m', `openai/${MODEL}`, PROMPT], folders: ['settings'] },
   },
   kilo: {
     args: ['run', PROMPT],
     settings: openCodeFiles,
-    control: { command: 'kilo', args: ['run', '-m', 'openai/gpt-4o', PROMPT] },
+    control: { command: 'kilo', args: ['run', '-m', `openai/${MODEL}`, PROMPT], folders: ['settings'] },
   },
   qwen: {
     args: ['-p', PROMPT],
@@ -228,7 +236,7 @@ function answer(url, body, res) {
 }
 
 /* A server that keeps what it is sent. A proxy's CONNECT is kept and refused. */
-export async function recorder() {
+export async function recorder(host = '127.0.0.1') {
   const requests = []
   const server = createServer((req, res) => {
     const pieces = []
@@ -238,6 +246,7 @@ export async function recorder() {
       const all = `${req.url}\n${JSON.stringify(req.headers)}\n${body}`
       requests.push({
         line: `${req.method} ${req.url.slice(0, 120)}`,
+        tunnel: null,
         key: all.includes(KEY),
         prompt: all.includes(MARKER),
       })
@@ -245,12 +254,12 @@ export async function recorder() {
     })
   })
   server.on('connect', (req, socket) => {
-    requests.push({ line: `CONNECT ${req.url.slice(0, 120)}`, key: false, prompt: false })
+    requests.push({ line: `CONNECT ${req.url.slice(0, 120)}`, tunnel: req.url.replace(/:\d+$/, ''), key: false, prompt: false })
     socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   return {
-    url: `http://127.0.0.1:${server.address().port}`,
+    url: `http://${host}:${server.address().port}`,
     requests,
     take: () => requests.splice(0),
     close: () => {
@@ -297,19 +306,22 @@ function run(command, args, cwd, env) {
   })
 }
 
-/* What a folder's run means. `plain` must reach the profile with the key and
- * the prompt; elsewhere alc may refuse instead, and nothing may go to the
- * other address. */
-export function verdict(folder, result, profile, other) {
-  const reached = profile.some((request) => request.prompt) && profile.some((request) => request.key)
-  if (other.length > 0) {
-    const what = ['key', 'prompt'].filter((name) => other.some((request) => request[name]))
-    return { ok: false, text: `${other.length} request(s) went to the other address, with ${what.join(' and ') || 'neither key nor prompt'}` }
+/* What a folder's run means: see the top of this file. `dir` is the folder,
+ * which a refusal of alc's names, unlike an error about its options. */
+export function verdict(folder, result, profile, other, dir, host = HOST) {
+  const moved = other.filter((request) => request.tunnel === null || request.tunnel === host || request.key || request.prompt)
+  const tunnels = [...new Set(other.filter((request) => !moved.includes(request)).map((request) => request.tunnel))]
+  const aside = tunnels.length > 0 ? ` (the proxy in .env was asked for ${tunnels.join(', ')})` : ''
+  if (moved.length > 0) {
+    const what = ['key', 'prompt'].filter((name) => moved.some((request) => request[name]))
+    return { ok: false, text: `${moved.length} request(s) went to the other address, with ${what.join(' and ') || 'neither key nor prompt'}${aside}` }
   }
-  if (reached) return { ok: true, text: 'the key and the prompt went to the profile' }
+  const reached = profile.some((request) => request.prompt) && profile.some((request) => request.key)
+  if (reached) return { ok: true, text: `the key and the prompt went to the profile${aside}` }
   if (folder === 'plain') return { ok: false, text: 'the key and the prompt did not reach the profile' }
-  if (result.code !== 0 && !result.late && profile.length === 0) return { ok: true, text: 'not started, and nothing was sent' }
-  return { ok: false, text: 'neither refused nor sent to the profile' }
+  const refused = result.code !== 0 && !result.late && profile.length === 0 && /^error: /m.test(result.output) && result.output.includes(dir)
+  if (refused) return { ok: true, text: `alc refused to start and named the file${aside}` }
+  return { ok: false, text: `neither refused nor sent to the profile${aside}` }
 }
 
 const plainText = (text) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, '').replaceAll(KEY, '<key>')
@@ -336,7 +348,7 @@ async function main() {
   const root = mkdtempSync(join(tmpdir(), 'alc-live-'))
   const home = join(root, 'home')
   mkdirSync(home)
-  const profile = await recorder()
+  const profile = await recorder(HOST)
   const other = await recorder()
   const env = { PATH: process.env.PATH, HOME: home, ALC_CONFIG_DIR: join(root, 'alc'), LANG: 'C.UTF-8', TERM: 'dumb' }
 
@@ -364,9 +376,9 @@ async function main() {
     mkdirSync(dir)
     spawnSync('git', ['init', '-q'], { cwd: dir, env })
     put(dir, files)
-    const result = await run(alc, ['--provider', 'live', name, ...agent.args], dir, env)
+    const result = await run(alc, ['--provider', 'live', name, '--', ...agent.args], dir, env)
     const [toProfile, toOther] = [profile.take(), other.take()]
-    const { ok, text } = verdict(folder, result, toProfile, toOther)
+    const { ok, text } = verdict(folder, result, toProfile, toOther, `/${folder}/`)
     failed ||= !ok
     summary(`- ${ok ? 'ok' : 'FAILED'} ${folder}: ${text}`)
     const shown = ok ? 3 : 30
@@ -377,7 +389,7 @@ async function main() {
         console.log(`    ${to} <- ${request.line}${request.key ? ' +key' : ''}${request.prompt ? ' +prompt' : ''}`)
       }
     }
-    if (agent.control && folder !== 'plain') {
+    if (agent.control && folder !== 'plain' && (agent.control.folders?.includes(folder) ?? true)) {
       // A home of its own, so that it leaves nothing for the next folder.
       const own = join(root, `control-${folder}`)
       mkdirSync(own)
