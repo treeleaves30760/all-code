@@ -16,6 +16,9 @@ on:
     paths:
       - .github/workflows/agents.yml
       - scripts/check-agents-live.mjs
+      - src/agents/**
+      - src/launch/**
+      - src/network.rs
 
 permissions:
   contents: read
